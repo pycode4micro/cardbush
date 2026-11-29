@@ -37,7 +37,6 @@
 .network-settings-stack .plugin-network-page { padding: 0; }
 .network-settings-stack .plugin-catalog-heading h3 { font-size: calc(15px * var(--ui-font-scale, 1)); }
 .network-settings-stack .plugin-catalog-heading p { font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.6; }
-.settings-track { container-type: inline-size; container-name: settings-page; }
 @container settings-page (max-width: 460px) {
   .settings-select-row { flex-wrap: wrap; gap: 10px; }
   .settings-select-row select { flex-basis: 100%; max-width: 100%; }

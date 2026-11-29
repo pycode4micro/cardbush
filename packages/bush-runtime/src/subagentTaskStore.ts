@@ -5,6 +5,7 @@ import { TaskResultDelivery } from './taskResultDelivery.js';
 import {
   BUSH_SUBAGENT_EVENT_PROTOCOL,
   BUSH_SUBAGENT_TASK_PROTOCOL,
+  remoteObservationSchema,
   subagentEventSchema,
   subagentTaskSchema,
   type SubagentEvent,
@@ -194,18 +195,20 @@ export class SubagentTaskStore {
     if (observation && (observation.contextId !== before.childSessionId || observation.taskId !== taskId)) throw new Error('Child observation identity mismatch.');
     if (observation && (!Number.isSafeInteger(observation.cursor) || observation.cursor < 0)) throw new Error('Invalid child observation cursor.');
     if (observation && before.observation && observation.cursor < before.observation.cursor) throw new Error('Child observation cursor moved backwards.');
-    if (before.observationError === error) {
+    const remoteStarted = before.remote && !before.executionStartedAt && observation &&
+      ['working', 'input_required'].includes(observation.state);
+    if (before.observationError === error && !remoteStarted) {
       if (!observation && !before.observation) return;
-      if (observation && before.observation && JSON.stringify({ ...before.observation, cursor: observation.cursor }) === JSON.stringify(observation)) {
-        // The source journal owns replay. Keep the live cursor without advancing the task revision.
-        if (before.observation.cursor !== observation.cursor)
-          state.latest.set(taskId, { ...before, observation: { ...before.observation, cursor: observation.cursor } });
+      if (observation && before.observation?.state === observation.state &&
+          JSON.stringify(before.observation.interactions) === JSON.stringify(observation.interactions)) {
+        // Progress is derived from the child's event stream. Durable revisions track
+        // lifecycle, admission, interaction and observation-error changes.
+        state.latest.set(taskId, { ...before, observation: remoteObservationSchema.parse(observation) });
         return;
       }
     }
     this.#append(parentSessionId, subagentTaskSchema.parse({ ...before, observation, observationError: error,
-      ...(before.remote && !before.executionStartedAt && observation && ['working', 'input_required'].includes(observation.state)
-        ? { executionStartedAt: this.#now() } : {}),
+      ...(remoteStarted ? { executionStartedAt: this.#now() } : {}),
       updatedAt: this.#now(), revision: before.revision + 1 }));
   }
 

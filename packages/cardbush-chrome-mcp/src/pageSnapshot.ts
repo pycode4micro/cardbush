@@ -251,7 +251,7 @@ function* fullTextRows(node: Record<string, unknown>): Generator<Row> {
     const text = field(node[key]);
     if (key === 'description' && text === field(node.name)) continue;
     for (let offset = 0; offset < text.length;) {
-      const chunk = boundedChunk(text, offset, 1000);
+      const chunk = boundedChunk(text, offset, 3100, 3200);
       yield { text: `${header} field=${key} offset=${offset} totalChars=${text.length} text=${JSON.stringify(chunk)}`, preview: false };
       emitted = true;
       offset += chunk.length;
@@ -260,11 +260,11 @@ function* fullTextRows(node: Record<string, unknown>): Generator<Row> {
   if (!emitted) yield { text: header, preview: false };
 }
 
-function boundedChunk(text: string, offset: number, size: number) {
+function boundedChunk(text: string, offset: number, size: number, escapedLimit = 1400) {
   // Count escaped text too: control characters must not create an oversized row
   // that can neither fit in a page nor advance its cursor.
   let chunk = text.slice(offset, offset + size);
-  while (JSON.stringify(chunk).length > 1400) chunk = chunk.slice(0, Math.floor(chunk.length * 0.8));
+  while (JSON.stringify(chunk).length > escapedLimit) chunk = chunk.slice(0, Math.floor(chunk.length * 0.8));
   if (/[\uD800-\uDBFF]$/.test(chunk) && offset + chunk.length < text.length) chunk = chunk.slice(0, -1);
   return chunk;
 }

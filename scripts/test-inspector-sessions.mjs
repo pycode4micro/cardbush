@@ -20,10 +20,30 @@ function load(file) {
   return exports;
 }
 const { emptyInspectorSessions, inspectorSessionsReducer: reduce, inspectorSession: view, retainedInspectorTabs: retained,
-  inspectorTabOwner: owner, localInspectorWorkspace: local, agentInspectorWorkspace: remote } = load('src/features/inspector/inspectorSessions.ts');
+  inspectorTabOwner: owner, localInspectorWorkspace: local, agentInspectorWorkspace: remote,
+  PERSONAL_TAB_WORKSPACE: personal } = load('src/features/inspector/inspectorSessions.ts');
 const resource = id => ({ id, kind: 'resource', detail: { target: 'https://example.com/' + id } });
 const open = (state, workspaceId, id) => reduce(reduce(state, { type: 'tabs', workspaceId, action: { type: 'open', tab: resource(id) } }), { type: 'open-state', workspaceId, update: true });
 const act = (state, workspaceId, action) => reduce(state, { type: 'tabs', workspaceId, action });
+
+test('a personal tab never joins a conversation or inherits its locked tabs', () => {
+  const assistant = local('personal-assistant'), draft = local(''), chat = local('chat');
+  let state = open(open(open(emptyInspectorSessions, personal, 'user'), assistant, 'agent'), draft, 'draft');
+  state = reduce(state, { type: 'toggle-lock', id: 'agent' });
+  assert.deepEqual(view(state, personal).tabs.map(tab => tab.id), ['user']);
+  assert.deepEqual(view(state, chat).tabs.map(tab => tab.id), ['agent']);
+  assert.equal(reduce(state, { type: 'toggle-lock', id: 'user' }), state);
+  assert.equal(reduce(state, { type: 'bind-browser', workspaceId: assistant, ids: ['user'] }), state);
+  assert.equal(reduce(state, { type: 'bind-browser', workspaceId: personal, ids: ['agent'] }), state);
+  assert.equal(act(state, assistant, { type: 'close', ids: new Set(['user']) }), state);
+  assert.equal(act(state, personal, { type: 'close', ids: new Set(['agent']) }), state);
+  const own = state.workspaces[personal];
+  state = reduce(state, { type: 'adopt-draft', from: draft, to: chat });
+  state = reduce(state, { type: 'delete-workspace', workspaceId: chat, draftId: draft });
+  assert.equal(state.workspaces[personal], own);
+  assert.equal(owner(state, 'user'), personal);
+  assert.deepEqual(retained(state).map(tab => tab.id), ['user', 'agent']);
+});
 
 test('application splits share retained tabs but open independently of each other and the conversation', () => {
   const workspaceId = local('one');
@@ -276,7 +296,9 @@ for (const parentSelected of [true, false]) test(`browser actions belong to the 
     else if (action.action !== 'inspect') state = act(state, workspace, action.action === 'close'
       ? { type: 'close', ids: new Set([action.tabId]) } : { type: 'activate', id: action.tabId });
     if (action.action === 'open') {
-      const guest = { id: ++nextId, tabId: action.tabId, hostWebContents: owner, isDestroyed: () => false, getType: () => 'webview', getURL: () => action.url,
+      let currentUrl = action.url;
+      const guest = { id: ++nextId, tabId: action.tabId, hostWebContents: owner, isDestroyed: () => false, getType: () => 'webview', getURL: () => currentUrl,
+        loadURL: async url => { currentUrl = url; },
         getTitle: () => 'Background', once() {}, debugger: { isAttached: () => false } };
       guests.set(guest.id, guest); browser.register(owner, { tabId: action.tabId, guestWebContentsId: guest.id });
     }

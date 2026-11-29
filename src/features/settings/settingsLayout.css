@@ -6,8 +6,6 @@
   --settings-card-inset: 18px;
   --settings-section-gap: 18px;
 }
-.settings-shell .settings-track { width: min(100%, 900px); min-width: 0; }
-.settings-shell .settings-content { scrollbar-gutter: stable; }
 .settings-shell :is(.settings-stack, .usage-settings) { gap: var(--settings-section-gap); min-width: 0; }
 .settings-shell :is(.settings-card, .settings-surface) {
   min-width: 0;

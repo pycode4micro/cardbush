@@ -1,9 +1,41 @@
 import type { IndividuationSettings, ModelRequest } from '@cardbush/bush-protocol';
 import { activeMemory, memoryMetadata } from './individuationJournal.js';
-import { memoryTokens, memoryHash } from './individuationText.js';
+import { memoryTokens, memoryHash, memoryTerms } from './individuationText.js';
 import { memoryReviewCandidates, type MemoryRow, type MemorySnapshot, type MemorySummary } from './individuationStore.js';
 
 export const MEMORY_BATCH_INPUT_TOKENS = 10_000;
+
+/** Shortlist disjoint pairs from the term index. The model decides equivalence. */
+export function automaticHabitPairs(rows: MemoryRow[], budget: number): Array<[string, string]> {
+  const terms = new Map<string, Set<string>>();
+  const postings = new Map<string, MemoryRow[]>();
+  const used = new Set<string>();
+  const pairs: Array<[string, string]> = [];
+  let estimated = 0;
+  for (const row of [...rows].reverse()) {
+    const words = new Set(memoryTerms(row.text));
+    terms.set(row.id, words);
+    const overlap = new Map<MemoryRow, number>();
+    for (const word of words) {
+      const key = JSON.stringify([row.applies_when, row.expires, word]);
+      const posting = postings.get(key) ?? [];
+      for (const other of posting) if (!used.has(other.id)) overlap.set(other, (overlap.get(other) ?? 0) + 1);
+      if (posting.length < 24) { posting.push(row); postings.set(key, posting); }
+    }
+    const match = [...overlap].map(([other, shared]) => ({
+      other, shared, ratio: shared / Math.max(words.size, terms.get(other.id)!.size),
+    })).filter(candidate => candidate.shared >= 2 && candidate.ratio >= 0.35)
+      .sort((a, b) => b.ratio - a.ratio || b.other.seq - a.other.seq)[0];
+    if (!match) continue;
+    const cost = row.tokens + match.other.tokens + 120;
+    if (estimated + cost > budget) continue;
+    estimated += cost;
+    pairs.push([row.id, match.other.id]);
+    used.add(row.id); used.add(match.other.id);
+    if (pairs.length === 20) break;
+  }
+  return pairs;
+}
 
 /** Bound source work, not the model's reasoning allowance. Preserve the selected configuration. */
 export function memoryTaskBudget(context: number, output: number) {
@@ -19,11 +51,12 @@ export function memoryBatchMessages(snapshot: MemorySnapshot, instructions: stri
   const records = snapshot.records.map(row => {
     const meta = memoryMetadata(row);
     return { id: ids.get(row.id)!, kind: row.kind, text: row.text,
+      ...(snapshot.automaticPairs ? { pair: snapshot.automaticPairs.findIndex(pair => pair.includes(row.id)) + 1 } : {}),
       ...(row.applies_when ? { applies_when: row.applies_when } : {}),
       ...(!reviewOnly && (row.kind === 'prediction' || row.kind === 'note') ? { hits: row.hits, misses: row.misses } : {}),
       ...(row.kind === 'evidence' ? { reviewable_predictions: (candidates.get(row.id) ?? [])
         .filter(id => !snapshot.reviewPairs || pairs.has(`${id}:${row.id}`)).map(id => ids.get(id)!) } : {}),
-      ...(!reviewOnly && meta.user ? { user: meta.user } : {}),
+      ...(!reviewOnly && !snapshot.automaticPairs && meta.user ? { user: meta.user } : {}),
       ...(meta.feedback ? { feedback: meta.feedback, turn: memoryHash(`${meta.session}:${meta.turn}`) } : {}),
     };
   });

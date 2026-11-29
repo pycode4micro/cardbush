@@ -260,6 +260,7 @@ export class AssistantConversation {
   private async pump() {
     if (this.busy || this.paused || this.stopped || !this.configured || !this.pending) return;
     let configured = this.configured;
+    let authored = false;
     try {
       const sessionId = configured.parent.sessionId, history = this.journal.modelHistory(sessionId).read();
       const waiting = this.journal.read(sessionId).filter(entry => !history.entryIds.has(entry.id));
@@ -270,6 +271,7 @@ export class AssistantConversation {
         return;
       }
       const first = waiting.find(isAuthoredInput);
+      authored = Boolean(first);
       if (first?.delivery === 'queue') configured = this.journal.queuedSubmission(sessionId, first.id) ?? configured;
     } catch (error) { this.pending = false; this.error = retainedRuntimeError(error); return; }
     this.maintenance.cancel();
@@ -304,7 +306,7 @@ export class AssistantConversation {
       this.activeTurn = undefined; this.completionTurn = undefined; this.busy = false; this.retry = undefined; this.controller = undefined;
       for (const lease of this.notifications.values()) lease.release();
       this.notifications.clear();
-      try { if (!controller.signal.aborted && !this.stopped) this.deps.memory?.schedule(configured.parent); }
+       try { if (!controller.signal.aborted && !this.stopped) this.deps.memory?.schedule(configured.parent, authored && status === 'completed'); }
       catch (error) { this.error ||= retainedRuntimeError(error); }
       if (this.pending && !this.stopped) void this.pump();
       if (!this.busy && !this.pending && status === 'completed') this.scheduleMaintenance();

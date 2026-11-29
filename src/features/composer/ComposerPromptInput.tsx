@@ -1,5 +1,6 @@
 import { uiText } from '../../i18n';
-import { forwardRef, useContext, useImperativeHandle, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
+import { forwardRef, useContext, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
 import type { AppLanguage, CardbushAppPlugin, PluginCommandSummary, SkillSummary } from '../../types';
 import { fileUrl } from '../../shared/localPaths';
 import { focusEditor, observeEditorFocus, restoreNativeEditorFocus } from '../../shared/editorFocus';
@@ -11,6 +12,8 @@ import { skillPromptParts, type SkillPromptPart } from '../skills/skillReference
 import { ConversationHostContext } from '../conversationHost';
 import { ComposerReferenceContext } from './ComposerReferenceContext';
 import { useComposerCodeHighlights } from './useComposerCodeHighlights';
+import { draftTables } from './clipboardTable';
+import { editableTable, editableTableOffset, locateEditableTableOffset, readEditableTable, renderEditableTable, renderEditableTables } from './editableMarkdownTable';
 
 type ComposerPromptPart = PluginPromptPart & SkillPromptPart & { contextReference?: PromptReference };
 
@@ -25,9 +28,10 @@ export interface ComposerPromptInputHandle {
   focus(): void;
   setSelectionRange(start: number, end: number): void;
   getSelectionRange(): { start: number; end: number };
+  insertTable(source: string, start: number, end: number): boolean;
 }
 
-/** Keep native text editing until an explicit reference needs an inline token. */
+/** Keep native text editing until the draft contains structured content. */
 export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
   value: string;
   plugins: CardbushAppPlugin[];
@@ -53,6 +57,8 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
   const hadInputFocus = Boolean(previousInput && document.activeElement === previousInput);
   const lastCaret = useRef(value.length);
   const removedSelection = useRef<{ value: string; caret: number } | null>(null);
+  const [tableHistory, setTableHistory] = useState(false);
+  const nativeTableDraft = useRef<string | undefined>(undefined);
   const change = useRef(onChange);
   change.current = onChange;
   const parsedParts = skillPromptParts(value, skills).flatMap<ComposerPromptPart>(skillPart => skillPart.skillReference ? [skillPart]
@@ -60,7 +66,8 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
       : promptReferenceParts(part.text).map(contextPart => ({ text: contextPart.text, start: skillPart.start + part.start + contextPart.start, contextReference: contextPart.reference }))));
   // Remote application references and catalog-backed Skill commands need no local file resolver.
   const parts = richReferences === 'applications' ? parsedParts.map(part => part.skillReference || part.reference || ['application', 'team'].includes(part.contextReference?.kind ?? '') ? part : { text: part.text, start: part.start }) : parsedParts;
-  const rich = Boolean(richReferences) && parts.some(isReference);
+  const tables = useMemo(() => draftTables(value), [value]);
+  const rich = tables.length > 0 || tableHistory || (Boolean(richReferences) && parts.some(isReference));
   useImperativeHandle(ref, () => ({
     focus: () => focusEditor(rich ? editor.current : textarea.current),
     setSelectionRange: (start, end) => {
@@ -79,7 +86,27 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
       }
       return { start: textarea.current?.selectionStart ?? lastCaret.current, end: textarea.current?.selectionEnd ?? lastCaret.current };
     },
-  }), [rich]);
+    insertTable(source, start, end) {
+      if (readOnly) return false;
+      if (!tableHistory) flushSync(() => setTableHistory(true));
+      const node = editor.current;
+      if (!node) return false;
+      focusEditor(node);
+      selectOffsets(node, start, end);
+      const container = document.createElement('div');
+      container.append(renderEditableTables(source));
+      const endsWithTable = end === value.length && editableTable(container.lastElementChild) && !container.lastChild?.textContent;
+      if (endsWithTable) container.append(tableTail());
+      // The HTML comes from the Markdown projection, including whitelisted
+      // markup only. Native insertion keeps the paste in the editor's undo history.
+      const inserted = document.execCommand('insertHTML', false, container.innerHTML);
+      if (inserted && endsWithTable) {
+        const tail = Array.from(node.querySelectorAll('[data-composer-table-tail]')).at(-1);
+        if (tail) window.getSelection()?.collapse(tail, 0);
+      }
+      return inserted;
+    },
+  }), [readOnly, rich, tableHistory, value]);
 
   const removeReference = (node: HTMLElement, chip: HTMLElement) => {
     const start = offsetBefore(node, chip);
@@ -93,14 +120,32 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
   useLayoutEffect(() => {
     const node = editor.current;
     if (!node || composing.current) return;
+    // An externally replaced draft starts a fresh native undo history.
+    if (tableHistory && nativeTableDraft.current !== undefined && nativeTableDraft.current !== value && !tables.length) {
+      setTableHistory(false);
+      nativeTableDraft.current = undefined;
+    }
     const rendered = Array.from(node.querySelectorAll<HTMLElement>('[data-plugin-reference], [data-context-reference], [data-skill-reference]')).map(chip => [tokenText(chip), chip.querySelector('span')?.textContent]);
-    const expected = parts.filter(isReference).map(part => [part.text, referenceTitle(part)]);
-    if (readPrompt(node) === value && JSON.stringify(rendered) === JSON.stringify(expected)) return;
+    const references = richReferences ? parts.filter(isReference).filter(part =>
+      !tables.some(table => part.start >= table.position!.start.offset! && part.start < table.position!.end.offset!)) : [];
+    const expected = references.map(part => [part.text, referenceTitle(part)]);
+    if (readPrompt(node, true) === value && node.querySelectorAll('table[data-composer-table-source]').length === tables.length &&
+      JSON.stringify(rendered) === JSON.stringify(expected)) return;
     const focused = document.activeElement === node;
     const caret = caretOffset(node);
     const fragment = document.createDocumentFragment();
-    for (const part of parts) {
-      if (!isReference(part)) { fragment.append(document.createTextNode(part.text)); continue; }
+    let start = 0;
+    const structured = [...tables.map(table => ({ start: table.position!.start.offset!, table })),
+      ...references.map(part => ({ start: part.start, part }))].sort((a, b) => a.start - b.start);
+    for (const item of structured) {
+      fragment.append(document.createTextNode(value.slice(start, item.start)));
+      if ('table' in item) {
+        start = item.table.position!.end.offset!;
+        fragment.append(renderEditableTable(item.table, value.slice(item.start, start)));
+        continue;
+      }
+      const { part } = item;
+      start = item.start + part.text.length;
       const reference = part.contextReference;
       const title = referenceTitle(part);
       const chip = document.createElement('span');
@@ -135,8 +180,9 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
       remove.onclick = () => removeReference(node, chip);
       chip.append(remove); fragment.append(chip);
     }
-    // A text node after a terminal chip gives the caret a valid insertion position.
-    fragment.append(document.createTextNode(''));
+    // Text after a terminal chip or table gives the caret an insertion position.
+    fragment.append(document.createTextNode(value.slice(start)));
+    if (start === value.length && editableTable(fragment.lastElementChild)) fragment.append(tableTail());
     // Chromium needs a terminal line box to keep typing after an authored
     // newline; without it native insertion can jump before that newline.
     if (value.endsWith('\n')) {
@@ -178,7 +224,9 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
   const publish = () => {
     if (editor.current && !composing.current) {
       lastCaret.current = caretOffset(editor.current);
-      onChange(readPrompt(editor.current, true), lastCaret.current);
+      const next = readPrompt(editor.current, true);
+      nativeTableDraft.current = next;
+      onChange(next, lastCaret.current);
     }
   };
   const select = () => {
@@ -213,6 +261,7 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
     }
   };
   return rich ? <div ref={editor} className="composer-prompt-editor" data-composer-input
+    data-markdown-table={tables.length ? '' : undefined} data-empty={!value ? '' : undefined}
     aria-describedby={ariaDescribedBy}
     role="textbox" aria-label={ariaLabel ?? (uiText(language)('composerPromptInput.message'))} aria-multiline="true" aria-readonly={readOnly}
     contentEditable={!readOnly} suppressContentEditableWarning data-placeholder={placeholder}
@@ -222,9 +271,11 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
       // An interrupted IME session may never emit compositionend. The next
       // committed input is authoritative and must not stay blocked forever.
       if (event.nativeEvent instanceof InputEvent) composing.current = event.nativeEvent.isComposing;
+      if (tables.length && !tableHistory) setTableHistory(true);
       publish();
     }} onClick={event => {
       select();
+      if ((event.target as Element).closest('table[data-composer-table-source] a')) event.preventDefault();
       const token = (event.target as Element).closest<HTMLElement>('[data-context-reference]');
       const reference = token && promptReferenceParts(token.dataset.contextReference ?? '')[0]?.reference;
       if ((reference?.kind === 'conversation-extract' || reference?.kind === 'team') && !(event.target as Element).closest('button')) {
@@ -238,15 +289,10 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
       event.preventDefault(); document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
     }}
     onCopy={event => {
-      const selection = window.getSelection();
-      if (!selection?.rangeCount || selection.isCollapsed) return;
-      event.preventDefault(); event.clipboardData.setData('text/plain', readPrompt(selection.getRangeAt(0).cloneContents()));
+      copyPromptSelection(event);
     }}
     onCut={event => {
-      const selection = window.getSelection();
-      if (!selection?.rangeCount || selection.isCollapsed) return;
-      event.preventDefault(); event.clipboardData.setData('text/plain', readPrompt(selection.getRangeAt(0).cloneContents()));
-      document.execCommand('delete');
+      if (!readOnly && copyPromptSelection(event)) document.execCommand('delete');
     }}
     onDrop={event => {
       if (event.dataTransfer.files.length || event.dataTransfer.types.includes('application/x-cardbush-quickload') || event.dataTransfer.types.includes(CONVERSATION_DRAG_TYPE)) return;
@@ -260,14 +306,53 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
     onClick={select} onKeyUp={select} onKeyDown={keyDown} />{codeHighlights}</>;
 });
 
+function copyPromptSelection(event: React.ClipboardEvent<HTMLDivElement>) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return false;
+  const range = selection.getRangeAt(0);
+  const root = event.currentTarget;
+  if (!root.contains(range.commonAncestorContainer)) return false;
+  const start = promptOffset(root, range.startContainer, range.startOffset);
+  const end = promptOffset(root, range.endContainer, range.endOffset);
+  event.preventDefault();
+  event.clipboardData.setData('text/plain', readPrompt(root, true).slice(start, end));
+  return true;
+}
+
+function tableTail() {
+  // A blank editing line stays outside the table, without adding a newline to
+  // the draft until the user actually types something there.
+  const tail = document.createElement('div');
+  tail.dataset.composerTableTail = '';
+  tail.append(document.createElement('br'));
+  return tail;
+}
+
+function isTableTail(node: Node): node is HTMLDivElement {
+  return node instanceof HTMLDivElement && node.hasAttribute('data-composer-table-tail');
+}
+
+function tableTailPrefix(content: string) {
+  return !content || /^\n[ \t]*\n/.test(content) ? '' : '\n\n';
+}
+
 function readPrompt(node: Node, nativeEditing = false): string {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
   if (node instanceof HTMLElement) {
+    const table = editableTable(node);
+    if (table) return readEditableTable(table);
     if (node.hasAttribute('data-composer-placeholder')) return '';
     const token = tokenText(node);
     if (token) return token;
     if (node.tagName === 'BR') return '\n';
   }
+  const content = readPromptChildren(node, nativeEditing);
+  if (!isTableTail(node)) return content;
+  if (content === '\n') return '';
+  return tableTailPrefix(content) + content;
+}
+
+function readPromptChildren(node: Node, nativeEditing: boolean) {
   const children = Array.from(node.childNodes);
   // Chromium leaves a terminal BR to hold the caret after native deletion or
   // a line break. It is layout scaffolding, not an additional authored line.
@@ -278,7 +363,7 @@ function readPrompt(node: Node, nativeEditing = false): string {
   const placeholder = last instanceof HTMLBRElement ? last : undefined;
   return children.map((child, index) => {
     if (child === placeholder) return '';
-    const block = child instanceof HTMLElement && /^(DIV|P)$/.test(child.tagName);
+    const block = child instanceof HTMLElement && /^(DIV|P)$/.test(child.tagName) && !isTableTail(child);
     return `${block && index ? '\n' : ''}${readPrompt(child, nativeEditing)}`;
   }).join('');
 }
@@ -290,6 +375,11 @@ function caretOffset(root: HTMLElement): number {
 }
 
 function promptOffset(root: HTMLElement, node: Node, offset: number): number {
+  const element = node instanceof Element ? node : node.parentElement;
+  const table = editableTable(element?.closest('table') ?? null);
+  if (table && root.contains(table)) {
+    return offsetBefore(root, table) + editableTableOffset(table, node, offset);
+  }
   const range = document.createRange(); range.selectNodeContents(root);
   range.setEnd(node, offset);
   return readPrompt(range.cloneContents()).length;
@@ -302,6 +392,20 @@ function offsetBefore(root: HTMLElement, node: Node): number {
 
 function locatePromptOffset(root: HTMLElement, offset: number): [Node, number] {
     const walk = (node: Node): [Node, number] | undefined => {
+      if (isTableTail(node)) {
+        const prefix = tableTailPrefix(readPromptChildren(node, true));
+        if (offset <= prefix.length) return [node, 0];
+        offset -= prefix.length;
+      }
+      const table = editableTable(node);
+      if (table) {
+        const length = readEditableTable(table).length;
+        if (offset === 0) return [table.parentNode!, Array.from(table.parentNode!.childNodes).indexOf(table)];
+        if (offset < length) return locateEditableTableOffset(table, offset);
+        if (offset === length) return [table.parentNode!, Array.from(table.parentNode!.childNodes).indexOf(table) + 1];
+        offset -= length;
+        return;
+      }
       if (node.nodeType === Node.TEXT_NODE) {
         const length = node.textContent?.length ?? 0;
         if (offset <= length) return [node, offset]; offset -= length; return;

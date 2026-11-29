@@ -73,7 +73,7 @@ Restore checks the companion JSON receipt, MAC, size and SHA-256 before overwrit
 
 ## Independent / cloud Agent
 
-Reuse the [existing Agent deployment](deploy/agent/README.en.md), with a separate data directory and service account per instance. Devices are unavailable on text-only (`--disable-tools`) and restricted Web deployments.
+Reuse the [existing Agent deployment](../../deploy/agent/README.en.md), with a separate data directory and service account per instance. Devices are unavailable on text-only (`--disable-tools`) and restricted Web deployments.
 
 ```sh
 node dist-electron/agentServiceCli.mjs --data-dir /srv/cardbush/agent-a --host 127.0.0.1 --port 4780
@@ -91,7 +91,7 @@ Actions: `status`, `configure`, `pair`, `revoke`, `assistant.get/save`, `voice.g
 {"operation":"devices.command","input":{"action":"assistant.save","input":{"modelId":"YOUR_CONFIGURED_MODEL_ID","language":"en","permissionMode":"ask_for_approval","profile":{"name":"assistant","persona":"Speak naturally and concisely."}}}}
 ```
 
-The helper also offers `voice-settings [--file SETTINGS_JSON]` and `assistant-settings [--file SETTINGS_JSON]`: omit the file to read redacted settings, supply it to save. `disable` closes the listener and retains pairings. See the skill's [host setup reference](assets/skills/embodied-connect/references/host-setup.md).
+The helper also offers `voice-settings [--file SETTINGS_JSON]` and `assistant-settings [--file SETTINGS_JSON]`: omit the file to read redacted settings, supply it to save. `disable` closes the listener and retains pairings. See the skill's [host setup reference](../../assets/skills/embodied-connect/references/host-setup.md).
 
 Manage a cloud host from the USB-connected computer:
 

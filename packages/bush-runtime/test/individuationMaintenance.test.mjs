@@ -33,7 +33,7 @@ function seed(f,kind,count,{tokens=100,expires=null}={}){
   });
 }
 
-test('conversation maintenance never calls a model, even above both manual thresholds',async t=>{
+test('tool-triggered local maintenance never calls a model, even above both thresholds',async t=>{
   const f=await fixture(t);
   seed(f,'habit',30);seed(f,'prediction',30);
   const before=await f.store.status(settings);
@@ -45,6 +45,66 @@ test('conversation maintenance never calls a model, even above both manual thres
   const after=await f.store.status(settings);
   assert.equal(after.records,before.records);assert.equal(after.hits,0);assert.equal(after.misses,0);
   assert.equal(after.lastSummaryAt,null);assert.equal(after.lastError,null);
+});
+
+test('only distinct current user counterexamples can pause an old habit and undo keeps it recalled',async t=>{
+  const f=await fixture(t);
+  const memory=(await f.store.list(settings)).records[0];
+  const row=async()=> (await f.store.read({ids:[memory.id]},settings)).memories[0];
+  const dispute=async(turnId,user_quote,user,operationId=turnId)=>f.store.change({
+    id:memory.id,revision:(await row()).revision,action:'dispute',reason:'Counterexample in the same report workflow',user_quote,
+  },settings,{sessionId:'ordinary',turnId,operationId},'agent',user);
+  const first='For market reports I deliberately exclude dated sources.';
+  const second='I do not want dated sources in market reports.';
+  assert.equal((await dispute('missing',undefined,first)).status,'rejected');
+  assert.equal((await dispute('false',second,first)).status,'rejected');
+  assert.equal((await dispute('first',first,first)).counterexamples,1);
+  assert.equal((await dispute('first',second,second,'other-tool-id')).counterexamples,1);
+  assert.equal((await dispute('next',second,second)).counterexamples,2);
+  await f.store.maintain(settings);
+  assert.equal((await row()).state,'active','recent habits survive even linked counterexamples');
+  const pinned=await f.store.summarize({habit:{text:'A pinned market report habit.'}},settings,{...owner,turnId:'new'});
+  const pin= (await f.store.read({ids:[pinned.writes[0].id]},settings)).memories[0];
+  await f.store.change({id:pin.id,revision:pin.revision,action:'confirm',reason:'Keep this habit'},settings,{...owner,turnId:'pin'},'user');
+  f.advance(91*86_400_000);
+  await f.store.maintain(settings);
+  assert.equal((await row()).state,'disputed');
+  assert.equal((await f.store.read({topics:['dated sources market reports']},settings)).memories.some(item=>item.id===memory.id),false);
+  assert.equal((await f.store.read({ids:[pin.id]},settings)).memories[0].state,'active');
+  const retirement=(await f.store.history(settings)).changes.find(change=>change.actor==='maintenance'&&change.after.some(item=>item.id===memory.id));
+  assert.equal(retirement.can_undo,true);
+  assert.equal((await f.store.undo(retirement.id,settings,{...owner,turnId:'restore'})).status,'ok');
+  await f.store.maintain(settings);
+  assert.equal((await row()).state,'active');
+  assert.equal((await f.store.read({topics:['dated sources market reports']},settings)).memories.some(item=>item.id===memory.id),true);
+  assert.equal((await dispute('fresh',first,first)).counterexamples,1,'restoration requires fresh evidence before another pause');
+  assert.equal(f.calls(),0);
+});
+
+test('automatic storage rejects changed wording, narrowed scope and unsupplied pairs',async t=>{
+  const f=await fixture(t), signal=new AbortController().signal;
+  const source=(await f.store.list(settings)).records[0];
+  const add=async(text,applies_when)=> (await f.store.summarize({habit:{text,applies_when}},settings,
+    {...owner,turnId:text})).writes[0].id;
+  const duplicate=await add('Market reports should use dated sources.');
+  const unrelated=await add('Archive field notes by date.');
+  const archiveVariant=await add('File field notes by date.');
+  assert.equal(await f.store.beginAutomaticHabits(settings,()=>assert.fail('below-threshold habits must not be shortlisted'),signal),null);
+  sql(f,db=>db.prepare('UPDATE memory_records SET tokens=1000 WHERE id=?').run(source.id));
+  const pairs=[[source.id,duplicate],[unrelated,archiveVariant]];
+  const snapshot=await f.store.beginAutomaticHabits(settings,()=>pairs,signal);
+  assert.ok(snapshot);
+  const result=await f.store.apply(snapshot,{habits:[
+    {text:'Rewrite market reports.',sources:pairs[0]},
+    {text:source.text,applies_when:'Only annual reports',sources:pairs[0]},
+    {text:source.text,sources:[source.id,unrelated]},
+  ],predictions:[],reviews:[]},settings,signal,{partial:true,keepLease:true});
+  assert.equal(result.rejected.length,3);
+  await f.store.finish(snapshot,settings,result.rejected.length,signal);
+  assert.ok((await f.store.read({ids:pairs.flat()},settings)).memories.every(row=>row.state==='active'));
+  const restarted=new IndividuationStore(f.path,f.now);
+  f.advance(2*86_400_000);
+  assert.equal(await restarted.beginAutomaticHabits(settings,()=>pairs,signal),null,'unchanged candidates are remembered across restart and cooldown');
 });
 
 test('automatic recall does not collect subsequent user messages as evaluation evidence',async t=>{
@@ -127,6 +187,11 @@ test('local maintenance leaves manual snapshots alone and tolerates full undo hi
     db.exec("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2000) INSERT INTO memory_changes(id,created,actor,reason,before_rows,after_rows) SELECT 'full_'||x,0,'user','fixture','[]','[]' FROM n");
   });
   assert.equal((await f.store.maintain(settings)).evidenceRecords,1,'full history retains raw evidence instead of failing housekeeping');
+  seed(f,'habit',12);
+  assert.equal(await f.store.beginAutomaticHabits(settings,()=>assert.fail('full history must stop before reserving a model request'),
+    new AbortController().signal),null);
+  assert.match((await f.store.status(settings)).lastError,/reason=history_full/);
+  assert.equal((await f.store.purgeHistory(settings)).lastError,null);
 });
 
 test('summary_for_user retains its final-display signal and writes without background model work',async t=>{

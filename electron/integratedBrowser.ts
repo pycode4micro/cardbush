@@ -18,8 +18,8 @@ const pageCommands = new Set([
 ]);
 const agentTabLimit = 8;
 
-function unavailable(message: string, code = 'cardbush_page_unavailable'): never {
-  throw Object.assign(new Error(message), { code });
+function unavailable(message: string, code = 'cardbush_page_unavailable', details?: Record<string, unknown>): never {
+  throw Object.assign(new Error(message), { code, details });
 }
 function pageUrl(value: unknown): string {
   if (value === 'about:blank') return value;
@@ -243,8 +243,36 @@ export class IntegratedBrowser {
     const guest = this.guest(entry);
     const confirmed = presentation?.guestWebContentsId === guest.id;
     return { id: guest.id, tabId: entry.tabId, title: guest.getTitle(), url: guest.getURL(), active: confirmed && presentation.active,
-      visible: confirmed && presentation.visible && (this.options.ownerVisible?.(entry.ownerId) ?? true),
+      visible: confirmed && presentation.visible && (this.options.ownerVisible?.(entry.ownerId) ?? true), presentationKnown: confirmed,
+      loading: guest.isLoadingMainFrame?.() ?? false,
       selected: entry.tabId === scope.selected, browser: 'cardbush', targetKey: entry.targetKey };
+  }
+  private async navigateTo(scopeId: string, scope: Scope, entry: Entry, requestedUrl: string, signal?: AbortSignal) {
+    const guest = this.guest(entry);
+    let phase = 'loading';
+    try {
+      signal?.throwIfAborted();
+      if (guest.getURL() === requestedUrl) {
+        phase = guest.isLoadingMainFrame?.() ? 'loading' : 'already_at_url';
+      } else {
+        await abortable(guest.loadURL(requestedUrl), signal, () => guest.stop());
+        phase = 'loaded';
+      }
+      const [presentation] = await this.inspect(scopeId, scope, [entry], signal);
+      this.requirePresented(entry, presentation);
+      const page = this.page(entry, scope, presentation);
+      return { ...page, currentUrl: page.url, requestedUrl, phase, reusable: true };
+    } catch (error) {
+      if (!(error instanceof Error) || error.name === 'AbortError') throw error;
+      const code = 'code' in error && typeof error.code === 'string' ? error.code : 'cardbush_navigation_failed';
+      let page;
+      try { page = this.page(entry, scope); } catch { /* The tab may have been closed during navigation. */ }
+      unavailable(error.message, code, {
+        tabId: entry.tabId, requestedUrl, phase: !page ? 'tab_unavailable' : phase === 'loading'
+          ? (page.loading ? 'loading' : 'navigation_interrupted') : 'presentation_unconfirmed',
+        reusable: !!page, ...(page ? { pageId: page.id, currentUrl: page.url, page } : {}),
+      });
+    }
   }
   private detach(id: number): void {
     if (!this.attached.delete(id)) return;
@@ -269,20 +297,15 @@ export class IntegratedBrowser {
         if (!this.agentTabs.get(key)?.reusable || this.reusingTabs.has(key) || this.entries.get(key) !== entry ||
             presentation?.guestWebContentsId !== entry.guestId || !presentation.inWorkspace) continue;
         if (presentation.visible || (presentation.active && presentation.open)) { this.retainTab(entry); continue; }
-        const guest = this.guest(entry);
         this.reusingTabs.add(key);
         try {
           signal?.throwIfAborted();
-          if (guest.getURL() !== url) {
-            // Previously shared links and element targets must not point to a different document.
-            entry.targetKey = `cardbush:${randomUUID()}`;
-            await abortable(guest.loadURL(url), signal, () => guest.stop());
-          }
-          const [current] = await this.inspect(scopeId, scope, [entry], signal);
-          this.requirePresented(entry, current);
+          // Repurposing an Agent tab for new work invalidates its old citations.
+          // Explicit navigation preserves the existing tab's citation identity.
+          if (this.guest(entry).getURL() !== url) entry.targetKey = `cardbush:${randomUUID()}`;
           scope.selected = entry.tabId;
           scope.bindingRevision++;
-          return { ...this.page(entry, scope, current), reused: true };
+          return { ...await this.navigateTo(scopeId, scope, entry, url, signal), reused: true };
         } finally { this.reusingTabs.delete(key); }
       }
     }
@@ -294,7 +317,9 @@ export class IntegratedBrowser {
     const tabId = `browser:${randomUUID()}`, key = this.key(scope.ownerId, tabId);
     // Reserve before signaling the renderer, including while sibling Agents are opening pages.
     this.agentTabs.set(key, { ownerId: scope.ownerId, scopeId, sessionId, reusable: background && params.reuseExisting !== false });
-    try { this.options.action(scope.ownerId, { action: 'open', tabId, url, sessionId, background }); }
+    // Attach a local blank guest first. A slow destination can interrupt
+    // navigation without hiding the already-created tab from the caller.
+    try { this.options.action(scope.ownerId, { action: 'open', tabId, url: 'about:blank', sessionId, background }); }
     catch (error) { this.agentTabs.delete(key); throw error; }
     try {
       const deadline = Date.now() + 15_000;
@@ -304,9 +329,7 @@ export class IntegratedBrowser {
         if (entry) {
           scope.entries.set(tabId, entry); scope.selected = tabId; scope.bindingRevision++;
           this.grantCreatedPage(scopeId, entry);
-          const [presentation] = await this.inspect(scopeId, scope, [entry], signal);
-          this.requirePresented(entry, presentation);
-          return this.page(entry, scope, presentation);
+          return await this.navigateTo(scopeId, scope, entry, url, signal);
         }
         await new Promise(resolve => setTimeout(resolve, 30));
       }
@@ -318,6 +341,8 @@ export class IntegratedBrowser {
         void this.present(scope, { action: 'close', tabId, sessionId }).then(([page]) => {
           if (!page?.inWorkspace && page?.guestWebContentsId === null) this.agentTabs.delete(key);
         }).catch(() => {});
+        if (error instanceof Error && error.name !== 'AbortError')
+          unavailable(error.message, 'cardbush_page_open_timeout', { tabId, requestedUrl: url, phase: 'attachment_unconfirmed', reusable: false });
       }
       throw error;
     }
@@ -332,7 +357,10 @@ export class IntegratedBrowser {
       // Listing is discovery, not target admission: stale selection must not
       // hide the remaining authorized tabs needed for explicit recovery.
       const entries = [...scope.entries.values()].filter(entry => { try { this.guest(entry); return true; } catch { return false; } });
-      const presentations = await this.inspect(scopeId, scope, entries, signal);
+      const presentations = await this.inspect(scopeId, scope, entries, signal).catch(error => {
+        if (error?.code !== 'cardbush_presentation_timeout') throw error;
+        return [];
+      });
       const pages = entries.flatMap(entry => {
         // The user may close a tab while the renderer confirms presentation.
         try { return [this.page(entry, scope, presentations.find(page => page.tabId === entry.tabId))]; }
@@ -370,7 +398,7 @@ export class IntegratedBrowser {
       return { closed: true, pageId: guest.id };
     }
     if (method === 'tabs.navigate') {
-      if (params.action === 'url') await abortable(guest.loadURL(pageUrl(params.url)), signal, () => guest.stop());
+      if (params.action === 'url') return this.navigateTo(scopeId, scope, entry, pageUrl(params.url), signal);
       else if (params.action === 'back') { if (guest.navigationHistory.canGoBack()) guest.navigationHistory.goBack(); }
       else if (params.action === 'forward') { if (guest.navigationHistory.canGoForward()) guest.navigationHistory.goForward(); }
       else if (params.action === 'reload') { if (params.ignoreCache) guest.reloadIgnoringCache(); else guest.reload(); }

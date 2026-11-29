@@ -40,7 +40,7 @@ import { ApplicationLauncher } from './features/appCenter/ApplicationLauncher';
 import { SidebarApplications } from './features/sidebar/SidebarApplications';
 import { requestPluginApplication } from './features/plugins/pluginNavigationRequests';
 import { PageNavigationContext, PageNavigationScope, usePageNavigation } from './features/navigation/PageNavigation';
-import { splitPage, tabWorkspaceDestination, type AppPage, type HomePage, type WorkspaceDestination } from './features/navigation/appPage';
+import { splitPage, type AppPage, type HomePage, type WorkspaceDestination } from './features/navigation/appPage';
 import { DesktopCollection } from './features/desktop/DesktopCollection';
 import { useTaskbarUnread } from './features/desktop/useTaskbarUnread';
 import { VisitedFeaturePages } from './features/navigation/VisitedFeaturePages';
@@ -96,7 +96,7 @@ import { openCanvasFile, useCanvasSessionId as useCreationSessionId } from './fe
 import { canvasErrorMessage } from './features/creationCanvas/canvasErrors';
 import type { CreationInspectorContext } from './features/mdPresentation/CreationConversation';
 import { useInspectorTabs } from './hooks/useInspectorTabs';
-import { localInspectorWorkspace } from './features/inspector/inspectorSessions';
+import { localInspectorWorkspace, PERSONAL_TAB_WORKSPACE } from './features/inspector/inspectorSessions';
 import { inspectorBrowserReferences } from './features/composer/ComposerReferenceContext';
 import { useInspectorBrowserActions } from './features/inspector/useInspectorBrowserActions';
 import { ConversationExtractionProvider } from './features/chat/ConversationExtraction';
@@ -295,8 +295,8 @@ function CardbushApp() {
   const [appSettings, setAppSettings] = useAppSettings();
   const requestedWorkspace = new URLSearchParams(window.location.search).get('workspace');
   const [destination, setSection] = useState<WorkspaceDestination>(requestedWorkspace === 'team' ? requestedWorkspace : 'home');
-  const workspacePage = typeof destination !== 'string';
-  const section = workspacePage ? destination.host : destination;
+  const workspacePage = destination === 'tabs';
+  const section = workspacePage ? 'home' : destination;
   const [homePage, setHomePage] = useState<HomePage>({ kind: 'overview' });
   const homeShowsProjects = homePage.kind === 'projects' || homePage.kind === 'project';
   const { compactLayout, drawerLayout, sidebarCollapsed, setSidebarCollapsed } = useCompactSidebar();
@@ -489,10 +489,12 @@ function CardbushApp() {
   const [creationInspector, setCreationInspector] = useState<CreationInspectorContext | null>(null);
   const [teamInspector, setTeamInspector] = useState<CreationInspectorContext | null>(null);
   const activeCreationInspector = section === 'team' ? teamInspector : section === 'md-presentation' && creationInspector?.sessionId === creationSessionId ? creationInspector : null;
-  const inspectorWorkspaceId = section === 'assistant' ? localInspectorWorkspace('personal-assistant')
+  const conversationInspectorWorkspaceId = section === 'assistant' ? localInspectorWorkspace(PERSONAL_ASSISTANT_SESSION)
     : section === 'md-presentation' ? localInspectorWorkspace(creationSessionId || 'creation')
     : section === 'team' ? localInspectorWorkspace(teamInspector?.sessionId || 'team')
     : localInspectorWorkspace(chat.activeConversationId);
+  const inspectorWorkspaceId = workspacePage ? PERSONAL_TAB_WORKSPACE : conversationInspectorWorkspaceId;
+  const inspectorSplitPage = workspacePage ? undefined : splitPage(section);
   const {
     tabs: inspectorTabs, activeTab: activeInspectorTab,
     allTabs: retainedInspectorTabs, open: splitOpen, setOpen: setSplitOpen,
@@ -500,16 +502,21 @@ function CardbushApp() {
     disposeTabs: disposeInspectorTabs,
     openTab: openInspectorTab, navigateStartPage, stepStartHistory, activateTab: selectInspectorTab, closeTabs: removeInspectorTabs,
     bindBrowserTabs: bindInspectorBrowserTabs, snapshot: inspectorSessionSnapshot,
-  } = useInspectorTabs(inspectorWorkspaceId, splitPage(section));
+  } = useInspectorTabs(inspectorWorkspaceId, inspectorSplitPage);
+  const personalTabs = inspectorSessionSnapshot(PERSONAL_TAB_WORKSPACE).tabs;
+  const personalTabIds = useMemo(() => new Set(personalTabs.map(tab => tab.id)), [personalTabs]);
+  const openTabWorkspace = useCallback(() => {
+    if (!personalTabs.length) openInspectorTab(inspectorResourceTab(newBrowserTab(language), PERSONAL_TAB_WORKSPACE), PERSONAL_TAB_WORKSPACE);
+    setSection('tabs');
+  }, [personalTabs, openInspectorTab, language]);
   const inspectorOpen = workspacePage || splitOpen;
   const setInspectorOpen = useCallback((open: boolean, owner?: string) => {
-    // A tab already visible on its own page never needs to open a split behind it.
-    if (!workspacePage || owner && owner !== inspectorWorkspaceId) setSplitOpen(open, owner);
-  }, [workspacePage, inspectorWorkspaceId, setSplitOpen]);
+    if ((owner ?? inspectorWorkspaceId) !== PERSONAL_TAB_WORKSPACE) setSplitOpen(open, owner);
+  }, [inspectorWorkspaceId, setSplitOpen]);
 
   const currentPage: AppPage = settingsOpen
     ? { section: 'settings', agentId: '', settingsSection: settingsInitialSection, pluginTab: settingsPluginTab }
-    : workspacePage ? { ...destination, ...(section === 'chat' ? { conversationId: chat.activeConversationId } : {}) }
+    : workspacePage ? { section: 'tabs' }
     : section === 'home' ? { section, page: homePage }
     : section === 'chat' ? { section, conversationId: chat.activeConversationId }
     : { section };
@@ -517,9 +524,9 @@ function CardbushApp() {
     if (page.section === 'settings') { openSettings(page.settingsSection, page.pluginTab); return; }
     setSettingsOpen(false);
     if (page.section === 'tabs') {
-      setSection({ section: 'tabs', host: page.host });
+      openTabWorkspace();
     } else {
-      const workspaceId = page.section === 'assistant' ? localInspectorWorkspace('personal-assistant')
+      const workspaceId = page.section === 'assistant' ? localInspectorWorkspace(PERSONAL_ASSISTANT_SESSION)
         : page.section === 'md-presentation' ? localInspectorWorkspace(creationSessionId || 'creation')
         : page.section === 'team' ? localInspectorWorkspace(teamInspector?.sessionId || 'team')
         : localInspectorWorkspace(page.section === 'chat' ? page.conversationId : chat.activeConversationId);
@@ -527,7 +534,7 @@ function CardbushApp() {
       setSection(page.section);
       if (page.section === 'home') setHomePage(page.page);
     }
-    if (page.section === 'chat' || page.section === 'tabs' && page.host === 'chat') {
+    if (page.section === 'chat') {
       if (page.conversationId) chat.openConversation(page.conversationId); else chat.clearConversationSelection();
     }
   }, page => !('conversationId' in page) || !page.conversationId || [...chat.conversations, ...chat.preparedConversations].some(item => item.id === page.conversationId));
@@ -536,10 +543,11 @@ function CardbushApp() {
   }, [pageNavigation]);
   const { outlets: conversationInspectorOutlets, register: registerConversationInspectorOutlet } = useConversationInspectorOutlets();
   const openConversationInspector = useCallback((id: string, title: string) => {
-    openInspectorTab({ id, title, kind: 'conversation' });
-    setInspectorOpen(true);
+    const owner = workspacePage ? conversationInspectorWorkspaceId : undefined;
+    openInspectorTab({ id, title, kind: 'conversation' }, owner);
+    setInspectorOpen(true, owner);
     setInspectorTabContextMenu(null);
-  }, [openInspectorTab, setInspectorOpen]);
+  }, [workspacePage, conversationInspectorWorkspaceId, openInspectorTab, setInspectorOpen]);
   const [inspectorTabContextMenu, setInspectorTabContextMenu] =
     useState<InspectorTabContextMenuState | null>(null);
   const inspectorTabContextMenuRef = useRef<HTMLDivElement | null>(null);
@@ -548,7 +556,7 @@ function CardbushApp() {
   const [regionSelectionId, setRegionSelectionId] = useState('');
   const [hostRegionConversation, setHostRegionConversation] = useState<RegionConversation | null>(null);
   useEffect(() => { setRegionSelectionId(''); }, [inspectorWorkspaceId]);
-  const regionConversation: RegionConversation | undefined = activeCreationInspector ? {
+  const regionConversation: RegionConversation | undefined = workspacePage ? undefined : activeCreationInspector ? {
     scope: inspectorWorkspaceId, busy: activeCreationInspector.busy, error: activeCreationInspector.error, messages: activeCreationInspector.messages, send: activeCreationInspector.send,
   } : section === 'assistant' || section === 'md-presentation' || section === 'team' ? (hostRegionConversation?.scope === inspectorWorkspaceId ? hostRegionConversation : undefined) : {
     scope: inspectorWorkspaceId, busy: chat.sending, error: chat.error, messages: chat.activeMessages,
@@ -567,15 +575,16 @@ function CardbushApp() {
       return next;
     });
   }, [retainedInspectorTabs]);
-  const composerBrowserTabs = useMemo(() => inspectorBrowserReferences(inspectorTabs, inspectorNavigationByTarget), [inspectorTabs, inspectorNavigationByTarget]);
+  const composerBrowserTabs = useMemo(() => workspacePage ? [] : inspectorBrowserReferences(inspectorTabs, inspectorNavigationByTarget), [workspacePage, inspectorTabs, inspectorNavigationByTarget]);
   useBrowserTabReferences({
     tabs: retainedInspectorTabs, workspaceId: inspectorWorkspaceId, ownerOfTab: inspectorTabOwner,
     visible: id => inspectorTabs.some(tab => tab.id === id), select: selectInspectorTab,
     show: workspace => { setInspectorOpen(true, workspace); setInspectorTabContextMenu(null); },
     navigate: async workspace => {
+      if (workspace === PERSONAL_TAB_WORKSPACE) { openTabWorkspace(); return true; }
       if (workspace.startsWith('local:')) {
         const sessionId: string = JSON.parse(workspace.slice(6));
-        if (sessionId === 'personal-assistant') { setSection('assistant'); return true; }
+        if (sessionId === PERSONAL_ASSISTANT_SESSION) { setSection('assistant'); return true; }
         if (!await chat.openStoredConversation(sessionId)) return false;
         setSection('chat'); return true;
       }
@@ -602,7 +611,7 @@ function CardbushApp() {
     quickInputOpen, setQuickInputOpen, toggleMultiPage, openMultiPage,
   } = useInspectorWorkspace({
     workspaceId: inspectorWorkspaceId,
-    splitPage: splitPage(section),
+    splitPage: inspectorSplitPage,
     exitPage: workspacePage ? leaveWorkspacePage : undefined, interactive: !settingsOpen,
     language, windowMaximized, compactLayout,
     sidebarCollapsed, sidebarWidth, setSidebarCollapsed, section, setSection,
@@ -658,19 +667,21 @@ function CardbushApp() {
       selectionRequestId: crypto.randomUUID(),
       title: uiText(language)('app.review'),
     };
-    openInspectorTab(nextTab);
-    setInspectorOpen(true);
+    const owner = workspacePage ? localInspectorWorkspace(normalizedConversationId) : undefined;
+    openInspectorTab(nextTab, owner);
+    setInspectorOpen(true, owner);
     setChangeReviewNotice('');
     setInspectorTabContextMenu(null);
-  }, [language, openInspectorTab, setInspectorOpen]);
+  }, [language, openInspectorTab, setInspectorOpen, workspacePage]);
   const openWorkSummaryTab = useCallback((detail: WorkSummaryInspectorDetail, startTabId?: string) => {
     if (!detail.sessionId.trim() && detail.kind !== 'agent-definition') return;
     const page = workSummaryInspectorTab(detail, language);
+    const owner = workspacePage ? localInspectorWorkspace(detail.sessionId || chat.activeConversationId) : undefined;
     if (startTabId && page.kind === 'history') navigateStartPage(startTabId, [page]);
-    else openInspectorTab(page);
-    setInspectorOpen(true);
+    else openInspectorTab(page, owner);
+    setInspectorOpen(true, owner);
     setInspectorTabContextMenu(null);
-  }, [language, navigateStartPage, openInspectorTab, setInspectorOpen]);
+  }, [language, navigateStartPage, openInspectorTab, setInspectorOpen, workspacePage, chat.activeConversationId]);
   const changeReportsByConversation = useMemo(
     () =>
       Object.fromEntries(
@@ -793,11 +804,12 @@ function CardbushApp() {
     setInspectorTabContextMenu(null);
   };
   const closeInspectorTabs = (closingIdentities: Set<string>, workspaceId = inspectorWorkspaceId) => {
-    const closingTabs = retainedInspectorTabs.filter((tab) => closingIdentities.has(tab.id));
+    const personal = workspaceId === PERSONAL_TAB_WORKSPACE;
+    const closingTabs = retainedInspectorTabs.filter(tab => closingIdentities.has(tab.id) && personalTabIds.has(tab.id) === personal);
     if (closingTabs.length === 0) return;
     removeInspectorTabs(closingIdentities, workspaceId);
     if (closingTabs.some((tab) => tab.kind === 'review')) setChangeReviewNotice('');
-    setInspectorTabContextMenu(null);
+    setInspectorTabContextMenu(menu => workspaceId === inspectorWorkspaceId || menu && closingIdentities.has(menu.tabId) ? null : menu);
     if (workspaceId === inspectorWorkspaceId && inspectorTabs.every(tab => closingIdentities.has(tab.id))) closeInspector();
   };
   const closeInspectorTab = (closingIdentity: string) => {
@@ -815,7 +827,7 @@ function CardbushApp() {
   },
     bind: bindInspectorBrowserTabs, open: openInspectorTab, activate: selectInspectorTab,
     close: (id, workspaceId) => closeInspectorTabs(new Set([id]), workspaceId),
-    workspace: (sessionId, tabId) => sessionId ? localInspectorWorkspace(sessionId) : inspectorTabOwner(tabId) ?? inspectorWorkspaceId,
+    workspace: (sessionId, tabId) => sessionId ? localInspectorWorkspace(sessionId) : inspectorTabOwner(tabId) ?? conversationInspectorWorkspaceId,
     show: workspaceId => setInspectorOpen(true, workspaceId) });
   const closeOtherInspectorTabs = (identity: string) => {
     closeInspectorTabs(new Set(inspectorTabs
@@ -997,7 +1009,7 @@ function CardbushApp() {
       ? (tabId?: string) => openWorkSummaryTab({ kind: 'turn-history', sessionId: inspectorConversationId }, tabId)
       : undefined,
     onOpenFiles: openInspectorFiles,
-    onOpenShadow: openShadowInspectorTab,
+    onOpenShadow: workspacePage ? undefined : openShadowInspectorTab,
     onAddPage: () => { setAddPageOpen(true); },
     onOpenBookmark: (url: string) => openInspectorTarget({ target: url }),
     onMultiPage: toggleMultiPage,
@@ -2128,8 +2140,7 @@ function CardbushApp() {
             onOpenTabWorkspace={() => {
               setSettingsOpen(false);
               if (navigationSection === 'tabs') { leaveWorkspacePage(); return; }
-              if (!activeInspectorTab) openInspectorTab(inspectorResourceTab(newBrowserTab(language), inspectorWorkspaceId));
-              setSection(tabWorkspaceDestination(section));
+              openTabWorkspace();
               if (drawerLayout) collapseSidebar();
             }}
           />}
@@ -2437,7 +2448,7 @@ function CardbushApp() {
                               </button>
                               {tab.kind === 'resource' && isInspectorBrowserTarget(tab.detail.target, tab.detail.mediaType) &&
                                 <BrowserTabAudioButton navigation={navigation} handle={inspectorWebviewRefs.current.get(tab.id)} language={language} title={label}/>}
-                              <InspectorTabLock language={language} locked={lockedInspectorTabs.has(tab.id)} onToggle={() => toggleInspectorTabLock(tab.id)}/>
+                              {!workspacePage && <InspectorTabLock language={language} locked={lockedInspectorTabs.has(tab.id)} onToggle={() => toggleInspectorTabLock(tab.id)}/>}
                               <button
                                 type="button"
                                 className="right-inspector-tab-close"
@@ -2489,8 +2500,8 @@ function CardbushApp() {
                   role="menu"
                   style={{ left: inspectorTabContextMenu.x, top: inspectorTabContextMenu.y }}
                 >
-                  <InspectorTabLock language={language} contextMenu locked={lockedInspectorTabs.has(inspectorTabContextTarget.id)}
-                    onToggle={() => { toggleInspectorTabLock(inspectorTabContextTarget.id); setInspectorTabContextMenu(null); }}/>
+                  {!workspacePage && <InspectorTabLock language={language} contextMenu locked={lockedInspectorTabs.has(inspectorTabContextTarget.id)}
+                    onToggle={() => { toggleInspectorTabLock(inspectorTabContextTarget.id); setInspectorTabContextMenu(null); }}/>}
                   {inspectorTabContextTarget.kind === 'resource' && isInspectorBrowserTarget(inspectorTabContextTarget.detail.target, inspectorTabContextTarget.detail.mediaType) &&
                     <BrowserTabAudioButton contextMenu language={language}
                       navigation={inspectorNavigationByTarget[inspectorTabContextTarget.id]}
@@ -2581,8 +2592,8 @@ function CardbushApp() {
                       <span>{activeInspectorAddress}</span>
                     </div>
                   )}
-                  <button type="button" aria-label={uiText(language)('app.selectARegionForAi')} title={uiText(language)('app.clickABlockOrDragToSelect')} aria-pressed={regionSelectionId === activeInspectorTabIdentity}
-                    onClick={() => setRegionSelectionId(id => id === activeInspectorTabIdentity ? '' : activeInspectorTabIdentity)}><ScanLine size={16}/></button>
+                  {!workspacePage && <button type="button" aria-label={uiText(language)('app.selectARegionForAi')} title={uiText(language)('app.clickABlockOrDragToSelect')} aria-pressed={regionSelectionId === activeInspectorTabIdentity}
+                    onClick={() => setRegionSelectionId(id => id === activeInspectorTabIdentity ? '' : activeInspectorTabIdentity)}><ScanLine size={16}/></button>}
                   </>}
                 </div>
               )}
@@ -2601,7 +2612,7 @@ function CardbushApp() {
                     renderFrame={tab => <InspectorTileFrame tab={tab} language={language} navigation={inspectorNavigationByTarget[tab.id]}
                       onStep={stepStartHistory}
                       handle={inspectorWebviewRefs.current.get(tab.id)}
-                      regionSelected={regionSelectionId === tab.id} onSelectRegion={() => setRegionSelectionId(id => id === tab.id ? '' : tab.id)}
+                      regionSelected={regionSelectionId === tab.id} onSelectRegion={workspacePage ? undefined : () => setRegionSelectionId(id => id === tab.id ? '' : tab.id)}
                       onSwap={(from, x, y) => {
                         const bounds = document.querySelector('.right-inspector-tab-pages')?.getBoundingClientRect();
                         if (!bounds || !inspectorLayout) return;
@@ -2633,6 +2644,7 @@ function CardbushApp() {
                               title={tab.detail.title}
                               language={language}
                               active={active}
+                              agentAccess={!personalTabIds.has(tab.id)}
                               regionEnabled={regionSelectionId === tab.id}
                               onRegionSelectionClose={() => setRegionSelectionId('')}
                               regionConversation={regionConversation}
@@ -2732,7 +2744,7 @@ function CardbushApp() {
           {!settingsVisible && inspectorControlsVisible && <InspectorCoverControls language={language} inputOpen={quickInputOpen}
             status={activeCreationInspector?.inputStatus}
             inert={(drawerLayout || inspectorCover) && !sidebarCollapsed} onTargetChange={setQuickInputTarget}
-            onBack={returnFromInspector} ownsWindowBack={!workspacePage} onToggleInput={() => {
+            onBack={returnFromInspector} ownsWindowBack={!workspacePage} onToggleInput={workspacePage ? undefined : () => {
               if (!quickInputOpen && section !== 'assistant' && section !== 'md-presentation' && section !== 'team') setSection('chat');
               setQuickInputOpen(open => !open);
             }} />}

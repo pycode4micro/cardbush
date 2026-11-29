@@ -458,6 +458,33 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.composer-surface > .composer-prompt-editor[data-markdown-table] {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.composer-prompt-editor table[data-composer-table-source] {
+  width: 100%;
+  border-collapse: collapse;
+  margin-block: 2px;
+  color: inherit;
+  font: inherit;
+}
+.composer-prompt-editor table[data-composer-table-source] :is(th, td) {
+  min-width: 14ch;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+}
+.composer-prompt-editor table[data-composer-table-source] th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-strong);
+}
+.composer-prompt-editor table[data-composer-table-source] [data-align="center"] { text-align: center; }
+.composer-prompt-editor table[data-composer-table-source] [data-align="right"] { text-align: right; }
+.composer-prompt-editor table[data-composer-table-source] a { color: var(--accent); cursor: text; }
 .composer-plugin-token, .plugin-reference-token { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; vertical-align: text-bottom; color: var(--accent); font-weight: 600; white-space: nowrap; user-select: all; }
 .composer-plugin-token > span, .plugin-reference-token > span { overflow: hidden; text-overflow: ellipsis; }
 .composer-plugin-token img, .composer-skill-token img, .plugin-reference-token img, .composer-plugin-option-logo { width: 18px; height: 18px; flex: 0 0 18px; object-fit: contain; border-radius: 4px; }
@@ -840,6 +867,13 @@
 
 .composer-surface > textarea::placeholder {
   color: var(--text-soft);
+}
+.composer-prompt-editor[data-empty]::before {
+  content: attr(data-placeholder);
+  color: var(--text-soft);
+  float: left;
+  height: 0;
+  pointer-events: none;
 }
 
 .composer-stack .composer-tools > .composer-prediction-accept {

@@ -4,7 +4,7 @@ import { DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS } from '@cardbush
 import { memorySummarySchema, normalizeIndividuation, type IndividuationSettings, type ModelRequest, type PersonalizationStatus } from '@cardbush/bush-protocol';
 import { IndividuationStore, MemorySummaryValidationError, type MemorySnapshot, type MemorySummaryRejection } from './individuationStore.js';
 import { memoryTokens, memoryHash } from './individuationText.js';
-import { memoryBatches, memoryBatchMessages, bindMemoryBatchSummary, memoryTaskBudget, memoryConsolidationSnapshot } from './individuationBatch.js';
+import { automaticHabitPairs, memoryBatches, memoryBatchMessages, bindMemoryBatchSummary, memoryTaskBudget, memoryConsolidationSnapshot } from './individuationBatch.js';
 import { activeMemory } from './individuationJournal.js';
 import { isContextLengthFailure } from './modelFailurePolicy.js';
 import type { RuntimeInternalTaskRunner } from './runtimeInternalTask.js';
@@ -18,7 +18,7 @@ class SummaryFailure extends Error {
 export const memoryReviewInstructions = renderPromptTemplate('memory-review');
 export const memorySummaryInstructions = renderPromptTemplate('memory-consolidation');
 
-/** Local maintenance by default; explicit model consolidation reuses the shared Runtime. */
+/** Shared local maintenance and idle, bounded habit consolidation. */
 export class IndividuationMemory {
   readonly store:IndividuationStore;
   private running?:Promise<PersonalizationStatus>;
@@ -26,26 +26,114 @@ export class IndividuationMemory {
   private progress?:PersonalizationStatus['summaryProgress'];
   private maintenance?:Promise<PersonalizationStatus>;
   private nextMaintenanceAt=0;
+  private automaticPending?:{settings:IndividuationSettings;model:MemoryModel};
+  private automaticTimer?:ReturnType<typeof setTimeout>;
+  private automaticController?:AbortController;
   private closed=false;
-  constructor(path:string,private readonly runTask:RuntimeInternalTaskRunner) { this.store=new IndividuationStore(path); }
+  constructor(path:string,private readonly runTask:RuntimeInternalTaskRunner,private readonly idle?:()=>boolean) { this.store=new IndividuationStore(path); }
 
   async status(settings:IndividuationSettings,signal?:AbortSignal) {
+    if(!settings.habits)this.cancelAutomatic();
     const status=await this.store.maintain(settings,signal);
     // Each stage releases its lease; the job stays running between stages.
     return {...status,running:Boolean(this.running)||status.running,summaryProgress:this.progress};
   }
 
-  schedule(settings:IndividuationSettings) {
+  schedule(settings:IndividuationSettings,model?:MemoryModel) {
+    if(!this.closed&&this.idle&&model) {
+      if(settings.habits) {
+        this.automaticPending={settings,model};
+        this.deferAutomatic();
+      } else this.cancelAutomatic();
+    }
     if(this.closed || this.running || !settings.habits&&!settings.predictions) return;
     if(this.maintenance)return this.maintenance;
     if(Date.now()<this.nextMaintenanceAt)return;
-    // Conversation hooks never invoke a model. Coalesce local housekeeping across turns.
+    // Tool and conversation hooks only schedule work and never await a model.
     const operation=this.store.maintain(settings).then(status=>{
       this.nextMaintenanceAt=Date.now()+60_000;return status;
     }).finally(()=>{if(this.maintenance===operation)this.maintenance=undefined;});
     this.maintenance=operation;
     void operation.catch(()=>undefined);
     return operation;
+  }
+  private cancelAutomatic() {
+    clearTimeout(this.automaticTimer);
+    this.automaticTimer=undefined;
+    this.automaticPending=undefined;
+    this.automaticController?.abort();
+  }
+  private deferAutomatic() {
+    if(this.closed||this.automaticTimer||!this.automaticPending)return;
+    this.automaticTimer=setTimeout(()=>{
+      this.automaticTimer=undefined;
+      const pending=this.automaticPending;
+      if(this.closed||!pending)return;
+      if(this.running||!this.idle?.()){this.deferAutomatic();return;}
+      this.automaticPending=undefined;
+      const controller=this.automaticController=new AbortController();
+      const operation=this.runAutomatic(pending.settings,pending.model,controller.signal).finally(()=>{
+        this.running=undefined;this.automaticController=undefined;this.progress=undefined;this.deferAutomatic();
+      });
+      this.running=operation;
+      void operation.catch(()=>undefined);
+    },1000);
+    this.automaticTimer.unref();
+  }
+  private async runAutomatic(settings:IndividuationSettings,model:MemoryModel,signal:AbortSignal) {
+    const status=await this.store.maintain(settings,signal);
+    if(status.habitTokens<settings.habitTokenThreshold)return status;
+    if(!this.idle?.()){this.automaticPending??={settings,model};return status;}
+    const context=Number(model.metadata.contextWindowTokens)||DEFAULT_MAX_CONTEXT_TOKENS;
+    const budget=memoryTaskBudget(context,Math.min(model.maxOutputTokens??DEFAULT_MAX_OUTPUT_TOKENS,4000));
+    const instructions=renderPromptTemplate('memory-automatic-habits');
+    const inputBudget=Math.floor((budget.inputTokens-64)/1.5)-memoryTokens(JSON.stringify(instructions))-128;
+    if(inputBudget<=0)return status;
+    const snapshot=await this.store.beginAutomaticHabits(settings,rows=>automaticHabitPairs(rows,inputBudget),signal);
+    if(!snapshot)return this.store.status(settings,signal);
+    try {
+      // Preparing the SQLite snapshot yields to foreground work. Recheck before
+      // dispatch and release an unused reservation if a new Turn arrived.
+      if(!this.idle?.()){
+        await this.store.releaseAutomaticHabits(snapshot);
+        if(!signal.aborted)this.automaticPending??={settings,model};
+        return status;
+      }
+      const messages=memoryBatchMessages(snapshot,instructions),id=randomUUID();
+      if(Math.ceil(memoryTokens(JSON.stringify(messages))*1.5)+64>budget.inputTokens)
+        throw new SummaryFailure('input_limit');
+      let rejected=0;
+      await this.store.withSnapshot(snapshot,signal,async taskSignal=>{
+        const {terminal}=await this.runTask({
+          protocol:'bush.model_request.v1',requestId:`habit-maintenance-${id}`,sessionId:`internal-habit-${id}`,turnId:`habit-maintenance-${id}`,
+          model:model.model,providerBinding:model.providerBinding,reasoningEffort:model.reasoningEffort,tools:[],permissionMode:'ask_for_approval',
+          requestCapabilities:{vision:false,interactiveRequests:false},maxOutputTokens:budget.outputTokens,messages,
+          metadata:{runtimeMaintenance:'automatic_habit_merge',contextWindowTokens:context},
+        },{
+          maxProviderAttempts:1,localInputTokenEstimate:true,signal:taskSignal,timeouts:{firstResponseMs:300_000,idleMs:120_000,totalMs:600_000},
+          onProgress:value=>{this.progress={...value,stage:'habits',batch:1,batches:1,rejected};},
+          acceptResult:async(text,acceptSignal)=>{
+            let value:unknown;
+            try {value=JSON.parse(text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/,'$1'));}
+            catch {throw new SummaryFailure('invalid_json');}
+            const parsed=memorySummarySchema.safeParse(value);
+            if(!parsed.success||parsed.data.predictions.length||parsed.data.reviews.length||
+              memoryTokens(JSON.stringify(parsed.data))>budget.outputTokens)throw new SummaryFailure('invalid_summary');
+            const result=await this.store.apply(snapshot,bindMemoryBatchSummary(parsed.data,snapshot),settings,acceptSignal,{partial:true,keepLease:true});
+            rejected=result.rejected.length;
+          },
+        });
+        if(terminal.payload.status!=='completed')throw new SummaryFailure(terminal.payload.status==='stopped'?'cancelled':'provider_failure');
+      });
+      return await this.store.finish(snapshot,settings,rejected,signal);
+    } catch(error) {
+      const code=signal.aborted?'cancelled':error instanceof SummaryFailure?error.code:
+        error instanceof MemorySummaryValidationError?'invalid_summary':
+        error instanceof Error&&'code' in error&&error.code==='memory_snapshot_changed'?'snapshot_changed':'provider_failure';
+      const detail=error instanceof MemorySummaryValidationError?` reason=${error.reason}.`:'';
+      await this.store.fail(snapshot.lease,`memory_summary_${code}: stage=habits.${detail}`);
+      return this.store.status(settings);
+    }
   }
   compact(settings:IndividuationSettings,model:MemoryModel,manual=true,signal?:AbortSignal):Promise<PersonalizationStatus> {
     if(this.closed) return Promise.reject(new Error('Memory service is closed.'));
@@ -181,5 +269,5 @@ export class IndividuationMemory {
     }
     return this.store.status(settings,signal);
   }
-  async close() { this.closed=true;this.controller?.abort(); await this.running?.catch(()=>undefined);await this.maintenance?.catch(()=>undefined); }
+  async close() { this.closed=true;this.cancelAutomatic();this.controller?.abort();await this.running?.catch(()=>undefined);await this.maintenance?.catch(()=>undefined); }
 }

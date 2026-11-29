@@ -226,17 +226,72 @@ app.whenReady().then(async()=>{
     assert.equal(await read('window.shorthandLookups.length'), lookupsBeforeFootnotes, 'Markdown footnotes do not need Memo lookups');
     await read(`document.querySelector('.source-memo-marker').click()`);
     const locator = 'tool-result://short-session/short-turn/call-fixture';
-    const citation = `有依据[^proof]。\n\n[^proof]: [读取回执](${locator})`;
+    const citation = `有依据[^proof]。\n\n[^proof]: 已查询[已保存的 Team](${locator})和当前会话的运行记录。`;
     await read(`window.showShorthand(true,'short-session','short-turn',true,${JSON.stringify(citation)})`);
     await until(`document.querySelectorAll('.source-memo-marker').length===1`);
     await read(`document.querySelector('.source-memo-marker').click()`);
-    await until(`document.querySelector('.source-memo-card .markdown-file-link')?.textContent==='读取回执'`);
-    await read(`document.querySelector('.source-memo-card .markdown-file-link').click()`);
+    const receiptLink = '.source-memo-card .tool-result-reference-link';
+    await until(`document.querySelector('${receiptLink}')?.textContent==='已保存的 Team'`);
+    win.webContents.sendInputEvent({type:'mouseMove',x:0,y:0});
+    for (const theme of ['dark', 'bright']) {
+      await read(`document.querySelector('.app').className='app theme-${theme}'`);
+      await until(`document.querySelector('${receiptLink}').getAnimations().every(animation => animation.playState==='finished')`);
+      const appearance = await read(`(() => {
+        const link = document.querySelector('${receiptLink}');
+        const style = getComputedStyle(link);
+        const sample = document.createElement('span');
+        sample.style.color = 'var(--info)';
+        link.after(sample);
+        const themeColor = getComputedStyle(sample).color;
+        sample.remove();
+        return {
+          color: style.color, themeColor,
+          background: style.backgroundColor, decoration: style.textDecorationLine,
+          padding: style.paddingInlineStart, popup: link.getAttribute('aria-haspopup'),
+        };
+      })()`);
+      assert.equal(appearance.color, appearance.themeColor, JSON.stringify(appearance));
+      assert.deepEqual([appearance.background, appearance.decoration, appearance.padding, appearance.popup],
+        ['rgba(0, 0, 0, 0)', 'underline', '0px', 'dialog']);
+    }
+    await read(`document.querySelector('${receiptLink}').click()`);
     await until(`document.querySelector('dialog[open] .tool-result-reference-output')?.textContent==='Original tool receipt'`);
     assert.deepEqual(await read(`window.shorthandLookups.at(-1).payload`), { sessionId: 'short-session', locator, offset: 0 });
     await read(`document.querySelector('dialog[open] button[type=submit]').click()`);
     await until(`document.querySelector('dialog[open] .tool-result-reference-output')?.textContent==='Original tool receipt second page'`);
     assert.equal((await read(`window.shorthandLookups.at(-1).payload`)).offset,21);
+    assert.equal(await read(`document.querySelector('dialog[open] .tool-result-reference-preview')`), null, 'plain receipts retain their literal layout');
+    const markdownLocator = 'tool-result://short-session/short-turn/call-markdown';
+    const markdownCitation = `参考[^md]。\n\n[^md]: [CardBush 文档](${markdownLocator})`;
+    await read(`Array.from(document.querySelectorAll('dialog[open] .settings-dialog-footer button')).at(-1).click()`);
+    await until(`!document.querySelector('.tool-result-reference-dialog')`);
+    await read(`document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))`);
+    await until(`!document.querySelector('.source-memo-card')`);
+    await read(`window.showShorthand(true,'short-session','short-turn',true,${JSON.stringify(markdownCitation)})`);
+    await until(`document.querySelectorAll('.source-memo-marker').length===1`);
+    await read(`document.querySelector('.source-memo-marker').click()`);
+    await until(`document.querySelector('${receiptLink}')?.textContent==='CardBush 文档'`);
+    await read(`document.querySelector('${receiptLink}').click()`);
+    const preview = 'dialog[open] .tool-result-reference-preview';
+    const raw = 'dialog[open] .tool-result-reference-output';
+    const toggle = 'dialog[open] .settings-dialog-secondary-action';
+    await until(`document.querySelector('${preview} h1')?.textContent==='CardBush 文档'`);
+    assert.deepEqual(await read('window.shorthandLookups.at(-1).payload'), { sessionId: 'short-session', locator: markdownLocator, offset: 0 });
+    assert.equal(await read(`document.querySelector('${preview} strong').textContent`), '工具配置');
+    assert.equal(await read(`document.querySelector('${preview} a').href`), 'https://example.org/tools');
+    assert.equal(await read(`document.querySelectorAll('${preview} img').length`), 0, 'receipt previews do not load embedded resources');
+    assert.match(await read(`document.querySelector('${preview}').textContent`), /示意图/);
+    assert.doesNotMatch(await read(`document.querySelector('${preview}').textContent`), /sha256|Example skill metadata|\[content\]/);
+    assert.equal(await read(`document.querySelector('${toggle}').textContent`), '原始输出');
+    await read(`document.querySelector('${toggle}').click()`);
+    await until(`document.querySelector('${raw}')?.textContent===markdownReceiptPages[0]`);
+    await read(`document.querySelector('dialog[open] button[type=submit]').click()`);
+    await until(`document.querySelector('${raw}')?.textContent===markdownReceiptPages.join('')`);
+    assert.equal((await read('window.shorthandLookups.at(-1).payload')).offset, await read('markdownReceiptPages[0].length'));
+    const receiptRequests = await read('window.shorthandLookups.length');
+    await read(`document.querySelector('${toggle}').click()`);
+    await until(`document.querySelector('${preview} tbody')?.textContent.includes('连接工具')`);
+    assert.equal(await read('window.shorthandLookups.length'), receiptRequests, 'switching the view reuses the loaded receipt');
     assert.deepEqual(errors,[]);
     console.log('Source UI passed: file/web/memo links and source popovers; malformed image/audio/video/file references in local/remote conversations never read files or mount broken media.');
     win.destroy();app.exit(0);

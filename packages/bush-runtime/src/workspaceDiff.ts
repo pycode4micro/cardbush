@@ -2,6 +2,7 @@ export function createDisplayDiff(before: string, after: string): {
   text: string;
   additions: number;
   deletions: number;
+  totalLines: number;
 } {
   const beforeLines = normalizedTextLines(before);
   const afterLines = normalizedTextLines(after);
@@ -27,7 +28,7 @@ export function createDisplayDiff(before: string, after: string): {
   const additions = newChangeEnd - prefix;
   const deletions = oldChangeEnd - prefix;
   if (additions === 0 && deletions === 0) {
-    return { text: "", additions: 0, deletions: 0 };
+    return { text: "", additions: 0, deletions: 0, totalLines: afterLines.length };
   }
   const context = 3;
   const oldHunkStart = Math.max(0, prefix - context);
@@ -45,7 +46,7 @@ export function createDisplayDiff(before: string, after: string): {
     ...afterLines.slice(prefix, newChangeEnd).map((line) => `+${line}`),
     ...afterLines.slice(newChangeEnd, newHunkEnd).map((line) => ` ${line}`),
   ];
-  return { text: lines.join("\n"), additions, deletions };
+  return { text: lines.join("\n"), additions, deletions, totalLines: afterLines.length };
 }
 
 function normalizedTextLines(value: string): string[] {

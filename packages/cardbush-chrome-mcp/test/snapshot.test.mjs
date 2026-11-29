@@ -77,6 +77,29 @@ test('long fields are marked previews and can be read completely in focused, pag
   f.snapshots.clear('a');
 });
 
+test('a README-sized static text fills bounded pages without repeat reads or missing text', async () => {
+  const source = 'Readme introduction and examples. '.repeat(2000).slice(0, 65_000);
+  const f = fixture([node(1, 'StaticText', source)]);
+  let result = await f.read({ rootUid: 'cb_1', fullText: true });
+  let recovered = '', calls = 0;
+  for (;;) {
+    calls++;
+    assert.ok(JSON.stringify(result).length < 10_000);
+    for (const line of lines(result)) {
+      const match = / offset=(\d+) totalChars=65000 text=(.*)$/.exec(line);
+      assert.ok(match);
+      assert.equal(Number(match[1]), recovered.length);
+      recovered += JSON.parse(match[2]);
+    }
+    if (!result.structured.hasMore) break;
+    result = await f.read({ cursor: result.structured.nextCursor });
+  }
+  assert.equal(recovered, source);
+  assert.ok(calls <= 11);
+  assert.equal(f.reads(), 1);
+  f.snapshots.clear('a');
+});
+
 test('empty results distinguish no matches, empty trees, and capture omissions', async () => {
   const empty = fixture([]);
   assert.equal((await empty.read()).structured.emptyReason, 'empty_accessibility_tree');

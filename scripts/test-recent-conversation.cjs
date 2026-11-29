@@ -439,15 +439,17 @@ async function run() {
     const toggleSplit = () => read("window.dispatchEvent(new KeyboardEvent('keydown',{key:'b',ctrlKey:true,altKey:true,bubbles:true}));void 0");
     await toggleSplit();
     await visible('.desktop-shell:not(.inspector-covered) .right-inspector-tab-page.active');
+    const splitTab = await tabId();
+    assert.notEqual(splitTab, originalTab, 'opening the right-side split starts its own tab');
     assert.deepEqual(await selected(), ['home'], 'the right-side split keeps Home selected');
     await click(tabs);
     await visible('[data-page=tabs]');
     assert.deepEqual(await selected(), ['tabs']);
-    assert.equal(await tabId(), originalTab, 'the same tab is shown in both presentations');
+    assert.equal(await tabId(), originalTab, 'the workspace restores its own tab instead of the split tab');
     await click('.right-inspector-new-tab');
     await wait(async () => (await tabId()) !== originalTab, 'created a second tab in the workspace');
     win.setContentSize(720, 700);
-    await wait(() => read('innerWidth === 720'), 'narrow workspace');
+    await wait(() => read("innerWidth === 720 && !!document.querySelector('[data-page=tabs][data-sidebar-layout=drawer].sidebar-is-collapsed')"), 'narrow workspace and collapsed drawer');
     await click('.sidebar-more-apps');
     await click('[data-sidebar-app="builtin:components"]');
     await visible('[data-page=components] .components-app');
@@ -456,6 +458,7 @@ async function run() {
     await visible('[data-page=tabs]');
     await click(tabs);
     await visible('[data-page=home] .right-inspector.soft-panel-visible');
+    assert.equal(await tabId(), splitTab, 'returning restores the previously selected split tab');
     win.setContentSize(1400, 800);
     await wait(() => read('innerWidth === 1400'), 'wide workspace restored');
     await click(tabs);
@@ -474,8 +477,108 @@ async function run() {
     assert.deepEqual(await selected(), [], 'returning to Assistant clears the workspace selection');
     console.log('Tab workspace navigation passed: plugin hit testing, page history, narrow applications, retained tabs, split restoration, Home and Assistant.');
   };
+  const checkPersonalTabIsolation = async () => {
+    win.setContentSize(1400, 800);
+    await visible('.desktop-shell[data-sidebar-layout=docked]');
+    const tabs = '.sidebar-nav [data-nav-section=tabs]';
+    const assistant = '.sidebar-nav [data-nav-section=assistant]';
+    const activePane = '.right-inspector-tab-page.active';
+    const tabId = () => read("document.querySelector('.right-inspector-tab.active')?.dataset.inspectorTabId");
+    await click(tabs);
+    await visible('[data-page=tabs] ' + activePane);
+    const originalTab = await tabId();
+    await click('.right-inspector-new-tab');
+    await wait(async () => (await tabId()) !== originalTab, 'new personal tab selected');
+    await click(assistant);
+    await visible('[data-page=assistant] .assistant-view:not([hidden])');
+    const http = require('node:http');
+    const requests = [];
+    const server = http.createServer((request, response) => {
+      if (request.url === '/favicon.ico') { response.writeHead(204).end(); return; }
+      requests.push(request.url);
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      response.end('<title>Browser fixture</title><button>0</button><script>const button = document.querySelector("button"); button.onclick = () => button.textContent = Number(button.textContent) + 1;</script>');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const origin = 'http://127.0.0.1:' + server.address().port;
+      const selectedTabs = () => read("Array.from(document.querySelectorAll('.right-inspector-tab[data-inspector-tab-id]'), tab => tab.dataset.inspectorTabId)");
+      const address = '.right-inspector-content > .right-inspector-navigation .right-inspector-address';
+      const navigate = url => read(`(() => {
+        const form = document.querySelector(${JSON.stringify(address)}), input = form.querySelector('input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(url)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        requestAnimationFrame(() => form.requestSubmit());
+      })()`);
+      const guest = async (id, url) => wait(async () => {
+        const selector = `[data-inspector-page-id="${id}"] webview`;
+        const guestId = await read(`(() => { try { return document.querySelector(${JSON.stringify(selector)})?.getWebContentsId() } catch { return null } })()`);
+        const contents = guestId && electron.webContents.fromId(guestId);
+        return contents && !contents.isDestroyed() && contents.getURL() === url && !contents.isLoading() && contents;
+      }, url);
+      const agentAction = (action, id, session, path) => win.webContents.send('inspector:browser-action', {
+        action, tabId: id, sessionId: session, ...(path ? { url: origin + path, background: true } : {}),
+      });
+
+      await click(tabs);
+      await visible('[data-page=tabs] ' + activePane);
+      const expectedTabs = await selectedTabs();
+      assert.equal(expectedTabs.length, 2, 'Assistant opens the same two personal tabs');
+      assert.ok(expectedTabs.includes(originalTab));
+      const active = await tabId();
+      await navigate(origin + '/personal');
+      const personalGuest = await guest(active, origin + '/personal');
+      assert.equal(await personalGuest.executeJavaScript('document.querySelector("button").click(); document.querySelector("button").textContent'), '1');
+      assert.equal(await read(`window.cardbushDesktop.browser.page(${personalGuest.id}, {action:'status'}).then(result => result.zoom)`), 1, 'native browser controls are still available to the user');
+      await assert.rejects(() => read(`window.cardbushDesktop.bindInspectorBrowserReferences('personal-assistant', [{tabId:${JSON.stringify(active)}}])`),
+        /referenced CardBush tab was closed or replaced/, 'Browser Use cannot adopt a personal guest');
+
+      const assistantTab = 'browser:assistant-fixture', chatTab = 'browser:chat-fixture';
+      agentAction('open', assistantTab, PERSONAL_ASSISTANT_SESSION, '/assistant');
+      agentAction('open', chatTab, sessionId, '/chat');
+      const assistantGuest = await guest(assistantTab, origin + '/assistant');
+      const chatGuest = await guest(chatTab, origin + '/chat');
+      const bind = (session, id, contents) => read(`window.cardbushDesktop.bindInspectorBrowserReferences(${JSON.stringify(session)}, [{tabId:${JSON.stringify(id)}, pageId:${JSON.stringify(String(contents.id))}}])`);
+      for (const [session, id, contents] of [[PERSONAL_ASSISTANT_SESSION, assistantTab, assistantGuest], [sessionId, chatTab, chatGuest]]) {
+        const [page] = await bind(session, id, contents);
+        assert.equal(page.id, contents.id, 'Browser Use can still bind the conversation guest');
+        assert.equal(page.visible, false, 'binding a conversation tab does not bring it over the personal workspace');
+      }
+      agentAction('activate', assistantTab, PERSONAL_ASSISTANT_SESSION);
+      assert.deepEqual(await selectedTabs(), expectedTabs, 'background Agent actions cannot add to or select the personal tab strip');
+      assert.equal(await tabId(), active);
+      await click(assistant);
+      await visible('[data-page=assistant] ' + activePane);
+      assert.deepEqual(await selectedTabs(), [assistantTab]);
+      assert.equal((await guest(assistantTab, origin + '/assistant')).id, assistantGuest.id);
+      await enterChatFromList(sessionId);
+      await visible('[data-page=chat] .chat-panel[role=region]');
+      agentAction('activate', chatTab, sessionId);
+      await visible('[data-page=chat] ' + activePane);
+      assert.ok((await selectedTabs()).includes(chatTab));
+      assert.ok(!(await selectedTabs()).some(id => expectedTabs.includes(id) || id === assistantTab));
+      assert.equal((await guest(chatTab, origin + '/chat')).id, chatGuest.id);
+      await click(tabs);
+      await visible('[data-page=tabs] ' + activePane);
+      agentAction('close', assistantTab, PERSONAL_ASSISTANT_SESSION);
+      await wait(() => assistantGuest.isDestroyed(), 'Assistant closes only its guest');
+      assert.deepEqual(await selectedTabs(), expectedTabs);
+      assert.equal(await tabId(), active);
+      assert.equal((await guest(active, origin + '/personal')).id, personalGuest.id, 'switching pages keeps the same Electron guest');
+      assert.equal(await personalGuest.executeJavaScript('document.querySelector("button").textContent'), '1', 'the live page state survives both conversations');
+      assert.equal(requests.filter(url => url === '/personal').length, 1, 'switching back does not reload the personal page');
+      console.log('Personal browsing passed: independent tab strips, native guest retention, private Browser Use scope and background Agent open/activate/close.');
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  };
   if (process.argv.includes('--workspace-selection')) {
     await checkWorkspaceNavigation();
+    app.quit(); return;
+  }
+  if (process.argv.includes('--personal-tab-isolation')) {
+    await checkPersonalTabIsolation();
     app.quit(); return;
   }
   assert.equal(await read("!!document.querySelector('.recent-chat-copy')"), false, 'idle Assistant has no activity title');
@@ -899,5 +1002,6 @@ async function run() {
   console.log('Workspace navigation passed: compact rail, local conversation title actions, section/category entrance and reduced motion.');
   console.log('Recent conversation navigation passed: hover categories, direct chat entry, resume, Escape, reload, empty state, archive and narrow layout.');
   await checkWorkspaceNavigation();
+  await checkPersonalTabIsolation();
   app.quit();
 }

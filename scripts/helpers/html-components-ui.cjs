@@ -3,14 +3,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 module.exports = async ({ run, until, pause, window, root }) => {
   for (const file of ['src/features/inspector/inspectorWorkspace.css','src/features/components/components.css']) await window.webContents.insertCSS(fs.readFileSync(path.join(root,file),'utf8'));
+  const guide = fs.readFileSync(path.join(root, 'assets/skills/cardbush-docs/references/home-components.md'), 'utf8');
+  const themeCss = guide.split('## Follow the CardBush theme')[1]?.match(/```css\s+([\s\S]*?)```/)?.[1];
+  assert.ok(themeCss, 'the Home component guide contains its theme CSS example');
+  const themeExample = '<style>' + themeCss + '</style><section class="panel"><h1>HTML component</h1><span class="secondary">Details</span><a href="#draft">Draft</a><textarea id="draft">saved draft</textarea></section>';
   await run(`
-    window.componentEvents=[];window.componentReports=[];
+    window.componentEvents=[];window.componentReports=[];window.componentSchemes=[];
     // The bookmark fixture uses an embedded favicon; external requests stay forbidden.
     localStorage.setItem('cardbush.browser_site_icons.v1',JSON.stringify([['https://example.test',document.createElement('canvas').toDataURL()]]));
-    addEventListener('message',e=>{if(e.data?.test==='component-ready')componentReports.push(e.data);});
+    addEventListener('message',e=>{
+      if(e.data?.test==='component-ready')componentReports.push(e.data);
+      if(e.data?.test==='component-theme')componentSchemes.push(e.data.scheme);
+    });
     window.componentHost={revision:'session-a',sessionId:'session-a',language:'zh',running:false,
       fill:text=>componentEvents.push(['fill',text]),send:async text=>{componentEvents.push(['send',text]);},openBrowser:url=>componentEvents.push(['browser',url])};
-    window.componentHtml='<h1>HTML component</h1><textarea id="draft">saved draft</textarea><script>cardbush.ready.then(async context=>{try {await cardbush.state.write({draft:"kept"}); const results=await Promise.all([cardbush.invoke("conversation.send",{text:"component task"},"once"),cardbush.invoke("conversation.send",{text:"component task"},"once")]); parent.postMessage({test:"component-ready",context,results},"*");}catch(error){parent.postMessage({test:"component-ready",error:error.message},"*");}});</script>';
+    window.componentHtml=${JSON.stringify(themeExample)}+'<script>cardbush.ready.then(async context=>{try {await cardbush.state.write({draft:"kept"}); const results=await Promise.all([cardbush.invoke("conversation.send",{text:"component task"},"once"),cardbush.invoke("conversation.send",{text:"component task"},"once")]); parent.postMessage({test:"component-ready",context,results},"*");}catch(error){parent.postMessage({test:"component-ready",error:error.message},"*");}});</script>';
     window.component={id:'fixture',title:'Fixture',html:componentHtml,allowActions:true,width:6,height:280,order:0};
     window.componentActive=true;
     window.showSurface=()=>renderView(h(views.HtmlComponentContext.Provider,{value:componentHost},h('div',{style:{height:400}},h(views.HtmlComponentSurface,{component,active:componentActive,onHome:true}))));
@@ -25,6 +32,30 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.deepEqual(await guest.executeJavaScript('[typeof require,typeof window.cardbushDesktop]'),['undefined','undefined']);
   assert.equal(await run('document.querySelector(".html-component-frame").sandbox.value'),'allow-scripts');
   assert.equal(await guest.executeJavaScript('fetch("https://example.org/denied").then(()=>false,()=>true)'),true,'undeclared external network remains blocked');
+  const palette = () => guest.executeJavaScript(`(() => {
+    const panel = getComputedStyle(document.querySelector('.panel'));
+    return {
+      surface: panel.backgroundColor, text: panel.color, border: panel.borderTopColor,
+      muted: getComputedStyle(document.querySelector('.secondary')).color,
+      accent: getComputedStyle(document.querySelector('.panel a')).color,
+    };
+  })()`);
+  const dark = await palette();
+  await guest.executeJavaScript(`
+    document.querySelector('#draft').value = 'keep typing';
+    cardbush.subscribe('theme.changed', value => parent.postMessage({test:'component-theme',scheme:value['--cb-color-scheme']}, '*'));
+    void 0;
+  `);
+  await run('window.themedFrame=document.querySelector(".html-component-frame"); window.viewTheme="theme-bright"; showSurface()');
+  await until('componentSchemes.at(-1)==="light"', 'the running component receives the light palette');
+  const light = await palette();
+  for (const key of Object.keys(dark)) assert.notEqual(light[key], dark[key], key+' follows the theme using the guide CSS');
+  await run('window.viewTheme="theme-dark"; showSurface()');
+  await until('componentSchemes.at(-1)==="dark"', 'the running component receives the dark palette again');
+  assert.deepEqual(await palette(), dark);
+  assert.equal(await run('themedFrame===document.querySelector(".html-component-frame")'), true, 'theme switching keeps the same document');
+  assert.equal(await guest.executeJavaScript('document.querySelector("#draft").value'), 'keep typing', 'theme switching preserves component input');
+  assert.equal(await run('componentEvents.length'), 1, 'theme switching does not replay actions');
   const firstColor=await guest.executeJavaScript('getComputedStyle(document.documentElement).color');
   await run('document.querySelector(".app").style.setProperty("--text","rgb(12, 34, 56)"); void 0');
   await pause();
@@ -122,7 +153,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
   window.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
   await until('outerCancelCount===1','the parent still handles its own Escape');
   await run('showComponents()');
-  await run(`window.showHome = editing => renderView(h(views.HomeBoard,{language:"zh",visible:true,editing,onDone:()=>showHome(false),native:Object.fromEntries(["featured","events","projects","recent"].map(id=>[id,{title:id,content:id}]))}));
+  await run(`window.showHome = editing => renderView(h(views.HomeBoard,{language:"zh",visible:true,editing,
+    onDone:()=>showHome(false),featuredShelf:cards=>cards,native:Object.fromEntries(views.nativeSections.map(id=>[id,{title:id,content:id}]))}));
     window.showLibrary = () => renderView(h(views.ComponentsApp,{language:"zh",onEditHomeLayout:()=>showHome(true)}));
     showHome(false);`);
   await until('!!document.querySelector(".home-board")','editable home');

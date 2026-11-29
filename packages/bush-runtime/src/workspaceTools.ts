@@ -463,7 +463,7 @@ export function registerWorkspaceTools(
   registerIfMissing(registry, {
     definition: {
       name: "write_file",
-      description: "Create or replace one file. Existing files must have been read at their current SHA-256 revision first. Use an absolute path when the Turn has no workspace. Returns a compact execution receipt; full review and revert evidence is stored separately by Runtime.",
+      description: "Create or replace one file. Existing files must have been read at their current SHA-256 revision first. Use an absolute path when the Turn has no workspace. Reuse the successful receipt for SHA-256, bytes and, for text encodings, total lines. For later content inspection use read_file in the same workspace. Full review and revert evidence is stored separately by Runtime.",
       inputSchema: objectSchema({
         path: { type: "string", minLength: 1 },
         content: { type: "string" },
@@ -888,7 +888,8 @@ function changeResult(
   return {
     path,
     status,
-    ...(change.after_hash ? { sha256: change.after_hash } : {}),
+    ...(after ? { sha256: change.after_hash, bytes: after.byteLength,
+      ...(isTextEncoding(encoding) ? { total_lines: diff.totalLines } : {}) } : {}),
     change_id: change.change_id,
     additions: change.additions,
     deletions: change.deletions,
@@ -907,7 +908,7 @@ function decodeRead(input: unknown): ReadFileInput {
         Number(startLine) > Number.MAX_SAFE_INTEGER - (Number(lineCount) - 1)) {
       throw new Error("start_line and line_count must be positive safe integers with a safe range end.");
     }
-    if (["hex", "base64", "base64url"].includes(fileEncoding)) {
+    if (!isTextEncoding(fileEncoding)) {
       throw new Error("Line ranges require a text encoding, not hex or base64.");
     }
     range = { startLine: Number(startLine), lineCount: Number(lineCount) };
@@ -1065,6 +1066,10 @@ function stringArray(value: unknown, name: string): string[] {
     throw new Error(`${name} must contain non-empty strings.`);
   }
   return value.map((item) => String(item));
+}
+
+function isTextEncoding(encoding: BufferEncoding) {
+  return !["hex", "base64", "base64url"].includes(encoding.toLowerCase());
 }
 
 function encoding(value: unknown): BufferEncoding {

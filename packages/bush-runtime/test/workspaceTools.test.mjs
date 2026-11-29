@@ -406,10 +406,19 @@ test("write and edit return compact receipts while Runtime retains full change e
   assert.equal(written.result.path, realpathSync.native(path));
   assert.equal(written.result.status, "added");
   assert.equal(typeof written.result.sha256, "string");
+  assert.equal(written.result.bytes, Buffer.byteLength(original));
+  assert.equal(written.result.total_lines, 4_001);
   assert.equal(typeof written.result.change_id, "string");
   assert.equal("change" in written.result, false);
   assert.ok(JSON.stringify(written.result).length < 512);
   assert.match(written.workspaceChanges[0].metadata.diff, /unique-write-payload/);
+
+  const encoded = await setup.execute("session", "write_file", {
+    path: join(root, "binary.bin"), content: "AAEC", encoding: "base64",
+  });
+  assert.equal(encoded.kind, "returned");
+  assert.equal(encoded.result.bytes, 3);
+  assert.equal("total_lines" in encoded.result, false);
 
   const edited = await setup.execute("session", "edit_file", {
     path,
@@ -419,6 +428,8 @@ test("write and edit return compact receipts while Runtime retains full change e
   assert.equal(edited.kind, "returned");
   assert.equal(edited.result.path, realpathSync.native(path));
   assert.equal(edited.result.status, "modified");
+  assert.equal(edited.result.bytes, Buffer.byteLength(original.replace("unique-write-payload", "unique-edited-payload")));
+  assert.equal(edited.result.total_lines, 4_001);
   assert.equal("change" in edited.result, false);
   assert.ok(JSON.stringify(edited.result).length < 512);
   assert.doesNotMatch(JSON.stringify(edited.result), /unique-(?:write|edited)-payload/);

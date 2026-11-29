@@ -7,7 +7,7 @@ import { MAX_MEMORY_NOTE_TOKENS, type IndividuationSettings, type Personalizatio
 import { feedbackRecordId, writeAssistantFeedback } from './individuationFeedback.js';
 import { boundedMemoryText, memoryHash, memoryTerms, memoryTokens } from './individuationText.js';
 import { activeMemory, memoryView, memoryMetadata as metadata, initializeMemoryJournal, getMemoryRow,
-  memoryHistoryFull, recordMemoryChange, canUndoMemoryChange, undoMemoryChange, type MemoryJournalRow } from './individuationJournal.js';
+  memoryHistoryFull, recordMemoryChange, canUndoMemoryChange, undoMemoryChange, AUTOMATIC_HABIT_MERGE, AUTOMATIC_HABIT_RETIREMENT, type MemoryJournalRow } from './individuationJournal.js';
 
 export type MemoryOwner = { sessionId: string; turnId: string; operationId?:string };
 export type MemoryRow = { seq: number; id: string; kind: 'habit'|'prediction'|'note'|'evidence'|'feedback'; text: string;
@@ -16,7 +16,7 @@ export type MemoryRow = { seq: number; id: string; kind: 'habit'|'prediction'|'n
   origin:'agent'|'user'|'summary';applies_when:string;expires:number|null;confirmed:number|null;rejected:number|null;replaced_by:string };
 export type MemoryStage = 'events'|'habits';
 export type MemorySnapshot = { lease: string; stage: MemoryStage; records: MemoryRow[]; tokens: number; fingerprint: string; retryKey: string;
-  reviewedPairs?: string[]; reviewPairs?: Array<[string, string]> };
+  reviewedPairs?: string[]; reviewPairs?: Array<[string, string]>; automaticPairs?: Array<[string, string]> };
 export type MemorySummaryRejection = { kind: 'habit'|'prediction'|'review'; index: number; reason: string; sources: string[] };
 export type MemorySummary = { habits: Array<MemoryNote & { sources: string[] }>; predictions: Array<MemoryNote & { sources: string[] }>;
   reviews: Array<{ prediction: string; evidence: string; outcome: 'hit'|'miss'|'unknown'; reason: string; quote?:string }> };
@@ -28,6 +28,8 @@ const emptyStatus = (): PersonalizationStatus => ({ estimatedTokens:0,eventToken
 // Storage guards are independent of recall budgets and optional model consolidation thresholds.
 export const MAX_ACTIVE_MEMORY_RECORDS=8000;
 export const MAX_ACTIVE_EVIDENCE_RECORDS=8000;
+const dayMs = 86_400_000;
+const counterexampleAge = 90 * dayMs;
 // An explicitly requested consolidation accounts for all of its material. This
 // is a result-size check, not the storage-admission or recall budget.
 const consolidationTokens=(status:PersonalizationStatus)=>status.estimatedTokens+(status.evidenceTokens??0);
@@ -89,6 +91,7 @@ export class IndividuationStore {
         CREATE TABLE IF NOT EXISTS memory_state(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER DEFAULT 0,
           lease TEXT,lease_until INTEGER DEFAULT 0,retry_after INTEGER DEFAULT 0,last_summary INTEGER,last_error TEXT,hits INTEGER DEFAULT 0,misses INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS memory_summary_attempts(fingerprint TEXT PRIMARY KEY,code TEXT NOT NULL,retry_after INTEGER,updated INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS memory_automatic_habits(id INTEGER PRIMARY KEY CHECK(id=1),started INTEGER NOT NULL,fingerprint TEXT NOT NULL);
         INSERT OR IGNORE INTO memory_state(id) VALUES(1); BEGIN IMMEDIATE;`);
       initializeMemoryJournal(db);
       const reviewColumns = new Set(db.prepare('PRAGMA table_info(memory_reviews)').all().map(row => row.name));
@@ -360,6 +363,20 @@ export class IndividuationStore {
       if(actor==='agent'&&old.origin==='user')return {status:'rejected',reason:'User-confirmed records can only be changed in settings.'};
       const userCorrection=Boolean(input.user_quote&&user.includes(input.user_quote));
       if(actor==='agent'&&(input.action==='confirm'||input.action!=='dispute'&&!userCorrection))return {status:'rejected',reason:'An exact quote from the current user correction is required; otherwise mark disputed.'};
+      if(actor==='agent'&&old.kind==='habit'&&input.action==='dispute') {
+        if(!userCorrection)return {status:'rejected',reason:'An exact current user quote is required to record a habit counterexample.'};
+        const meta=metadata(old), turn=exactMemoryHash([owner.sessionId,owner.turnId]);
+        const evidence=meta.habitCounterexamples??[];
+        if(evidence.some(item=>item.turn===turn))return {status:'ok',id:old.id,counterexamples:evidence.length};
+        if(memoryHistoryFull(db))return {status:'rejected',reason:'history_full'};
+        meta.habitCounterexamples=[...evidence,{turn,quote:input.user_quote!}].slice(-2);
+        const json=JSON.stringify(meta);
+        db.prepare('UPDATE memory_records SET metadata=?,tokens=?,revision=revision+1 WHERE id=?')
+          .run(json,memoryTokens(old.text+old.applies_when+json),old.id);
+        db.exec('UPDATE memory_state SET revision=revision+1 WHERE id=1');
+        const changeId=recordMemoryChange(db,[old],[old.id],'agent','Record a user counterexample to a habit',now);
+        return {status:'ok',id:old.id,change_id:changeId,counterexamples:meta.habitCounterexamples.length};
+      }
       if(input.replacement && (input.replacement.kind==='habit'&&!settings.habits || input.replacement.kind==='prediction'&&!settings.predictions))return {status:'disabled'};
       if(input.replacement && (memoryTokens(input.replacement.text+' '+(input.replacement.applies_when??''))>MAX_MEMORY_NOTE_TOKENS || input.replacement.expires_at&&Date.parse(input.replacement.expires_at)<=now))return {status:'rejected',reason:'Replacement is too long or already expired.'};
       if(memoryHistoryFull(db))return {status:'rejected',reason:'history_full'};
@@ -435,6 +452,7 @@ export class IndividuationStore {
         }
       }
       db.exec('DELETE FROM memory_receipts; UPDATE memory_state SET revision=revision+1 WHERE id=1');
+      if(!memoryHistoryFull(db))db.prepare("UPDATE memory_state SET last_error=NULL WHERE id=1 AND instr(last_error,'reason=history_full')>0").run();
       return this.readStatus(db,settings,now);
     },signal);
   }
@@ -472,7 +490,10 @@ export class IndividuationStore {
       const state=db.prepare('SELECT lease,lease_until FROM memory_state WHERE id=1').get()!;
       // Do not invalidate a manual model job's frozen sources. Expiry itself is
       // already enforced in every active read, without rewriting durable preferences.
-      if(mask(settings)&&!(state.lease&&Number(state.lease_until)>now))this.archiveReviewedEvidence(db,settings,now,'maintenance');
+      if(mask(settings)&&!(state.lease&&Number(state.lease_until)>now)){
+        if(settings.habits)this.retireDisputedHabits(db,now);
+        this.archiveReviewedEvidence(db,settings,now,'maintenance');
+      }
       return this.readStatus(db,settings,now);
     },signal);
   }
@@ -492,6 +513,51 @@ export class IndividuationStore {
   private stageRows(db:DatabaseSync,settings:IndividuationSettings,stage:MemoryStage,now:number):MemoryRow[] {
     return db.prepare("SELECT * FROM memory_records WHERE state='active' AND origin!='user' AND (expires IS NULL OR expires>?) AND (scope & ?)=scope AND (kind='habit')=? ORDER BY seq")
       .all(now,mask(settings),stage==='habits'?1:0) as MemoryRow[];
+  }
+  private retireDisputedHabits(db:DatabaseSync,now:number) {
+    const rows=db.prepare(`SELECT * FROM memory_records WHERE kind='habit' AND state='active' AND origin!='user'
+      AND (expires IS NULL OR expires>?) AND COALESCE(confirmed,created)<=?
+      AND json_array_length(metadata,'$.habitCounterexamples')>=2 ORDER BY seq LIMIT 20`).all(now,now-counterexampleAge) as MemoryRow[];
+    if(!rows.length)return;
+    const after=rows.map(row=>({...row,state:'disputed',updated:now,rejected:now,revision:row.revision+1}));
+    if(memoryHistoryFull(db,Buffer.byteLength(JSON.stringify(rows))+Buffer.byteLength(JSON.stringify(after))))return;
+    for(const row of rows) db.prepare("UPDATE memory_records SET state='disputed',updated=?,rejected=?,revision=revision+1 WHERE id=?").run(now,now,row.id);
+    recordMemoryChange(db,rows,rows.map(row=>row.id),'maintenance',AUTOMATIC_HABIT_RETIREMENT,now);
+    db.exec('UPDATE memory_state SET revision=revision+1 WHERE id=1');
+  }
+
+  async beginAutomaticHabits(settings:IndividuationSettings,select:(rows:MemoryRow[])=>Array<[string,string]>,signal:AbortSignal):Promise<MemorySnapshot|null> {
+    if(!settings.habits||!existsSync(this.path))return null;
+    return this.transaction((db,now)=>{
+      const state=db.prepare('SELECT lease,lease_until FROM memory_state WHERE id=1').get()!;
+      if(state.lease&&Number(state.lease_until)>now)return null;
+      const previous=db.prepare('SELECT started,fingerprint FROM memory_automatic_habits WHERE id=1').get();
+      if(previous&&now-Number(previous.started)<dayMs)return null;
+      const rows=this.stageRows(db,settings,'habits',now).filter(row=>{
+        const meta=metadata(row);
+        return !meta.automaticMergeExcluded&&!meta.habitCounterexamples?.length;
+      });
+      if(rows.reduce((sum,row)=>sum+row.tokens,0)<settings.habitTokenThreshold)return null;
+      if(memoryHistoryFull(db)){
+        db.prepare("UPDATE memory_state SET last_error='memory_summary_invalid_summary: stage=habits, reason=history_full.' WHERE id=1").run();
+        return null;
+      }
+      const automaticPairs=select(rows);
+      if(!automaticPairs.length)return null;
+      const ids=new Set(automaticPairs.flat()),records=rows.filter(row=>ids.has(row.id));
+      const fingerprint=exactMemoryHash(automaticPairs.map(pair=>[...pair].sort()).sort());
+      if(previous?.fingerprint===fingerprint)return null;
+      const lease=randomUUID();
+      db.prepare('UPDATE memory_state SET lease=?,lease_until=? WHERE id=1').run(lease,now+180_000);
+      db.prepare('INSERT OR REPLACE INTO memory_automatic_habits VALUES(1,?,?)').run(now,fingerprint);
+      return {lease,stage:'habits',records,tokens:records.reduce((sum,row)=>sum+row.tokens,0),fingerprint,retryKey:'automatic-habits',automaticPairs};
+    },signal);
+  }
+  async releaseAutomaticHabits(snapshot:MemorySnapshot) {
+    await this.transaction(db=>{
+      if(db.prepare('UPDATE memory_state SET lease=NULL,lease_until=0 WHERE id=1 AND lease=?').run(snapshot.lease).changes)
+        db.prepare('DELETE FROM memory_automatic_habits WHERE id=1 AND fingerprint=?').run(snapshot.fingerprint);
+    });
   }
   /** No live forecast can use these observations. Archive, retaining the exact originals and undo. */
   private archiveReviewedEvidence(db:DatabaseSync,settings:IndividuationSettings,now:number,actor='summary') {
@@ -538,6 +604,7 @@ export class IndividuationStore {
       if(state.lease!==snapshot.lease||Number(state.lease_until)<=now) throw Object.assign(new Error('Memory summary was superseded or expired; original records were retained.'),{code:'memory_snapshot_changed'});
       if(snapshot.records.some(row=>!activeMemory(row,now)))throw Object.assign(new Error('Memory expired while summarizing; original records were retained.'),{code:'memory_snapshot_changed'});
       const originals=new Map(snapshot.records.map(r=>[r.id,r]));
+      const usedAutomaticSources=new Set<string>();
       const unchangedStage=this.stageRows(db,settings,snapshot.stage,now).every(row=>originals.get(row.id)?.revision===row.revision);
       if(snapshot.stage==='habits'&&(summary.predictions.length||summary.reviews.length))throw new MemorySummaryValidationError('disabled_category','Habit compaction cannot create or review predictions.');
       if(memoryHistoryFull(db))throw new MemorySummaryValidationError('history_full','Memory history is full; original records were retained.');
@@ -626,6 +693,11 @@ export class IndividuationStore {
           throw new MemorySummaryValidationError('unsupported_sources','Summary contains unsupported sources.');
         if(kind==='habit'&&!settings.habits || kind==='prediction'&&!settings.predictions) throw new MemorySummaryValidationError('disabled_category','Summary attempted to write a disabled category.');
         const sourceRows=item.sources.map(id=>originals.get(id)!);
+        const automaticTarget=snapshot.automaticPairs&&sourceRows.find(row=>row.text===item.text&&row.applies_when===(item.applies_when??''));
+        if(snapshot.automaticPairs&&(!automaticTarget||item.expires_at!==undefined||sourceRows.length!==2||sourceRows.some(row=>row.origin==='user'||
+          row.applies_when!==automaticTarget.applies_when||row.expires!==automaticTarget.expires||usedAutomaticSources.has(row.id))||
+          !snapshot.automaticPairs.some(pair=>pair.every(id=>item.sources.includes(id)))))
+          throw new MemorySummaryValidationError('unsupported_sources','Automatic habit merges must keep one original of a supplied equivalent pair.');
         const newOutcomes=(outcome:'hit'|'miss')=>new Set(newReviews.filter(review=>review.outcome===outcome&&item.sources.includes(review.prediction)).map(review=>{
           const meta=metadata(originals.get(review.evidence)!);return meta.session&&meta.turn?`${meta.session}:${meta.turn}`:review.evidence;
         })).size;
@@ -649,7 +721,7 @@ export class IndividuationStore {
         const expiryLimits=[...inheritedExpiry,...(requestedExpiry===null?[]:[requestedExpiry])];
         const expires=expiryLimits.length?Math.min(...expiryLimits):null;
         if(expires!==null&&expires<=now)throw new MemorySummaryValidationError('expired_output','Summary returned an expired record.');
-        const id=noteId(db,kind,item.expires_at?{...item,expires_at:new Date(expires!).toISOString()}:item),previous=getMemoryRow(db,id);
+        const id=automaticTarget?.id??noteId(db,kind,item.expires_at?{...item,expires_at:new Date(expires!).toISOString()}:item),previous=getMemoryRow(db,id);
         // Changed ratings can establish the same preference again using fresh, independent evidence.
         // Explicitly retracted or disputed memories without this marker remain protected.
         const renewedFeedback=Boolean(feedbackOnly&&previous?.origin==='summary'&&
@@ -693,6 +765,7 @@ export class IndividuationStore {
         if(consolidationTokens(this.readStatus(db,settings,now))>ceiling)
           throw new MemorySummaryValidationError('insufficient_reduction','Summary increased active memory; original records were retained.');
         db.exec('RELEASE memory_item');
+        if(automaticTarget)for(const source of item.sources)usedAutomaticSources.add(source);
         }catch(error){
           db.exec('ROLLBACK TO memory_item; RELEASE memory_item');
           historyBefore.clear();for(const [id,row] of priorHistory)historyBefore.set(id,row);
@@ -704,7 +777,8 @@ export class IndividuationStore {
       // habits. Throwing here rolls back notes, review counts and history together.
       if(consolidationTokens(this.readStatus(db,settings,now))>ceiling)
         throw new MemorySummaryValidationError('insufficient_reduction','Summary increased active memory; original records were retained.');
-      const changeId=affected.size||reviewIds.length?recordMemoryChange(db,[...historyBefore.values()],affected,'summary','Consolidate memory',now,
+      const changeId=affected.size||reviewIds.length?recordMemoryChange(db,[...historyBefore.values()],affected,
+        snapshot.automaticPairs?'maintenance':'summary',snapshot.automaticPairs?AUTOMATIC_HABIT_MERGE:'Consolidate memory',now,
         {hits:[...hits.values()].reduce((a,b)=>a+b,0),misses:[...misses.values()].reduce((a,b)=>a+b,0)}):null;
       for(const id of reviewIds)db.prepare('INSERT INTO memory_change_reviews VALUES(?,?)').run(changeId,id);
       db.exec('UPDATE memory_state SET revision=revision+1 WHERE id=1');

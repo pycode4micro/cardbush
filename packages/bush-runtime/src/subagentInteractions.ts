@@ -31,6 +31,7 @@ export class SubagentInteractions {
       ? this.queue(task, control.text, context) : adapter.control(task, control, context);
     if (control.operation === 'observe') {
       const observation = remoteObservationSchema.parse(await invoke());
+      context.signal?.throwIfAborted();
       if (observation.contextId !== task.childSessionId || observation.taskId !== task.taskId) throw new Error('Child observation identity mismatch.');
       this.tasks.observe(context.sessionId, task.taskId, observation);
       return observation;

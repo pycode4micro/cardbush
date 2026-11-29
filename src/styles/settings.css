@@ -104,11 +104,6 @@
   border: 0;
 }
 
-.settings-track {
-  width: min(100%, 920px);
-  margin-inline: auto;
-}
-
 .settings-card {
   display: block;
   overflow: visible;

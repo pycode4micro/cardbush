@@ -25,6 +25,11 @@
 .source-memo-footnote > :last-child { margin-bottom: 0; }
 .source-memo-footnote pre { white-space: pre-wrap; }
 .tool-result-reference-dialog .tool-result-reference-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-result-reference-preview { overflow-wrap: anywhere; }
+.tool-result-reference-preview pre { overflow: auto; }
+.tool-result-reference-preview table { display: block; max-inline-size: 100%; overflow-x: auto; border-collapse: collapse; }
+.tool-result-reference-preview :is(th, td) { padding: .45em .65em; border-bottom: 1px solid var(--border); }
+.tool-result-reference-preview a { color: var(--info); }
 .source-memo-evidence { border-top: 1px solid var(--border); padding-top: 10px; }
 .source-memo-evidence-heading { margin-bottom: 6px; }
 .source-memo-evidence-heading small { margin-top: 2px; }
@@ -35,6 +40,20 @@
 }
 .source-memo-card button { font: inherit; color: inherit; cursor: pointer; }
 .source-memo-card button:focus-visible, .source-memo-excerpt pre:focus-visible { outline: 1px solid var(--text-soft); outline-offset: 2px; border-radius: 4px; }
+button.tool-result-reference-link {
+  max-inline-size: 100%;
+  padding: 0;
+  background: transparent;
+  color: var(--info);
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: .18em;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+button.tool-result-reference-link:is(:hover, :focus-visible) { color: var(--info-hover); }
+button.tool-result-reference-link:focus-visible { outline: 1px solid var(--info); outline-offset: 2px; }
 .source-memo-card .source-memo-evidence-link:not(.web-link) { min-width: 0; max-width: 100%; text-align: left; background: none; padding: 0; border: 0; font: inherit; }
 .source-memo-evidence-link > span:not(.local-file-type-icon) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .source-memo-evidence-link:not(.web-link):hover > span:not(.local-file-type-icon) { text-decoration: underline; text-underline-offset: 3px; }

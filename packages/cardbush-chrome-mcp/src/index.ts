@@ -24,6 +24,8 @@ type BrowserPage = {
   url: string;
   active: boolean;
   visible?: boolean;
+  presentationKnown?: boolean;
+  loading?: boolean;
   selected?: boolean;
   browser?: string;
   targetKey?: string;
@@ -34,6 +36,7 @@ type BrowserPage = {
 
 function presentationNotice(page: Record<string, unknown>): string {
   if (page.browser !== 'cardbush') return '';
+  if (page.presentationKnown === false) return ' CardBush could not confirm this tab’s visibility.';
   return page.visible === true ? ' Page is visible in CardBush.'
     : ' Page is selected for background work and is not visible in CardBush. Reading and navigation can continue; native input and screenshots require the user to show the existing tab. Do not open a replacement or bring it forward automatically.';
 }
@@ -101,6 +104,14 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
       if (tabId !== undefined ? key === JSON.stringify([scopeId, tabId]) : key.startsWith(`[${JSON.stringify(scopeId)},`)) screenshotFailures.delete(key);
     }
   };
+  const rememberNavigationPage = (scopeId: string, page: Record<string, unknown>, fallbackId?: unknown) => {
+    const id = integer(page.id) ?? integer(fallbackId);
+    if (id == null) return;
+    if (page.selected === true) selectedPageIds.set(scopeId, id);
+    if (typeof page.targetKey === 'string') targetKeys.set(JSON.stringify([scopeId, id]), page.targetKey);
+    snapshots.clear(scopeId, id);
+    clearScreenshotFailures(scopeId, id);
+  };
 
   const request = async (
     method: string,
@@ -123,6 +134,9 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
       ...(timeoutMs ? { timeoutMs } : {}),
       ...(onDiagnostics ? { onDiagnostics } : {}),
     }).catch(error => {
+      if ((method === 'tabs.create' || method === 'tabs.navigate') && error instanceof BrowserConnectorError && error.details?.reusable === true) {
+        rememberNavigationPage(scope.id, record(error.details.page));
+      }
       if (error instanceof BrowserConnectorError && bridgeAvailability(error.code)) {
         throw new BrowserConnectorError(error.code, error.message, { ...error.details, availability: bridgeAvailability(error.code),
           ...(error.code.startsWith('bridge_config_') ? { execution: 'not_dispatched' } : {}) });
@@ -133,8 +147,11 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
       }
       throw error;
     });
-    if (['tabs.navigate', 'tabs.close', 'debugger.detachScope'].includes(method)) clearScreenshotFailures(scope.id, params.tabId);
-    if (['tabs.navigate', 'tabs.close', 'debugger.detachScope'].includes(method)) snapshots.clear(scope.id, params.tabId);
+    if (method === 'tabs.navigate') rememberNavigationPage(scope.id, record(result), params.tabId);
+    if (['tabs.close', 'debugger.detachScope'].includes(method)) {
+      clearScreenshotFailures(scope.id, params.tabId);
+      snapshots.clear(scope.id, params.tabId);
+    }
     if (method === 'tabs.close') requestedViewports.delete(JSON.stringify([scope.id, params.tabId]));
     if (method === 'debugger.detachScope') for (const key of requestedViewports.keys()) {
       if (key.startsWith(`[${JSON.stringify(scope.id)},`)) requestedViewports.delete(key);
@@ -168,6 +185,8 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
         url: string(value.url),
         active: value.active === true,
         ...(typeof value.visible === 'boolean' ? { visible: value.visible } : {}),
+        ...(typeof value.presentationKnown === 'boolean' ? { presentationKnown: value.presentationKnown } : {}),
+        ...(typeof value.loading === 'boolean' ? { loading: value.loading } : {}),
         ...(value.selected === true ? { selected: true } : {}),
         ...(typeof value.browser === 'string' ? { browser: value.browser } : {}),
         ...(typeof value.targetKey === 'string' ? { targetKey: value.targetKey } : {}),
@@ -250,7 +269,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     const notice = selectionState === 'missing' ? 'The selected tab is unavailable. Choose a listed page with select_page, or open one with new_page.\n' : '';
     return {
       text: notice + (listed.length > 0
-        ? listed.map((page) => `${page.id === selectedPageId ? '*' : ' '} [${page.id}] ${page.browser === 'cardbush' ? `[CardBush; ${page.visible ? 'visible' : 'not visible'}] ` : ''}${browserPageLink({ ...page })}`).join('\n')
+        ? listed.map((page) => `${page.id === selectedPageId ? '*' : ' '} [${page.id}] ${page.browser === 'cardbush' ? `[CardBush; ${page.presentationKnown === false ? 'visibility unknown' : page.visible ? 'visible' : 'not visible'}${page.loading ? '; loading' : ''}] ` : ''}${browserPageLink({ ...page })}`).join('\n')
         : 'This CardBush session has no isolated browser tabs. Use new_page, or copy an existing tab into the session group from the extension popup.'),
       structured: { pages: listed, selectedPageId: selectionState === 'selected' ? selectedPageId : null, selectionState,
         ...(selectionState === 'missing' && selectedPageId != null ? { unavailablePageId: selectedPageId } : {}) },
@@ -272,7 +291,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
 
   server.registerTool('new_page', toolDefinition(
     'Open browser page',
-    'Open or reuse an Agent background tab scoped to this conversation. CardBush can reuse a background tab; pass reuseExisting:false to keep separate pages, subject to its session limit. Pass background:false only when the user wants the tab shown. To search the web for current news or articles, pass a search-engine URL with the query and read take_snapshot. Omit url for a blank tab.',
+    'Open or reuse an Agent background tab scoped to this conversation. CardBush can reuse a background tab; pass reuseExisting:false to keep separate pages, subject to its session limit. If an error returns a reusable pageId, keep that tab and inspect or navigate it. Pass background:false only when the user wants the tab shown. To search the web for current news or articles, pass a search-engine URL with the query and read take_snapshot. Omit url for a blank tab.',
     z.object({ url: z.string().url().optional(), background: z.boolean().default(true),
       reuseExisting: z.boolean().optional().describe('CardBush only. Set false when a separate page must be retained alongside existing pages.') }),
     false,
@@ -308,7 +327,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
 
   server.registerTool('navigate_page', toolDefinition(
     'Navigate browser page',
-    'Navigate, reload, go back, or go forward in the selected browser tab.',
+    'Navigate, reload, go back, or go forward in the selected browser tab. CardBush URL navigation reports the current and requested URLs and a phase even after an interruption. Keep using a reusable pageId. Use reload to reload the same URL explicitly.',
     z.object({
       type: z.enum(['url', 'back', 'forward', 'reload']).default('url'),
       url: z.string().optional(),
@@ -697,8 +716,11 @@ async function withToolResult(operation: () => Promise<{
     const normalized = error instanceof BrowserConnectorError
       ? { code: error.code, message: error.message, details: error.details }
       : { code: 'browser_connector_failed', message: errorMessage(error), details: {} };
+    const state = record(normalized.details);
+    const recovery = state.reusable === true && typeof state.pageId === 'number'
+      ? ` Keep CardBush page ${state.pageId} (${state.phase}). Current URL: ${state.currentUrl}. Inspect or navigate this page before opening another.` : '';
     return {
-      content: [{ type: 'text' as const, text: normalized.message }],
+      content: [{ type: 'text' as const, text: normalized.message + recovery }],
       structuredContent: { error: normalized },
       isError: true,
     };

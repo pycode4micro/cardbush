@@ -10,14 +10,14 @@ license: Apache-2.0
 
 | 任务 | 读取文档 |
 |---|---|
-| 创建或修改已安装的主页组件、按 ID 局部更新、预览，或者接入公开 JSON 数据源 | [主页自定义组件](references/home-components.md) |
+| 创建或修改已安装的主页组件、按 ID 局部更新、预览、适配深浅主题，或者接入公开 JSON 数据源 | [主页自定义组件](references/home-components.md) |
 | 更多应用、快捷方式、@ 应用引用、独立应用链接 | [更多应用](references/app-center.md) |
 | 创作文档、Team 的文档可视化、从写作到协作实践 | [创作与 Team](references/bush-it.md) |
 | 添加 MCP 服务、检查连接、配置插件 OAuth | [MCP 接入](references/mcp-management.md) |
 | “把微信／飞书接到当前会话”、让外部 Bot 或 Agent 通过 Webhook 与 Assistant / CLI 对话、排查消息或文件投递 | [通过对话配置 Webhook](references/webhook-setup.md)。自建服务的请求、认证、回执和心跳见 [Webhook HTTP 接口](references/webhook-http.md)。 |
 | Browser Use：本机首次授权与自动重连、手动／远程配对、连接选择 | [浏览器连接](references/browser-use.md) |
 | 创建、打包、安装、更新、停用或卸载 CardBush 插件；在本机或远程 Agent 安装指定包、配置依赖、修复 MCP 启动 | [插件管理](references/plugin-management.md)，格式与入口见 [插件契约](references/plugin-contract.md) |
-| 修改主题、配色、应用界面样式 | [样式管理](references/style-management.md)；新主题或全局变化再读 [主题契约](references/theme-contract.md) |
+| 修改 CardBush 应用的全局主题、配色或界面样式 | [样式管理](references/style-management.md)；新主题或全局变化再读 [主题契约](references/theme-contract.md) |
 | 导入日历、转换万年历/农历、查看每天安排 | [日历转换协议](references/calendar-protocol.md)；可用 [日期转换脚本](scripts/convert-date.mjs) |
 | 设置闹钟、定时任务，理解独立执行会话 | [会话事件与订阅](references/automations.md) |
 | 通过 npm 或源码现场构建部署纯净 Agent、后台服务启停、Ubuntu 沙箱排障、低内存配置、更新和恢复 | [Agent 部署](references/agent-deploy.md)，具体命令见 [部署与更新](references/agent-deployment.md) |

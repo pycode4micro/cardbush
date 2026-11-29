@@ -14,6 +14,27 @@ function assertNoActionHints(result) {
   assert.doesNotMatch(JSON.stringify(result), /Call list_browsers again|Run npm run build:agent|重新申请本机连接/);
 }
 
+test('a failed CardBush open exposes the same reusable page and preserves its identity for retry', async () => {
+  const url = 'https://fixture.test/stalled';
+  const page = { id: 42, tabId: 'browser:fixture', url: 'about:blank', selected: true, browser: 'cardbush', targetKey: 'cardbush:reserved' };
+  const server = createCardbushBrowserServer({ connector: async (method, params) => {
+    if (method === 'tabs.create') throw new BrowserConnectorError('cardbush_browser_timeout', 'Navigation timed out.',
+      { pageId: page.id, tabId: page.tabId, currentUrl: page.url, requestedUrl: url, phase: 'navigation_interrupted', reusable: true, page });
+    if (method === 'tabs.list') return { pages: [page], selectedPageId: page.id, selectionState: 'selected' };
+    assert.equal(method, 'tabs.navigate');
+    assert.equal(params.tabId, page.id);
+    assert.equal(params.expectedTargetKey, page.targetKey);
+    return { ...page, url, phase: 'loaded', reusable: true };
+  } });
+  const failed = await server._registeredTools.new_page.handler({ url }, context);
+  assert.equal(failed.isError, true);
+  assert.equal(failed.structuredContent.error.details.pageId, page.id);
+  assert.match(failed.content[0].text, /CardBush page 42.*Current URL: about:blank/);
+  const resumed = await server._registeredTools.navigate_page.handler({ type: 'url', url }, context);
+  assert.equal(resumed.structuredContent.id, page.id);
+  assert.equal(resumed.structuredContent.phase, 'loaded');
+});
+
 test('connection receipts preserve availability and selection without prescribing actions', async () => {
   const id = '1'.repeat(32);
   let connections = [];

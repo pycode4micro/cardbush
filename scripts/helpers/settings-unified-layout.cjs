@@ -20,6 +20,54 @@ module.exports = async ({ goTo, run, until, pause, window: win, root }) => {
     settingsProps.settings.proxy={mode:'none',httpProxy:'',httpsProxy:'',noProxy:''};
     renderSettings();
   `);
+  const trackLayout = `(() => {
+    const content = document.querySelector('.settings-content');
+    const viewport = content.getBoundingClientRect();
+    const track = content.querySelector('.settings-track').getBoundingClientRect();
+    const entries = [...content.querySelectorAll('.settings-directory button')].map(button => button.getBoundingClientRect());
+    return {
+      width: track.width, left: track.left, right: track.right,
+      gutters: [track.left - viewport.left, viewport.right - track.right],
+      overflow: content.scrollWidth > content.clientWidth + 1,
+      twoColumns: entries.length > 1 && entries[1].x > entries[0].x &&
+        Math.abs(entries[1].y - entries[0].y) <= 1 && Math.abs(entries[1].right - track.right) <= 1,
+      singleColumn: entries.length > 1 && entries.every(entry => Math.abs(entry.left - track.left) <= 1) &&
+        entries[1].y >= entries[0].bottom,
+    };
+  })()`;
+  const assertCentered = (layout, label) => {
+    assert.ok(Math.abs(layout.gutters[0] - layout.gutters[1]) <= 1, `${label}: centered within the settings pane`);
+    assert.equal(layout.overflow, false, `${label}: no horizontal page overflow`);
+  };
+  const showOverview = async () => {
+    await run("document.querySelector('[data-settings-overview]')?.click()");
+    await until("!!document.querySelector('.settings-directory')");
+  };
+  const waitForLayout = () => until(`!document.querySelector('.settings-track[data-page-entering]') &&
+    document.querySelector('.sidebar').getAnimations().every(animation => animation.playState==='finished')`);
+  win.setContentSize(1920, 1030);
+  await until('innerWidth===1920');
+  for (const [collapsed, theme, language] of [[true, 'bright', 'zh'], [false, 'dark', 'en']]) {
+    await run(`settingsTheme=${JSON.stringify(theme)};settingsProps.language=${JSON.stringify(language)};renderSettings()`);
+    if (collapsed !== await run('settingsSidebarState.collapsed')) {
+      await run("document.querySelector('.window-sidebar-toggle').click()");
+      await until(`settingsSidebarState.collapsed===${collapsed}`);
+    }
+    await showOverview();
+    await waitForLayout();
+    const overview = await run(trackLayout);
+    assertCentered(overview, 'Wide overview');
+    assert.ok(overview.twoColumns && overview.width >= 900 && overview.width <= 1000, 'wide overview uses two bounded columns');
+    if (collapsed) fs.writeFileSync(path.join(root, 'tmp/settings-maximized-overview.png'), (await win.webContents.capturePage()).toPNG());
+    await goTo('models');
+    await waitForLayout();
+    const models = await run(trackLayout);
+    assertCentered(models, 'Wide model settings');
+    assert.ok(Math.abs(models.left - overview.left) <= 1 && Math.abs(models.right - overview.right) <= 1,
+      'the overview and model settings align to the same edges: ' + JSON.stringify({ overview, models }));
+    if (collapsed) fs.writeFileSync(path.join(root, 'tmp/settings-maximized-models.png'), (await win.webContents.capturePage()).toPNG());
+  }
+
   const pages = ['appearance', 'general', 'notifications', 'voice', 'profile', 'summary_for_user', 'browser', 'computer-use', 'models', 'shortcuts', 'usage', 'ssh', 'runtime', 'proxy', 'cache', 'diagnostics', 'mcp'];
   const inspect = `(() => {
     const content = document.querySelector('.settings-content');
@@ -47,6 +95,7 @@ module.exports = async ({ goTo, run, until, pause, window: win, root }) => {
   })()`;
   for (const [width, theme, language] of [[1200, 'dark', 'zh'], [760, 'bright', 'en'], [480, 'dark', 'en']]) {
     win.setContentSize(width, 850);
+    await until(`innerWidth===${width}`);
     await run(`settingsTheme=${JSON.stringify(theme)};settingsProps.language=${JSON.stringify(language)};renderSettings()`);
     let reference;
     for (const page of pages) {
@@ -76,6 +125,11 @@ module.exports = async ({ goTo, run, until, pause, window: win, root }) => {
         fs.writeFileSync(path.join(root, `tmp/settings-unified-proxy-${width}.png`), (await win.webContents.capturePage()).toPNG());
       }
     }
+    await showOverview();
+    await waitForLayout();
+    const overview = await run(trackLayout);
+    assertCentered(overview, `${width}px overview`);
+    if (width < 900) assert.ok(overview.singleColumn, 'narrow overview keeps the categories in a single column');
   }
-  console.log('Unified settings layout passed: 17 pages, shared card surfaces, dark/light themes, Chinese/English and narrow controls without overlap or overflow.');
+  console.log('Unified settings layout passed: centered overview and models at 1920px with both sidebar states, responsive columns, and 17 pages without overlap or overflow.');
 };

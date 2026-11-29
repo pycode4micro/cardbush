@@ -42,11 +42,15 @@ for (const stage of ['pending', 'reserved', 'committed', 'reset']) test(`Assista
   tasks.observe(id, 'child', observation);
   const writes = persistence.load(id).length;
   const revision = tasks.get(id, 'child').revision;
-  for (let cursor = 2; cursor <= 2319; cursor++) tasks.observe(id, 'child', { ...observation, cursor });
+  for (let cursor = 2; cursor <= 2319; cursor++) {
+    const progress = cursor > 1835 ? { ...observation.progress, phase: cursor % 2 ? 'model' : 'tools', completedActions: cursor - 1835 } : observation.progress;
+    tasks.observe(id, 'child', { ...observation, cursor, progress });
+  }
   assert.throws(() => tasks.observe(id, 'child', { ...observation, cursor: NaN }), /Invalid child observation cursor/);
   assert.throws(() => tasks.observe(id, 'child', observation), /cursor moved backwards/);
-  assert.equal(persistence.load(id).length, writes, 'cursor-only events from the 5EPlay replay never append a task revision');
+  assert.equal(persistence.load(id).length, writes, 'cursor updates and 484 progress changes never append a task revision');
   assert.equal(tasks.get(id, 'child').observation.cursor, 2319);
+  assert.equal(tasks.get(id, 'child').observation.progress.completedActions, 484);
   assert.equal(tasks.get(id, 'child').revision, revision);
   assistant.close(); persistence.close();
   persistence = new FileSubagentTaskPersistence({ root: taskRoot }); tasks = new SubagentTaskStore({ persistence });
@@ -54,8 +58,10 @@ for (const stage of ['pending', 'reserved', 'committed', 'reset']) test(`Assista
   assert.equal(tasks.get(id, 'child').resultWatched, true);
   tasks.delivery.restoreWatching(id, tasks.list(id));
   tasks.observe(id, 'child', { ...observation, cursor: 2320, progress: { ...observation.progress, completedActions: 1 } });
-  assert.equal(persistence.load(id).at(-1).task.observation.cursor, 2320);
+  assert.equal(tasks.get(id, 'child').observation.cursor, 2320);
+  assert.equal(persistence.load(id).at(-1).task.observation.cursor, 1);
   const finished = tasks.finish({ parentSessionId: id, taskId: 'child', status: 'completed', finalResponse: 'Verified result', errorMessage: '', usage: {} });
+  assert.equal(persistence.load(id).at(-1).task.observation.cursor, 2320, 'the terminal record contains the latest observed progress');
   assistant = create();
   if (stage === 'reserved') assert.ok(tasks.delivery.reserve(id, finished));
   if (stage === 'committed') { assistant.restore(parent, profile); t.mock.timers.tick(1200); await until(() => requests.length === 3 && !assistant.command({ action: 'read', sessionId: id }).busy); }

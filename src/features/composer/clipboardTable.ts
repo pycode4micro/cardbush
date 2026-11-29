@@ -1,12 +1,14 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmTableFromMarkdown, gfmTableToMarkdown } from 'mdast-util-gfm-table';
 import { gfmTable } from 'micromark-extension-gfm-table';
+import { gfmStrikethrough } from 'micromark-extension-gfm-strikethrough';
+import { gfmStrikethroughFromMarkdown, gfmStrikethroughToMarkdown } from 'mdast-util-gfm-strikethrough';
 import { toMarkdown } from 'mdast-util-to-markdown';
 import type { Root, RootContent, Table, PhrasingContent, TableCell } from 'mdast';
 import { pastedTextCharacterThreshold } from './pastedText';
 
-const parseOptions = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
-const writeOptions = { extensions: [gfmTableToMarkdown({ tablePipeAlign: false })] };
+const parseOptions = { extensions: [gfmTable(), gfmStrikethrough()], mdastExtensions: [gfmTableFromMarkdown(), gfmStrikethroughFromMarkdown()] };
+const writeOptions = { extensions: [gfmTableToMarkdown({ tablePipeAlign: false }), gfmStrikethroughToMarkdown()] };
 const maxSource = 128_000;
 
 export function draftTables(source: string) {
@@ -37,7 +39,7 @@ function withoutTablePadding(source: string, tables: Table[]) {
   return parts.join('') + source.slice(cursor);
 }
 
-function serializeTable(rows: TableCell[][], align?: Table['align']) {
+export function serializeTable(rows: TableCell[][], align?: Table['align']) {
   const width = rows[0].length;
   return toMarkdown({ type: 'table', align, children: rows.map(cells => {
     const children = cells.slice();
@@ -49,8 +51,13 @@ function serializeTable(rows: TableCell[][], align?: Table['align']) {
 const text = (value: string): PhrasingContent => ({ type: 'text', value });
 const lineBreak = (): PhrasingContent => ({ type: 'html', value: '<br>' });
 
-function inlineContents(node: Node, inCell: boolean): PhrasingContent[] {
-  if (node.nodeType === Node.TEXT_NODE) return [text((node.textContent ?? '').replace(/[\r\n\t ]+/g, ' '))];
+export function inlineContents(node: Node, inCell: boolean, editing = false): PhrasingContent[] {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const value = node.textContent ?? '';
+    return editing
+      ? value.replace(/\u00a0/g, ' ').split(/\r?\n/).flatMap((line, index) => index ? [lineBreak(), text(line)] : [text(line)])
+      : [text(value.replace(/[\r\n\t ]+/g, ' '))];
+  }
   if (node.nodeType !== Node.ELEMENT_NODE) return [];
   const el = node as Element;
   if (['STYLE','SCRIPT','TEMPLATE','NOSCRIPT'].includes(el.tagName)) return [];
@@ -58,13 +65,14 @@ function inlineContents(node: Node, inCell: boolean): PhrasingContent[] {
   if (el.tagName === 'BR') return [br];
   if (el.tagName === 'IMG') return [text(el.getAttribute('alt') ?? '')];
   if (el.tagName === 'CODE') return [{ type: 'inlineCode', value: el.textContent ?? '' }];
-  const children = [...el.childNodes].flatMap(child => inlineContents(child, inCell));
+  const children = [...el.childNodes].flatMap(child => inlineContents(child, inCell, editing));
   if (el.tagName === 'A') {
     const url = el.getAttribute('href')?.trim();
-    if (url && /^https?:\/\//i.test(url)) return [{ type: 'link', url, children }];
+    if (url && /^https?:\/\//i.test(url)) return [{ type: 'link', url, title: el.getAttribute('title'), children }];
   }
   if (el.tagName === 'B' || el.tagName === 'STRONG') return [{ type: 'strong', children }];
   if (el.tagName === 'I' || el.tagName === 'EM') return [{ type: 'emphasis', children }];
+  if (el.tagName === 'S' || el.tagName === 'DEL') return [{ type: 'delete', children }];
   if ((el.tagName === 'DIV' || el.tagName === 'P') && el.nextElementSibling) children.push(br);
   return children;
 }

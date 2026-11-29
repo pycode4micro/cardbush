@@ -34,7 +34,7 @@ export function InspectorActions({
   onOpenReview?: () => void;
   onOpenHistory?: (tabId?: string) => void;
   onOpenFiles: (tabId?: string) => void;
-  onOpenShadow: () => void;
+  onOpenShadow?: () => void;
   onAddPage?: () => void;
   onOpenBookmark?: (url: string) => void;
   onMultiPage?: () => void;
@@ -67,12 +67,12 @@ export function InspectorActions({
       unavailable: filesAvailable ? '' : uiText(language)('inspectorActions.localFileSelectionIsUnavailable'),
       onClick: () => onOpenFiles(tabId),
     },
-    {
+    ...(onOpenShadow ? [{
       id: 'shadow', icon: <ShadowCloneIcon size={16} />,
       label: uiText(language)('inspectorActions.shadowChat'), shortcut: shortcuts.label('openShadow'), keyShortcut: shortcuts.aria('openShadow'),
       description: uiText(language)('inspectorActions.freezeTheCurrentConversationHistory'),
       unavailable: shadowUnavailableReason, onClick: onOpenShadow,
-    },
+    }] : []),
     ...(onMultiPage ? [{ id: 'multi-page', icon: <PanelsTopLeft size={16} aria-hidden="true" />,
       label: uiText(language)('inspectorActions.multiplePagesBeta', { value1: (multiPage ? uiText(language)('inspectorActions.exit') : '') }), shortcut: '', keyShortcut: undefined,
       description: uiText(language)('inspectorActions.arrangeMultipleInspectorPagesOnALarge'), unavailable: '', onClick: onMultiPage }] : []),

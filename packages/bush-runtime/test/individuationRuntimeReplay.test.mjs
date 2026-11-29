@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import { createProductAgentTurnRequest } from '@cardbush/bush-product-agent';
-import { normalizeIndividuation } from '@cardbush/bush-protocol';
+import { assistantProfileSchema, normalizeIndividuation, PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
 import { InMemoryRuntimeHost, SessionStore, SubagentTaskStore, ToolRegistry } from '../dist/index.js';
 import { validateConversation } from '../dist/sessionStore.js';
 import { IndividuationStore } from '../dist/individuationStore.js';
@@ -37,6 +39,116 @@ async function fixture(t) {
       return host = new InMemoryRuntimeHost({ dataRoot: root, registerDefaultWorkspaceTools: false, ...options });
     } };
 }
+
+for(const mode of ['Assistant','ordinary'])test(`${mode} triggers the shared idle habit merge once without adding a conversational request`,async t=>{
+  const f=await fixture(t),requests=[],countRequests=[],localEstimates=[];
+  const settings=normalizeIndividuation({habits:true,habitTokenThreshold:1000});
+  const first='For financial reports include source links and publication dates.';
+  const second='Financial reports should include links to sources and their publication dates.';
+  const scoped='Financial reports should include links to sources and their publication dates when they are internal drafts.';
+  const pin='In financial reports keep links to sources and publication dates.';
+  const seed=async(text,applies_when)=> (await f.db.summarize({habit:{text,applies_when}},settings,{...origin,turnId:text})).writes[0].id;
+  const old=await seed(first),duplicate=await seed(second),differentScope=await seed(scoped,'Internal drafts only'),pinned=await seed(pin);
+  const pinnedRow=(await f.db.read({ids:[pinned]},settings)).memories[0];
+  await f.db.change({id:pinned,revision:pinnedRow.revision,action:'confirm',reason:'Pin it'},settings,{...origin,turnId:'pin'},'user');
+  const filler=await seed('Use separate folders for exported audio.');
+  const editSql=(statement,...params)=>{
+    const db=new DatabaseSync(join(f.root,'personalization.sqlite'));
+    try{db.prepare(statement).run(...params);}finally{db.close();}
+  };
+  editSql('UPDATE memory_records SET tokens=1000 WHERE id=?',filler);
+  let failAutomatic=false;
+  const provider={
+    countInputTokens(request){
+      countRequests.push(request.metadata.runtimeMaintenance);
+      return undefined;
+    },
+    estimateInputTokens(request){
+      localEstimates.push(request.metadata.runtimeMaintenance);
+      return 300;
+    },
+    async *stream(request){
+      requests.push(structuredClone(request));
+      if(request.metadata.runtimeMaintenance!=='automatic_habit_merge'){yield* respond(request);return;}
+      assert.equal(request.metadata.runtimeTask,'internal');
+      assert.deepEqual(request.tools,[]);
+      if(failAutomatic){
+        yield event(request,0,'response_failed',{code:'network_failure',message:'Temporary connection failure',retryable:true});
+        return;
+      }
+      const candidates=JSON.parse(request.messages.at(-1).content);
+      assert.deepEqual(candidates.map(record=>record.text),[first,second]);
+      assert.ok(candidates.every(record=>record.pair===1));
+      yield* respond(request,JSON.stringify({habits:[{text:first,sources:candidates.map(record=>record.id)}],predictions:[],reviews:[]}));
+    },
+  };
+  const sessions=new SessionStore();
+  sessions.ensureSession(PERSONAL_ASSISTANT_SESSION);
+  sessions.ensureSession('ordinary',{title:'Existing conversation'});
+  let host=await f.runtime({provider,sessionStore:sessions,maxAttempts:3});
+  const send=async(mode,key,configuration=settings)=>{
+    const isAssistant=mode==='Assistant', sessionId=isAssistant?PERSONAL_ASSISTANT_SESSION:'ordinary';
+    const content='What format do I use for financial reports?',createdAt=new Date().toISOString();
+    const parent={protocol:'bush.session_turn_request.v1',requestId:key,turnId:key,sessionId,model:'fixture',maxOutputTokens:4000,
+      permissionMode:'ask_for_approval',prefixMessages:[],tools:[],inputMessages:[{messageId:key,createdAt,message:{role:'user',content}}],
+      metadata:{individuation:configuration,contextWindowTokens:32000}};
+    if(!isAssistant){assert.equal((await host.runSessionTurn(parent)).payload.status,'completed');return;}
+    const command=payload=>host.sendCommand({kind:'runtime.assistant_conversation',payload:{sessionId,...payload}});
+    await command({action:'turn',parent,profile:assistantProfileSchema.parse({}),entry:{id:key,content,createdAt,role:'user',source:'text',visibility:'conversation'}});
+    for(let i=0;i<200;i++){
+      const state=await command({action:'read'});
+      if(!state.busy&&state.entries.some(entry=>entry.responseTo?.includes(key))){assert.equal(state.error,'');return;}
+      await delay(10);
+    }
+    assert.fail('Assistant did not publish its reply');
+  };
+  const notice=()=>requests.filter(request=>request.metadata.runtimeMaintenance==='automatic_habit_merge');
+  const foreground=()=>requests.filter(request=>!request.metadata.runtimeMaintenance);
+  const get=async id=>(await f.db.read({ids:[id]},settings)).memories[0];
+  await send(mode,'above-threshold');
+  assert.equal(foreground().length,1);
+  assert.equal(notice().length,0,'the user response does not await the background model');
+  let change;
+  for(let i=0;i<200&&!change;i++){
+    change=(await f.db.history(settings)).changes.find(item=>item.actor==='maintenance'&&item.after.some(row=>row.id===duplicate));
+    if(!change)await delay(20);
+  }
+  assert.ok(change?.can_undo);
+  assert.equal(notice().length,1);
+  assert.ok(localEstimates.includes('automatic_habit_merge'),'the background request still uses a local budget');
+  assert.ok(!countRequests.includes('automatic_habit_merge'),'the background request does not call the provider count endpoint');
+  assert.equal((await get(old)).state,'active');
+  assert.equal((await get(duplicate)).state,'consolidated');
+  assert.deepEqual((await get(duplicate)).replaced_by,[old]);
+  assert.equal((await get(differentScope)).state,'active');
+  assert.equal((await get(pinned)).revision,pinnedRow.revision+1);
+  await send(mode==='Assistant'?'ordinary':'Assistant','same-budget');
+  await delay(1200);
+  assert.equal(foreground().length,2);
+  assert.equal(notice().length,1,'either foreground path shares the same daily reservation');
+  assert.equal((await f.db.undo(change.id,settings,{...origin,turnId:'undo'})).status,'ok');
+  host=await f.runtime({provider,sessionStore:sessions,maxAttempts:3});
+  editSql('UPDATE memory_automatic_habits SET started=1');
+  await send(mode,'after-restart');
+  await delay(1200);
+  assert.equal(notice().length,1,'an undone batch stays restored across restart and cooldown');
+  assert.equal(foreground().length,3);
+  assert.equal((await get(duplicate)).state,'active');
+  if(mode==='ordinary'){
+    await seed('For weekly engineering notes group patches by workspace.');
+    await seed('Group patches by workspace in weekly engineering notes.');
+    failAutomatic=true;
+    await send(mode,'queue');
+    await send(mode,'disable',normalizeIndividuation());
+    await delay(1200);
+    assert.equal(notice().length,1,'turning habits off cancels a queued job');
+    await send(mode,'reenable');
+    for(let i=0;i<150&&!(await f.db.status(settings)).lastError;i++)await delay(20);
+    assert.match((await f.db.status(settings)).lastError,/memory_summary_provider_failure/);
+    assert.equal(notice().length,2,'a retryable error uses only one background provider attempt');
+    assert.equal(foreground().length,6,'each user turn still made one provider request');
+  }
+});
 
 test('ordinary delegation and completion cannot create habits and the user can still write', async t => {
   const f = await fixture(t), registry = new ToolRegistry(), tasks = new SubagentTaskStore();

@@ -86,6 +86,7 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
   startPage?: ReactNode;
   onLeaveStartPage?: () => void;
   active?: boolean;
+  agentAccess?: boolean;
   regionConversation?: RegionConversation;
   regionEnabled?: boolean;
   onRegionSelectionClose?: () => void;
@@ -104,6 +105,7 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
   startPage,
   onLeaveStartPage,
   active = true,
+  agentAccess = true,
   regionConversation,
   regionEnabled = false,
   onRegionSelectionClose,
@@ -332,7 +334,7 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       loadingRef.current = false;
       setLoading(false);
       publishNavigation();
-      if (isInspectorBrowserTarget(target, mediaType)) {
+      if (agentAccess && isInspectorBrowserTarget(target, mediaType)) {
         try {
           const guestWebContentsId = webview.getWebContentsId?.();
           if (guestWebContentsId) void window.cardbushDesktop?.registerInspectorBrowser?.({ tabId: identity, guestWebContentsId }).catch(() => {});
@@ -451,10 +453,12 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
     webview.addEventListener('page-favicon-updated', updateFavicon);
     webview.addEventListener('context-menu', contextMenu);
     return () => {
-      try {
-        const guestWebContentsId = webview.getWebContentsId?.();
-        if (guestWebContentsId) void window.cardbushDesktop?.unregisterInspectorBrowser?.({ tabId: identity, guestWebContentsId }).catch(() => {});
-      } catch { /* The main process also removes destroyed guests. */ }
+      if (agentAccess && isInspectorBrowserTarget(target, mediaType)) {
+        try {
+          const guestWebContentsId = webview.getWebContentsId?.();
+          if (guestWebContentsId) void window.cardbushDesktop?.unregisterInspectorBrowser?.({ tabId: identity, guestWebContentsId }).catch(() => {});
+        } catch { /* The main process also removes destroyed guests. */ }
+      }
       stopActivation?.();
       stopOpenLink?.();
       stopAudio?.();
@@ -472,6 +476,7 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       webview.removeEventListener('context-menu', contextMenu);
     };
   }, [
+    agentAccess,
     publishNavigation,
     rendererPreview,
     source,

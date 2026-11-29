@@ -102,8 +102,8 @@ export function SettingsSummaryPanel({language,settings,onSettingsChange,modelId
       </div>
       <div className="summary-memory-actions"><button className="secondary-button" disabled={busy} onClick={()=>{setRevision(v=>v+1);setRecordsRefresh(v=>v+1);}}>{uiText(language)('automationPanel.refresh')}</button></div>
       <details className="summary-manual-settings">
-        <summary>{uiText(language)('settingsSummaryPanel.manualModelConsolidationOptional')}</summary>
-        <p><small>{uiText(language)('settingsSummaryPanel.onlyAnExplicitRunUsesAModel')}</small></p>
+         <summary>{uiText(language)('settingsSummaryPanel.modelConsolidation')}</summary>
+         <p><small>{uiText(language)('settingsSummaryPanel.automaticAndManualConsolidationHelp')}</small></p>
         <label className="summary-threshold"><span>{uiText(language)('settingsSummaryPanel.predictionConsolidationThresholdTokens')}</span>
           <input aria-label={uiText(language)('settingsSummaryPanel.predictionConsolidationThreshold')} type="number" min={1000} max={200000} step={1000} value={eventThreshold}
             onChange={event=>setEventThreshold(event.target.value)} onBlur={saveThreshold} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();saveThreshold();}}}/></label>
@@ -125,6 +125,7 @@ export function SettingsSummaryPanel({language,settings,onSettingsChange,modelId
 
 function summaryFailureLabel(error:string,uiLanguage:string) {
   const code=/memory_summary_([a-z_]+):/.exec(error)?.[1];
+  if(code==='invalid_summary'&&/reason=history_full\b/.test(error))return uiText(uiLanguage)('settingsSummaryPanel.historyFull');
   if(code==='timeout'){
     if(error.includes('reason=first_response'))return uiText(uiLanguage)('settingsSummaryPanel.timedOutWaitingForTheFirstModel');
     if(error.includes('reason=idle'))return uiText(uiLanguage)('settingsSummaryPanel.theModelStoppedReturningNewContent');

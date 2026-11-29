@@ -159,6 +159,11 @@ export class InMemoryRuntimeEventLog {
     return this.#streams.get(JSON.stringify([sessionId, turnId]))?.activity.toolPresentation.current();
   }
 
+  /** Local projections can follow appends and share the lifetime of this stream. */
+  eventStream(sessionId: string, turnId: string): readonly RuntimeEvent[] {
+    return this.#stream(sessionId, turnId).events;
+  }
+
   replay(
     sessionId: string,
     turnId: string,

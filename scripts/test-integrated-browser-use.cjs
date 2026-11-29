@@ -17,7 +17,9 @@ async function run() {
   await app.whenReady();
   const { BrowserUseRouter, startBrowserUseHost } = await import('../dist-electron/browserUseHost.mjs');
   const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
-  fixture=http.createServer((_req,res)=>{
+  let stalledRequests=0;
+  fixture=http.createServer((req,res)=>{
+    if (req.url==='/stalled') { stalledRequests++; return; }
     res.setHeader('Content-Type','text/html; charset=utf-8');
     res.end(`<title>Same URL browser fixture</title><style>body{margin:24px}button,input{padding:15px}</style>
       <button id="video" onclick="window.clicks++;this.textContent='Video opened'">Play first video</button><input aria-label="Search text" />
@@ -395,6 +397,32 @@ async function run() {
   failure(await call('take_snapshot',{cursor:oldSnapshot.nextCursor},'unrelated-current'),'snapshot_cursor_expired');
   success(await call('take_snapshot',{query:'Play first video'},'unrelated-current'));
   success(await call('close_page',{pageId:quietPage.id},'unrelated-current'));
+  const slowScope='slow-navigation';
+  await router.request('browser.select',{scopeId:slowScope,connectionId:'cardbush'});
+  let slowPage;
+  await assert.rejects(router.request('tabs.create',{scopeId:slowScope,url:url+'stalled'},{timeoutMs:700}),error=>{
+    const state=error.details;
+    assert.equal(error.code,'cardbush_browser_timeout');
+    assert.equal(state.requestedUrl,url+'stalled');
+    assert.match(state.phase,/^(loading|navigation_interrupted)$/);
+    assert.equal(state.reusable,true);
+    slowPage=state.page;
+    return true;
+  });
+  assert.equal(stalledRequests,1);
+  const recovered=success(await call('list_pages',{},slowScope));
+  assert.deepEqual(recovered.pages.map(page=>[page.id,page.tabId,page.url]),[[slowPage.id,slowPage.tabId,slowPage.url]]);
+  const navigated=success(await call('navigate_page',{url:url+'recovered'},slowScope));
+  assert.equal(navigated.id,slowPage.id);
+  assert.equal(navigated.phase,'loaded');
+  assert.equal(navigated.currentUrl,url+'recovered');
+  assert.equal(success(await call('navigate_page',{url:url+'recovered'},slowScope)).phase,'already_at_url');
+  await assert.rejects(router.request('tabs.navigate',{scopeId:slowScope,tabId:slowPage.id,action:'url',url:url+'stalled'},
+    {timeoutMs:700}),error=>error.code==='cardbush_browser_timeout'&&error.details.pageId===slowPage.id
+      &&error.details.currentUrl===url+'recovered'&&error.details.reusable===true);
+  assert.equal(stalledRequests,2);
+  assert.equal(success(await call('list_pages',{},slowScope)).pages.length,1);
+  success(await call('close_page',{pageId:slowPage.id},slowScope));
   await ui(`browserFixture.setWorkspaceId(browserFixture.localInspectorWorkspace(${JSON.stringify(firstTurn)})); void 0`);
   success(await call('select_page',{pageId:draftGuestId,bringToFront:true},firstTurn));
   await until(()=>ui(`browserFixture.activeId===${JSON.stringify(draftTab)}`),'Original selected tab was not restored');

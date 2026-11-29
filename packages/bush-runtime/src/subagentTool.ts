@@ -99,6 +99,7 @@ export interface SubagentDispatcher {
   control(context: ToolHandlerContext<unknown>, control: RemoteControl): Promise<unknown>;
   reconcile(parentSessionId: string, taskId?: string): void;
   refreshResults(parentSessionId: string, signal?: AbortSignal): Promise<void>;
+  closeObservations(): void;
   readConversation?(context: ToolHandlerContext<unknown>, taskId: string, cursor?: string): Promise<unknown>;
 }
 
@@ -167,6 +168,7 @@ export function registerSubagentTool(
   const createSessionId = options.createSessionId ?? (() => `subagent_session_${randomUUID()}`);
   const createTurnId = options.createTurnId ?? (() => `subagent_turn_${randomUUID()}`);
   const createMessageId = options.createMessageId ?? (() => `subagent_message_${randomUUID()}`);
+  const observationShutdown = new AbortController();
   const localRuns = new Map<string, { controller: AbortController; request: Parameters<SubagentChildRunner>[0] }>();
   const reconciled = new Set<string>();
   const reconcile = (parent: string, taskId?: string) => {
@@ -261,7 +263,9 @@ export function registerSubagentTool(
     decodeInput: decodeInput,
     execute: context => dispatch(context),
   });
-  return { dispatch, reconcile, refreshResults, control: (context, control) => { assertParentAgent(context.turn?.request); reconcile(context.sessionId); return interactions.control(context, control); }, ...(options.readChildConversation || options.remoteAgents?.read ? { readConversation } : {}) };
+  return { dispatch, reconcile, refreshResults, closeObservations: () => observationShutdown.abort(),
+    control: (context, control) => { assertParentAgent(context.turn?.request); reconcile(context.sessionId); return interactions.control(context, control); },
+    ...(options.readChildConversation || options.remoteAgents?.read ? { readConversation } : {}) };
 
   async function refreshResults(parentSessionId: string, signal?: AbortSignal) {
     reconcile(parentSessionId);
@@ -579,7 +583,8 @@ export function registerSubagentTool(
       return taskResult(await completion, tasks, context.signal);
   }
 
-  async function watchChild(context: ToolHandlerContext<unknown>, taskId: string, signal: AbortSignal) {
+  async function watchChild(context: ToolHandlerContext<unknown>, taskId: string, executionSignal: AbortSignal) {
+    const signal = AbortSignal.any([executionSignal, observationShutdown.signal]);
     let after: number | undefined, failures = 0;
     const seen = new Set<string>();
     try {
@@ -587,21 +592,26 @@ export function registerSubagentTool(
       await delay(250, undefined, { signal });
       while (!signal.aborted) {
         try {
-          const task = tasks.get(context.sessionId, taskId)!;
+          const task = tasks.get(context.sessionId, taskId);
+          if (task?.status !== 'running') return;
           const observation = remoteObservationSchema.parse(await interactions.control({ ...context, signal }, observationControl(task, after, 30_000)));
+          if (signal.aborted || tasks.get(context.sessionId, taskId)?.status !== 'running') return;
           after = observation.cursor; failures = 0;
           const fresh = observation.interactions.filter(item => !seen.has(item.interactionId));
-          fresh.forEach(item => seen.add(item.interactionId));
           if (fresh.length) options.onInteraction?.(context.sessionId, taskId, { ...observation, interactions: fresh });
+          fresh.forEach(item => seen.add(item.interactionId));
           if (!['queued', 'working', 'input_required'].includes(observation.state)) return;
           // Coalesce bursty execution events and guard against a server returning
           // unchanged observations immediately instead of honoring long polling.
           await delay(250, undefined, { signal });
         } catch (error) {
-          if (signal.aborted) return;
-          if (++failures >= 3) { tasks.observe(context.sessionId, taskId, tasks.get(context.sessionId, taskId)?.observation,
-            error instanceof Error ? error.message : String(error)); return; }
-          await delay(500 * failures, undefined, { signal });
+          const task = tasks.get(context.sessionId, taskId);
+          if (signal.aborted || task?.status !== 'running') return;
+          // Record the outage once. Observation is read-only and must resume on
+          // the already admitted task, retaining its cursor and notice identities.
+          if (++failures === 3) tasks.observe(context.sessionId, taskId, task.observation,
+            error instanceof Error ? error.message : String(error));
+          await delay(Math.min(15_000, 500 * 2 ** Math.min(failures - 1, 5)), undefined, { signal });
         }
       }
     } catch { /* The owning task stopped; observation cancellation never creates work. */ }

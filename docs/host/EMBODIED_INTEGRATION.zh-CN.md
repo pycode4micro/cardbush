@@ -73,7 +73,7 @@ python assets/skills/embodied-connect/scripts/device.py restore --port COM7 --ba
 
 ## 独立 Agent / 云端
 
-复用现有 [Agent 部署说明](deploy/agent/README.md)，不需要新建另一套 Agent 服务。每个实例使用独立目录和服务账号。关闭工具或启用受限 Web 部署的实例不开放设备接入能力。
+复用现有 [Agent 部署说明](../../deploy/agent/README.md)，不需要新建另一套 Agent 服务。每个实例使用独立目录和服务账号。关闭工具或启用受限 Web 部署的实例不开放设备接入能力。
 
 ```sh
 node dist-electron/agentServiceCli.mjs --data-dir /srv/cardbush/agent-a --host 127.0.0.1 --port 4780
@@ -91,7 +91,7 @@ node dist-electron/agentServiceCli.mjs --data-dir /srv/cardbush/agent-a --host 1
 {"operation":"devices.command","input":{"action":"assistant.save","input":{"modelId":"YOUR_CONFIGURED_MODEL_ID","language":"zh","permissionMode":"ask_for_approval","profile":{"name":"assistant","persona":"自然、简洁地交流。"}}}}
 ```
 
-辅助脚本也提供 `voice-settings [--file SETTINGS_JSON]`、`assistant-settings [--file SETTINGS_JSON]`，不传文件时读取脱敏设置，传文件时保存。`disable` 关闭监听并保留配对。详见 [安装 skill 的主机配置说明](assets/skills/embodied-connect/references/host-setup.md)。
+辅助脚本也提供 `voice-settings [--file SETTINGS_JSON]`、`assistant-settings [--file SETTINGS_JSON]`，不传文件时读取脱敏设置，传文件时保存。`disable` 关闭监听并保留配对。详见 [安装 skill 的主机配置说明](../../assets/skills/embodied-connect/references/host-setup.md)。
 
 从接着 USB 的电脑管理云 Agent：
 

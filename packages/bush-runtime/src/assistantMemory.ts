@@ -33,7 +33,9 @@ export class AssistantMemory {
     return this.optional(() => changedIndividuation(this.memory.store, normalizeIndividuation(parent.metadata.individuation), messages, signal), signal);
   }
   checkpointReferences = checkpointMemoryReferences;
-  schedule(parent: RuntimeSessionTurnRequest) { this.memory.schedule(normalizeIndividuation(parent.metadata.individuation)); }
+  schedule(parent: RuntimeSessionTurnRequest, authored = false) {
+    this.memory.schedule(normalizeIndividuation(parent.metadata.individuation), authored ? parent : undefined);
+  }
   async execute(call: ToolCall, request: ModelRequest, user: string | undefined, round: number, ordinal: number, signal: AbortSignal) {
     signal.throwIfAborted();
     if (!names.has(call.name)) throw Object.assign(Error('Tool is not available.'), { code: 'tool_unavailable' });

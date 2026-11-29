@@ -242,7 +242,7 @@ assert.match(
   /\.work-summary-docked\.work-summary-visible \.chat-content-frame\s*\{[\s\S]*?--work-summary-content-inset:\s*calc\(336px \+ var\(--work-summary-anchor-right, 12px\) \+ 12px\)/,
   'A docked summary must reserve its column without narrowing the scroll viewport',
 );
-assert.match(app, /open: splitOpen, setOpen: setSplitOpen[\s\S]*?useInspectorTabs\(inspectorWorkspaceId, splitPage\(section\)\)/,
+assert.match(app, /const inspectorSplitPage = workspacePage \? undefined : splitPage\(section\);[\s\S]*?open: splitOpen, setOpen: setSplitOpen[\s\S]*?useInspectorTabs\(inspectorWorkspaceId, inspectorSplitPage\)/,
   'Inspector visibility belongs to its conversation workspace');
 assert.doesNotMatch(app, /sidebarPreviewWidth/);
 assert.match(app, /<SidebarResizer\b[^>]*language=\{language\}\s+width=\{sidebarWidth\}/);

@@ -423,6 +423,7 @@ export class InMemoryRuntimeHost {
   readonly #subagentTasks: SubagentTaskStore;
   readonly #reconcileChildTasks?: (parentSessionId: string, taskId?: string) => void;
   readonly #refreshChildResults?: (parentSessionId: string, signal?: AbortSignal) => Promise<void>;
+  readonly #closeChildObservations?: () => void;
   #realtimeAgents?: RealtimeAgentDispatcher;
   readonly #assistant: AssistantConversation;
   readonly #assistantEvents: AssistantEvents;
@@ -474,9 +475,7 @@ export class InMemoryRuntimeHost {
   readonly #contextCompactionAuthorizations = new Map<string, { state: ContextCompactionState; format: ContextCheckpointFormat }>();
   #shuttingDown = false;
   readonly #cache = new RuntimeCacheMaintenance({
-    idle: () => !(this.#shuttingDown || this.#workspaceActions || this.#activeTurns.size || this.#turnAdmissions ||
-      this.#teams.hasActiveRuns() || this.#assistant.working || this.#activeAppCommands || this.#mcpApps.busy ||
-      this.#pluginBackground.busy || this.#automation?.busy || this.#extensions.busy),
+    idle: () => this.#idleForMaintenance(),
     collect: signal => this.#guardCacheMaintenance(() => this.#collectCaches(signal)),
     settled: () => this.#conversations.settled(),
   });
@@ -526,7 +525,8 @@ export class InMemoryRuntimeHost {
     const runtimeDataRoot = resolve(
       options.dataRoot || join(process.cwd(), ".cardbush-runtime"),
     );
-    this.#memory = new IndividuationMemory(join(runtimeDataRoot, 'personalization.sqlite'), this.runInternalTask.bind(this));
+    this.#memory = new IndividuationMemory(join(runtimeDataRoot, 'personalization.sqlite'), this.runInternalTask.bind(this),
+      () => this.#idleForMaintenance());
     registerIndividuationTools(this.#toolRegistry, this.#memory.store.path, this.#memory);
     this.#botMessaging = options.botMessaging;
     this.#bridgePlugins = new BridgePluginTools(this.#toolRegistry, options.botMessaging, id => this.#botRootSession(id));
@@ -822,6 +822,7 @@ export class InMemoryRuntimeHost {
     );
     this.#reconcileChildTasks = subagents?.reconcile;
     this.#refreshChildResults = subagents?.refreshResults;
+    this.#closeChildObservations = subagents?.closeObservations;
     this.#teams = new TeamWorkflowManager(this.#registeredAgents, (context, input) => {
       if (!subagents) throw new Error('The native subagent dispatcher is unavailable.');
       return subagents.dispatch(context, input);
@@ -862,7 +863,11 @@ export class InMemoryRuntimeHost {
     taskTools.addSource(this.#asyncJobs.source);
     taskTools.addSource(context => this.#teams.taskHandles(context.sessionId));
     taskTools.addSource(context => { subagents?.reconcile(context.sessionId); return this.#subagentTasks.list(context.sessionId).filter(task => task.origin !== 'team').map(task => ({
-      task_id: task.taskId, kind: 'subagent' as const, status: task.status, revision: String(task.revision), summary: task.agentName ?? task.prompt.slice(0, 160),
+      task_id: task.taskId, kind: 'subagent' as const, status: task.status,
+      revision: task.status === 'running' && task.observation
+        ? `${task.revision}:${createHash('sha256').update(JSON.stringify(task.observation.progress)).digest('hex')}`
+        : String(task.revision),
+      summary: task.agentName ?? task.prompt.slice(0, 160),
       reserveResult: () => this.#subagentTasks.delivery.reserve(context.sessionId, task),
       ...(!task.remote ? { readProgress: () => {
         const progress = this.#eventLog.taskProgress(task.childSessionId, task.childTurnId);
@@ -1197,6 +1202,11 @@ export class InMemoryRuntimeHost {
 
   hasActiveTurns(): boolean {
     return this.#activeTurns.size > 0 || this.#teams.hasActiveRuns();
+  }
+  #idleForMaintenance(): boolean {
+    return !(this.#shuttingDown || this.#workspaceActions || this.#activeTurns.size || this.#turnAdmissions ||
+      this.#teams.hasActiveRuns() || this.#assistant.working || this.#activeAppCommands || this.#mcpApps.busy ||
+      this.#pluginBackground.busy || this.#automation?.busy || this.#extensions.busy);
   }
   /** A disconnected local client must not terminate accepted or background work. */
   async restoreAssistantEvents(prepare: (parent: RuntimeSessionTurnRequest) => Promise<RuntimeSessionTurnRequest>, signal: AbortSignal) {
@@ -1825,6 +1835,7 @@ export class InMemoryRuntimeHost {
       }
       case SHUTDOWN_RUNTIME_COMMAND:
         this.#shuttingDown = true;
+        this.#closeChildObservations?.();
         this.#cache.stop();
         await this.#assistantEvents.close();
         this.#conversations.close();
@@ -1956,7 +1967,7 @@ export class InMemoryRuntimeHost {
     } });
     const terminal = await this.#withAgentExecution(request, options.signal, () => this.#withTurnAdmission(request.sessionId, () => this.#runModelTurn(request, {
       signal: options.signal, execution: options,
-      internalTask: { acceptResult: async (text, signal) => {
+      internalTask: { maxProviderAttempts: options.maxProviderAttempts, localInputTokenEstimate: options.localInputTokenEstimate, acceptResult: async (text, signal) => {
         try { await options.acceptResult(text, signal); }
         catch (error) { rejected = true; rejection = error; throw error; }
       } },
@@ -2218,7 +2229,9 @@ export class InMemoryRuntimeHost {
         cacheChainState: prepared.cacheChainState,
         ...(workspaceStarted ? { finalizeWorkspace: () => this.#finalizeWorkspace(candidate.sessionId, candidate.turnId, workspace!.workspaceDir) } : {}),
       });
-      if (!this.#shuttingDown) this.#memory.schedule(memorySettings);
+      if (!this.#shuttingDown) this.#memory.schedule(memorySettings,
+        terminal.kind === 'turn_terminal' && terminal.payload.status === 'completed' &&
+        turnMemoryUserInput(candidate, authoredInput ? [authoredInput] : []) !== undefined ? prepared.modelRequest : undefined);
       conversationStopped = terminal.kind !== 'turn_terminal' || terminal.payload.status !== 'completed';
       return terminal;
     } catch (error) {
@@ -2243,7 +2256,7 @@ export class InMemoryRuntimeHost {
       cacheChainState?: CacheChainState;
       finalizeWorkspace?: () => Promise<void>;
       execution?: RuntimeExecutionOptions;
-      internalTask?: Pick<RuntimeInternalTaskOptions, 'acceptResult'>;
+      internalTask?: RuntimeInternalTaskOptions;
       parentWorkspaceAuthority?: ParentWorkspaceAuthority;
     } = {},
   ): Promise<RuntimeEvent> {
@@ -2412,7 +2425,7 @@ export class InMemoryRuntimeHost {
     sessionCommit?: RuntimeSessionCommitCheckpoint;
     finalizeWorkspace?: () => Promise<void>;
     execution: RuntimeTurnExecution;
-    internalTask?: Pick<RuntimeInternalTaskOptions, 'acceptResult'>;
+    internalTask?: RuntimeInternalTaskOptions;
     parentWorkspaceAuthority?: ParentWorkspaceAuthority;
   }): Promise<RuntimeEvent> {
     const { request, identity } = input;
@@ -2561,7 +2574,8 @@ export class InMemoryRuntimeHost {
     });
     const measureMemoryContext = (history: ModelMessage[], state: ModelProviderState, measuredUsage?: InputTokenUsage) => {
       const projected = modelMemoryHistory(history);
-      return this.#measureContextPressure(request, projected, projected === history ? state : freshResponseChain(), input.signal, measuredUsage);
+      return this.#measureContextPressure(request, projected, projected === history ? state : freshResponseChain(),
+        input.signal, measuredUsage, input.internalTask?.localInputTokenEstimate);
     };
     let checkpointMemoryScope = 0;
     const committedToolCallIds = modelToolCallIds(priorSession?.turns.flatMap(turn => turn.messages.map(fact => fact.message)) ?? []);
@@ -3401,8 +3415,9 @@ export class InMemoryRuntimeHost {
             cacheChainState: cacheChain.snapshot(), sessionCommit: sessionCommitCheckpoint() });
           retryAfterModelRecovery = true;
         };
-        const modelAttempts = new ModelRequestAttempts(this.#maxAttempts);
-        for (let attempt = 1; this.#maxAttempts === null || attempt <= this.#maxAttempts; attempt += 1) {
+        const maxAttempts = input.internalTask?.maxProviderAttempts ?? this.#maxAttempts;
+        const modelAttempts = new ModelRequestAttempts(maxAttempts);
+        for (let attempt = 1; maxAttempts === null || attempt <= maxAttempts; attempt += 1) {
           if (input.signal?.aborted) return await stop();
           if (hasImmediateGuidance()) { continueWithGuidance(); break; }
           if (compactionTransaction && !compactionTransaction.beginAttempt()) {
@@ -3703,7 +3718,7 @@ export class InMemoryRuntimeHost {
               0,
               this.#retryDelayMs({
                 nextAttempt,
-                maxAttempts: this.#maxAttempts,
+                maxAttempts,
                 code: result.error.code,
                 retryAfterMs: result.error.retryAfterMs,
               }),
@@ -3712,7 +3727,7 @@ export class InMemoryRuntimeHost {
               kind: "provider_retry",
               payload: {
                 attempt: nextAttempt,
-                maxAttempts: this.#maxAttempts,
+                maxAttempts,
                 nextRetryMs,
                 ...modelAttempts.snapshot(),
                 code: result.error.code,
@@ -4417,6 +4432,7 @@ export class InMemoryRuntimeHost {
     providerState: ModelProviderState,
     signal?: AbortSignal,
     inputTokenUsage?: InputTokenUsage,
+    localInputTokenEstimate = false,
   ) {
     request = { ...request, tools: this.#modelToolDefinitions(request), messages, providerState };
     const contextWindowTokens = Number(request.metadata.contextWindowTokens);
@@ -4438,7 +4454,7 @@ export class InMemoryRuntimeHost {
     };
     try {
       signal?.throwIfAborted();
-      const measurement = await settleAtAbort(
+      const measurement = localInputTokenEstimate ? undefined : await settleAtAbort(
         Promise.resolve(this.#provider.countInputTokens?.(
           { ...request, messages, providerState },
           { signal, readImage, onRequestBodyBudget, onCompatibilityDiagnostic: payload => {

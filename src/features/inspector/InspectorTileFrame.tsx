@@ -38,7 +38,7 @@ export function InspectorTileFrame({ tab, language, navigation, handle, onStep, 
         <BrowserInstallButton language={language} navigation={navigation}/>
         <BrowserBookmarkButton address={address} title={title} language={language}/>
       </form> : <span className="inspector-tile-path" title={address}>{title}</span>}
-      <button type="button" aria-label={uiText(language)('app.selectARegionForAi')} aria-pressed={!!regionSelected} onClick={onSelectRegion}><ScanLine size={14}/></button>
+      {onSelectRegion && <button type="button" aria-label={uiText(language)('app.selectARegionForAi')} aria-pressed={!!regionSelected} onClick={onSelectRegion}><ScanLine size={14}/></button>}
       </>}
     </div>
   </div>;

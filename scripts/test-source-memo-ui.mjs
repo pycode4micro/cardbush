@@ -75,10 +75,20 @@ const shorthandReference='cardbush-source:21-57a1734f57d1ab1a';
 const shorthandMemo={...memo,reference:shorthandReference,markdown:'[21]('+shorthandReference+')'};
 const shorthandReferences={10:'cardbush-source:v2:10:510-aaaaaaaaaaaaaaaa',11:'cardbush-source:v2:11:511-bbbbbbbbbbbbbbbb',21:shorthandReference};
 window.shorthandLookups=[];
+window.markdownReceiptPages = [
+  JSON.stringify({path:'D:/fixture/cardbush-docs/SKILL.md',sha256:'fixture',sandbox:{network:'disabled'}})
+    + '\\n\\n[content]\\n---\\nname: cardbush-docs\\ndescription: Example skill metadata\\n---\\n\\n# CardBush 文档\\n\\n**工具配置**与[文档链接](https://example.org/tools)。\\n\\n![示意图](https://example.org/receipt.png)\\n',
+  '\\n| 接口 | 用途 |\\n| --- | --- |\\n| MCP | 连接工具 |\\n',
+];
 const shorthandRuntime={client:{command:async(command,decode)=>{
   window.shorthandLookups.push(command);
-  if(command.kind==='runtime.read_tool_result_reference')return decode(command.payload.offset
-    ? {text:' second page',nextOffset:null} : {text:'Original tool receipt',nextOffset:21});
+  if(command.kind==='runtime.read_tool_result_reference'){
+    if(command.payload.locator.endsWith('/call-markdown')){
+      const [first,second]=window.markdownReceiptPages;
+      return decode(command.payload.offset ? {text:second,nextOffset:null} : {text:first,nextOffset:first.length});
+    }
+    return decode(command.payload.offset ? {text:' second page',nextOffset:null} : {text:'Original tool receipt',nextOffset:21});
+  }
   if(command.kind==='runtime.resolve_source_references')return decode(command.payload.sessionId==='short-session'&&command.payload.turnId==='short-turn'
     ? command.payload.numbers.filter(number=>shorthandReferences[number]).map(number=>({number,reference:shorthandReferences[number]})):[]);
   if(command.kind==='runtime.resolve_source_memo'){

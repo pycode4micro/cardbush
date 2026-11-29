@@ -1,6 +1,7 @@
 import { inspectorTabsReducer, type InspectorHistoryTab, type InspectorResourceTab, type InspectorTabsAction, type InspectorTabsState } from './inspectorTabs';
 import { onConversationDeleted, onConversationDraftAdopted } from '../../shared/conversationDraft';
 
+export const PERSONAL_TAB_WORKSPACE = 'personal-tabs';
 export function localInspectorWorkspace(sessionId: string) { return `local:${JSON.stringify(sessionId)}`; }
 export function agentInspectorWorkspace(connectionId: string, sessionId: string) {
   return `agent:${JSON.stringify([connectionId, sessionId])}`;
@@ -54,7 +55,7 @@ export function inspectorTabOwner(state: InspectorSessionsState, id: string) {
 export function inspectorSession(state: InspectorSessionsState, workspaceId: string, page?: string) {
   const own = state.workspaces[workspaceId];
   let tabs = own?.tabs ?? [];
-  if (state.lockedIds.size) {
+  if (workspaceId !== PERSONAL_TAB_WORKSPACE && state.lockedIds.size) {
     const ownIds = new Set(tabs.map(tab => tab.id));
     const shared = retainedInspectorTabs(state).filter(tab => state.lockedIds.has(tab.id) && !ownIds.has(tab.id));
     if (shared.length) tabs = [...tabs, ...shared];
@@ -120,7 +121,9 @@ export function inspectorSessionsReducer(state: InspectorSessionsState, action: 
   if (action.type === 'bind-browser') {
     // An explicit @ reference carries the existing guest into its conversation.
     // Move unlocked resources atomically; locked tabs remain shared by their owner.
-    const retained = new Map(retainedInspectorTabs(state).map(tab => [tab.id, tab]));
+    if (action.workspaceId === PERSONAL_TAB_WORKSPACE) return state;
+    const personalIds = new Set(state.workspaces[PERSONAL_TAB_WORKSPACE]?.tabs.map(tab => tab.id));
+    const retained = new Map(retainedInspectorTabs(state).filter(tab => !personalIds.has(tab.id)).map(tab => [tab.id, tab]));
     const tabs = [...new Set(action.ids)].flatMap(id => {
       const tab = retained.get(id);
       return tab?.kind === 'resource' ? [tab] : [];
@@ -135,7 +138,8 @@ export function inspectorSessionsReducer(state: InspectorSessionsState, action: 
     return { ...state, workspaces };
   }
   if (action.type === 'toggle-lock') {
-    if (!retainedInspectorTabs(state).some(tab => tab.id === action.id)) return state;
+    const owner = inspectorTabOwner(state, action.id);
+    if (!owner || owner === PERSONAL_TAB_WORKSPACE) return state;
     const lockedIds = new Set(state.lockedIds);
     if (lockedIds.has(action.id)) lockedIds.delete(action.id); else lockedIds.add(action.id);
     return { ...state, lockedIds };
@@ -184,7 +188,9 @@ export function inspectorSessionsReducer(state: InspectorSessionsState, action: 
   if (update.type === 'close') {
     // Resource closure disposes its guest everywhere. Explicitly opened portals
     // (e.g. the same SSH desktop) may also be referenced by another workspace.
-    const closing = retainedInspectorTabs(state).filter(tab => update.ids.has(tab.id));
+    const personal = action.workspaceId === PERSONAL_TAB_WORKSPACE;
+    const personalIds = new Set(state.workspaces[PERSONAL_TAB_WORKSPACE]?.tabs.map(tab => tab.id));
+    const closing = retainedInspectorTabs(state).filter(tab => update.ids.has(tab.id) && personalIds.has(tab.id) === personal);
     const ids = new Set(closing.map(tab => tab.id));
     if (!ids.size) return state;
     const globalIds = new Set(closing.filter(tab => tab.kind === 'resource' || state.lockedIds.has(tab.id)).map(tab => tab.id));
@@ -201,6 +207,7 @@ export function inspectorSessionsReducer(state: InspectorSessionsState, action: 
     : visible.tabs.find(tab => 'pageId' in tab && tab.pageId === update.tab.id)?.id ?? update.tab.id;
   const owner = inspectorTabOwner(state, targetId);
   if (owner && owner !== action.workspaceId) {
+    if (owner === PERSONAL_TAB_WORKSPACE || action.workspaceId === PERSONAL_TAB_WORKSPACE) return state;
     if (state.lockedIds.has(targetId)) {
       // Refresh the original page; selecting a lock must not adopt it into a
       // second conversation where it would linger after unlocking.

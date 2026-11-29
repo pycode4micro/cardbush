@@ -5,6 +5,7 @@ import { SubagentInteractions, SubagentTaskStore, LocalSubagentInteractions, InM
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const start = (tasks, taskId = 'child-task', extra = {}) => tasks.start({ taskId, parentSessionId: 'parent', parentTurnId: 'parent-turn',
   childSessionId: 'child', childTurnId: taskId, prompt: 'work', inheritContext: true, inheritedMessageCount: 0, ...extra });
@@ -58,6 +59,102 @@ test('restored remote result subscriptions observe the original task without sub
   assert.equal(tasks.get('parent', task.taskId).finalResponse, 'Original remote result');
   await dispatcher.refreshResults('parent');
   assert.equal(reads, 1); assert.equal(submits, 0); assert.equal(tasks.list('parent').length, 1);
+});
+
+test('remote observation resumes after a sustained outage and delivers each pending interaction once', async () => {
+  const tasks = new SubagentTaskStore(), execution = Promise.withResolvers();
+  const finished = Promise.withResolvers(), recovered = Promise.withResolvers();
+  const delivered = [];
+  let polls = 0, submits = 0;
+  const dispatcher = registerSubagentTool(new ToolRegistry(), tasks, async () => assert.fail('local execution'), {
+    asyncDispatch: true,
+    onAsyncResult: ({ result }) => { void result.then(finished.resolve); return true; },
+    onInteraction: (_parent, _task, observation) => {
+      delivered.push(...observation.interactions.map(item => item.interactionId));
+      if (delivered.length >= 3) recovered.resolve();
+    },
+    remoteAgents: {
+      list: async () => [{ id: 'remote', name: 'Remote', agentId: 'instance' }],
+      run: async (_request, _signal, accept) => { submits++; accept(); return execution.promise; },
+      control: async ({ control: request }) => {
+        assert.equal(request.operation, 'observe');
+        const ids = { contextId: request.contextId, taskId: request.taskId, createdAt: '2026-11-29T00:00:00.000Z' };
+        const question = { ...ids, kind: 'question', interactionId: 'previous-question', text: 'Choose a plan', suggestions: ['One'], blocking: true };
+        polls++;
+        if (polls > 1) assert.equal(request.after, polls <= 5 ? 1 : 8);
+        if (polls >= 2 && polls <= 4) throw new Error('Temporary network outage');
+        if (polls === 5) assert.match(tasks.get('parent', request.taskId).observationError, /Temporary network outage/);
+        const interactions = polls === 1 ? [question] : [question, { ...question, interactionId: 'new-question' }, {
+          ...ids, kind: 'permission', interactionId: 'new-approval', text: 'Read protected content', actionDigest: 'sha256:' + 'a'.repeat(64),
+          operations: ['read'], resources: [{ kind: 'opaque', value: 'fixture://item' }], authority: 'parent_delegate', decisions: ['allow_once', 'deny'],
+        }];
+        return { contextId: request.contextId, taskId: request.taskId, cursor: polls === 1 ? 1 : 8, state: 'input_required',
+          progress: { phase: 'waiting', text: question.text, completedActions: 1, failedActions: 0 }, interactions };
+      },
+    },
+  });
+  try {
+    const receipt = await dispatcher.dispatch({ ...context(), toolCall: { id: 'recovery-call' },
+      input: { targetAgent: 'remote', mode: 'fork', prompt: 'Wait for a plan and approval' } });
+    await Promise.race([recovered.promise, delay(6500, undefined, { ref: false }).then(() => assert.fail('The listener did not reconnect'))]);
+    assert.equal(tasks.get('parent', receipt.taskId).observationError, undefined);
+    await delay(325);
+    assert.ok(polls >= 6);
+    assert.deepEqual(delivered, ['previous-question', 'new-question', 'new-approval']);
+    assert.equal(submits, 1);
+    execution.resolve({ status: 'completed', finalResponse: 'Done once', errorMessage: '', usage: {} });
+    assert.match((await finished.promise).content, /Done once/);
+    const atCompletion = polls;
+    await delay(325);
+    assert.equal(polls, atCompletion);
+    assert.equal(tasks.get('parent', receipt.taskId).status, 'completed');
+  } finally {
+    dispatcher.closeObservations();
+    execution.resolve({ status: 'stopped', finalResponse: '', errorMessage: '', usage: {} });
+  }
+});
+
+for (const stop of ['settled task', 'runtime shutdown']) test(`a late remote observation cannot notify after ${stop}`, async () => {
+  const tasks = new SubagentTaskStore(), pending = Promise.withResolvers(), observationEntered = Promise.withResolvers(), execution = Promise.withResolvers();
+  let notified = false, observationSignal;
+  const dispatcher = registerSubagentTool(new ToolRegistry(), tasks, async () => assert.fail('local execution'), {
+    asyncDispatch: true,
+    onInteraction: () => { notified = true; },
+    remoteAgents: {
+      list: async () => [{ id: 'remote', name: 'Remote', agentId: 'instance' }],
+      run: async (_request, _signal, accept) => { accept(); return execution.promise; },
+      control: async ({ control: request }, signal) => {
+        observationSignal = signal;
+        observationEntered.resolve();
+        await pending.promise;
+        return { contextId: request.contextId, taskId: request.taskId, cursor: 3, state: 'input_required',
+          progress: { phase: 'waiting', text: 'Late answer', completedActions: 0, failedActions: 0 },
+          interactions: [{ contextId: request.contextId, taskId: request.taskId, kind: 'question', interactionId: 'late-answer',
+            text: 'Late answer', suggestions: [], blocking: true, createdAt: '2026-11-29T00:00:00.000Z' }] };
+      },
+    },
+  });
+  const stopped = { status: 'stopped', finalResponse: '', errorMessage: '', usage: {} };
+  try {
+    const receipt = await dispatcher.dispatch({ ...context(), toolCall: { id: 'stop-call' },
+      input: { targetAgent: 'remote', mode: 'fork', prompt: 'Wait for a plan' } });
+    await observationEntered.promise;
+    if (stop === 'runtime shutdown') dispatcher.closeObservations();
+    else {
+      execution.resolve(stopped);
+      await tasks.waitForCompletion('parent', receipt.taskId, AbortSignal.timeout(1000));
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(observationSignal.aborted);
+    pending.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(notified, false);
+    assert.equal(tasks.get('parent', receipt.taskId).observation, undefined);
+  } finally {
+    dispatcher.closeObservations();
+    pending.resolve();
+    execution.resolve(stopped);
+  }
 });
 
 test('shared admission rejects foreign owners, child callers, unsupported operations and duplicate mutations', async () => {
@@ -119,6 +216,46 @@ test('local observations isolate routed permissions and canceling a wait never c
   assert.equal(stops, 0); assert.equal(tasks.get('parent', task.taskId).status, 'running');
   await adapter.control(task, { ...reply, response: { ...reply.response, decision: 'deny' } });
   assert.equal(answers, 1);
+});
+
+test('local observation folds each new event once and rebuilds from persisted events after restart', () => {
+  const tasks = new SubagentTaskStore(), task = start(tasks);
+  const rows = [];
+  const persistence = { load: (session, turn) => rows.filter(event => event.sessionId === session && event.turnId === turn),
+    append: event => rows.push(event) };
+  const events = new InMemoryRuntimeEventLog({ persistence });
+  const eventStream = events.eventStream.bind(events), proxies = new WeakMap();
+  let visited = 0;
+  events.eventStream = (session, turn) => {
+    const source = eventStream(session, turn);
+    if (!proxies.has(source)) proxies.set(source, new Proxy(source, {
+      get(target, key) { if (typeof key === 'string' && /^\d+$/.test(key)) visited++; return Reflect.get(target, key); },
+    }));
+    return proxies.get(source);
+  };
+  const adapter = new LocalSubagentInteractions(tasks, events, {});
+  const child = { requestId: 'child-request', sessionId: task.childSessionId, turnId: task.childTurnId };
+  const parent = { requestId: 'parent-request', sessionId: task.parentSessionId, turnId: task.parentTurnId };
+  const source = { sourceSessionId: child.sessionId, sourceTurnId: child.turnId, permissionRouting: 'parent' };
+  const permission = { permissionId: 'approve', toolCallId: 'approved-tool', reason: 'Read protected content', actions: ['read'],
+    targets: [{ kind: 'opaque', value: 'fixture://item' }], requestedCapabilityIds: ['fixture:item'], ...source };
+  events.append(parent, { kind: 'permission_requested', payload: permission });
+  assert.equal(adapter.snapshot(task).interactions[0].interactionId, 'approve');
+  events.append(parent, { kind: 'permission_answered', payload: { permissionId: 'approve', toolCallId: 'approved-tool',
+    answerId: 'answer', grantedCapabilityIds: ['fixture:item'], ...source } });
+  for (let round = 1; round <= 250; round++) {
+    const tool = { toolCallId: `call-${round}`, toolName: 'fixture', round, ordinal: 0 };
+    events.append(child, { kind: 'tool_queued', payload: tool });
+    assert.equal(adapter.snapshot(task).progress.phase, 'tools');
+    events.append(child, { kind: 'tool_returned', payload: tool });
+    assert.equal(adapter.snapshot(task).progress.completedActions, round);
+  }
+  const snapshot = adapter.snapshot(task);
+  assert.deepEqual(snapshot.interactions, []);
+  assert.equal(snapshot.cursor, rows.length);
+  assert.equal(visited, rows.length, 'polling does not rescan previous child or parent events');
+  const restored = new LocalSubagentInteractions(tasks, new InMemoryRuntimeEventLog({ persistence }), {});
+  assert.deepEqual(restored.snapshot(task), snapshot);
 });
 
 function* respond(request, name, args) {

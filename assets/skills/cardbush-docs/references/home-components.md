@@ -14,9 +14,46 @@ Components run in the existing opaque-origin browser iframe. Use production buil
 - For example, declare `resourceDomains:["https://cdn.jsdelivr.net"]`, then use an import map that pins `three` and `three/addons/` to a specific release on that CDN. All transitive imports must be bundled or served from declared origins. Bundling is preferable for offline use.
 - Feature-detect `navigator.gpu` and `requestAdapter()`. GPU/device support depends on the platform and driver. Handle unavailable adapters and device loss; use a WebGL fallback where appropriate. Do not disable sandboxing or enable unsafe GPU flags. A successful GPU API lookup alone is not proof that a scene rendered.
 - Create classic workers from Blob/data URLs. For module workers use `new Worker('data:text/javascript,' + encodeURIComponent(source), {type:'module'})`; Chromium rejects Blob module workers in opaque origins. Module workers may import modules from declared origins. WASM compilation is supported. Runtime JavaScript string compilation (`eval`/`new Function`) remains blocked: publish precompiled framework templates. Cross-origin-isolated features such as SharedArrayBuffer are not provided by this iframe. Node, Electron and host filesystem access remain unavailable.
-- Home gives the component its full allocated area without a host title, status/footer bar, border, radius, background or inner margin. The component owns layout, backgrounds, navigation and loading/error states. Use `--cb-*` theme variables and observe host resize/visibility events. Pause expensive animation when hidden and honor reduced motion. Titles and management controls remain in the layout editor and component library; accessible names are retained.
+- Home gives the component its full allocated area without a host title, status/footer bar, border, radius, background or inner margin. The component owns layout, backgrounds, navigation and loading/error states. Observe host resize/visibility events. Pause expensive animation when hidden and honor reduced motion. Titles and management controls remain in the layout editor and component library; accessible names are retained.
 
 For the restricted host JSON bridge, declare `networkDomains` (up to 8 exact HTTPS origins). This is separate from browser resource loading: the user grants these sources in the layout editor using the component's pencil button. New requests are unapproved; changing HTML or executable resource origins revokes bridge and conversation-action grants. On Home, `window.cardbush.net?.fetchJson(url)` performs credential-free GET, requires CORS and JSON, and does not follow redirects. Without the capability, show a snapshot or explain the missing grant. Refresh according to visibility, retaining timestamped previous data on errors. Never interpret an agent-supplied field as user approval or bypass missing permissions.
+
+## Follow the CardBush theme
+
+Home components use the same approach as [inline HTML visualizations](../../visualize/SKILL.md#自然融入对话). The host supplies the current palette through CSS variables. Use the Home variables below for all component chrome so that light, dark and custom palettes apply while the component is running. CardBush updates these variables on the iframe's root element in place.
+
+| Part of the component | Home CSS variable |
+|---|---|
+| Entire component, when a solid background is needed | `--cb-background` |
+| Panels and control backgrounds | `--cb-surface` |
+| Main and secondary text | `--cb-text`, `--cb-muted` |
+| Dividers, panel edges and input outlines | `--cb-border` |
+| Links, focus rings and selected states | `--cb-accent` |
+| UI fonts, code fonts and base font size | `--cb-font`, `--cb-code-font`, `--cb-font-size` |
+| Native controls and scrollbars | `--cb-color-scheme` |
+
+```css
+:root {
+  color-scheme: var(--cb-color-scheme, light dark);
+  color: var(--cb-text, CanvasText);
+  font-family: var(--cb-font, system-ui);
+  font-size: var(--cb-font-size, 14px);
+}
+body { margin: 0; background: transparent; }
+.panel {
+  background: var(--cb-surface, Canvas);
+  border: 1px solid var(--cb-border, ButtonBorder);
+}
+.secondary { color: var(--cb-muted, GrayText); }
+a { color: var(--cb-accent, LinkText); }
+:focus-visible { outline: 2px solid var(--cb-accent, LinkText); outline-offset: 2px; }
+```
+
+Keep the outer canvas transparent for a seamless fit, or fill it with `var(--cb-background, Canvas)`. Use the tokens throughout tables, menus, inputs, loading states and tooltips. For an existing widget, trace and replace its fixed backdrop, panel and text colors together. Reserve fixed colors for content such as a team logo, and keep that content readable on both palettes. The CSS example uses system color fallbacks when the HTML is opened outside CardBush.
+
+HTML and SVG update through the CSS cascade. For Canvas, WebGL or a chart library that caches colors, wait for `window.cardbush.ready`, draw with the current computed CSS values and subscribe via `window.cardbush.subscribe('theme.changed', updatePalette)`. The callback receives the current `--cb-*` values after the SDK applies them. Update colors and redraw the existing scene while preserving filters, input, selections and playback. Check reduced motion via `document.documentElement.dataset.reduceMotion` when animating.
+
+Check light and dark themes on the same running Home component. Verify readable text and states, and confirm that switching themes preserves widget state and content. The isolated screenshot tool uses the base light palette. Report which palettes you actually checked.
 
 ## Websites inside components
 

@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { MemoryRecord } from '@cardbush/bush-protocol';
 import type { MemoryRow } from './individuationStore.js';
-import { memoryTerms } from './individuationText.js';
+import { memoryTerms, memoryTokens } from './individuationText.js';
 
-export const memoryMetadata = (row:MemoryRow):{related?:string[];user?:string;session?:string;turn?:string;sources?:string[];feedbackInvalidated?:boolean;feedback?:{rating:'up'|'down';messageId:string}} => JSON.parse(row.metadata);
+export const AUTOMATIC_HABIT_MERGE = 'Automatically merge equivalent habits';
+export const AUTOMATIC_HABIT_RETIREMENT = 'Pause habits with repeated user counterexamples';
+export const memoryMetadata = (row:MemoryRow):{related?:string[];user?:string;session?:string;turn?:string;sources?:string[];feedbackInvalidated?:boolean;feedback?:{rating:'up'|'down';messageId:string};
+  habitCounterexamples?:Array<{turn:string;quote:string}>; automaticMergeExcluded?:boolean} => JSON.parse(row.metadata);
 export const activeMemory = (row:MemoryRow,now:number) => row.state==='active' && (row.expires===null || row.expires>now);
 export function memoryView(row:MemoryRow,now:number,text=row.text):MemoryRecord {
   const meta=memoryMetadata(row);
@@ -59,6 +62,15 @@ export function undoMemoryChange(db:DatabaseSync,changeId:string,now:number) {
       const columns=['kind','text','scope','tokens','created','observations','hits','misses','metadata','state','origin','applies_when','expires','confirmed','rejected','replaced_by'] as const;
       db.prepare(`UPDATE memory_records SET ${columns.map(key=>`${key}=?`).join(',')},updated=?,revision=revision+1 WHERE id=?`)
         .run(...columns.map(key=>prior[key]),now,row.id);
+      if (event.actor === 'maintenance' && prior.kind === 'habit' &&
+          [AUTOMATIC_HABIT_MERGE, AUTOMATIC_HABIT_RETIREMENT].includes(event.reason)) {
+        const meta = memoryMetadata(prior);
+        if (event.reason === AUTOMATIC_HABIT_RETIREMENT) delete meta.habitCounterexamples;
+        else meta.automaticMergeExcluded = true;
+        const json = JSON.stringify(meta);
+        db.prepare('UPDATE memory_records SET metadata=?,tokens=? WHERE id=?')
+          .run(json, memoryTokens(prior.text+prior.applies_when+json), row.id);
+      }
       db.prepare('DELETE FROM memory_terms WHERE record_id=?').run(row.id);
       for(const term of memoryTerms(prior.text+' '+prior.applies_when))db.prepare('INSERT OR IGNORE INTO memory_terms VALUES(?,?)').run(row.id,term);
     } else db.prepare("UPDATE memory_records SET state='retracted',updated=?,revision=revision+1 WHERE id=?").run(now,row.id);
