@@ -45,7 +45,21 @@ export function memoryReviewCandidates(records:MemoryRow[]):Map<string,string[]>
   return new Map(records.filter(row=>row.kind==='evidence').map(evidence=>[evidence.id,
     [...new Set(metadata(evidence).related??[])].filter(id=>!reviewIssue(originals.get(id),evidence))]));
 }
-const noteId = (kind:string,note:MemoryNote) => `${kind}_${memoryHash(JSON.stringify([note.text,note.applies_when??'',note.expires_at??'']))}`;
+const exactMemoryHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const noteIdentity = (note: MemoryNote) => [note.text.trim(), note.applies_when?.trim() ?? '', note.expires_at ?? ''];
+function noteId(db: DatabaseSync, kind: string, note: MemoryNote) {
+  const identity = noteIdentity(note);
+  const legacyId = `${kind}_${memoryHash(JSON.stringify(identity))}`;
+  const legacy = getMemoryRow(db, legacyId);
+  if (legacy) {
+    // A cleared legacy tombstone can no longer prove its original text. It
+    // must still require review instead of silently resurrecting that habit.
+    if (!legacy.text && legacy.state !== 'active') return legacyId;
+    if (legacy.text.trim() === identity[0] && legacy.applies_when === identity[1] &&
+        (!note.expires_at || legacy.expires === Date.parse(note.expires_at))) return legacyId;
+  }
+  return `${kind}_${exactMemoryHash(identity).slice(0, 24)}`;
+}
 const stageFingerprint = (stage:MemoryStage,retryKey:string,rows:MemoryRow[]) => createHash('sha256').update(JSON.stringify([stage,retryKey,rows.map(row=>[row.id,row.revision])])).digest('hex');
 
 /** One host-local database. SQL operations are short; no model request holds a transaction open. */
@@ -187,12 +201,13 @@ export class IndividuationStore {
     if(invalid)return {saved:false,writes:[...writes,...entries.map(entry=>({category:entry.kind,status:'rejected' as const,
       reason:entry===invalid?(entry.note.expires_at&&Date.parse(entry.note.expires_at)<=this.now()?'already_expired':'note_too_long'):'atomic_write_rejected'}))]};
     return this.transaction((db,now)=>this.withReceipt(db,owner,input,now,()=>{
-      const additions=entries.filter(({kind,note})=>!getMemoryRow(db,noteId(kind,note))).length;
+      const identified = entries.map(entry => ({ ...entry, id: noteId(db, entry.kind, entry.note) }));
+      const additions = identified.filter(({ id }) => !getMemoryRow(db, id)).length;
       const blocked=this.full(db,additions)?'memory_capacity_reached':memoryHistoryFull(db)?'history_full':undefined;
       if(blocked)return {saved:false,writes:[...writes,...entries.map(entry=>({category:entry.kind,status:'rejected' as const,reason:blocked}))]};
       const before:MemoryRow[]=[],changed:string[]=[];
-      for(const {kind,scope,note} of entries) {
-        const id=noteId(kind,note),existing=getMemoryRow(db,id);
+      for(const {kind,scope,note,id} of identified) {
+        const existing=getMemoryRow(db,id);
         if(existing&&!activeMemory(existing,now)){writes.push({category:kind,status:'rejected',id,reason:'inactive_record_requires_review'});continue;}
         if(existing)before.push(existing);
         const added=this.insert(db,kind,note.text,scope,owner,now,{user:boundedMemoryText(user,240),session:owner.sessionId,turn:owner.turnId},id);
@@ -220,9 +235,16 @@ export class IndividuationStore {
     }),signal);
   }
   private withReceipt<T>(db:DatabaseSync,owner:MemoryOwner,input:unknown,now:number,run:()=>T):T {
-    const fingerprint=memoryHash(JSON.stringify(input)),key=memoryHash(`${owner.sessionId}:${owner.turnId}:${owner.operationId??fingerprint}`);
+    const fingerprint = exactMemoryHash(input);
+    const key = exactMemoryHash([owner.sessionId, owner.turnId, owner.operationId ?? null, owner.operationId ? null : fingerprint]);
     const prior=db.prepare('SELECT fingerprint,result FROM memory_receipts WHERE id=?').get(key);
     if(prior){if(prior.fingerprint!==fingerprint)throw new Error('Memory operation ID was reused with different input.');return JSON.parse(String(prior.result)) as T;}
+    // Old receipts stored only a lossy fingerprint. Do not replay ambiguous
+    // arguments or execute the same in-flight operation again after upgrade.
+    if (owner.operationId && db.prepare('SELECT 1 FROM memory_receipts WHERE id=?')
+      .get(memoryHash(`${owner.sessionId}:${owner.turnId}:${owner.operationId}`))) {
+      throw new Error('The legacy memory operation receipt cannot verify the original input.');
+    }
     const result=run();db.prepare('INSERT INTO memory_receipts VALUES(?,?,?,?)').run(key,fingerprint,JSON.stringify(result),now);
     db.exec('DELETE FROM memory_receipts WHERE id NOT IN (SELECT id FROM memory_receipts ORDER BY created DESC LIMIT 10000)');return result;
   }
@@ -263,20 +285,18 @@ export class IndividuationStore {
       base.matched_count=rows.length;
       if(input.count_only)return {...base,status:rows.length?'ok':'no_match'};
       const seen=new Set(excluded);
-      const hashes=new Set(excluded.flatMap(id=>{const row=db.prepare('SELECT kind,text FROM memory_records WHERE id=?').get(id);return row?[`${row.kind}:${memoryHash(String(row.text))}`]:[];}));
       let remaining=budget-60;
       for(const row of rows) {
-        const hash=`${row.kind}:${memoryHash(row.text)}`;
-        if(seen.has(row.id)||hashes.has(hash)) continue;
+        if(seen.has(row.id)) continue;
         const overhead=memoryTokens(JSON.stringify(memoryView(row,now,'')));
         if(remaining-overhead<24)break;
         const text=boundedMemoryText(row.text,Math.min(180,remaining-overhead-8));
         const entry=memoryView(row,now,text);
         const cost=memoryTokens(JSON.stringify(entry)); if(cost>remaining) break;
-        base.memories.push(entry);seen.add(row.id);hashes.add(hash);remaining-=cost;
+        base.memories.push(entry);remaining-=cost;
         if(base.memories.length>=5 || remaining<80) break;
       }
-      return {...base,status:base.memories.length?'ok':rows.length?rows.every(row=>excluded.includes(row.id)||hashes.has(`${row.kind}:${memoryHash(row.text)}`))?'already_supplied':'budget_limited':'no_match'};
+      return {...base,status:base.memories.length?'ok':rows.length?rows.every(row=>seen.has(row.id))?'already_supplied':'budget_limited':'no_match'};
     },signal);
   }
   private readPage(db:DatabaseSync,now:number,input:CheckHabitInput,settings:IndividuationSettings,base:MemoryRead,budget:number):MemoryRead {
@@ -345,7 +365,7 @@ export class IndividuationStore {
       if(memoryHistoryFull(db))return {status:'rejected',reason:'history_full'};
       const before=[old],ids=[old.id];let replacementId:string|undefined;
       if(input.replacement) {
-        const note=input.replacement;replacementId=noteId(note.kind,note);
+        const note=input.replacement;replacementId=noteId(db,note.kind,note);
         if(replacementId===old.id)return {status:'rejected',reason:'Replacement is identical.'};
         const existing=getMemoryRow(db,replacementId);
         if(existing&&!activeMemory(existing,now))return {status:'rejected',reason:'Replacement is a retired record; review its history first.'};
@@ -629,7 +649,7 @@ export class IndividuationStore {
         const expiryLimits=[...inheritedExpiry,...(requestedExpiry===null?[]:[requestedExpiry])];
         const expires=expiryLimits.length?Math.min(...expiryLimits):null;
         if(expires!==null&&expires<=now)throw new MemorySummaryValidationError('expired_output','Summary returned an expired record.');
-        const id=noteId(kind,item.expires_at?{...item,expires_at:new Date(expires!).toISOString()}:item),previous=getMemoryRow(db,id);
+        const id=noteId(db,kind,item.expires_at?{...item,expires_at:new Date(expires!).toISOString()}:item),previous=getMemoryRow(db,id);
         // Changed ratings can establish the same preference again using fresh, independent evidence.
         // Explicitly retracted or disputed memories without this marker remain protected.
         const renewedFeedback=Boolean(feedbackOnly&&previous?.origin==='summary'&&

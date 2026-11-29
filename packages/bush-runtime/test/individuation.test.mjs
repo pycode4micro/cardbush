@@ -25,7 +25,8 @@ async function fixture(t) {
     if(name==='summary_for_user')args=memoryInput(args);
     const call={protocol:'bush.tool_call.v1',id:`call-${++calls}`,name,argumentsText:JSON.stringify(args)};
     return coordinator.execute(call,{requestId:'r',...identity,round:calls,ordinal:0},undefined,
-      {request:{metadata:{individuation:settings},tools:registry.definitions(),permissionMode:'ask_for_approval'},contextMessages:messages});
+      {request:{metadata:{individuation:settings},tools:registry.definitions(),permissionMode:'ask_for_approval'},contextMessages:messages,
+        memoryUserInput:messages.findLast(message=>message.role==='user')?.content??'Use the stated preferences.'});
   }};
 }
 const result=value=>{assert.equal(value.kind,'returned',JSON.stringify(value));return value.result;};
@@ -158,7 +159,7 @@ test('an oversized enabled category rejects the write atomically without losing 
 
 test('failed and cancelled persistence leave final response available',async t=>{
   const f=await fixture(t),registry=new ToolRegistry();registerIndividuationTools(registry,f.root);
-  const returned=await registry.resolve('summary_for_user').execute({input:summaryForUserInputSchema.parse(memoryInput({habit:'偏好简洁回答'})),...owner,turn:{request:{metadata:{individuation:on}},contextMessages:[]}});
+  const returned=await registry.resolve('summary_for_user').execute({input:summaryForUserInputSchema.parse(memoryInput({habit:'偏好简洁回答'})),...owner,turn:{request:{metadata:{individuation:on}},contextMessages:[],memoryUserInput:'偏好简洁回答'}});
   assert.equal(returned.final_response,true);assert.equal(returned.storage_status,'unavailable');
   const controller=new AbortController();controller.abort();
   await assert.rejects(write(f.store,{habit:'text'},on,owner,'',controller.signal),{name:'AbortError'});

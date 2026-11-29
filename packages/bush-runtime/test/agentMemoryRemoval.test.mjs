@@ -51,7 +51,7 @@ test('host has no private memory routes while shared habits, predictions and exe
   let serial = 0;
   const call = (name, args) => coordinator.execute({ protocol: 'bush.tool_call.v1', id: `call-${++serial}`, name, argumentsText: JSON.stringify(args) },
     { requestId: request.requestId, sessionId: request.sessionId, turnId: request.turnId, round: 1, ordinal: serial },
-    undefined, { request, contextMessages: request.messages });
+    undefined, { request, contextMessages: request.messages, memoryUserInput: request.messages[0].content });
   for (const name of retiredTools) {
     assert.equal((await call(name, {})).kind, 'failed');
     const schema = await call('get_tool_schema', { name });

@@ -7,11 +7,12 @@ import { bindWorkspaceFileAuthorization } from './workspaceFileAccess.js';
 import type { ToolHandlerContext, ToolRegistry } from "./toolRegistry.js";
 import { ModelImageStore } from "./modelImageStore.js";
 import { renderTextFields } from "./toolResultText.js";
+import { normalizeIndividuation, type IndividuationSettings } from '@cardbush/bush-protocol';
 
 export interface ExtendedBuiltinOptions {
   dataRoot?: string;
   readToolResult?: (locator: string) => unknown;
-  readToolResultText?: (locator: string, signal?: AbortSignal, sessionId?: string) => string | Promise<string>;
+  readToolResultText?: (locator: string, signal?: AbortSignal, sessionId?: string, settings?: IndividuationSettings) => string | Promise<string>;
   modelImages?: ModelImageStore;
 }
 
@@ -75,7 +76,8 @@ function registerArchivedToolResult(
       if (!readToolResult && !readToolResultText) throw new Error("Archived Tool result lookup is unavailable.");
       let serialized: string | undefined;
       if (readToolResultText) {
-        serialized = omitToolImageDataFromText(await readToolResultText(context.input.locator, context.signal, context.sessionId));
+        const settings = context.turn ? normalizeIndividuation(context.turn.request.metadata.individuation) : undefined;
+        serialized = omitToolImageDataFromText(await readToolResultText(context.input.locator, context.signal, context.sessionId, settings));
       } else {
         const native = readToolResult!(context.input.locator);
         serialized = JSON.stringify(omitToolImageData(native));

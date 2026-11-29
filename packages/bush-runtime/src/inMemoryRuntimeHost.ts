@@ -33,7 +33,8 @@ import { collectUnreferencedCache, sessionCacheKeys, blobCacheEntries, memoryCac
 import { RuntimeUiError } from './runtimeUiError.js';
 import { resolveSourceMemo, resolveSourceReferences, validateSourceMemoLinks } from "./sourceMemo.js";
 import { hasPendingUserSummary, registerIndividuationTools } from './individuationTools.js';
-import { recallIndividuation, changedIndividuation } from './individuationContext.js';
+import { recallIndividuation, changedIndividuation, checkpointMemoryReferences, turnMemoryUserInput } from './individuationContext.js';
+import { historyMemoryScope, memoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
 import { AssistantMemory } from './assistantMemory.js';
 import { IndividuationMemory } from './individuationMemory.js';
 import { PERSONALIZATION_COMMAND, normalizeIndividuation, individuationSettingsSchema, assistantFeedbackInputSchema, modelRequestSchema as memoryModelSchema } from '@cardbush/bush-protocol';
@@ -711,7 +712,7 @@ export class InMemoryRuntimeHost {
     this.#attachments = new AttachmentStore(runtimeDataRoot);
     registerExtendedBuiltins(this.#toolRegistry, {
       dataRoot: options.dataRoot,
-      readToolResultText: (locator, signal, sessionId) => this.#readArchivedToolResultText(locator, signal, sessionId),
+      readToolResultText: (locator, signal, sessionId, settings) => this.#readArchivedToolResultText(locator, signal, sessionId, settings),
       modelImages: this.#modelImages,
     });
     this.#createPermissionId = options.createPermissionId;
@@ -728,8 +729,8 @@ export class InMemoryRuntimeHost {
     });
     registerExecutionHistoryTool(this.#toolRegistry, this.#toolExecutions, signal => this.#sessions.listMetadata(signal));
     registerConversationHistoryTool(this.#toolRegistry, sessionId => this.#sessions.snapshot(sessionId),
-      (sessionId, input, signal) => sessionId === PERSONAL_ASSISTANT_SESSION && input.locator.startsWith('conversation-history://turns/assistant-')
-        ? this.#assistant.journal.modelHistory(sessionId).readOriginal(sessionId, input, signal) : undefined);
+      (sessionId, input, signal, settings) => sessionId === PERSONAL_ASSISTANT_SESSION && input.locator.startsWith('conversation-history://turns/assistant-')
+        ? this.#assistant.journal.modelHistory(sessionId).readOriginal(sessionId, input, signal, settings) : undefined);
     registerContextCompactionTool(this.#toolRegistry, (input) =>
       this.#applyContextCheckpoint(input),
     );
@@ -2528,11 +2529,41 @@ export class InMemoryRuntimeHost {
     const generatedMessages: GeneratedMessageFact[] = input.sessionCommit
       ? structuredClone(input.sessionCommit.generatedMessages)
       : [];
+    const memoryUserInput = () => input.internalTask ? undefined : turnMemoryUserInput(request, [
+      // A direct provider request has no trusted boundary in its historical
+      // prefix. Only a trailing user message can start a new response there.
+      ...(input.sessionCommit?.inputMessages ?? request.messages.slice(-1).map(message => ({ message }))),
+      ...generatedMessages,
+    ]);
     let activeContextCheckpoint: TurnContextCheckpoint | undefined = input.sessionCommit
       ?.activeContextCheckpoint
       ? structuredClone(input.sessionCommit.activeContextCheckpoint)
       : undefined;
     const priorSession = input.sessionCommit ? this.#sessions.snapshot(request.sessionId) : undefined;
+    const memorySettings = normalizeIndividuation(request.metadata.individuation);
+    const enabledMemory = memoryScope(memorySettings);
+    const priorMemoryFacts = enabledMemory === 3 ? [] : priorSession?.turns.flatMap(turn => turn.messages) ?? [];
+    const priorMemoryMessages = [...priorMemoryFacts.map(fact => fact.message), ...input.messages];
+    // Older checkpoint arguments may quote or paraphrase a memory. Their source
+    // facts still exist in the journal even when the assembled prefix omits them.
+    const legacySummaryHasHiddenMemory = enabledMemory !== 3 &&
+      projectMemoryHistory(priorMemoryMessages, memorySettings) !== priorMemoryMessages;
+    const checkpointVisibility = new Map<string, number>();
+    const markCheckpointMemory = (fact: GeneratedMessageFact) => {
+      const scope = fact.metadata?.individuationScope;
+      if (typeof scope !== 'number' || fact.message.role !== 'assistant') return;
+      for (const call of fact.message.toolCalls) if (call.name === CHECKPOINT_CONTEXT_TOOL) checkpointVisibility.set(call.id, scope);
+    };
+    [...priorMemoryFacts, ...generatedMessages].forEach(markCheckpointMemory);
+    const modelMemoryHistory = (history: ModelMessage[]) => input.internalTask ? history : projectMemoryHistory(history, memorySettings, id => {
+      const scope = checkpointVisibility.get(id);
+      return scope === undefined ? legacySummaryHasHiddenMemory : (scope & ~enabledMemory) !== 0;
+    });
+    const measureMemoryContext = (history: ModelMessage[], state: ModelProviderState, measuredUsage?: InputTokenUsage) => {
+      const projected = modelMemoryHistory(history);
+      return this.#measureContextPressure(request, projected, projected === history ? state : freshResponseChain(), input.signal, measuredUsage);
+    };
+    let checkpointMemoryScope = 0;
     const committedToolCallIds = modelToolCallIds(priorSession?.turns.flatMap(turn => turn.messages.map(fact => fact.message)) ?? []);
     for (const fact of [...priorSession?.turns.flatMap(turn => turn.messages) ?? [], ...generatedMessages]) {
       const references = taskResultReferenceSchema.array().safeParse(fact.metadata?.taskResultReferences);
@@ -2921,7 +2952,7 @@ export class InMemoryRuntimeHost {
             const commandMessage: ModelMessage = { role: 'assistant', content: '', toolCalls: [call] };
             messages.push(commandMessage);
             generatedMessages.push({ messageId: `msg_plugin_command_${request.turnId}`, createdAt: this.#sessionNow(), message: commandMessage });
-            const commandRound = await toolLoop.execute([call], { round: 1, assistantMessageId: `msg_plugin_command_${request.turnId}`, signal: input.signal, request, contextMessages: messages });
+            const commandRound = await toolLoop.execute([call], { round: 1, assistantMessageId: `msg_plugin_command_${request.turnId}`, signal: input.signal, request, contextMessages: messages, memoryUserInput: memoryUserInput() });
             for (const [index, message] of commandRound.messages.entries()) {
               messages.push(message); generatedMessages.push({ messageId: `msg_plugin_command_result_${request.turnId}_${index}`, createdAt: this.#sessionNow(), message });
             }
@@ -3030,7 +3061,7 @@ export class InMemoryRuntimeHost {
               const ids = started.payload.preparedTurnIds ?? [];
               if (ids.length && ids.every(id => session.turns.find(turn => turn.turnId === id)?.contextToolHandoff)) {
                 compactionInputTokensBefore = started.payload.estimatedInputTokens;
-                const measured = await this.#measureContextPressure(request, messages, providerState, input.signal);
+                const measured = await measureMemoryContext(messages, providerState);
                 completeContextCompaction({ summaries: ids.map(turnId => ({ turnId })) }, measured, started.payload.method);
                 forceContextCompaction = false;
                 const stopped = await resumeAfterCompaction();
@@ -3045,13 +3076,7 @@ export class InMemoryRuntimeHost {
           }
         }
         if (!compactionTransaction) {
-          dispatchPressure = await this.#measureContextPressure(
-            request,
-            messages,
-            providerState,
-            input.signal,
-            inputTokenUsage,
-          );
+          dispatchPressure = await measureMemoryContext(messages, providerState, inputTokenUsage);
         }
         if (input.sessionCommit && !compactionTransaction) {
           const pressure = dispatchPressure;
@@ -3103,7 +3128,7 @@ export class InMemoryRuntimeHost {
               });
               if (prepared) {
                 const measured = contextToolHandoffAdmissionPressure(pressure,
-                  await this.#measureContextPressure(request, prepared.context.messages, freshResponseChain(), input.signal));
+                  await measureMemoryContext(prepared.context.messages, freshResponseChain()));
                 if (measured && fitsContextRequest(measured) && measured.estimatedPromptTokens < pressure.estimatedPromptTokens &&
                   measured.estimatedPromptTokens <= contextCompactionTarget(pressure) &&
                   (!measured.requestBody || measured.requestBody.bytes < measured.requestBody.maxBytes * 0.875)) {
@@ -3191,12 +3216,18 @@ export class InMemoryRuntimeHost {
             const maintenanceEvents = this.#eventLog.replay(request.sessionId, request.turnId);
             const startedAt = maintenanceEvents.find(event => event.kind === 'context_compaction_started' &&
               event.payload.compactionId === activeContextCompaction?.compactionId)?.sequence ?? Infinity;
+            const projectedSource = modelMemoryHistory(sourceMessages);
+            checkpointMemoryScope = enabledMemory === 0 ? 0 : enabledMemory & historyMemoryScope([
+              ...priorSession?.turns.flatMap(turn => turn.messages.map(fact => fact.message)) ?? [],
+              ...projectedSource,
+            ]);
             compactionTransaction = new ContextCompactionTransaction({
-              messages: sourceMessages, prefixMessageCount: input.sessionCommit.prefixMessages.length, continuation,
+              messages: projectedSource, prefixMessageCount: input.sessionCommit.prefixMessages.length,
+              continuation: continuation && modelMemoryHistory(continuation),
               sources: compactionScope.sources, state, pressure, inputFormat: checkpointFormat,
               isolateSources: isolateCheckpointSources,
               originalSourceRanges: allSources,
-              currentInputMessages: input.sessionCommit.inputMessages.map(item => item.message),
+              currentInputMessages: modelMemoryHistory(input.sessionCommit.inputMessages.map(item => item.message)),
               handoffEvidence: new Map(turns.flatMap(turn => turn.handoffEvidence ? [[turn.turnId, turn.handoffEvidence] as const] : [])),
               outputTokens: contextBudgetForPressure(pressure).compactionOutputTokens,
               maximumOutputTokens: contextBudgetForPressure(pressure).compactionOutputTokens, restoredFailures,
@@ -3244,8 +3275,8 @@ export class InMemoryRuntimeHost {
 
         const contextCompactionRequired = Boolean(compactionTransaction);
         let compactionJob = compactionTransaction?.job();
-        let dispatchMessages = messages;
-        let dispatchProviderState = providerState;
+        let dispatchMessages = modelMemoryHistory(messages);
+        let dispatchProviderState = dispatchMessages === messages ? providerState : freshResponseChain();
         let dispatchOutputTokens = request.maxOutputTokens;
         if (compactionTransaction && compactionJob) {
           saveIncrementalMessages();
@@ -3862,7 +3893,7 @@ export class InMemoryRuntimeHost {
             const candidateMessages: GeneratedMessageFact[] = [{
               messageId: completedProjector.messageId,
               createdAt: this.#sessionNow(),
-              metadata: { runtimeMaintenance: "context_compaction" },
+              metadata: { runtimeMaintenance: "context_compaction", individuationScope: checkpointMemoryScope },
               message: {
                 role: "assistant", content: completedRound.text,
                 ...(completedRound.reasoning ? { reasoningContent: completedRound.reasoning } : {}),
@@ -3882,6 +3913,7 @@ export class InMemoryRuntimeHost {
                 ...checkpointResult(checkpoint, session),
               }) },
             }];
+            markCheckpointMemory(candidateMessages[0]!);
             const candidateCheckpoint: TurnContextCheckpoint = {
               projectionVersion: "exchange_v1", throughMessageId: receiptId,
               inputMessageCount: input.sessionCommit!.inputMessages.length,
@@ -3916,11 +3948,16 @@ export class InMemoryRuntimeHost {
               candidateContext.push(message);
               candidateMessages.push({ messageId: `msg_individuation_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message });
             }
+            const memoryReferences = checkpointMemoryReferences(messages, candidateContext);
+            if (memoryReferences) {
+              candidateContext.push(memoryReferences);
+              candidateMessages.push({ messageId: `memory_checkpoint_${request.turnId}_${round}`,
+                createdAt: this.#sessionNow(), message: memoryReferences });
+            }
             // A complete summary is only a candidate: its real call, receipt,
             // retained instructions and provider framing must fit the next input.
             // Do not persist coverage or announce completion before this check.
-            const candidatePressure = await this.#measureContextPressure(request, candidateContext,
-              freshResponseChain(), input.signal);
+            const candidatePressure = await measureMemoryContext(candidateContext, freshResponseChain());
             const ineffective = candidatePressure && compactionScope &&
               (candidatePressure.estimatedPromptTokens > compactionScope.targetInputTokens ||
                 Boolean(candidatePressure.requestBody && candidatePressure.requestBody.bytes >= candidatePressure.requestBody.maxBytes * 0.875));
@@ -4002,13 +4039,7 @@ export class InMemoryRuntimeHost {
               generatedMessages,
               activeContextCheckpoint,
             );
-            const pressure = await this.#measureContextPressure(
-              request,
-              messages,
-              providerState,
-              input.signal,
-              inputTokenUsage,
-            );
+            const pressure = await measureMemoryContext(messages, providerState, inputTokenUsage);
             const mayRetry = Boolean(
               pressure &&
               requiresContextCompactionBeforeRound(pressure) &&
@@ -4205,7 +4236,8 @@ export class InMemoryRuntimeHost {
           assistantMessageId: completedProjector.messageId,
           signal: input.signal,
           request,
-          contextMessages: messages,
+          contextMessages: modelMemoryHistory(messages),
+          memoryUserInput: memoryUserInput(),
           toolNameScope: completedToolNameScope,
           modelContextIngressBudgetTokens: contextToolIngressTokenBudget({
             pressure: dispatchPressure,
@@ -4861,7 +4893,8 @@ export class InMemoryRuntimeHost {
     throw Object.assign(new Error(`Permission ${answer.permissionId} is not pending.`), { code: 'permission_not_pending' });
   }
 
-  async #readArchivedToolResultText(locator: string, signal?: AbortSignal, readerSessionId?: string): Promise<string> {
+  async #readArchivedToolResultText(locator: string, signal?: AbortSignal, readerSessionId?: string,
+    settings?: ReturnType<typeof normalizeIndividuation>): Promise<string> {
     const reference = parseToolResultReference(locator);
     if (!reference) throw new Error('Invalid archived Tool result locator.');
     if (reference.kind === 'history') {
@@ -4871,7 +4904,7 @@ export class InMemoryRuntimeHost {
         const page = await this.#toolExecutions.historySummaries(session.sessionId, signal);
         const entry = page.entries.find(entry => entry.id === reference.id);
         if (entry?.toolCallId) return this.#readArchivedToolResultText(
-          `tool-result://${[entry.sessionId, entry.turnId, entry.toolCallId].map(encodeURIComponent).join('/')}`, signal, readerSessionId);
+          `tool-result://${[entry.sessionId, entry.turnId, entry.toolCallId].map(encodeURIComponent).join('/')}`, signal, readerSessionId, settings);
       }
       throw new Error('Archived history result is deleted or outside this conversation/project.');
     }
@@ -4887,6 +4920,14 @@ export class InMemoryRuntimeHost {
       : { runtimeError: record.error };
     let text = record.modelText !== undefined ? omitToolImageDataFromText(record.modelText)
       : JSON.stringify(modelFacingNativeToolResult(native, record.toolCall.name)) ?? "null";
+    if (settings && memoryScope(settings) !== 3) {
+      const exchange: ModelMessage[] = [
+        { role: 'assistant', content: '', toolCalls: [record.toolCall] },
+        { role: 'tool', content: text, toolCallId: record.toolCall.id },
+      ];
+      const projected = projectMemoryHistory(exchange, settings);
+      if (projected !== exchange) return projected[1]!.content;
+    }
     // Older journals contain native MCP images but no durable model-facing locator.
     if (!text.includes('"runtime_image_files":')) {
       const prepared = await snapshotMcpImages(native, toolCallId!, this.#modelImages, signal);

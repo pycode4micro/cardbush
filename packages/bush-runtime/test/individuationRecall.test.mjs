@@ -8,7 +8,7 @@ import { normalizeIndividuation, checkHabitInputSchema } from '@cardbush/bush-pr
 import { ToolRegistry, ToolExecutionCoordinator, InMemoryRuntimeHost } from '../dist/index.js';
 import { IndividuationStore } from '../dist/individuationStore.js';
 import { registerIndividuationTools, deliveredMemoryIds, deliveredMemoryVersions } from '../dist/individuationTools.js';
-import { memoryTokens } from '../dist/individuationText.js';
+import { memoryHash, memoryTokens } from '../dist/individuationText.js';
 
 const on=normalizeIndividuation({habits:true,predictions:true}),habits=normalizeIndividuation({habits:true});
 const owner={sessionId:'source',turnId:'first'};
@@ -23,7 +23,8 @@ async function fixture(t){
     async tool(name,args,messages=[],settings=on){
       const id=`call-${++calls}`,result=await coordinator.execute({protocol:'bush.tool_call.v1',id,name,argumentsText:JSON.stringify(args)},
         {requestId:'r',sessionId:'query',turnId:'t',round:calls,ordinal:0},undefined,
-        {request:{metadata:{individuation:settings},tools:registry.definitions(),permissionMode:'ask_for_approval'},contextMessages:messages});
+        {request:{metadata:{individuation:settings},tools:registry.definitions(),permissionMode:'ask_for_approval'},contextMessages:messages,
+          memoryUserInput:messages.findLast(message=>message.role==='user')?.content??(name==='summary_for_user'?'Use the stated preferences.':undefined)});
       assert.equal(result.kind,'returned',JSON.stringify(result));return result.result;
     },
   };
@@ -193,6 +194,48 @@ test('write receipts expose IDs, deterministic replay, refusal and no false conf
   await assert.rejects(f.store.summarize({habit:{text:'different'}},on,operation),/reused/);
   const rejected=await f.tool('summary_for_user',{habit:{text:'字'.repeat(300)}});assert.equal(rejected.final_response,true);assert.equal(rejected.writes[0].reason,'note_too_long');
   const skipped=await f.tool('summary_for_user',{prediction:{text:'not saved'}},[],habits);assert.equal(skipped.writes[0].status,'skipped');
+});
+
+test('punctuation and applicability remain distinct in write receipts and recall', async t => {
+  const {store} = await fixture(t);
+  const op = {...owner, operationId:'store-export-path'};
+  const subfolder = {habit:{text:'Store exports in reports/east'}};
+  const hyphenated = {habit:{text:'Store exports in reports-east'}};
+  const primary = await store.summarize(subfolder, on, op);
+  await assert.rejects(store.summarize(hyphenated, on, op), /reused with different input/);
+  assert.deepEqual(await store.summarize(subfolder, on, op), primary);
+  const other = await store.summarize(hyphenated, on, {...op, operationId:'hyphenated-path'});
+  assert.notEqual(firstId(other), firstId(primary));
+  const paths = await store.read({ ids:[firstId(primary),firstId(other)] }, on);
+  assert.deepEqual(paths.memories.map(row=>row.text), [subfolder.habit.text, hyphenated.habit.text]);
+
+  const text = 'Default exports to XLSX';
+  const finance = await store.summarize({habit:{text,applies_when:'investmentreport'}}, on, owner);
+  const inventory = await store.summarize({habit:{text,applies_when:'warehouseinventory'}}, on, owner);
+  const previous = await store.read({topics:['investmentreport']}, on);
+  assert.deepEqual(previous.memories.map(row=>row.id),[firstId(finance)]);
+  const next = await store.read({topics:['warehouseinventory']}, on, previous.memories.map(row=>row.id));
+  assert.equal(next.status,'ok');
+  assert.deepEqual(next.memories.map(row=>[row.id,row.applies_when]),[[firstId(inventory),'warehouseinventory']]);
+  const delivered = [...previous.memories,...next.memories].map(row=>row.id);
+  assert.equal((await store.read({topics:['warehouseinventory']},on,delivered)).status,'already_supplied');
+});
+
+test('an exact legacy habit keeps its ID without merging a different path', async t => {
+  const f = await fixture(t);
+  const first = {habit:{text:'Write to reports/east'}}, other = {habit:{text:'Write to reports-east'}};
+  await f.store.summarize({habit:{text:'Initialize fixture'}},on,owner);
+  const legacyId = 'habit_'+memoryHash(JSON.stringify([first.habit.text,'','']));
+  const db = new DatabaseSync(f.path);
+  try {
+    db.prepare('INSERT INTO memory_records(id,kind,text,scope,tokens,created,updated) VALUES(?,?,?,?,?,?,?)')
+      .run(legacyId,'habit',first.habit.text,1,10,f.now(),f.now());
+  } finally { db.close(); }
+  assert.equal(firstId(await f.store.summarize(first,on,owner)),legacyId);
+  const created = await f.store.summarize(other,on,owner);
+  assert.notEqual(firstId(created),legacyId);
+  const records = await f.store.read({ids:[legacyId,firstId(created)]},on);
+  assert.deepEqual(records.memories.map(row=>row.text),[first.habit.text,other.habit.text]);
 });
 
 test('conditions are searchable; expired predictions leave recall and evidence but remain readable',async t=>{

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_MAX_CONTEXT_TOKENS, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type ToolDefinition } from '@cardbush/bush-protocol';
+import { DEFAULT_MAX_CONTEXT_TOKENS, normalizeIndividuation, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type ToolDefinition } from '@cardbush/bush-protocol';
+import { historyMemoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
 import { AssistantModelHistory } from './assistantModelHistory.js';
 import { projectAssistantReceipts } from './assistantHistoryProjection.js';
 import { compactionHeadroom } from './contextCompactionScope.js';
@@ -43,7 +44,8 @@ function checkpointPairs(messages: ModelMessage[]) {
 }
 export function assistantCheckpointPlan(history: ReturnType<AssistantModelHistory['read']>, parent: RuntimeSessionTurnRequest, tasks: unknown[] = []) {
   const { tokens, capacity, high, total } = workingSet(parent, history.memory);
-  const before = total(history.messages);
+  const settings = normalizeIndividuation(parent.metadata.individuation);
+  const before = total(projectMemoryHistory(history.messages, settings));
   if (before < high) return;
   const units = completeContextUnits(history.messages);
   if (units.length <= assistantWorkingSetPolicy.recentUnits) return;
@@ -63,7 +65,7 @@ export function assistantCheckpointPlan(history: ReturnType<AssistantModelHistor
   // The checkpoint serializes reasoning and tool envelopes as plain text. Its
   // budget must measure that representation, not the original chat projection.
   const sourceTokens = (messages: ModelMessage[]) => tokens([{ role: 'user', content: serializeRealtimeContextSource({
-    previousSummary: history.summary, pairs: checkpointPairs(messages),
+    previousSummary: history.summary, pairs: checkpointPairs(projectMemoryHistory(messages, settings)),
   }, tasks, true) }]);
   let selected = 0, upper = cut;
   while (selected < upper) {
@@ -111,17 +113,18 @@ export class AssistantContextMaintenance {
   }
   async compact(history: AssistantModelHistory, parent: RuntimeSessionTurnRequest, provider: ModelProvider,
     checkpoint: ToolDefinition, signal: AbortSignal, tasks: unknown[], afterCheckpoint?: (before: ModelMessage[], after: ModelMessage[]) => void) {
+    const settings = normalizeIndividuation(parent.metadata.individuation);
     for (;;) {
       signal.throwIfAborted();
       if (history.replyInputs()?.length) return;
-      const source = history.read();
+      const source = history.read(settings);
       const { high, capacity, total } = workingSet(parent, source.memory);
-      const before = total(source.messages);
+      const before = total(projectMemoryHistory(source.messages, settings));
       if (before < high) return;
       const started = performance.now();
       let afterTokens = before;
       if (tryAssistantReceiptProjection(history, source, assistantWorkingSetPolicy.recentUnits, candidate => {
-        afterTokens = total(candidate);
+        afterTokens = total(projectMemoryHistory(candidate, settings));
         // Accept a useful local reduction with the ordinary minimum headroom.
         // Requiring the ideal target here would charge a model call just to gain
         // a small amount of extra space, despite an already usable projection.
@@ -134,22 +137,25 @@ export class AssistantContextMaintenance {
       }
       const plan = assistantCheckpointPlan(source, parent, tasks);
       if (!plan) return;
+      const projected = projectMemoryHistory(plan.messages, settings);
       this.state = { phase: 'running', beforeTokens: plan.before, checkpoints: this.state.checkpoints };
       const summary = await compactRealtimeContext(provider, {
         job: { jobId: randomUUID(), sessionId: parent.sessionId, revision: source.through, through: plan.through,
           previousSummary: source.summary, maxSummaryCharacters: assistantWorkingSetPolicy.summaryCharacters,
-          pairs: checkpointPairs(plan.messages) },
+          pairs: checkpointPairs(projected) },
         model: parent,
       }, checkpoint, signal, tasks, { timeoutMs: 180_000, maintenance: 'assistant_context_compaction' });
       signal.throwIfAborted();
       const latest = history.read();
       if (latest.through !== source.through || history.replyInputs()?.length ||
         JSON.stringify(latest.messages.slice(0, plan.messages.length)) !== JSON.stringify(plan.messages)) return;
-      history.checkpoint(plan.through, summary.summary, [], Math.min(6000, Math.floor(capacity * 0.2)));
-      const after = history.read();
+      history.checkpoint(plan.through, summary.summary, [], Math.min(6000, Math.floor(capacity * 0.2)),
+        source.summaryScope | historyMemoryScope(projected));
+      const after = history.read(settings);
       afterCheckpoint?.(source.messages, after.messages);
-      const remaining = estimateContextPressure({ ...parent, protocol: 'bush.model_request.v1', messages: after.messages, tools: [],
-        metadata: { ...parent.metadata, contextWindowTokens: Number(parent.metadata.contextWindowTokens) || DEFAULT_MAX_CONTEXT_TOKENS } }, after.messages)!;
+      const projectedAfter = projectMemoryHistory(after.messages, settings);
+      const remaining = estimateContextPressure({ ...parent, protocol: 'bush.model_request.v1', messages: projectedAfter, tools: [],
+        metadata: { ...parent.metadata, contextWindowTokens: Number(parent.metadata.contextWindowTokens) || DEFAULT_MAX_CONTEXT_TOKENS } }, projectedAfter)!;
       this.state = { phase: 'completed', checkpoints: this.state.checkpoints + 1, beforeTokens: plan.before,
         afterTokens: remaining.estimatedPromptTokens + Math.ceil(after.memory.length / 4), durationMs: Math.round(performance.now() - started) };
     }

@@ -15,6 +15,12 @@ const noteProperties={text:{type:'string',maxLength:1600,description:'One concis
   expires_at:{type:'string',format:'date-time',description:'Optional ISO expiry. Predictions default to 7 days; habits do not expire by default.'}};
 const noteSchema={type:'object',additionalProperties:false,required:['text'],properties:noteProperties};
 
+export function memoryWriteRejection(user: string | undefined) {
+  if (user !== undefined) return;
+  return { status: 'rejected', code: 'memory_requires_user_input', saved: false,
+    reason: 'Save or correct memory only from new user input. Background results and agent assignments are not user input.' };
+}
+
 function memoryTarget(argumentsText: string) {
   try { return JSON.parse(argumentsText).name === 'check_habit'; } catch { return false; }
 }
@@ -68,8 +74,12 @@ export function registerIndividuationTools(registry: ToolRegistry, path: string,
     execute:async context=>{
       context.signal?.throwIfAborted();
       const settings=normalizeIndividuation(context.turn?.request.metadata.individuation);
-      const user=[...(context.turn?.contextMessages??[])].reverse().find(m=>m.role==='user'&&m.visibility!=='internal')?.content??'';
+      const user = context.turn?.memoryUserInput;
       const handoff = preparedToolHandoffReceipt(context.input.tool_summary, context.turn?.contextMessages);
+      const rejection = memoryWriteRejection(user);
+      if (rejection && (settings.habits && context.input.habit || settings.predictions && context.input.prediction)) {
+        return { ...rejection, status: 'ok', final_response: true, ...handoff, writes: [] };
+      }
       try {
         const recorded=await store.summarize({habit:context.input.habit,prediction:context.input.prediction},settings,{...context,operationId:context.toolCall?.id},user,context.signal);
         if(context.turn) memory?.schedule(settings);
@@ -122,7 +132,9 @@ export function registerIndividuationTools(registry: ToolRegistry, path: string,
     decodeInput:value=>memoryChangeSchema.refine(value=>value.action!=='confirm','Only the user can confirm memory in settings.').parse(value),
     execute:async context=>{
       const settings=normalizeIndividuation(context.turn?.request.metadata.individuation);
-      const user=[...(context.turn?.contextMessages??[])].reverse().find(m=>m.role==='user'&&m.visibility!=='internal')?.content??'';
+      const user = context.turn?.memoryUserInput;
+      const rejection = memoryWriteRejection(user);
+      if (rejection) return rejection;
       return store.change(context.input,settings,{...context,operationId:context.toolCall.id},'agent',user,context.signal);
     },
   });

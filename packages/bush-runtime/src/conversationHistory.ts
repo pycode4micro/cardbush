@@ -1,5 +1,6 @@
-import type { ModelMessage, SessionSnapshot } from '@cardbush/bush-protocol';
+import { normalizeIndividuation, type IndividuationSettings, type ModelMessage, type SessionSnapshot } from '@cardbush/bush-protocol';
 import type { ToolRegistry } from './toolRegistry.js';
+import { memoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
 
 /** Relative to the reading conversation, so forks keep valid Turn locators. */
 export function conversationHistoryLocator(first: string, last = first): string {
@@ -26,7 +27,7 @@ export interface HistoryReadInput {
   locator: string; offset: number; maxChars: number; revision?: number;
 }
 
-export function readConversationHistory(session: SessionSnapshot, input: HistoryReadInput) {
+export function readConversationHistory(session: SessionSnapshot, input: HistoryReadInput, settings?: IndividuationSettings) {
   const match = /^conversation-history:\/\/turns\/([^/]+)\/([^/]+)$/.exec(input.locator);
   if (!match) throw new Error('Use an exact conversation-history://turns/first/last locator.');
   if (input.revision !== undefined && input.revision !== session.revision) throw new Error('Conversation history changed; restart the read at offset 0.');
@@ -36,9 +37,18 @@ export function readConversationHistory(session: SessionSnapshot, input: History
   const superseded = new Set(session.supersededMessageIds);
   // NDJSON permits bounded pages even when a single visible message is large.
   let position = 0, text = '';
-  for (const turn of session.turns.slice(first, last + 1)) for (const item of turn.messages) {
-    const record = JSON.stringify({ turn_id: turn.turnId, message_id: item.messageId, recorded_at: item.createdAt,
-      superseded: superseded.has(item.messageId), message: visibleHistoryMessage(item.message) }) + '\n';
+  const facts = session.turns.slice(first, last + 1).flatMap(turn => turn.messages);
+  const original = facts.map(item => item.message);
+  let projected = original;
+  if (settings && memoryScope(settings) !== 3) {
+    const history = session.turns.flatMap(turn => turn.messages.map(item => item.message));
+    const hidesMemory = projectMemoryHistory(history, settings) !== history;
+    projected = projectMemoryHistory(original, settings, () => hidesMemory);
+  }
+  for (const [index, item] of facts.entries()) {
+    const message = projected[index]!;
+    const record = JSON.stringify({ turn_id: item.turnId, message_id: item.messageId, recorded_at: item.createdAt,
+      superseded: superseded.has(item.messageId), message: visibleHistoryMessage(message) }) + '\n';
     const end = position + record.length;
     if (end > input.offset && text.length < input.maxChars) {
       text += record.slice(Math.max(0, input.offset - position), Math.max(0, input.offset - position) + input.maxChars - text.length);
@@ -52,7 +62,7 @@ export function readConversationHistory(session: SessionSnapshot, input: History
 }
 
 export function registerConversationHistoryTool(registry: ToolRegistry, snapshot: (sessionId: string) => SessionSnapshot | undefined,
-  assistantReader?: (sessionId: string, input: HistoryReadInput, signal?: AbortSignal) => Promise<unknown> | undefined) {
+  assistantReader?: (sessionId: string, input: HistoryReadInput, signal?: AbortSignal, settings?: IndividuationSettings) => Promise<unknown> | undefined) {
   registry.register<{ locator: string; offset: number; maxChars: number; revision?: number }>({
     deferredSchema: true,
     definition: { name: 'read_conversation_history',
@@ -76,11 +86,12 @@ export function registerConversationHistoryTool(registry: ToolRegistry, snapshot
     },
     execute(context) {
       context.signal?.throwIfAborted();
-      const assistantPage = assistantReader?.(context.sessionId, context.input, context.signal);
+      const settings = context.turn ? normalizeIndividuation(context.turn.request.metadata.individuation) : undefined;
+      const assistantPage = assistantReader?.(context.sessionId, context.input, context.signal, settings);
       if (assistantPage) return assistantPage;
       const session = snapshot(context.sessionId);
       if (!session) throw new Error('This conversation is no longer available.');
-      return readConversationHistory(session, context.input);
+      return readConversationHistory(session, context.input, settings);
     },
   });
 }

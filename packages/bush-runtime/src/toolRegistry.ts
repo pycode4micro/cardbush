@@ -61,6 +61,8 @@ export interface ToolAdmissionContext<TInput = unknown> {
   turn?: {
     request: ModelRequest;
     contextMessages: ModelMessage[];
+    /** Current user input verified by the host, never inferred from model history. */
+    memoryUserInput?: string;
     signal?: AbortSignal;
     /** Ephemeral aliases from this completed model request; never persisted as authority. */
     toolNameScope?: ToolNameScope;

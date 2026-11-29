@@ -13,7 +13,8 @@ import {
 
 test('an unspecified context window defaults to 530k while explicit model limits are preserved', () => {
   const input = { requestId: 'context', sessionId: 'context', turnId: 'context', messageId: 'context',
-    createdAt: '2026-09-08T00:00:00Z', localDate: '2026-09-08', userText: 'test', model: 'fixture', tools: [] };
+    createdAt: '2026-09-08T00:00:00Z', localDate: '2026-09-08', userText: 'test', model: 'fixture', tools: [],
+    permissionMode: 'ask_for_approval' };
   assert.equal(DEFAULT_MAX_CONTEXT_TOKENS, 530_000);
   assert.equal(createProductAgentTurnRequest(input).metadata.contextWindowTokens, 530_000);
   assert.equal(createProductAgentTurnRequest({ ...input, maxContextTokens: 128_000 }).metadata.contextWindowTokens, 128_000);
@@ -22,7 +23,7 @@ test('an unspecified context window defaults to 530k while explicit model limits
 test('dynamic Skill selection keeps exclusions without freezing the installed catalog', () => {
   const input = { requestId: 'dynamic', sessionId: 'dynamic', turnId: 'dynamic', messageId: 'dynamic',
     createdAt: '2026-09-06T00:00:00Z', localDate: '2026-09-06',
-    userText: 'test', model: 'fixture', tools: [], disabledSkills: ['disabled-skill'] };
+    userText: 'test', model: 'fixture', tools: [], disabledSkills: ['disabled-skill'], permissionMode: 'ask_for_approval' };
   const dynamic = createProductAgentTurnRequest(input);
   assert.equal('allowedSkills' in dynamic.metadata, false);
   assert.deepEqual(dynamic.metadata.disabledSkills, ['disabled-skill']);

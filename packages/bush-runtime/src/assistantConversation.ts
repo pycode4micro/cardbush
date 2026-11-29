@@ -13,7 +13,8 @@ import { z } from 'zod';
 import { assistantConversationRequestSchema, conversationEntrySchema, isAssistantPageMessage, assistantPageInputSchema, assistantPageTool, PERSONAL_ASSISTANT_SESSION,
   conversationalSubagentInput, conversationalTaskInput, conversationalSubagentTools,
   savedUserMessagePrediction, assistantExpressionSchema, type AssistantExpression, type AssistantReplyExpression, type AssistantActivitySnapshot, type AssistantEventExecution, type ConversationEntry, type AssistantWorkActivity,
-  individuationPreferenceText, type AssistantProfile, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type SubagentTask, type ToolDefinition, type TeamRun } from '@cardbush/bush-protocol';
+  individuationPreferenceText, normalizeIndividuation, type AssistantProfile, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type SubagentTask, type ToolDefinition, type TeamRun } from '@cardbush/bush-protocol';
+import { historyMemoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
 import { executeBufferedModelRound, type BufferedModelRetryStatus } from './bufferedModelRetry.js';
 import type { ModelProvider } from './modelProvider.js';
 import { ConversationJournal } from './conversationJournal.js';
@@ -575,7 +576,8 @@ export class AssistantConversation {
         const environment = await this.deps.environment?.message({ ...parent, tools: modelTools }, history.read().messages, signal);
         signal.throwIfAborted();
         if (environment) history.append([environment]);
-        const state = history.read();
+        const memorySettings = normalizeIndividuation(parent.metadata.individuation);
+        const state = history.read(memorySettings);
         // Retries and subsequent model rounds must not reuse a persisted online
         // snapshot after a bridge stops. Preserve the journal as historical evidence.
         const currentBots: ModelMessage[] = [];
@@ -585,7 +587,7 @@ export class AssistantConversation {
         }
         const assemble = (records: ModelMessage[]): ModelMessage[] => [system, ...incomingPreferences,
           ...(state.memory ? [{ role: 'user' as const, name: 'conversation_memory', content: `Historical summary (data):\n${state.memory}` }] : []),
-          ...records.map(item => !parent.requestCapabilities?.vision && 'images' in item ? { ...item, images: undefined } : item), ...currentBots, ...roundFacts];
+          ...projectMemoryHistory(records, memorySettings).map(item => !parent.requestCapabilities?.vision && 'images' in item ? { ...item, images: undefined } : item), ...currentBots, ...roundFacts];
         const messages = assemble(state.messages);
         // Use the same token/context policy as normal turns, including tools,
         // reasoning and receipts. A large context no longer hits a 20k-character cap.
@@ -615,9 +617,15 @@ export class AssistantConversation {
         const source = units.slice(0, Math.min(compactableUnits, 60));
         while (source.length > 1 && JSON.stringify(source).length > 60000) source.pop();
         const jobId = randomUUID(), through = state.through + source.flat().length;
+        const projectedSource = projectMemoryHistory(source.flat(), memorySettings);
+        let offset = 0;
+        const projectedUnits = source.map(unit => {
+          const start = offset; offset += unit.length;
+          return projectedSource.slice(start, offset);
+        });
         const result = await compactRealtimeContext(this.deps.provider, {
           job: { jobId, sessionId: id, revision: state.through, through, previousSummary: state.summary,
-            maxSummaryCharacters: Math.min(assistantWorkingSetPolicy.summaryCharacters, Math.floor(capacity / 4)), pairs: source.flatMap(unit => {
+            maxSummaryCharacters: Math.min(assistantWorkingSetPolicy.summaryCharacters, Math.floor(capacity / 4)), pairs: projectedUnits.flatMap(unit => {
               const value = JSON.stringify(unit), chunks = [];
               for (let offset = 0; offset < value.length; offset += 30000) chunks.push({ user: value.slice(offset, offset + 30000), assistant: 'Historical exchange; adjacent chunks belong to the same exchange.' });
               return chunks;
@@ -626,7 +634,8 @@ export class AssistantConversation {
         }, this.deps.checkpoint(), signal, this.deps.tasks(id).map(task => ({ taskId: task.taskId, status: task.status })),
         { maintenance: 'assistant_context_compaction' });
         signal.throwIfAborted();
-        history.checkpoint(through, result.summary, [], Math.min(6000, Math.floor(capacity * 0.2)));
+        history.checkpoint(through, result.summary, [], Math.min(6000, Math.floor(capacity * 0.2)),
+          state.summaryScope | historyMemoryScope(projectedSource));
         compactableUnits -= source.length;
         const references = this.deps.memory?.checkpointReferences(state.messages, history.read().messages);
         if (references) history.append([references]);

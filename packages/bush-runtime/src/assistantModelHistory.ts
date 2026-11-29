@@ -3,16 +3,18 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { modelMessageSchema, type ModelMessage } from '@cardbush/bush-protocol';
+import { modelMessageSchema, type IndividuationSettings, type ModelMessage } from '@cardbush/bush-protocol';
 import { taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
 import { modelToolCallIds } from './modelReplay.js';
 import { assistantHistoryLocator, checkpointEvidence, type AssistantHistoryEvidence, type ReceiptProjection } from './assistantHistoryProjection.js';
 import { visibleHistoryMessage, type HistoryReadInput } from './conversationHistory.js';
+import { historyMemoryScope, isMemoryHistoryCall, memoryScope, projectMemoryEvidence, projectMemoryHistory } from './memoryHistoryProjection.js';
 
 const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('append'), messages: z.array(modelMessageSchema), entryIds: z.array(z.string()), taskResults: z.array(taskResultReferenceSchema).default([]), replyInputs: z.array(z.string()).optional() }),
   z.object({ type: z.literal('checkpoint'), through: z.number().int().nonnegative(), summary: z.string(), entryIds: z.array(z.string()).default([]),
-    generation: z.string().uuid().optional(), evidence: z.array(z.object({ index: z.number().int().nonnegative(),
+    generation: z.string().uuid().optional(), memoryScope: z.number().int().min(0).max(3).optional(),
+    evidence: z.array(z.object({ index: z.number().int().nonnegative(),
       role: z.enum(['user', 'tool']), text: z.string(), excerpt: z.literal(true).optional() })).optional() }),
   z.object({ type: z.literal('project'), generation: z.string().uuid(), updates: z.array(z.object({
     index: z.number().int().nonnegative(), callId: z.string(), content: z.string() })) }),
@@ -29,15 +31,17 @@ export class AssistantModelHistory {
   private activeReplyInputs?: string[];
   private through = 0;
   private summary = '';
+  private summaryScope = 0;
   private generation: string = randomUUID();
   private hasArchiveLocator = false;
   private evidence: AssistantHistoryEvidence[] = [];
   constructor(private readonly path: string) {}
 
-  read() {
+  read(settings?: IndividuationSettings) {
     if (!this.loaded) {
       this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = '';
       this.hasArchiveLocator = false; this.evidence = [];
+      this.summaryScope = 0;
       if (existsSync(this.path)) {
         const raw = readFileSync(this.path, 'utf8'), lines = raw.split('\n');
         for (let index = 0; index < lines.length; index++) {
@@ -62,15 +66,21 @@ export class AssistantModelHistory {
         catch (error) { this.loaded = false; throw error; }
       }
     }
+    const scope = settings ? memoryScope(settings) : 3;
+    const summary = (this.summaryScope & ~scope) === 0 ? this.summary : '';
     return { messages: structuredClone(this.records), entryIds: new Set(this.consumed),
       taskResults: [...this.taskResults.values()],
-      through: this.through, summary: this.summary, memory: this.memoryText() };
+      through: this.through, summary, summaryScope: summary ? this.summaryScope : 0, memory: this.memoryText(summary, settings) };
   }
-  private memoryText() {
-    if (!this.through || !this.hasArchiveLocator) return this.summary;
-    return [this.summary, 'Original visible records: ' + assistantHistoryLocator(this.generation, 0, this.through - 1),
-      ...(this.evidence.length ? ['Historical records in original order. To reread one record, use its index for both endpoints: ' +
-        JSON.stringify(this.evidence)] : [])].join('\n');
+  private memoryText(summary: string, settings?: IndividuationSettings) {
+    if (!this.through || !this.hasArchiveLocator) return summary;
+    const evidence = !settings ? this.evidence : this.evidence.flatMap(item => {
+      const text = item.role === 'tool' ? projectMemoryEvidence(item.text, settings) : item.text;
+      return text === undefined ? [] : [{ ...item, text }];
+    });
+    return [summary, 'Original visible records: ' + assistantHistoryLocator(this.generation, 0, this.through - 1),
+      ...(evidence.length ? ['Historical records in original order. To reread one record, use its index for both endpoints: ' +
+        JSON.stringify(evidence)] : [])].filter(Boolean).join('\n');
   }
   archiveGeneration() { if (!this.loaded) this.read(); return this.generation; }
   replyInputs(): string[] | undefined {
@@ -82,13 +92,13 @@ export class AssistantModelHistory {
     if (messages.length || entryIds.length || taskResults.length || replyInputs !== undefined)
       this.write({ type: 'append', messages, entryIds, taskResults, ...(replyInputs !== undefined ? { replyInputs } : {}) });
   }
-  checkpoint(through: number, summary: string, entryIds: string[] = [], evidenceBudget = 0) {
+  checkpoint(through: number, summary: string, entryIds: string[] = [], evidenceBudget = 0, scope?: number) {
     if (!this.loaded) this.read();
     const evidence = checkpointEvidence(this.evidence, this.records.slice(0, through - this.through), this.through, evidenceBudget);
-    this.write({ type: 'checkpoint', through, summary, entryIds, generation: this.generation, evidence });
+    this.write({ type: 'checkpoint', through, summary, entryIds, generation: this.generation, evidence, memoryScope: scope });
   }
   project(updates: ReceiptProjection[]) { this.write({ type: 'project', generation: this.archiveGeneration(), updates }); }
-  async readOriginal(sessionId: string, input: HistoryReadInput, signal?: AbortSignal) {
+  async readOriginal(sessionId: string, input: HistoryReadInput, signal?: AbortSignal, settings?: IndividuationSettings) {
     const generation = this.archiveGeneration();
     const match = /^conversation-history:\/\/turns\/assistant-([\da-f-]+)\.(\d+)\/assistant-([\da-f-]+)\.(\d+)$/.exec(input.locator);
     const first = Number(match?.[2]), last = Number(match?.[4]);
@@ -98,16 +108,24 @@ export class AssistantModelHistory {
     signal?.throwIfAborted();
     const stream = createReadStream(this.path, { encoding: 'utf8', signal });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
+    const memoryCalls = new Map<string, ModelMessage>();
+    const project = settings && memoryScope(settings) !== 3 ? settings : undefined;
     let index = 0, size = 0, text = '';
     try {
       for await (const line of lines) {
         if (!line.trim()) continue;
         const event = JSON.parse(line);
         if (event.type !== 'append') continue;
-        for (const message of event.messages as ModelMessage[]) {
+        for (const original of event.messages as ModelMessage[]) {
           const position = index++;
-          if (position < first) continue;
           if (position > last) break;
+          const call = project && original.role === 'tool' ? memoryCalls.get(original.toolCallId) : undefined;
+          if (call && original.role === 'tool') memoryCalls.delete(original.toolCallId);
+          if (project && original.role === 'assistant') for (const item of original.toolCalls) {
+            if (isMemoryHistoryCall(item)) memoryCalls.set(item.id, original);
+          }
+          if (position < first) continue;
+          const message = project ? projectMemoryHistory(call ? [call, original] : [original], project).at(-1)! : original;
           if (!['assistant', 'tool', 'user'].includes(message.role) || ('visibility' in message && message.visibility === 'internal')) continue;
           const row = JSON.stringify({ index: position, message: visibleHistoryMessage(message) }) + '\n';
           const offset = Math.max(0, input.offset - size);
@@ -156,6 +174,7 @@ export class AssistantModelHistory {
       return;
     } else {
       // Retain source events on disk without keeping compacted tool output in RAM.
+      this.summaryScope = event.memoryScope ?? (this.summaryScope | historyMemoryScope(this.records.slice(0, event.through - this.through)));
       this.records = this.records.slice(event.through - this.through);
       this.through = event.through; this.summary = event.summary;
       if (event.generation) { this.generation = event.generation; this.hasArchiveLocator = true; }
@@ -166,6 +185,6 @@ export class AssistantModelHistory {
   clear() {
     rmSync(this.path, { force: true });
     this.generation = randomUUID(); this.hasArchiveLocator = false; this.evidence = [];
-    this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = ''; this.loaded = true;
+    this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = ''; this.summaryScope = 0; this.loaded = true;
   }
 }

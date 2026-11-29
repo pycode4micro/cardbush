@@ -245,6 +245,7 @@ export class RuntimeToolLoop {
       signal?: AbortSignal;
       request?: ModelRequest;
       contextMessages?: ModelMessage[];
+      memoryUserInput?: string;
       toolNameScope?: ToolNameScope;
       modelContextIngressBudgetTokens?: number;
     },
@@ -294,7 +295,8 @@ export class RuntimeToolLoop {
           executionIdentity,
           controller.signal,
           input.request && input.contextMessages
-            ? { request: input.request, contextMessages: input.contextMessages, signal: input.signal, toolNameScope: input.toolNameScope }
+            ? { request: input.request, contextMessages: input.contextMessages, memoryUserInput: input.memoryUserInput,
+              signal: input.signal, toolNameScope: input.toolNameScope }
             : undefined,
           undefined,
           () => hookStopTurn,

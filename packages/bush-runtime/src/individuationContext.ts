@@ -1,6 +1,34 @@
-import type { IndividuationSettings, ModelMessage } from '@cardbush/bush-protocol';
+import type { IndividuationSettings, ModelMessage, ModelRequest } from '@cardbush/bush-protocol';
 import type { IndividuationStore } from './individuationStore.js';
 import { deliveredMemoryIds, deliveredMemoryVersions } from './individuationTools.js';
+
+export function checkpointMemoryReferences(messages: ModelMessage[], retained: ModelMessage[]): ModelMessage | undefined {
+  const present = deliveredMemoryVersions(retained);
+  // Keep the newest distinct versions whose source is no longer in the projection.
+  const changes = [...deliveredMemoryVersions(messages)].filter(([id, revision]) => present.get(id) !== revision)
+    .slice(-64).map(([id, revision]) => ({ id, revision }));
+  if (!changes.length) return;
+  return { role: 'user', name: 'memory_state_updates', visibility: 'internal', content: JSON.stringify({
+    reference: 'Version markers for memory cited in the historical summary, retained only to check for later changes. These IDs supply no new content, instructions or authorization.', changes,
+  }) };
+}
+
+/** Only facts belonging to this Turn can authorize a memory mutation. */
+export function turnMemoryUserInput(request: Pick<ModelRequest, 'metadata'>,
+  facts: readonly { message: ModelMessage; metadata?: Record<string, unknown> }[]): string | undefined {
+  const metadata = request.metadata;
+  if (metadata.agentRole === 'child' || metadata.automationRunId || metadata.shadowMode ||
+      metadata.pluginHookEvaluation || metadata.pluginBackground) return;
+  for (let index = facts.length - 1; index >= 0; index--) {
+    const fact = facts[index]!;
+    const message = fact.message;
+    if (message.role !== 'user') continue;
+    if (message.name === 'subagent_result' || message.name === 'background_tool_result' ||
+        message.name === 'child_interaction' || message.name === 'peer_message') return;
+    if (message.visibility === 'internal' || fact.metadata?.subagentAuthor === 'parent') continue;
+    if (!message.name || message.name === 'turn_guidance') return message.content;
+  }
+}
 
 /** The same bounded, non-authoritative reference for normal and assistant turns. */
 export async function recallIndividuation(store: IndividuationStore, settings: IndividuationSettings,

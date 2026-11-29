@@ -4,6 +4,7 @@ import type { CommittedTurn, ModelMessage, RecordedTurnToolHandoff, TurnToolHand
 import { collectCheckpointSkillExcerpts } from './checkpointSkillEvidence.js';
 import { conversationHistoryLocator } from './conversationHistory.js';
 import { validatePreparedToolHandoff } from './preparedToolHandoff.js';
+import { isMemoryHistoryCall } from './memoryHistoryProjection.js';
 
 const maintenance = new Set(['summary_for_user', 'checkpoint_context']);
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -153,7 +154,7 @@ export function recordedToolHandoffMessages(turn: CommittedTurn, handoff: Record
     const receipts = messages.slice(index + 1, index + 1 + message.toolCalls.length);
     // Keep source instructions and checkpoint exchanges intact. This avoids
     // guessing which Skill conditions are still applicable or fabricating them.
-    if (message.toolCalls.some(call => call.name === 'checkpoint_context' || skills.has(call.id) || instructionRead(recordedToolInvocation(call))) ||
+    if (message.toolCalls.some(call => call.name === 'checkpoint_context' || skills.has(call.id) || isMemoryHistoryCall(call) || instructionRead(recordedToolInvocation(call))) ||
       receipts.some(receipt => receipt.role === 'tool' && receipt.images?.length)) {
       // Native exchanges keep their canonical identity and provider replay.
       // Cloning only the call loses its coverage ID while the receipt retains

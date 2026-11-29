@@ -251,11 +251,14 @@ test('a changed switch applies on the next turn without deleting stored records'
   f.send('报表导出 XLSX'); await f.idle();
   await f.seed('报表导出应保留精度。');
   f.send('继续报表导出', normalizeIndividuation()); await f.idle();
-  assert.equal(refs(f.requests.at(-1)).length, 1, 'old context remains but no new reference is injected');
+  assert.equal(refs(f.requests.at(-1)).length, 0, 'old references are removed from the model projection');
+  assert.ok(!JSON.stringify(f.requests.at(-1).messages).includes('报表默认使用 XLSX。'));
   const preference = f.requests.at(-1).messages.filter(m => m.name === 'individuation_preference').at(-1);
   assert.match(preference.content, /habits disabled/);
   assert.equal(receipts(f.requests.at(-1))[0].status, 'disabled');
   assert.equal((await f.store.read({ ids: [memoryId] }, on)).memories[0].state, 'active');
+  f.send('继续报表导出', on); await f.idle();
+  assert.ok(refs(f.requests.at(-1)).some(row => row.memories.some(memory => memory.id === memoryId)));
 });
 
 test('compaction preserves version tracking so later revocation invalidates summarized memory', async t => {
@@ -270,6 +273,9 @@ test('compaction preserves version tracking so later revocation invalidates summ
   assert.ok(f.requests.some(r => r.tools[0]?.name === 'checkpoint_context'));
   assert.equal(refs(f.requests.at(-1)).length, 0, 'full reference was compacted');
   assert.ok(f.requests.at(-1).messages.some(m => m.name === 'memory_state_updates' && m.content.includes(memoryId)));
+  f.send('继续说明', normalizeIndividuation({ predictions: true })); await f.idle();
+  assert.ok(!JSON.stringify(f.requests.at(-1).messages).includes('用户之前偏好 XLSX 报表'), 'a compacted habit is also filtered');
+  assert.ok(f.requests.at(-1).messages.some(m => m.name === 'conversation_memory' && m.content.includes('conversation-history://')));
   f.restart();
   await f.store.change({ id: memoryId, revision: 1, action: 'retract', reason: '撤销' }, on, { sessionId: 'settings', turnId: 'revoke' }, 'user');
   f.send('继续说明'); await f.idle();
