@@ -51,8 +51,16 @@ export function msixVersionConfiguration(identity) {
   };
 }
 
-export function msixRendererFiles(rendererDirectory) {
-  return ['!dist{,/**/*}', { from: rendererDirectory, to: 'dist', filter: ['**/*', '!**/*.map'] }];
+export function msixRendererConfiguration(rendererDirectory) {
+  return {
+    files: [{ from: rendererDirectory, to: 'dist', filter: ['**/*', '!**/*.map'] }],
+    beforePack({ packager }) {
+      // FileSet merging can move an override ahead of the include it replaces.
+      const root = packager.config.files?.find(entry => !entry.from && !entry.to);
+      if (!root?.filter?.includes('dist/**/*')) throw Error('Missing the base renderer file set.');
+      root.filter.push('!dist{,/**/*}');
+    },
+  };
 }
 
 function xml(value) {
@@ -211,9 +219,8 @@ async function main() {
   await build({
     projectDir: root, publish: 'never', targets: Platform.WINDOWS.createTarget(['appx'], Arch.x64),
     config: {
-      extends: path.join(root, 'electron-builder.yml'),
       ...versionConfiguration.builder,
-      files: msixRendererFiles(rendererDirectory),
+      ...msixRendererConfiguration(rendererDirectory),
       // Reuse only the original archive verified with Electron's checksums.
       // The development runtime directory can contain extra branded executables.
       electronDist: await cachedElectronArchive(),

@@ -36,9 +36,6 @@ files:
   - '!assets/brand/**/*'
   - '!assets/plugins/browser/extension/**/*'
   - '!assets/skills/**/*'
-  # Desktop Home tools and preview import these shared modules from the app archive.
-  - assets/skills/cardbush-docs/scripts/component-limits.mjs
-  - assets/skills/cardbush-docs/scripts/component-origins.mjs
   - '!assets/runtime-tools/**/*'
   - package.json
   - LICENSE
@@ -59,6 +56,10 @@ files:
   - '!**/.env.*'
   - '!**/identity.local.json'
   - '!**/signing.local.json'
+  # The ASAR imports these two modules from a tree that also ships as extra resources.
+  - from: assets/skills/cardbush-docs/scripts
+    to: assets/skills/cardbush-docs/scripts
+    filter: [component-limits.mjs, component-origins.mjs]
 extraResources:
   - from: native/voice/custom_tts.py
     to: voice/custom_tts.py
