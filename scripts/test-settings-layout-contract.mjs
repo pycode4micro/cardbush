@@ -163,10 +163,14 @@ assert.match(app, /<main[\s\S]*?<ChatSidebar[\s\S]*?<SidebarResizer[\s\S]*?\{set
   'Settings shares one application sidebar and keeps the conversation mounted.');
 assert.match(app, /const settingsVisible = settingsOpen && settingsReady/);
 assert.match(app, /setSettingsMounted\(true\);[\s\S]*?setSettingsOpen\(true\);/);
-assert.match(app, /void loadSettingsViewModule\(\)/);
+assert.match(app, /settingsViewModulePromise \?\?= import\('\.\/features\/SettingsView'\)/,
+  'Settings loads its shared view module once per successful load.');
+assert.match(app, /const LazySettingsView = recoverableLazy\('settings', async \(\) => \{\s*const module = await loadSettingsViewModule\(\);\s*return \{ default: module\.SettingsView \};/,
+  'Opening the mounted settings view loads the module through the recoverable lazy boundary.');
 assert.match(settings, /useLayoutEffect\(\(\) => \{[\s\S]*?onReady\(\)/);
 assert.match(settings, /inert=\{!active \|\| obscured\}/);
-assert.match(app, /className="main-stage" aria-hidden=\{settingsVisible \|\| undefined\} inert=\{settingsVisible/);
+assert.match(app, /className="main-stage" aria-hidden=\{workspacePage \|\| settingsVisible \|\| undefined\} inert=\{workspacePage \|\| settingsVisible \|\| inspectorControlsVisible \|\| drawerLayout && !sidebarCollapsed \? true : undefined\}/,
+  'Visible settings hides the conversation from assistive technology and disables input to it.');
 assert.match(css, /\.desktop-shell > \.settings-shell\s*\{[\s\S]*?inset: 0 0 0 var\(--layout-sidebar-space/);
 assert.match(css, /\.settings-shell\.settings-inactive\s*\{[\s\S]*?visibility:\s*hidden/);
 assert.doesNotMatch(settings, /<SidebarResizer|settings-sidebar/);

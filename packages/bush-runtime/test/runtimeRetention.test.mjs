@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, stat, utimes, copyFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { setImmediate as nextIoTurn } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
 import { FileRuntimeEventPersistence, InMemoryRuntimeEventLog, RuntimeEventProjector, InMemoryRuntimeHost } from '../dist/index.js';
 import { collectUnreferencedCache, blobCacheEntries, sessionCacheKeys } from '../dist/cacheMaintenance.js';
@@ -165,7 +166,10 @@ test('runtime schedules idle maintenance after startup and hourly, then cancels 
   const runtime = new InMemoryRuntimeHost({ dataRoot: f.root, eventLog: f.log, registerDefaultWorkspaceTools: false,
     provider: { async *stream() { throw Error('No model calls expected'); } } });
   t.after(() => runtime.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
-  const settle = async () => { for (let i = 0; i < 100 && runtime.hasActiveSession('fixture'); i++) await new Promise(resolve => setImmediate(resolve)); };
+  const settle = async () => {
+    // The fake clock must not advance an hour while real cache I/O still holds the lease.
+    while (runtime.hasActiveSession('fixture')) await nextIoTurn(undefined, { signal: t.signal });
+  };
   t.mock.timers.tick(60_000); await settle(); assert.equal(passes, 1);
   t.mock.timers.tick(60 * 60_000); t.mock.timers.tick(1000); await settle(); assert.equal(passes, 2);
   await runtime.sendCommand({ kind: 'runtime.shutdown', payload: {} });

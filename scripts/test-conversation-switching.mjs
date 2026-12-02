@@ -39,6 +39,7 @@ const context = {
   backend: {}, selectConversationModel() {},
   requestContext: { workspaceChangesAvailable: true },
   historyRequestsRef: ref(new Map()), historyReadsRef: ref(new SessionReadFence()), liveTranscriptSessionsRef: ref(new Set()),
+  transcriptVisitsRef: ref(new Map()), transcriptVisitSequenceRef: ref(0),
   navigationRevisionRef: ref(0), activeConversationIdRef: ref(''), conversationsRef: ref(conversations), preparedConversationsRef: ref({}),
   messagesByConversationRef: ref(messages), conversations, messagesByConversation: messages,
   setMessagesByConversation: fn => messageQueue.push(fn),
@@ -72,6 +73,8 @@ assert.equal(messages.b[0].id, 'B now', 'transcript does not wait for full works
 snapshots[0].resolve(result('a', 'A late')); await a; flush();
 assert.equal(active, 'b', 'a late history read cannot navigate');
 assert.equal(messages.a[0].id, 'A late', 'late history remains usable on return');
+assert.ok(context.transcriptVisitsRef.current.get('b') > context.transcriptVisitsRef.current.get('a'),
+  'late reads preserve request-time recency for transcript eviction');
 
 // A new stream is queued before a slow diff returns, without a render between.
 messageQueue.push(current => ({ ...current, b: [...current.b, { id: 'live B' }] }));
