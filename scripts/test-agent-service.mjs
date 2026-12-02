@@ -20,6 +20,9 @@ import { runRemoteSubagent } from '../dist-electron/remoteSubagent.mjs';
 import { callRemoteWorker } from '../dist-electron/remoteWorkers.mjs';
 import { InMemoryRuntimeHost, ToolRegistry, SubagentTaskStore } from '../packages/bush-runtime/dist/index.js';
 import { createProductAgentTurnRequest, createTurnTimeContext } from '../packages/bush-product-agent/dist/index.js';
+import { useIsolatedProductCredentials } from '../packages/cardbush-product-host/test/credentialFixture.mjs';
+
+useIsolatedProductCredentials();
 
 // Native Windows sandbox helpers need room for nested attachment paths even in deep worktrees.
 const tempRoot = join(tmpdir(), 'cb-agent-tests');

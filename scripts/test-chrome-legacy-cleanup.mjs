@@ -6,7 +6,9 @@ import { randomUUID, createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 if (process.platform !== 'win32') process.exit(0);
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cardbush-cleanup-test-'));
+// Windows PowerShell expands 8.3 path aliases before checking manifest ownership.
+const temporary = fs.realpathSync.native(os.tmpdir());
+const root = fs.mkdtempSync(path.join(temporary, 'cardbush-cleanup-test-'));
 const key = `Software\\CardBushConnectorCleanupTests\\${randomUUID()}`;
 const quote = value => `'${value.replaceAll("'", "''")}'`;
 const ps = script => {
@@ -38,7 +40,9 @@ const contents = { name: 'com.cardbush.browser_connector', type: 'stdio', path: 
 const resetManifest = () => fs.writeFileSync(manifest, JSON.stringify(contents));
 try {
   resetManifest(); seed(); fs.writeFileSync(path.join(directory, 'keep.txt'), 'unrelated');
-  assert.equal(run('-WhatIf').status, 0); assert.equal(registered(), manifest); assert.ok(fs.existsSync(manifest));
+  const preview = run('-WhatIf');
+  assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+  assert.equal(registered(), manifest); assert.ok(fs.existsSync(manifest));
   seed('C:\\another-install\\host.json'); assert.notEqual(run().status, 0);
   assert.equal(registered(), 'C:\\another-install\\host.json'); assert.ok(fs.existsSync(manifest));
   seed(); fs.writeFileSync(manifest, JSON.stringify({ ...contents, cardbush_owner: 'wrong' }));
@@ -58,7 +62,7 @@ try {
 } finally {
   assert.match(key, /^Software\\CardBushConnectorCleanupTests\\[a-f0-9-]+$/);
   ok(`[Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree(${quote(key)},$false)`);
-  assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+  assert.equal(path.dirname(root), temporary);
   assert.ok(path.basename(root).startsWith('cardbush-cleanup-test-'));
   fs.rmSync(root, { recursive: true, force: true });
 }
