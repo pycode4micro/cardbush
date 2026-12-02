@@ -611,12 +611,14 @@ test("preserves UTF-8 output and decodes legacy Windows shell output", async (t)
   if (process.platform !== "win32") return;
   writeFileSync(join(root, "中文目录.txt"), "content");
   const shellBuiltin = await setup.execute("session", "terminal_exec", {
-    command: "dir /b",
+    // Keep CJK filenames representable on runners with any OEM code page.
+    command: "cmd.exe /d /u /c dir /b",
     cwd: root,
     yield_time_ms: 5_000,
     shell: "cmd",
   });
   assert.equal(shellBuiltin.kind, "returned");
+  assert.equal(shellBuiltin.result.exitCode, 0, shellBuiltin.result.stderr);
   assert.match(shellBuiltin.result.stdout, /中文目录\.txt/);
 
   const legacy = await setup.execute("session", "terminal_exec", {
