@@ -67,7 +67,7 @@ test('first-send draft selection transfers exactly once to the prepared session'
 test('only selected instructions enter the prompt; style names and other saved instructions stay local', () => {
   setup(); api.saveConversationStyle(preferences); api.selectConversationStyle('a', 'patient');
   const request = createProductAgentTurnRequest({ requestId: 'r', sessionId: 'a', turnId: 't', messageId: 'm', createdAt: '2026-09-28T00:00:00Z',
-    userText: '解释这个结果。', model: 'fixture', tools: [], conversationStyle: api.resolveConversationStyle('a') });
+    userText: '解释这个结果。', model: 'fixture', tools: [], permissionMode: 'ask_for_approval', conversationStyle: api.resolveConversationStyle('a') });
   const content = JSON.stringify(request);
   assert.ok(content.includes(styles[0].instructions));
   assert.ok(!content.includes(styles[0].name)); assert.ok(!content.includes(styles[1].instructions));

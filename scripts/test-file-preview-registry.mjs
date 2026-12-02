@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
+import { isCanvasFilePath } from '@cardbush/bush-protocol';
 import ts from 'typescript';
 
 // The registry/target modules must run without Electron, React or reading file contents.
@@ -15,6 +16,7 @@ function load(file) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   new Function('require', 'module', 'exports', 'window', code)(specifier => {
+    if (specifier === '@cardbush/bush-protocol') return { isCanvasFilePath };
     assert.ok(specifier.startsWith('.'), `Unexpected runtime dependency: ${specifier}`);
     return load(resolve(dirname(file), specifier + '.ts'));
   }, module, module.exports, { cardbushDesktop: {} });
