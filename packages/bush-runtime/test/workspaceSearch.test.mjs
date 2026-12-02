@@ -4,9 +4,9 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveLinuxSandboxExecutable } from '../dist/executionSandbox.js';
 import { searchWorkspaceContent, trustedSearchExecutable, workspaceSearchArguments } from '../dist/workspaceSearch.js';
 import { ToolExecutionCoordinator, ToolRegistry, registerWorkspaceTools } from '../dist/index.js';
+import { withSearchEnvironment } from './workspaceSearchFixture.mjs';
 
 function temporary(t) {
   const root = mkdtempSync(join(tmpdir(), 'cardbush-search-budget-'));
@@ -15,24 +15,6 @@ function temporary(t) {
 }
 const options = (root, extra = {}) => ({ path: root, query: 'needle', regex: false, globs: [], contextBefore: 0, contextAfter: 0,
   outputMode: 'lines', maxResults: 100, maxOutputBytes: 65536, timeoutMs: 10000, includeDependencies: false, ...extra });
-async function withSearchEnvironment(run) {
-  const keys = ['PATH', 'CARDBUSH_RG_PATH', 'CARDBUSH_BWRAP_PATH'];
-  const original = keys.map(key => [key, process.env[key]]);
-  // Search discovery deliberately changes PATH. Keep using the real sandbox
-  // binary from the original trusted host environment.
-  if (process.platform === 'linux') {
-    process.env.CARDBUSH_BWRAP_PATH = await resolveLinuxSandboxExecutable(process.env.CARDBUSH_BWRAP_PATH?.trim());
-  }
-  try {
-    await run();
-  } finally {
-    for (const [key, value] of original) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
-
 function engine(kind, run) {
   return withSearchEnvironment(async () => {
     if (kind === 'bundled') { process.env.PATH = ''; delete process.env.CARDBUSH_RG_PATH; }

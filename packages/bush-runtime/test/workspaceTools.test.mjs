@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { withSearchEnvironment } from './workspaceSearchFixture.mjs';
 
 import {
   ToolExecutionCoordinator,
@@ -546,11 +547,9 @@ test("sandboxed bundled ripgrep searches BOM encodings with an empty host PATH",
   writeFileSync(join(root, "utf8bom.txt"), "\ufeffneedle UTF-8\n");
   writeFileSync(join(root, "binary.txt"), Buffer.from("needle\0binary"));
   const setup = tools(root);
-  const previousPath = process.env.PATH;
-  const previousBundled = process.env.CARDBUSH_RG_PATH;
-  process.env.PATH = "";
-  delete process.env.CARDBUSH_RG_PATH;
-  try {
+  await withSearchEnvironment(async () => {
+    process.env.PATH = "";
+    delete process.env.CARDBUSH_RG_PATH;
     const outcome = await setup.execute("session", "search_file_content", {
       path: root,
       query: "needle",
@@ -565,12 +564,7 @@ test("sandboxed bundled ripgrep searches BOM encodings with an empty host PATH",
     assert.match(outcome.result.output, /utf8bom\.txt:1:1:needle UTF-8/);
     assert.doesNotMatch(outcome.result.output, /binary\.txt/);
     assert.doesNotMatch(outcome.result.output, /ignored\.log/);
-  } finally {
-    if (previousPath === undefined) delete process.env.PATH;
-    else process.env.PATH = previousPath;
-    if (previousBundled === undefined) delete process.env.CARDBUSH_RG_PATH;
-    else process.env.CARDBUSH_RG_PATH = previousBundled;
-  }
+  });
 });
 
 test("guarded search remains available with bundled tooling configured and an empty PATH", async (t) => {

@@ -1,4 +1,5 @@
 import { registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
+import { withSearchEnvironment } from './workspaceSearchFixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
@@ -80,8 +81,7 @@ test('sandboxed search context includes adjacent lines once with configured or b
   const root = temporary(t), path = join(root, 'context.txt'), { registry, run } = fixture(root);
   writeFileSync(path, 'before\nneedle one\nbetween\nneedle two\nafter\nunrelated');
   for (const fallback of [false, true]) {
-    const previousPath = process.env.PATH, previousRg = process.env.CARDBUSH_RG_PATH;
-    try {
+    await withSearchEnvironment(async () => {
       if (fallback) { process.env.PATH = ''; delete process.env.CARDBUSH_RG_PATH; }
       const result = await run('search_file_content', { path, query: 'needle', context_before: 1, context_after: 1 });
       assert.equal(result.kind, 'returned', JSON.stringify(result));
@@ -96,7 +96,7 @@ test('sandboxed search context includes adjacent lines once with configured or b
       const empty = await run('search_file_content', { path: ending, query: '^$', regex: true, context_after: 3 });
       assert.equal(empty.kind, 'returned', JSON.stringify(empty));
       assert.equal(empty.result.output, '');
-    } finally { if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; if (previousRg === undefined) delete process.env.CARDBUSH_RG_PATH; else process.env.CARDBUSH_RG_PATH = previousRg; }
+    });
   }
   assert.throws(() => registry.resolve('search_file_content').decodeInput({ path, query: 'x', context_before: -1 }));
 });

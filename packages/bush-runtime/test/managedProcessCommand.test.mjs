@@ -86,8 +86,7 @@ test('cancellation during async launch releases the admission slot without start
   const controller = new AbortController();
   const pending = spawnResourceManagedProcess(command('setTimeout(()=>{},15000)', { governor, signal: controller.signal }));
   controller.abort();
-  if (process.platform === 'win32') await assert.rejects(pending, { name: 'AbortError' });
-  else { const managed = await pending; await managed.complete(); }
+  await assert.rejects(pending, { name: 'AbortError' });
   const result = await runResourceManagedCommand(command('console.log("next")', { governor }));
   assert.equal(result.stdout.trim(), 'next');
 });
