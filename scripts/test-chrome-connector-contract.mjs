@@ -10,6 +10,7 @@ import { ToolExecutionCoordinator, ToolRegistry } from '@cardbush/bush-runtime';
 import { BrowserConnectorBroker } from '../dist-electron/browserConnectorBroker.js';
 import { requestBrowserConnector } from '../packages/cardbush-chrome-mcp/dist/bridgeClient.js';
 import { pairedClient } from './helpers/chrome-paired-client.mjs';
+import { installIsolatedProductCredentials } from '../packages/cardbush-product-host/test/credentialFixture.mjs';
 
 const extensionRoot = path.resolve('assets', 'plugins', 'browser', 'extension');
 const packagedRoot = process.argv[2]?.trim() ? path.resolve(process.argv[2]) : '';
@@ -61,6 +62,7 @@ const broker = new BrowserConnectorBroker(root, { nativeHostPath: packagedRoot
   : path.resolve('dist-native/chrome-connector-test/CardBushBrowserHost.exe') });
 let extension;
 let manager;
+const restoreCredentials = installIsolatedProductCredentials();
 try {
   await broker.start();
   const config = JSON.parse(await readFile(broker.configPath, 'utf8'));
@@ -147,6 +149,7 @@ try {
       toolPolicies: {},
     }],
   });
+  assert.equal(applied.servers[0].health, 'ready', applied.servers[0].lastError);
   assert.equal(applied.servers[0].tools.length, 23);
   assert.ok(registry.resolve('mcp__browser_use__list_browsers'));
   assert.ok(registry.resolve('mcp__browser_use__select_browser'));
@@ -222,10 +225,14 @@ try {
     { type: 'control', method: 'debugger.detachAll', reason: 'contract_release' },
   );
 } finally {
-  await manager?.close();
-  extension?.destroy();
-  broker.stop();
-  await rm(root, { recursive: true, force: true });
+  try {
+    await manager?.close();
+    extension?.destroy();
+    broker.stop();
+    await rm(root, { recursive: true, force: true });
+  } finally {
+    restoreCredentials?.();
+  }
 }
 
 console.log(`Chrome Connector routing, consent, identity, and release contracts passed${packagedRoot ? ' from the packaged ASAR' : ''}`);

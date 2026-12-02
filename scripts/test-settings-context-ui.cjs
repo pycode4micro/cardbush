@@ -331,7 +331,7 @@ app.whenReady().then(async () => {
       await run('sandboxStatus.canInstall = true'); await click('重新检测');
       await until("Array.from(document.querySelectorAll('button')).find(b => b.textContent === '安装沙盒')?.disabled === false");
       await run('sandboxFail = true'); await click('安装沙盒');
-      await until("document.querySelector('[role=alert]')?.textContent.includes('fixture install denied')");
+      await until("document.querySelector('.settings-card:has(.settings-sandbox-status) [role=alert]')?.textContent.includes('fixture install denied')");
       assert.equal(await run('sandboxStatus.enabled'), false);
       await run('sandboxFail = false'); await click('安装沙盒');
       await until("document.querySelector('.settings-sandbox-status')?.textContent.includes('已启用')");
