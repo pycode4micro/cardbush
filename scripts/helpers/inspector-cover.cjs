@@ -199,6 +199,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until('Math.abs(document.querySelector(".right-inspector-content").getBoundingClientRect().width-499)<2','Back restores the original inspector width');
   assert.equal(await run('document.body.classList.contains("right-inspector-resizing")'),false);
   await until('localStorage.getItem("cardbush.inspector_split_width")==="500"','restored usable split is observed before covering it again');
+  // Some Windows displays cap the native window below the width needed for this three-pane case.
+  const recoveryZoom = window.webContents.getZoomFactor();
+  const recoveryWidth = await run('document.querySelector(".desktop-shell").clientWidth');
+  if (recoveryWidth < 1140) window.webContents.setZoomFactor(recoveryZoom * recoveryWidth / 1160);
+  await until('document.querySelector(".desktop-shell").clientWidth>=1140','room for the expanded sidebar, saved inspector width, and conversation');
   await run('coverWorkspace.setSidebarCollapsed(false);coverWorkspace.setInspectorWidth(innerWidth)');
   await until('coverWorkspace.conversationCovered && !!document.querySelector("[data-history-action=back]:enabled")','oversized docked width exposes recovery capsule');
   assert.equal(await run('coverWorkspace.inspectorCover'),false,'recovery also works without explicit cover mode');
@@ -214,6 +219,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await pause(300);
   assert.equal(await run('!coverWorkspace.conversationCovered && document.querySelector(".main-stage").clientWidth>=340'),true,'restore stays expanded after the layout animation');
   assert.equal(await run('coverWorkspace.inspectorWidth'),500,'Back restores last usable width');
+  window.webContents.setZoomFactor(recoveryZoom);
   await run('coverWorkspace.setInspectorWidth(innerWidth)');
   await until('!!document.querySelector("[data-history-action=back]:enabled")','cover again');
   await run('coverWorkspace.setInspectorOpen(false)');
