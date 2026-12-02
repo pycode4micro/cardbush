@@ -182,11 +182,12 @@ export function sandboxPowerShellArgs(executable: string, args: string[]): strin
     "    $null = $cardbushPaths.SetLocation('CardBushWorkspace:\\')",
     '  }',
     '  if ($cardbushPaths.CurrentLocation.ProviderPath.TrimEnd([char]92) -ine $cardbushWorkingDirectory.TrimEnd([char]92)) { throw "Sandbox working directory mismatch" }',
-    // Import-Module is a core cmdlet. Load only the installed shell's own
-    // foundational assemblies when manifest discovery cannot resolve a drive.
+    // Look only at imported cmdlets. Exact command discovery can auto-load
+    // modules while the sandbox has no host drive or user module directory.
+    // Import-Module loads only the installed shell's foundational modules.
     // Assembly loading still runs inside the same AppContainer and file ACLs.
     "    foreach ($cardbushModule in @(@('Get-Location', 'Management'), @('ConvertTo-Json', 'Utility'))) {",
-    '      if ($null -eq $ExecutionContext.InvokeCommand.GetCommand($cardbushModule[0], [System.Management.Automation.CommandTypes]::Cmdlet)) {',
+    "      if ($null -eq (Get-Command -Name $cardbushModule[0] -CommandType Cmdlet -ListImported -ErrorAction SilentlyContinue)) {",
     "        $cardbushModuleName = 'Microsoft.PowerShell.' + $cardbushModule[1]",
     "        if ($PSVersionTable.PSEdition -eq 'Core') {",
     "          Import-Module -Assembly ([Reflection.Assembly]::LoadFrom([IO.Path]::Combine($PSHOME, ('Microsoft.PowerShell.Commands.' + $cardbushModule[1] + '.dll')))) -ErrorAction Stop",

@@ -98,7 +98,9 @@ for (const shell of ['powershell', 'powershell5']) test(`${shell} bootstrap work
   const tracePath = join(f.work, 'bootstrap-trace.txt');
   const trace = stage => `[IO.File]::AppendAllText(${quote(tracePath)}, ${quote(stage + '\n')})`;
   const command = `${trace('user command entered')}; Set-Content './bootstrapped.txt' 'ok' -ErrorAction Stop; @{cwd=(Get-Location).ProviderPath; progress=[string]$ProgressPreference} | ConvertTo-Json -Compress`;
-  const bootstrap = sandboxPowerShellArgs(executable, ['-Command', command]).at(-1);
+  const bootstrap = sandboxPowerShellArgs(executable, ['-Command', command]).at(-1)
+    .replace("    foreach ($cardbushModule", `    ${trace('authorized cwd set')}\n    foreach ($cardbushModule`)
+    .replace("        $cardbushModuleName =", `        ${trace('importing foundational module')}\n        $cardbushModuleName =`);
   const reset = String.raw`
 $null = $ExecutionContext.SessionState.Path.SetLocation('Env:\')
 foreach ($drive in $ExecutionContext.SessionState.Drive.GetAll()) {
