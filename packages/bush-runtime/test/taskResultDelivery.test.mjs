@@ -180,6 +180,7 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
   const dataRoot = temporary(t), registry = new ToolRegistry(), sessions = new SessionStore(), tasks = new SubagentTaskStore();
   const assistant = sessionId === id;
   const childGate = gate();
+  const parentAcknowledged = gate();
   const parentRequests = [], childRequests = [], catalogReads = [];
   const host = new InMemoryRuntimeHost({ dataRoot, toolRegistry: registry, sessionStore: sessions, subagentTaskStore: tasks,
     loadPluginPackages: async () => {
@@ -210,6 +211,7 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
         assert.equal(receipt.result_delivery, 'automatic');
         assert.match(receipt.instructions, /Do not call tasks inspect, await/);
         yield* response(request, 'Started.');
+        parentAcknowledged.release();
       } else {
         const results = request.messages.filter(message => message.name === (assistant ? 'background_task_result' : 'subagent_result'));
         assert.equal(results.length, 1);
@@ -224,11 +226,22 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
     const parent = { protocol: 'bush.session_turn_request.v1', requestId: 'request', sessionId, turnId: 'turn', model: 'fixture',
       prefixMessages: [], inputMessages: [{ messageId: 'question', message: { role: 'user', content: 'Check the installed plugin version.' } }],
       tools: registry.definitions(), metadata: { individuation: { habits: false, predictions: false } } };
-    if (assistant) await command({ action: 'turn', parent, profile: assistantProfileSchema.parse({}),
-      entry: { id: 'question', role: 'user', content: 'Check the installed plugin version.', source: 'text', visibility: 'conversation', createdAt: new Date().toISOString() } });
-    else running = host.runSessionTurn(parent);
-    await until(() => parentRequests.length >= 2);
-    await yieldTurn();
+    if (assistant) {
+      await command({ action: 'turn', parent, profile: assistantProfileSchema.parse({}),
+        entry: { id: 'question', role: 'user', content: 'Check the installed plugin version.', source: 'text', visibility: 'conversation', createdAt: new Date().toISOString() } });
+      let state = await command({ action: 'read' });
+      while (state.busy) {
+        await yieldTurn(undefined, { signal: t.signal });
+        state = await command({ action: 'read' });
+      }
+      assert.equal(state.error, '');
+      assert.ok(state.entries.some(entry => entry.role === 'assistant' && entry.content === 'Started.'));
+    } else {
+      running = host.runSessionTurn(parent, { signal: t.signal });
+      await Promise.race([parentAcknowledged.promise, running.then(terminal => {
+        assert.fail(`Parent turn finished before acknowledging the child: ${JSON.stringify(terminal.payload)}`);
+      })]);
+    }
     assert.equal(parentRequests.length, 2, 'Waiting does not require a model status request');
     const [task] = tasks.list(sessionId);
     assert.equal(task.resultWatched, true);
