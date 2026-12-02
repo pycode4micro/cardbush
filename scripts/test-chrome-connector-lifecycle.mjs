@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import http from 'node:http';
+import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { BrowserConnectorLifecycle, acquireConnectorLease } from '../dist-electron/browserConnectorLifecycle.js';
 import { BrowserConnectorRegistration } from '../dist-electron/browserConnectorRegistration.js';
 import { BrowserConnectorBroker } from '../dist-electron/browserConnectorBroker.js';
-import { pairedClient } from './helpers/chrome-paired-client.mjs';
+import { pairedClient, reconnectPairedClient } from './helpers/chrome-paired-client.mjs';
 
 const nativeHostPath = process.platform === 'win32' ? path.resolve('dist-native/chrome-connector-test/CardBushBrowserHost.exe') : process.execPath;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -88,14 +90,15 @@ test('temporary desktop disable preserves credentials and routing; only remove r
   const restarted = f.create(); await restarted.restore();
   assert.equal(restarted.broker, null, 'desktop must stay off until explicitly re-enabled');
   await restarted.setEnabled(true);
-  const second = await pairedClient(code);
+  const second = await reconnectPairedClient(code, restarted.broker);
   t.after(() => second.destroy());
   assert.equal(restarted.broker.status().connections.length, 1, 'reuse pairing instead of creating duplicate profiles');
   await restarted.setEnabled(false, true);
   assert.equal(fs.existsSync(pairingPath), false);
   assert.equal(fs.existsSync(routesPath), false);
   await restarted.setEnabled(true);
-  await assert.rejects(pairedClient(code), 'removed credentials cannot authenticate');
+  await assert.rejects(reconnectPairedClient(code, restarted.broker), 'removed credentials cannot authenticate');
+  assert.equal(restarted.broker.status().connectionAttempt.reason, 'pairing_not_found');
 });
 
 test('corrupt preferences show a repair state without starting or registering a connector', async t => {
@@ -138,11 +141,46 @@ test('restoring a saved connection survives startup and lease failures without l
     failed.dispose();
   }
   const restored = f.create(); await restored.restore();
-  const reconnected = await pairedClient(code); t.after(() => reconnected.destroy());
+  const reconnected = await reconnectPairedClient(code, restored.broker); t.after(() => reconnected.destroy());
   assert.equal(restored.broker.status().extensionConnected, true);
   assert.equal(restored.broker.status().connections.length, 1);
+  const restoredPairing = fs.readFileSync(pairingPath, 'utf8');
+  const initialPairing = JSON.parse(credentials);
+  assert.deepEqual({ ...JSON.parse(restoredPairing), port: initialPairing.port }, initialPairing);
   await restored.setEnabled(false); assert.equal(f.state().enabled, false);
-  assert.equal(fs.readFileSync(pairingPath, 'utf8'), credentials);
+  assert.equal(fs.readFileSync(pairingPath, 'utf8'), restoredPairing);
+});
+
+test('restoring an occupied endpoint authenticates the original pairing on the published port', async t => {
+  const f = fixture(t), first = f.create(); await first.setEnabled(true);
+  const { code, id } = first.broker.createPairing();
+  const paired = await pairedClient(code);
+  paired.destroy(); first.dispose();
+
+  // Use an isolated real listener so another suite cannot win a race for this port.
+  const occupied = http.createServer();
+  occupied.on('upgrade', (_request, socket) => socket.destroy());
+  const listening = once(occupied, 'listening');
+  occupied.listen(0, '127.0.0.1');
+  await listening;
+  t.after(() => new Promise((resolve, reject) => occupied.close(error => error ? reject(error) : resolve())));
+  const previousPort = occupied.address().port;
+  const pairingPath = path.join(f.root, 'browser-connector/pairing.json');
+  const savedPairing = JSON.parse(fs.readFileSync(pairingPath, 'utf8'));
+  fs.writeFileSync(pairingPath, JSON.stringify({ ...savedPairing, port: previousPort }));
+  const staleCode = code.replace(/^CB2\.\d+\./, `CB2.${previousPort}.`);
+
+  const restored = f.create(); await restored.restore();
+  const recovery = restored.broker.status().portRecovery;
+  const persisted = JSON.parse(fs.readFileSync(pairingPath, 'utf8'));
+  assert.deepEqual(recovery, { previousPort, port: persisted.port, reason: 'EADDRINUSE' });
+  assert.notEqual(recovery.port, previousPort);
+  assert.deepEqual({ ...persisted, port: savedPairing.port }, savedPairing);
+  await assert.rejects(pairedClient(staleCode), { code: 'ECONNRESET' });
+  const reconnected = await reconnectPairedClient(staleCode, restored.broker);
+  t.after(() => reconnected.destroy());
+  assert.equal(restored.broker.status().extensionConnected, true);
+  assert.deepEqual(restored.broker.status().connections.map(connection => connection.id), [id]);
 });
 
 function legacy(f) {

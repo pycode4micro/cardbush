@@ -9,7 +9,7 @@ import { webcrypto, randomBytes } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { BrowserConnectorBroker } from '../dist-electron/browserConnectorBroker.js';
 import { BrowserConnectorWebSocket, connectorProof } from '../dist-electron/browserConnectorWebSocket.js';
-import { pairedClient, extensionOrigin } from './helpers/chrome-paired-client.mjs';
+import { pairedClient, reconnectPairedClient, extensionOrigin } from './helpers/chrome-paired-client.mjs';
 import { requestBrowserConnector } from '../packages/cardbush-chrome-mcp/dist/bridgeClient.js';
 
 const nativeHostPath = path.resolve('dist-native/chrome-connector-validation/CardBushBrowserHost.exe');
@@ -46,7 +46,7 @@ test('real loopback pairing, MCP routing, restart and per-connection revocation 
   broker.stop(); await until(() => replacement.destroyed);
   await assert.rejects(pairedClient(code), 'a stopped connector has no loopback listener');
   const restarted = f.create(); await restarted.start();
-  const afterRestart = await pairedClient(code);
+  const afterRestart = await reconnectPairedClient(code, restarted);
   assert.equal(restarted.status().extensionConnected, true);
   const config = JSON.parse(fs.readFileSync(restarted.configPath));
   const pipe = net.createConnection(config.endpoint); pipe.on('error', () => {});

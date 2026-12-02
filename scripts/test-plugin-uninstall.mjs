@@ -10,6 +10,9 @@ import { ElectronProductHostController } from '../dist-electron/productHostContr
 import { installProductPlugin, removeProductPlugin, loadProductPluginCatalog, loadEnabledProductPluginMcpServers, loadEnabledProductPluginSkillRoots, loadEnabledProductPluginExtensions } from '../dist-electron/productPlugins.js';
 import { loadChatTranscript } from './helpers/load-chat-transcript.mjs';
 import { PluginHookRunner } from '../packages/bush-runtime/dist/pluginHookRunner.js';
+import { useIsolatedProductCredentials } from '../packages/cardbush-product-host/test/credentialFixture.mjs';
+
+useIsolatedProductCredentials();
 
 async function fixture(t) {
   const parent = resolve('tmp'); await mkdir(parent, { recursive: true });

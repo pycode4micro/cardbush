@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BrowserConnectorBroker } from '../dist-electron/browserConnectorBroker.js';
-import { pairedClient } from './helpers/chrome-paired-client.mjs';
+import { pairedClient, reconnectPairedClient } from './helpers/chrome-paired-client.mjs';
 import { requestBrowserConnector } from '../packages/cardbush-chrome-mcp/dist/bridgeClient.js';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -18,7 +18,8 @@ function fixture(t) {
   };
   const connect = async (broker, browser, code) => {
     const pairing = code ?? broker.createPairing({ browser, label: `${browser} work` }).code;
-    const socket = await pairedClient(pairing, { browser }); clients.push(socket);
+    const socket = code ? await reconnectPairedClient(code, broker, { browser }) : await pairedClient(pairing, { browser });
+    clients.push(socket);
     const calls = [];
     const peer = { id: pairing.split('.')[2], code: pairing, socket, calls, hold: false, failRelease: false };
     socket.on('data', raw => {

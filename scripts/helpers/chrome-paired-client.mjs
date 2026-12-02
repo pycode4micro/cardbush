@@ -1,8 +1,16 @@
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { WebSocket, createWebSocketStream } from 'ws';
 import { connectorProof } from '../../dist-electron/browserConnectorWebSocket.js';
 
 export const extensionOrigin = 'chrome-extension://iibaamkfgackofhhpadgnmgcjkhckeln';
+export function reconnectPairedClient(code, broker, options) {
+  const { port } = JSON.parse(readFileSync(join(dirname(broker.configPath), 'pairing.json'), 'utf8'));
+  const [version, , id, secret] = code.split('.');
+  return pairedClient([version, port, id, secret].join('.'), options);
+}
+
 export async function pairedClient(code, options = {}) {
   const { browser = 'chrome', ...socketOptions } = options;
   const [, port, id, secret] = code.split('.');
