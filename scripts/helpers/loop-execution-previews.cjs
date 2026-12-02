@@ -128,14 +128,21 @@ module.exports = async ({run, until, pause, window, root}) => {
   assert.equal(await run('loopOpened[1].task.taskId'), 'child-2');
   await run("loopTask={...loopTask,status:'running'}; dispatchEvent(new Event('focus')); void 0");
   await window.webContents.insertCSS(await fs.readFile(path.join(root,'src/styles/appearance.css'),'utf8'));
+  // Check the layout box and resolved CSS sizes. Viewport rectangles can lose precision after fractional translations.
+  const thumbnailLayout = () => run(`Array.from(document.querySelectorAll('.tool-image-thumbnail'), thumbnail => {
+    const { width, height } = getComputedStyle(thumbnail);
+    return { width, height, boxWidth: thumbnail.offsetWidth, boxHeight: thumbnail.offsetHeight };
+  })`);
+  const expectedThumbnail = { width: '78px', height: '78px', boxWidth: 78, boxHeight: 78 };
   for (const theme of ['theme-dark','theme-bright','theme-custom']) {
     await run(`viewTheme=${JSON.stringify(theme)}; showArchivedLoop();`);
-    await pause(120);
+    await until(`document.querySelector('.app')?.classList.contains(${JSON.stringify(theme)})`, 'theme render committed');
     if (theme === 'theme-custom') await run(`
       document.querySelector('.app').style.cssText+=';--surface:#302c46;--surface-raised:#39334e;--border:#665977;--text:#f4eefa;--text-mid:#d4c8df;--text-soft:#b7a6c3;--accent:#dfb8ff;background:#242033;'; void 0;
     `);
+    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     assert.equal(await run("document.querySelector('.loop-execution-previews').getBoundingClientRect().width <= document.querySelector('.app').clientWidth"), true);
-    assert.equal(await run("[...document.querySelectorAll('.tool-image-thumbnail')].every(el=>{const r=el.getBoundingClientRect();return r.width===78&&r.height===78})"), true, 'thumbnail geometry stays fixed in each theme');
+    assert.deepEqual(await thumbnailLayout(), Array(4).fill(expectedThumbnail), `thumbnail geometry stays fixed in ${theme}`);
     await fs.writeFile(path.join(root,'tmp/loop-previews-'+theme+'.png'), (await window.webContents.capturePage()).toPNG());
   }
   await run("document.querySelector('.app').style.width='320px'; void 0");
@@ -152,7 +159,7 @@ module.exports = async ({run, until, pause, window, root}) => {
   `);
   await until("document.querySelectorAll('.tool-image-thumbnail-fallback').length===1 && document.querySelector('.tool-image-thumbnail img')?.naturalWidth===240", 'local protocol fallback and corrupt image placeholder');
   assert.equal(await run('thumbnailFallbackReads'), 1, 'native fallback is only requested after file protocol failure');
-  assert.equal(await run("[...document.querySelectorAll('.tool-image-thumbnail')].every(el=>el.getBoundingClientRect().height===78)"), true, 'failed images preserve thumbnail height');
+  assert.deepEqual(await thumbnailLayout(), Array(2).fill(expectedThumbnail), 'failed images preserve thumbnail dimensions');
   // Replay the reported four-image queue through its lifecycle. In the live
   // adapter, success stays false until a tool returns; it does not mean failure.
   await run(`window.phaseImages=Array.from({length:4},(_,index)=>({...loopExecutions[1],
