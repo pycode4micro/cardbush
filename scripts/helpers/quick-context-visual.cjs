@@ -50,7 +50,19 @@ module.exports = async function testQuickContextVisual({ run, until, pause, wind
       const { rect, sample, transcriptTop } = await run(`({rect:limitTrack.getBoundingClientRect().toJSON(),sample:limitSample(),transcriptTop:limitFeed.scrollTop})`);
       const crop = { x: Math.floor(rect.left) - 8, y: Math.floor(rect.top) - 12,
         width: Math.ceil(rect.width) + 16, height: Math.ceil(rect.bottom) - Math.floor(rect.top) + 24 };
-      const image = await window.webContents.capturePage(crop);
+      // Mark this renderer commit outside the pixel scan. A capture can otherwise return the previous surface.
+      const marker = 160 + samples.length;
+      await run(`window.contextPaintMarker ??= document.body.appendChild(document.createElement('div'));
+        contextPaintMarker.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;width:2px;height:2px'
+          + ';left:${crop.x}px;top:${crop.y}px;background:rgb(${marker},${marker},${marker})'; void 0;`);
+      let image;
+      await until(async () => {
+        const frame = await window.webContents.capturePage(crop);
+        const pixels = frame.toBitmap();
+        if (![0, 1, 2].every(channel => pixels[channel] === marker)) return false;
+        image = frame;
+        return true;
+      }, stage + ': capture presents the committed renderer state');
       const paint = paintedLines(image, 11, Math.round(rect.top - crop.y), Math.round(rect.height));
       fs.writeFileSync(path.join(directory, stage + '.png'), image.toPNG());
       samples.push({ stage, ...sample, transcriptTop, painted: paint.count, paintOutside: paint.outside });
@@ -84,6 +96,7 @@ module.exports = async function testQuickContextVisual({ run, until, pause, wind
     }
     assert.equal(max, (20 - 5) * step);
   } finally {
+    await run('window.contextPaintMarker?.remove(); delete window.contextPaintMarker; void 0;');
     await run(previousDebug === null ? 'sessionStorage.removeItem("cardbush_scroll_debug")'
       : 'sessionStorage.setItem("cardbush_scroll_debug",' + JSON.stringify(previousDebug) + ')');
   }
