@@ -258,6 +258,7 @@ for (const remote of [false, true]) test(`unified child lifecycle through ${remo
     await manager.connect(connection.id);
   }
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), childCalls = [];
+  const canceledReceiptDelivery = Promise.withResolvers();
   let stage = 0, question, initial, canceled, queued;
   function* response(request, name, args, text = 'done') {
     const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
@@ -288,6 +289,15 @@ for (const remote of [false, true]) test(`unified child lifecycle through ${remo
         if (remote) await until(() => f.service.call('chat.jobs'), jobs => jobs.length === 3);
         yield* response(request, 'tasks', { action: 'stop', task_ids: [canceled.taskId] }); return;
       case 6:
+        if (remote) {
+          const receipt = JSON.parse(request.messages.findLast(message => message.role === 'tool').content);
+          const cancellation = receipt.controls.find(control => control.task_id === canceled.taskId).result;
+          assert.equal(cancellation.confirmed, true);
+          assert.equal(cancellation.state, 'stopped');
+          // The HTTP acknowledgement and the observed result are separate deliveries.
+          canceledReceiptDelivery.resolve();
+          await tasks.waitForCompletion('parent', canceled.taskId, turnSignal);
+        }
         assert.equal(tasks.get('parent', canceled.taskId).status, 'stopped');
         assert.equal(tasks.get('parent', initial.taskId).status, 'running', 'canceling a queue entry cannot stop its active predecessor');
         await pause(80);
@@ -309,13 +319,19 @@ for (const remote of [false, true]) test(`unified child lifecycle through ${remo
   const host = new InMemoryRuntimeHost({ provider, toolRegistry: registry, subagentTaskStore: tasks,
     ...(remote ? { remoteAgents: {
       list: signal => callRemoteWorker(manager, 'agents.list', {}, signal),
-      run: (input, signal, onAccepted) => callRemoteWorker(manager, 'agents.delegate', input, signal, onAccepted),
+      run: async (input, signal, onAccepted) => {
+        const result = await callRemoteWorker(manager, 'agents.delegate', input, signal, onAccepted);
+        // Exercise a late terminal receipt even on runners with a fast event stream.
+        if (input.taskId === canceled?.taskId) await canceledReceiptDelivery.promise;
+        return result;
+      },
       control: (input, signal) => callRemoteWorker(manager, 'agents.control', input, signal),
     } } : {}) });
+  const turnSignal = AbortSignal.timeout(30000);
   try {
     const terminal = await host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: 'parent-request', sessionId: 'parent', turnId: 'parent-turn', model: 'fixture',
       prefixMessages: [], inputMessages: [{ messageId: 'user', message: { role: 'user', content: 'Prepare a release.' } }], tools: registry.definitions(), permissionMode: 'ask_for_approval',
-      metadata: { individuation: { habits: false, predictions: false } } }, { signal: AbortSignal.timeout(30000) });
+      metadata: { individuation: { habits: false, predictions: false } } }, { signal: turnSignal });
     assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
     assert.deepEqual(tasks.list('parent').map(task => task.status), ['completed', 'stopped', 'completed']);
     assert.equal(queued.childSessionId, initial.childSessionId);
@@ -325,7 +341,7 @@ for (const remote of [false, true]) test(`unified child lifecycle through ${remo
     assert.doesNotMatch(JSON.stringify(calls[1]), /Keep the layout stable/, 'rejected guidance never reaches the child');
     const events = host.events('parent', 'parent-turn');
     assert.deepEqual(events.filter(event => event.kind === 'tool_failed').map(event => event.payload.error), []);
-  } finally { if (manager) await manager.close(); if (http) await http.close(); if (f) await f.service.close(); }
+  } finally { canceledReceiptDelivery.resolve(); if (manager) await manager.close(); if (http) await http.close(); if (f) await f.service.close(); }
 });
 
 test('worker capability restrictions reject unsupported controls and queue admission before dispatch', async () => {
