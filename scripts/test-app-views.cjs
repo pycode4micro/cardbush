@@ -13,9 +13,15 @@ if (process.env.CARDBUSH_APP_VIEWS_CASE === 'review-preview') {
     standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true,
   } }]);
 }
-// Xvfb runners have no hardware GPU. Keep offscreen fixtures on software
-// rendering so Viz crashes do not interrupt unrelated UI assertions.
-if (process.env.CI === 'true' && process.platform === 'linux') app.disableHardwareAcceleration();
+// Xvfb runners have no hardware GPU. Exercise graphics through SwiftShader,
+// and keep other offscreen fixtures on the software compositor.
+if (process.env.CI === 'true' && process.platform === 'linux') {
+  if (process.env.CARDBUSH_APP_VIEWS_CASE === 'html-components') {
+    app.commandLine.appendSwitch('use-gl', 'angle');
+    app.commandLine.appendSwitch('use-angle', 'swiftshader');
+    app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+  } else app.disableHardwareAcceleration();
+}
 // CI Windows Server disables system animations. Motion regressions need an
 // explicit baseline; reduced-motion cases below still use media emulation.
 app.commandLine.appendSwitch('force-prefers-no-reduced-motion');
