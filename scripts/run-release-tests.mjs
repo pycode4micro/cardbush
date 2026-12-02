@@ -1,9 +1,16 @@
 // A single build precedes this gate. Keep UI tests serial; their Electron fixtures share ports.
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
+if (process.platform === 'win32') {
+  // Inherit a canonical fixture root even when the runner uses an 8.3 TEMP alias.
+  const temporary = realpathSync.native(tmpdir());
+  process.env.TEMP = temporary;
+  process.env.TMP = temporary;
+}
 const packages = ['cardbush-platform', 'bush-protocol', 'bush-runtime', 'bush-product-agent',
   'cardbush-product-host', 'bush-provider-openai', 'bush-mcp-client', 'cardbush-apps-mcp',
   'cardbush-chrome-mcp', 'cardbush-document-tools', 'bush-runtime-electron'];
