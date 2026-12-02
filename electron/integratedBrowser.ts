@@ -226,10 +226,15 @@ export class IntegratedBrowser {
     return true;
   }
   select(scopeId: string): void {
+    this.prepareSelection(scopeId)?.();
+  }
+  prepareSelection(scopeId: string): (() => void) | undefined {
     if (this.scopes.has(scopeId)) return;
     const owner = this.options.defaultOwner();
     if (!owner || owner.isDestroyed()) unavailable('No CardBush window is available.', 'cardbush_browser_unavailable');
-    this.scopes.set(scopeId, { ownerId: owner.id, entries: new Map(), selected: '', bindingRevision: 0 });
+    return () => {
+      if (!this.scopes.has(scopeId)) this.scopes.set(scopeId, { ownerId: owner.id, entries: new Map(), selected: '', bindingRevision: 0 });
+    };
   }
   private guest(entry: Entry): WebContents {
     const guest = this.options.getContents(entry.guestId);

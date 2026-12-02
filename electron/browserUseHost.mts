@@ -1,11 +1,10 @@
-import { readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { WebContents } from 'electron';
 import { createCardbushBrowserServer, createBrowserUseState, BrowserConnectorError, requestBrowserConnector } from '@cardbush/chrome-mcp';
 import { startDesktopMcpServer } from './desktopMcpServer.mjs';
 import type { IntegratedBrowser } from './integratedBrowser.js';
 import { parseBrowserTabReference, type BrowserTabOpenResult } from '@cardbush/bush-protocol';
+import { writePrivateJson } from './atomicJsonFile.mjs';
 
 type Params = Record<string, unknown>;
 type Options = NonNullable<Parameters<typeof requestBrowserConnector>[2]>;
@@ -14,6 +13,7 @@ type Options = NonNullable<Parameters<typeof requestBrowserConnector>[2]>;
 export class BrowserUseRouter {
   private readonly routes = new Map<string, 'cardbush' | 'external'>();
   private readonly queues = new Map<string, Promise<unknown>>();
+  private routeWrites = Promise.resolve();
   constructor(private readonly integrated: IntegratedBrowser, private readonly options: {
     routesPath?: string; external: typeof requestBrowserConnector;
   }) {
@@ -33,18 +33,20 @@ export class BrowserUseRouter {
     return { selected: route, websiteAuthorization: 'connection', tabIsolation: 'session',
       integrated: this.integrated.environment(scope), external: { status: route === 'external' ? 'unknown' : 'not_selected' } };
   }
-  private save(scope: string, route: 'cardbush' | 'external') {
-    if (!this.routes.has(scope) && this.routes.size >= 4096) throw new Error('Browser Use session route limit reached.');
-    const previous = this.routes.get(scope);
-    this.routes.set(scope, route);
-    if (!this.options.routesPath) return;
-    const target = this.options.routesPath;
-    try {
-      mkdirSync(dirname(target), { recursive: true });
-      const temporary = `${target}.${randomUUID()}.tmp`;
-      writeFileSync(temporary, JSON.stringify({ version: 1, routes: [...this.routes] }), { mode: 0o600 });
-      renameSync(temporary, target);
-    } catch (error) { if (previous) this.routes.set(scope, previous); else this.routes.delete(scope); throw error; }
+  private save(scope: string, route: 'cardbush' | 'external', signal?: AbortSignal) {
+    // Browser commands have per-scope queues, but the persisted routes share one file.
+    const write = this.routeWrites.then(async () => {
+      signal?.throwIfAborted();
+      if (this.routes.get(scope) === route) return;
+      if (!this.routes.has(scope) && this.routes.size >= 4096) throw new Error('Browser Use session route limit reached.');
+      if (this.options.routesPath) {
+        const routes = new Map(this.routes).set(scope, route);
+        await writePrivateJson(this.options.routesPath, { version: 1, routes: [...routes] });
+      }
+      this.routes.set(scope, route);
+    });
+    this.routeWrites = write.catch(() => {});
+    return write;
   }
   private serialized<T>(scope: string, run: () => Promise<T>): Promise<T> {
     const pending = (this.queues.get(scope) ?? Promise.resolve()).catch(() => {}).then(run);
@@ -75,7 +77,7 @@ export class BrowserUseRouter {
     return this.serialized(scope, async () => {
       const pages = await this.integrated.bind(owner, scope, references);
       await this.releaseExternal(scope);
-      this.save(scope, 'cardbush');
+      await this.save(scope, 'cardbush');
       return pages;
     });
   }
@@ -100,7 +102,7 @@ export class BrowserUseRouter {
       // through to Chrome/Edge, including after a restart or failed transfer.
       await this.releaseExternal(child, { signal });
       signal?.throwIfAborted();
-      this.save(child, 'cardbush');
+      await this.save(child, 'cardbush', signal);
       return { inherited: this.integrated.inheritScope(parent, child) };
     }));
   }
@@ -128,7 +130,7 @@ export class BrowserUseRouter {
     // A trusted child may have created the task's first browser page. Adopt it
     // on first use, while retaining any browser already bound by the parent.
     if (!route && method !== 'browser.select' && this.integrated.hasScope(scope)) {
-      this.save(scope, 'cardbush');
+      await this.save(scope, 'cardbush', options.signal);
       route = 'cardbush';
     }
     if (method === 'browser.list') {
@@ -143,12 +145,15 @@ export class BrowserUseRouter {
     }
     if (method === 'browser.select') {
       if (params.connectionId === 'cardbush') {
+        const select = this.integrated.prepareSelection(scope);
         await this.releaseExternal(scope, options);
-        this.integrated.select(scope); this.save(scope, 'cardbush');
+        await this.save(scope, 'cardbush', options.signal);
+        select?.();
         return { connectionId: 'cardbush' };
       }
       const selected = await this.options.external(method, params, options);
-      this.integrated.release(scope); this.save(scope, 'external');
+      await this.save(scope, 'external');
+      this.integrated.release(scope);
       return selected;
     }
     if (route === 'cardbush') {
@@ -166,7 +171,7 @@ export class BrowserUseRouter {
     }
     if (typeof params.expectedTargetKey === 'string' && params.expectedTargetKey.startsWith('cardbush:')) throw new BrowserConnectorError('browser_target_changed', 'The selected browser changed. Take a fresh snapshot before another action.');
     const result = await this.options.external(method, params, options);
-    if (!route) this.save(scope, 'external');
+    if (!route) await this.save(scope, 'external');
     return method === 'tabs.list' && Array.isArray(result)
       ? result.map(page => ({ ...page, browser: page.browser ?? 'external', targetKey: page.targetKey ?? `external:${page.id}` })) : result;
   }

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 import { browserTabReferenceHref } from '@cardbush/bush-protocol';
 import { BrowserUseRouter } from '../dist-electron/browserUseHost.mjs';
+import { IntegratedBrowser } from '../dist-electron/integratedBrowser.js';
 
 const event = () => ({ listeners: [], addListener(fn) { this.listeners.push(fn); }, emit(value) { this.listeners.forEach(fn => fn(value)); } });
 function worker(session, tabs) {
@@ -79,4 +81,72 @@ test('desktop reference actions use the cited connection and never enter agent r
   assert.deepEqual(calls.map(call => call.method), ['tabs.reveal', 'tabs.reopen']);
   assert.equal((await router.openReference('https://example.test', true)).status, 'unavailable');
   assert.equal(calls.length, 2);
+});
+
+async function routeFixture(t, external = async () => assert.fail('No external browser should be called')) {
+  const root = await fs.promises.mkdtemp(path.join(tmpdir(), 'cardbush-browser-routes-'));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const routesPath = path.join(root, 'routes.json');
+  const owner = { id: 1, isDestroyed: () => false };
+  const createBrowser = () => new IntegratedBrowser({ defaultOwner: () => owner, getContents: () => undefined, action: () => {} });
+  const restart = (browser = createBrowser()) => new BrowserUseRouter(browser, { routesPath, external });
+  const browser = createBrowser(), router = restart(browser);
+  return { root, routesPath, browser, router, restart,
+    select: (scopeId, connectionId = 'cardbush') => router.request('browser.select', { scopeId, connectionId }),
+    read: async () => JSON.parse(await fs.promises.readFile(routesPath, 'utf8')) };
+}
+
+test('transient route replacement failure preserves both concurrent browser selections across restart', async t => {
+  const f = await routeFixture(t);
+  const rename = fs.promises.rename, attempts = [];
+  t.mock.method(fs.promises, 'rename', async (source, target) => {
+    assert.equal(target, f.routesPath);
+    attempts.push(JSON.parse(await fs.promises.readFile(source, 'utf8')).routes);
+    if (attempts.length === 1) {
+      assert.equal(f.router.environment('first').selected, null);
+      assert.equal(f.router.environment('second').selected, null);
+      throw Object.assign(new Error('Temporary Windows sharing violation'), { code: 'EPERM' });
+    }
+    await rename(source, target);
+  });
+
+  assert.deepEqual(await Promise.all([f.select('first'), f.select('second')]), [
+    { connectionId: 'cardbush' }, { connectionId: 'cardbush' },
+  ]);
+  const first = ['first', 'cardbush'], second = ['second', 'cardbush'];
+  assert.deepEqual(attempts, [[first], [first], [first, second]]);
+  assert.deepEqual(await f.select('first'), { connectionId: 'cardbush' });
+  assert.equal(attempts.length, 3, 'reselecting the same browser does not rewrite a saved route');
+  assert.deepEqual(await f.read(), { version: 1, routes: [first, second] });
+  assert.deepEqual(await fs.promises.readdir(f.root), ['routes.json']);
+  const restarted = f.restart();
+  for (const scope of ['first', 'second']) assert.equal(restarted.environment(scope).selected, 'cardbush');
+  assert.equal(restarted.environment('unrelated').selected, null);
+});
+
+test('a failed route write preserves the active browser and leaves subsequent selections usable', async t => {
+  const externalCalls = [];
+  const f = await routeFixture(t, async (method, params) => {
+    externalCalls.push([method, params]);
+    return { connectionId: params.connectionId };
+  });
+  await f.select('saved');
+  const release = t.mock.method(f.browser, 'release');
+  const replace = t.mock.method(fs.promises, 'rename', async () => {
+    throw Object.assign(new Error('Persistent filesystem error'), { code: 'EIO' });
+  });
+  await assert.rejects(f.select('new'), { code: 'EIO' });
+  await assert.rejects(f.select('saved', 'chrome'), { code: 'EIO' });
+  assert.equal(f.router.environment('new').selected, null);
+  assert.equal(f.router.environment('saved').selected, 'cardbush');
+  assert.equal(release.mock.callCount(), 0);
+  assert.deepEqual(externalCalls, [['browser.select', { scopeId: 'saved', connectionId: 'chrome' }]]);
+  assert.deepEqual(await f.read(), { version: 1, routes: [['saved', 'cardbush']] });
+  assert.deepEqual(await fs.promises.readdir(f.root), ['routes.json']);
+
+  replace.mock.restore();
+  assert.deepEqual(await f.select('new'), { connectionId: 'cardbush' });
+  assert.deepEqual(await f.select('saved', 'chrome'), { connectionId: 'chrome' });
+  assert.equal(release.mock.callCount(), 1);
+  assert.deepEqual(await f.read(), { version: 1, routes: [['saved', 'external'], ['new', 'cardbush']] });
 });
