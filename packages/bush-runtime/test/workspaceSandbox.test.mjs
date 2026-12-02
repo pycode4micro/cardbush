@@ -18,12 +18,13 @@ import { PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
 
 const identity = path => { const s = statSync(path, { bigint: true }); return `${s.dev}:${s.ino}`; };
 function fixture(t, options) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cardbush-file-sandbox-')));
+  const temporary = realpathSync.native(tmpdir());
+  const root = mkdtempSync(join(temporary, 'cardbush-file-sandbox-'));
   const work = join(root, 'work'), external = join(root, 'external'), host = join(root, 'host');
   for (const path of [work, external, host]) mkdirSync(path);
   const path = join(external, 'allowed.txt'), sibling = join(external, 'secret.txt');
   writeFileSync(path, 'allowed'); writeFileSync(sibling, 'sibling secret');
-  t.after(() => { assert.equal(dirname(root), realpathSync(tmpdir())); assert.ok(basename(root).startsWith('cardbush-file-sandbox-')); rmSync(root, { recursive: true, force: true, maxRetries: 10 }); });
+  t.after(() => { assert.equal(dirname(root), temporary); assert.ok(basename(root).startsWith('cardbush-file-sandbox-')); rmSync(root, { recursive: true, force: true, maxRetries: 10 }); });
   const registry = new ToolRegistry(); registerWorkspaceTools(registry, undefined, options);
   const coordinator = new ToolExecutionCoordinator({ registry, permissions: { async request(request) { return { decision: 'allow_once', grantedCapabilityIds: request.capabilityIds }; } } });
   const request = { protocol: 'bush.model_request.v1', requestId: 'r', sessionId: 's', turnId: 't', model: 'fixture', permissionMode: 'ask_for_approval', tools: registry.definitions(), messages: [], metadata: { workspaceDir: work } };

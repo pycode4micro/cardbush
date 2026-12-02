@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -26,8 +26,9 @@ test('command sandbox removes host secrets and execution injection variables fro
 });
 
 test('Windows AppContainer enforces file, child process, network and environment boundaries', { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'cardbush-sandbox-test-'));
-  t.after(async () => { assert.equal(dirname(root).toLowerCase(), resolve(tmpdir()).toLowerCase()); await rm(root, { recursive: true, force: true }); });
+  const temporary = await realpath(tmpdir());
+  const root = await mkdtemp(join(temporary, 'cardbush-sandbox-test-'));
+  t.after(async () => { assert.equal(dirname(root).toLowerCase(), temporary.toLowerCase()); await rm(root, { recursive: true, force: true }); });
   const work = join(root, 'work'), outside = join(root, 'outside'), reference = join(root, 'reference'), tools = join(root, 'tools');
   await Promise.all([work, outside, reference, tools].map(path => mkdir(path)));
   await writeFile(join(outside, 'secret.txt'), 'outside secret'); await writeFile(join(reference, 'reference.txt'), 'reference');

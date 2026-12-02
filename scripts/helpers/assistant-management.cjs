@@ -22,6 +22,17 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   for (const [index, decision] of ['allow_once', 'allow_session', 'deny', 'cancel'].entries()) {
     await show('approval-' + index);
     if (index === 0) {
+      const events = await read(`(() => {
+        const dialog = document.querySelector('.permission-request-dialog');
+        const child = dialog.querySelector('summary');
+        const childCancel = new Event('cancel', { bubbles: true, cancelable: true });
+        const dialogCancel = new Event('cancel', { cancelable: true });
+        child.dispatchEvent(childCancel);
+        dialog.dispatchEvent(dialogCancel);
+        return { childPrevented: childCancel.defaultPrevented, dialogPrevented: dialogCancel.defaultPrevented, open: dialog.open };
+      })()`);
+      assert.deepEqual(events, { childPrevented: false, dialogPrevented: true, open: true });
+      assert.equal(await read('(fixture.permissionAnswers??[]).length'), 0);
       await read('fixture.failPermission=true;void 0'); await click('.permission-action.allow');
       await until('document.querySelector(".permission-request-error")?.textContent.includes("Approval connection failed")');
       assert.equal(await read('(fixture.permissionAnswers??[]).length'), 0);

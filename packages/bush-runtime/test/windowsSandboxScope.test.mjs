@@ -95,7 +95,9 @@ test('PowerShell 7 uses the admitted cwd for relative IO and native child comman
 
 for (const shell of ['powershell', 'powershell5']) test(`${shell} bootstrap works before filesystem drives and modules are available`, { skip: !windows, timeout: 30_000 }, async t => {
   const f = await fixture(t), executable = commandInvocation(shell, '').executable;
-  const command = `Set-Content './bootstrapped.txt' 'ok' -ErrorAction Stop; @{cwd=(Get-Location).ProviderPath; progress=[string]$ProgressPreference} | ConvertTo-Json -Compress`;
+  const tracePath = join(f.work, 'bootstrap-trace.txt');
+  const trace = stage => `[IO.File]::AppendAllText(${quote(tracePath)}, ${quote(stage + '\n')})`;
+  const command = `${trace('user command entered')}; Set-Content './bootstrapped.txt' 'ok' -ErrorAction Stop; @{cwd=(Get-Location).ProviderPath; progress=[string]$ProgressPreference} | ConvertTo-Json -Compress`;
   const bootstrap = sandboxPowerShellArgs(executable, ['-Command', command]).at(-1);
   const reset = String.raw`
 $null = $ExecutionContext.SessionState.Path.SetLocation('Env:\')
@@ -106,8 +108,12 @@ Remove-Module Microsoft.PowerShell.Management,Microsoft.PowerShell.Utility -Forc
 $env:PSModulePath = ''
 $ProgressPreference = 'Continue'
 `;
-  const result = await runResourceManagedCommand({ executable, args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(reset + bootstrap, 'utf16le').toString('base64')], cwd: f.work,
-    sandbox: { writableRoots: [f.work], readableRoots: windowsInterpreterRoots(executable), network: 'disabled' }, timeoutMs: 20000 });
+  const source = [trace('script entered'), reset, trace('fixture drives and modules removed'), bootstrap].join('\n');
+  const result = await runResourceManagedCommand({ executable, args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], cwd: f.work,
+    sandbox: { writableRoots: [f.work], readableRoots: windowsInterpreterRoots(executable), network: 'disabled' }, timeoutMs: 20000 }).catch(async error => {
+    const stages = await readFile(tracePath, 'utf8').catch(() => 'none');
+    throw Error(`${shell} startup stages before failure: ${stages.trim()}`, { cause: error });
+  });
   assert.equal(result.exitCode, 0, JSON.stringify(result)); assert.equal(result.stderr, '');
   const observed = JSON.parse(result.stdout);
   assert.equal(resolve(observed.cwd), f.work);

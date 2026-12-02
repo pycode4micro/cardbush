@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ComponentProps } from 'react';
 import { uiText } from '../../i18n';
+import { dialogEventHandler } from '../../shared/dialogEvents';
 import { InteractionCard } from './InteractionCard';
 
 export function PermissionRequestDialog(props: ComponentProps<typeof InteractionCard>) {
@@ -12,7 +13,7 @@ export function PermissionRequestDialog(props: ComponentProps<typeof Interaction
     return () => { node?.close(); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
   return <dialog className="permission-request-dialog" ref={dialog}
-    aria-label={uiText(props.language)('permissionRequestCard.approvalRequired')} onCancel={event => event.preventDefault()}>
+    aria-label={uiText(props.language)('permissionRequestCard.approvalRequired')} onCancel={dialogEventHandler(() => {})}>
     <InteractionCard {...props} />
   </dialog>;
 }

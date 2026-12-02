@@ -1,16 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { searchWorkspaceContent, trustedSearchExecutable, workspaceSearchArguments } from '../dist/workspaceSearch.js';
 import { ToolExecutionCoordinator, ToolRegistry, registerWorkspaceTools } from '../dist/index.js';
 import { withSearchEnvironment } from './workspaceSearchFixture.mjs';
 
 function temporary(t) {
-  const root = mkdtempSync(join(tmpdir(), 'cardbush-search-budget-'));
-  t.after(() => { assert.equal(dirname(resolve(root)), resolve(tmpdir())); assert.ok(basename(root).startsWith('cardbush-search-budget-')); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  const temporary = realpathSync.native(tmpdir());
+  const root = mkdtempSync(join(temporary, 'cardbush-search-budget-'));
+  t.after(() => { assert.equal(dirname(root), temporary); assert.ok(basename(root).startsWith('cardbush-search-budget-')); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   return root;
 }
 const options = (root, extra = {}) => ({ path: root, query: 'needle', regex: false, globs: [], contextBefore: 0, contextAfter: 0,
