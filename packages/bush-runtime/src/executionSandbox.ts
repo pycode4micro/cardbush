@@ -12,6 +12,7 @@ import { checkSandboxTree, sandboxHardlinkConflict } from './sandboxTreeCheck.js
 const execFileAsync = promisify(execFile);
 const windowsCapabilities = new Map<string, Promise<{ scopes: boolean; files: boolean }>>();
 const linuxCapabilities = new Map<string, Promise<void>>();
+const linuxVerifierNodeMode = process.versions.electron ? ['--setenv', 'ELECTRON_RUN_AS_NODE', '1'] : [];
 
 /** Only for a host-selected interpreter, never model-supplied executable/PATH.
  * Public Windows install roots already allow AppContainer reads; a per-user
@@ -29,6 +30,7 @@ export function windowsInterpreterRoots(executable: string, env: NodeJS.ProcessE
 const linuxSandboxVerifier = `
 const fs = require('node:fs');
 const paths = require('node:path');
+const { mounts, trustedNodeTarget } = JSON.parse(process.argv[1]);
 function checkLinks(root, path, info) {
   if (info.isFile() && info.nlink !== 1n) {
     const relativePath = paths.relative(root, path) || paths.basename(path);
@@ -37,7 +39,7 @@ function checkLinks(root, path, info) {
   }
 }
 try {
-  for (const grant of JSON.parse(process.argv[1])) {
+  for (const grant of mounts) {
     const info = fs.lstatSync(grant.path, { bigint: true });
     if (info.isSymbolicLink() || info.isDirectory() !== grant.directory ||
         String(info.dev) + ':' + String(info.ino) !== grant.identity) throw Error('identity mismatch');
@@ -54,6 +56,7 @@ try {
     }
   }
 } catch { process.stderr.write('sandbox_approval_changed: a mounted object differs from the authorized object\\n'); process.exit(78); }
+if (!trustedNodeTarget) delete process.env.ELECTRON_RUN_AS_NODE;
 const child = require('node:child_process').spawn(process.argv[2], process.argv.slice(3), { stdio: 'inherit' });
 child.once('error', error => { process.stderr.write('sandbox_spawn_failed: ' + error.message + '\\n'); process.exitCode = 79; });
 child.once('exit', (code, signal) => { process.exitCode = code ?? 128 + (require('node:os').constants.signals[signal] ?? 1); });
@@ -89,7 +92,7 @@ async function requireLinuxSandbox(executable: string, network: ExecutionSandbox
         // Fixed, inert host code: test the current service account's namespaces
         // before launching any user command. No distro/version assumptions.
         await execFileAsync(executable, [...linuxNamespaceArgs(network), '--ro-bind', '/', '/',
-          '--proc', '/proc', '--dev', '/dev', '--', process.execPath, '-e', 'process.exit(0)'],
+          '--proc', '/proc', '--dev', '/dev', ...linuxVerifierNodeMode, '--', process.execPath, '-e', 'process.exit(0)'],
         { env, timeout: 10_000, maxBuffer: 4096 });
       } catch (error) {
         const detail = String((error as { stderr?: unknown }).stderr ?? (error as Error).message).trim().slice(0, 1200);
@@ -153,6 +156,8 @@ export interface ExecutionSandboxPolicy {
   expectedIdentities?: Readonly<Record<string, string>>;
   network: 'disabled' | 'enabled';
   linuxExecutable?: string;
+  /** Host-owned worker code launching this same runtime binary. */
+  trustedNodeTarget?: boolean;
   /** Granted scopes were already canonicalized; never silently retarget them. */
   requireCanonicalRoots?: boolean;
 }
@@ -309,26 +314,35 @@ export async function prepareExecutionSandbox(input: {
         ...(network === 'enabled' ? ['/etc/resolv.conf', '/etc/hosts'] : [])]) {
         try { await stat(path); args.push('--ro-bind', path, path); } catch { /* Distribution-specific optional path. */ }
       }
-      const verifyObjects = true;
-      const verifier = verifyObjects ? await realpath(process.execPath) : undefined;
-      if (verifier && (writableRoots.some(root => within(root, verifier)) || writableFiles.includes(verifier)))
-        throw sandboxError('sandbox_policy_invalid', 'A writable grant cannot include the trusted sandbox runtime.');
-      if (verifier && !readableFiles.includes(verifier)) readableFiles.push(verifier);
+      const verifier = await realpath(process.execPath);
+      const trustedNodeTarget = input.policy.trustedNodeTarget === true;
+      if (trustedNodeTarget && input.executable !== verifier)
+        throw sandboxError('sandbox_policy_invalid', 'Trusted Node mode requires the current runtime binary.');
+      const verifierFiles = [verifier];
+      if (process.versions.electron) {
+        // Shipped Electron still loads these files in Node mode.
+        for (const name of ['libffmpeg.so', 'icudtl.dat', 'snapshot_blob.bin', 'v8_context_snapshot.bin']) {
+          verifierFiles.push(await realpath(join(dirname(verifier), name)));
+        }
+      }
+      for (const file of verifierFiles) {
+        if (writableRoots.some(root => within(root, file)) || writableFiles.includes(file))
+          throw sandboxError('sandbox_policy_invalid', 'A writable grant cannot include the trusted sandbox runtime.');
+        if (!readableFiles.includes(file)) readableFiles.push(file);
+      }
       const mounts: Array<{ path: string; identity: string; directory: boolean; write: boolean }> = [];
       // Retain metadata descriptors to prevent inode reuse. On older bubblewrap
       // versions, a trusted in-sandbox bootstrap verifies the mounted objects
       // before any requested program runs; it never accesses their content.
       for (const [paths, writable] of [[readableRoots, false], [writableRoots, true], [readableFiles, false], [writableFiles, true]] as const) {
         for (const path of paths) {
-          if (verifyObjects) {
-            const handle = await open(path, 0x200000 /* O_PATH */ | constants.O_NOFOLLOW);
-            boundHandles.push(handle);
-            const metadata = await handle.stat({ bigint: true });
-            if (metadata.isSymbolicLink() || expectedIdentities[path] && expectedIdentities[path] !== `${metadata.dev}:${metadata.ino}`)
-              throw sandboxError('sandbox_approval_changed', 'An authorized filesystem object changed before sandbox setup.');
-            if (metadata.isFile() && metadata.nlink !== 1n) throw sandboxHardlinkConflict(path, path);
-            mounts.push({ path, identity: `${metadata.dev}:${metadata.ino}`, directory: metadata.isDirectory(), write: writable });
-          }
+          const handle = await open(path, 0x200000 /* O_PATH */ | constants.O_NOFOLLOW);
+          boundHandles.push(handle);
+          const metadata = await handle.stat({ bigint: true });
+          if (metadata.isSymbolicLink() || expectedIdentities[path] && expectedIdentities[path] !== `${metadata.dev}:${metadata.ino}`)
+            throw sandboxError('sandbox_approval_changed', 'An authorized filesystem object changed before sandbox setup.');
+          if (metadata.isFile() && metadata.nlink !== 1n) throw sandboxHardlinkConflict(path, path);
+          mounts.push({ path, identity: `${metadata.dev}:${metadata.ino}`, directory: metadata.isDirectory(), write: writable });
           args.push(writable ? '--bind' : '--ro-bind', path, path);
         }
       }
@@ -337,9 +351,8 @@ export async function prepareExecutionSandbox(input: {
       // remain separate mounts with their explicitly authorized access.
       args.push('--bind', privateRoot, privateRoot, '--remount-ro', '/',
         ...(privateWorkingDirectory ? ['--remount-ro', '/tmp'] : []),
-        '--chdir', privateWorkingDirectory ? privateRoot : cwd, '--');
-      if (verifier) args.push(verifier, '--input-type=commonjs', '-e', linuxSandboxVerifier, JSON.stringify(mounts), input.executable, ...input.args);
-      else args.push(input.executable, ...input.args);
+        '--chdir', privateWorkingDirectory ? privateRoot : cwd, ...linuxVerifierNodeMode, '--',
+        verifier, '--input-type=commonjs', '-e', linuxSandboxVerifier, JSON.stringify({ mounts, trustedNodeTarget }), input.executable, ...input.args);
     }
     input.signal?.throwIfAborted();
     prepared = true;

@@ -284,7 +284,7 @@ runElectronFixture(app, async () => {
   };
   const until = async (condition, label) => {
     for (let attempt = 0; attempt < 80; attempt += 1) {
-      if (await run(condition)) return;
+      if (await (typeof condition === 'function' ? condition() : run(condition))) return;
       await pause(25);
     }
     const diagnostics = await run(`JSON.stringify({

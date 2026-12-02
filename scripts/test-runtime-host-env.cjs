@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
 const { resolve, join, dirname } = require('node:path');
 const { tmpdir } = require('node:os');
 const electron = require('electron');
@@ -9,7 +10,17 @@ if (typeof electron === 'string') {
   const root = mkdtempSync(join(parent, 'cardbush-runtime-env-'));
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => !name.startsWith('CARDBUSH_') && name !== 'ELECTRON_RUN_AS_NODE'));
-  const child = require('node:child_process').spawnSync(electron, [__filename, root], {
+  let nativeLinux = false;
+  if (process.platform === 'linux') {
+    const nativeProbe = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { verifyFileSandboxBackend } from '../packages/bush-runtime/dist/executionSandbox.js';
+      try { await verifyFileSandboxBackend(); }
+      catch (error) { if (error.code !== 'sandbox_unavailable') throw error; process.exitCode = 76; }
+    `], { cwd: __dirname, env, encoding: 'utf8' });
+    assert.ok([0, 76].includes(nativeProbe.status), nativeProbe.error?.message || nativeProbe.stderr);
+    nativeLinux = nativeProbe.status === 0;
+  }
+  const child = spawnSync(electron, [__filename, root, String(nativeLinux)], {
     cwd: resolve(__dirname, '..'), env, stdio: 'inherit', windowsHide: true, timeout: 60_000,
   });
   assert.equal(dirname(root), parent);
@@ -90,7 +101,8 @@ async function run() {
   };
   const sandbox = new SandboxSetup({ path: settings, env, windowsHostDirectory: env.CARDBUSH_PROCESS_HOST_DIRECTORY });
   const detected = await sandbox.get();
-  if (process.platform === 'win32') {
+  const nativeLinux = process.argv[3] === 'true';
+  if (process.platform === 'win32' || nativeLinux) {
     assert.equal(detected.state, 'ready', detected.detail);
     assert.equal(detected.enabled, true, 'an installed sandbox is still enabled by default without a CLI override');
     assert.equal(detected.managed, false, 'an omitted policy must not become an administrative off override');
@@ -112,6 +124,22 @@ async function run() {
     assert.deepEqual(ready.capabilities, capabilities);
     const status = await product('sandbox.get');
     assert.deepEqual(status, detected, 'settings can query the sandbox after the real desktop worker starts');
+    if (nativeLinux) {
+      const { runResourceManagedCommand } = await import('@cardbush/bush-runtime/processes');
+      const commandResult = await runResourceManagedCommand({ executable: '/bin/sh', args: ['-c', 'test -z "${ELECTRON_RUN_AS_NODE+x}"'],
+        cwd: root, sandbox: { writableRoots: [], readableRoots: [root], network: 'disabled' } });
+      assert.equal(commandResult.exitCode, 0, commandResult.stderr || 'Electron Node mode is private to the trusted launcher');
+      const { SandboxFileHandle } = await import('../packages/bush-runtime/dist/workspaceSandboxFile.js');
+      const info = statSync(fixture, { bigint: true });
+      const file = await SandboxFileHandle.open(fixture, `${info.dev}:${info.ino}`, false);
+      try {
+        const expected = readFileSync(fixture);
+        const buffer = Buffer.alloc(expected.length);
+        assert.equal((await file.read(buffer, 0, buffer.length, 0)).bytesRead, expected.length);
+        assert.deepEqual(buffer, expected, 'desktop exact-file worker runs under the same native sandbox');
+      } finally { await file.close(); }
+      console.log('Native Linux desktop sandbox passed: isolated command environment and exact-file worker.');
+    }
     await product('sandbox.update', { enabled: false });
     assert.equal(JSON.parse(readFileSync(settings, 'utf8')).enabled, false);
     controller.stop();

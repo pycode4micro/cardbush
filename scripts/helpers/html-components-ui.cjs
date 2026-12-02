@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 module.exports = async ({ run, until, pause, window, root }) => {
   for (const file of ['src/features/inspector/inspectorWorkspace.css','src/features/components/components.css']) await window.webContents.insertCSS(fs.readFileSync(path.join(root,file),'utf8'));
-  const guide = fs.readFileSync(path.join(root, 'assets/skills/cardbush-docs/references/home-components.md'), 'utf8');
+  // A textarea exposes LF even when the example came from a CRLF checkout.
+  const guide = fs.readFileSync(path.join(root, 'assets/skills/cardbush-docs/references/home-components.md'), 'utf8').replace(/\r\n?/g, '\n');
   const themeCss = guide.split('## Follow the CardBush theme')[1]?.match(/```css\s+([\s\S]*?)```/)?.[1];
   assert.ok(themeCss, 'the Home component guide contains its theme CSS example');
   const themeExample = '<style>' + themeCss + '</style><section class="panel"><h1>HTML component</h1><span class="secondary">Details</span><a href="#draft">Draft</a><textarea id="draft">saved draft</textarea></section>';
@@ -58,12 +59,13 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await run('componentEvents.length'), 1, 'theme switching does not replay actions');
   const firstColor=await guest.executeJavaScript('getComputedStyle(document.documentElement).color');
   await run('document.querySelector(".app").style.setProperty("--text","rgb(12, 34, 56)"); void 0');
-  await pause();
-  assert.equal(await guest.executeJavaScript('getComputedStyle(document.documentElement).color'),'rgb(12, 34, 56)');
+  await until(async () => await guest.executeJavaScript('getComputedStyle(document.documentElement).color') === 'rgb(12, 34, 56)',
+    'the live component receives the imported text color');
   assert.notEqual(firstColor,'rgb(12, 34, 56)');
   await run('document.querySelector(".app").style.removeProperty("--text");void 0');
-  await run('document.documentElement.dataset.reduceMotion="true";void 0');await pause();
-  assert.equal(await guest.executeJavaScript('document.documentElement.dataset.reduceMotion'),'true');
+  await run('document.documentElement.dataset.reduceMotion="true";void 0');
+  await until(async () => await guest.executeJavaScript('document.documentElement.dataset.reduceMotion') === 'true',
+    'the live component receives the reduced motion preference');
   await run('delete document.documentElement.dataset.reduceMotion;void 0');
   await guest.executeJavaScript('location.href="https://example.invalid/component-navigation";void 0');
   await pause();

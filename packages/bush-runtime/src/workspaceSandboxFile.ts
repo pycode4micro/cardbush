@@ -72,7 +72,8 @@ export class SandboxFileHandle {
     const policy: ExecutionSandboxPolicy = { readableRoots: [], writableRoots: [],
       readableFiles: [executable, ...(!write ? paths : [])], writableFiles: write ? paths : [],
       ...(deleting ? { deletableFiles: paths } : {}),
-      network: 'disabled', privateWorkingDirectory: true, requireCanonicalRoots: true, expectedIdentities: identities, linuxExecutable };
+      network: 'disabled', privateWorkingDirectory: true, trustedNodeTarget: process.platform === 'linux',
+      requireCanonicalRoots: true, expectedIdentities: identities, linuxExecutable };
     const managed = await spawnResourceManagedProcess({ executable,
       args: process.platform === 'win32' ? ['--workspace-file-worker'] : ['--input-type=module', '-e', `(${workspaceFileWorkerMain.toString()})()`],
       cwd: dirname(paths[0]!), sandbox: policy, signal, lifetime: 'io' });
