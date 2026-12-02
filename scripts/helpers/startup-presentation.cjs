@@ -81,14 +81,14 @@ module.exports = async ({ run, until, pause, window, root }) => {
     const first = await run("document.querySelector('.main-stage').getBoundingClientRect().left");
     for (const theme of ['theme-bright', 'theme-dark']) {
       await run(`window.viewTheme=${JSON.stringify(theme)};showStartupSurface()`);
-      await pause(50);
+      await until(`document.querySelector('.app')?.classList.contains(${JSON.stringify(theme)})`, 'theme change is committed');
       assert.equal(await run("document.querySelector('.main-stage').getBoundingClientRect().left"), first, 'theme changes do not move the sidebar or reading surface');
     }
     await run('setStartupSidebar(false)');
     await until("!document.querySelector('.sidebar')", 'sidebar can still close');
     await run('setStartupSidebar(true)');
-    await until("document.querySelector('.sidebar')?.classList.contains('soft-panel-visible')", 'sidebar can still reopen');
-    await pause(260);
+    await until("document.querySelector('.sidebar.soft-panel-visible')?.getAnimations().every(animation => animation.playState === 'finished')",
+      'reopened sidebar completes its transition');
     assert.equal(await run("document.querySelector('.main-stage').getBoundingClientRect().left"), first, 'reopened sidebar preserves its width');
     assert.deepEqual(failures, [], 'startup must preserve saved theme colors and the initially expanded sidebar');
     console.log('Startup presentation passed: light/dark/system/custom and retired-theme migration palettes, first mount without collapse, theme layout stability and subsequent sidebar motion.');
