@@ -1111,8 +1111,20 @@ export class AgentService {
     if (control.operation === 'cancel') {
       // Cancellation is inherently idempotent and always reconciles live state.
       // A full receipt journal or an earlier uncertain stop must not prevent stopping.
-      if (['running', 'queued'].includes(job.status)) await this.#call('chat.stop', { id: job.id });
-      const result = { accepted: true, cancelRequested: true, confirmed: !['running', 'queued'].includes(owned().status), state: owned().status };
+      const wasActive = ['running', 'queued'].includes(job.status);
+      if (wasActive) await this.#call('chat.stop', { id: job.id });
+      const state = owned().status;
+      const finished = !['running', 'queued'].includes(state);
+      let terminals: unknown[] | undefined;
+      if (!wasActive) {
+        const terminal = (await events()).at(-1);
+        if (terminal?.kind === 'turn_terminal' && terminal.payload.childReceipt?.terminals.length) {
+          const stopped = await this.#command('runtime.stop_turn', { sessionId: job.sessionId, turnId: job.turnId }) as { terminals?: unknown[] };
+          terminals = stopped.terminals ?? [];
+        }
+      }
+      const result = { accepted: true, cancelRequested: true, confirmed: finished && !terminals?.length, state,
+        ...(terminals ? { terminals } : {}) };
       if (previous || Object.keys(this.#state.workerReceipts ?? {}).length < 10_000)
         await this.#write(state => { (state.workerReceipts ??= {})[key] = { input: encoded, state: 'applied', result }; });
       return result;

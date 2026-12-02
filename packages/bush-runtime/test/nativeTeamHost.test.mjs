@@ -222,6 +222,10 @@ for (const finishBeforeWait of [false, true]) test(`Team reads a real file and d
     permissionMode: 'all_free', metadata: { workspaceDir: root, individuation: { habits: false, predictions: false } } });
   assert.equal(terminal.payload.status, 'completed', JSON.stringify({ terminal, lastChildResults: children.at(-1)?.messages.filter(message => message.role === 'tool') }));
   assert.equal(parents.length, 3, 'run, wait, final reply; no redundant model round');
+  const session = await host.sendCommand({ kind: GET_RUNTIME_SESSION_COMMAND, payload: { sessionId: 'parent' } });
+  const references = session.turns[0].messages.flatMap(message => message.metadata?.taskResultReferences ?? []);
+  const receipt = JSON.parse(parents[2].messages.filter(message => message.role === 'tool').at(-1).content).tasks[0].result;
+  assert.deepEqual(references, [{ sessionId: 'parent', taskId: receipt.run_id, attempt: receipt.result_version }]);
   assert.equal(children.length, 5, 'stock reads, both children submit explicitly, then end their turns');
   assert.doesNotMatch(JSON.stringify(children), /PRIVATE PARENT CONTEXT/);
 });

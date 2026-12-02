@@ -6,6 +6,7 @@ import type { WebStore } from './webStore.mjs';
 import { equalSecret, json, readJson, WebError } from './webCommon.mjs';
 import { remoteAgentToken, remoteIdentity, WebRemoteAgents } from './webRemoteAgents.mjs';
 import { runRemoteSubagent } from './remoteSubagent.mjs';
+import { ownedRemoteChildHistory, readRemoteChildReceipt, RemoteChildHistoryError } from './remoteChildHistory.mjs';
 import { uiText } from '@cardbush/platform/i18n';
 import type { WebAgents } from './webAgentPool.mjs';
 import { deliveredFilePaths, transferFile, type FileChunk } from './agentFileTransfer.mjs';
@@ -18,7 +19,7 @@ const requestSchema = z.discriminatedUnion('operation', [
     prompt: z.string().min(1).max(100_000), files: z.array(z.string().min(1).max(4000)).max(32).optional(), queue: z.boolean().optional(), worker: remoteWorkerSchema.optional(), permissionRouting: z.enum(['user', 'parent']).optional(), permissionMode: permissionModeSchema, language: z.string().trim().min(1).max(64).refine(value => { try { return Intl.getCanonicalLocales(value).length === 1; } catch { return false; } }, 'Invalid language tag') }).strict() }).strict(),
   z.object({ operation: z.literal('agents.control'), input: z.object({ connectionId: id, agentId: id, parentSessionId: id,
     worker: remoteWorkerSchema.optional(), control: remoteControlSchema }).strict().transform(value => ({ ...value, sessionId: value.control.contextId })) }).strict(),
-  z.object({ operation: z.literal('agents.read-child'), input: z.object(common).strict() }).strict(),
+  z.object({ operation: z.literal('agents.read-child'), input: z.object({ ...common, locator: z.string().min(1).max(4096).optional() }).strict() }).strict(),
   z.object({ operation: z.literal('agents.guide-child'), input: z.object({ ...common, turnId: id, messageId: id, content: z.string().min(1).max(100_000) }).strict() }).strict(),
 ]);
 /** The tenant can request only the listed delegation operations. It never receives a remote
@@ -53,11 +54,8 @@ export class WebRemoteAgentBridge {
       client = await this.registry.clientFactory(connection);
       const info = await client.info();
       if (info.id !== connection.agentId || !info.capabilities.delegation) throw new WebError(409, '远程 Agent 身份或委派能力已改变。');
-      const readOwned = async () => {
-        const session = await client!.call('sessions.get', { sessionId }) as SessionSnapshot | undefined;
-        if (session?.metadata?.delegationOwner !== parentSessionId) throw new WebError(403, '远程子会话不属于当前账号和会话。');
-        return session;
-      };
+      const readOwned = async () => ownedRemoteChildHistory(await client!.call('sessions.get', { sessionId }, combined) as SessionSnapshot | null,
+        sessionId, parentSessionId, 'zh');
       if (operation === 'agents.control') {
         if (!supportsRemoteInteraction(info.capabilities.workerInteraction)) throw new WebError(409, 'Update the remote worker to support interaction.');
         const session = await readOwned(), control = input.control;
@@ -89,13 +87,23 @@ export class WebRemoteAgentBridge {
       }
       if (operation === 'agents.read-child') {
         const session = await readOwned();
+        if ('locator' in input && input.locator) {
+          const locator = input.locator;
+          const receipt = await readRemoteChildReceipt(session, locator, offset => client!.call('runtime.command', {
+            kind: 'runtime.read_tool_result_reference', payload: { sessionId, locator, offset },
+          }, combined), combined);
+          await this.registry.authorized(userId, connection.id);
+          if (!(await this.store.user(userId))?.is_active) throw new WebError(401, 'Account is inactive.');
+          json(response, 200, receipt); return;
+        }
         // Parent conversation readers need only inputs and final replies.
         // Do not relay remote provider configuration, images, tool payloads or paths in metadata.
         json(response, 200, { sessionId: input.sessionId, supersededMessageIds: session.supersededMessageIds,
           turns: session.turns.map(turn => {
             const candidate = [...turn.messages].reverse().find(entry => entry.message.role === 'assistant' && entry.metadata?.runtimeMaintenance !== 'context_compaction');
             const final = turn.status === 'completed' && candidate?.message.role === 'assistant' && !candidate.message.toolCalls?.length ? candidate : undefined;
-            return { turnId: turn.turnId, status: turn.status, messages: turn.messages
+            return { turnId: turn.turnId, status: turn.status, reason: turn.reason, createdAt: turn.createdAt, completedAt: turn.completedAt,
+              ...(turn.childReceipt ? { childReceipt: turn.childReceipt } : {}), messages: turn.messages
               .filter(entry => entry.message.role === 'user' || entry === final)
               .map(entry => ({ messageId: entry.messageId, turnId: entry.turnId, createdAt: entry.createdAt,
                 metadata: { subagentAuthor: entry.metadata?.subagentAuthor, runtimeMaintenance: entry.metadata?.runtimeMaintenance },
@@ -196,8 +204,9 @@ export class WebRemoteAgentBridge {
           ? '远程任务是否停止尚未确认，请先在远程服务确认状态，避免重复执行。'
           : '远程子任务连接中断或执行失败，请查看任务状态后重试。';
         if (!response.destroyed) response.end(JSON.stringify({ type: 'error', error: message }) + '\n');
-      } else if (error instanceof WebError) throw error;
-      else throw new WebError(502, '远程 Agent 暂不可用，请检查连接或联系管理员。');
+      } else if (error instanceof RemoteChildHistoryError) throw new WebError(error.status, error.message, error.code);
+      else if (error instanceof WebError) throw error;
+      else throw new WebError(502, '远程 Agent 暂不可用，请检查连接或联系管理员。', 'remote_child_host_unavailable');
     } finally {
       if (timer) clearInterval(timer); client?.close();
       if (operation === 'agents.delegate') {

@@ -19,6 +19,7 @@ type TerminalSessionState = "running" | "exited" | "failed" | "stopped";
 interface ManagedTerminalSession {
   sessionId: string;
   ownerSessionId: string;
+  ownership?: TerminalTurnOwnership;
   command: string;
   cwd: string;
   shell: TerminalShell;
@@ -52,13 +53,18 @@ interface ManagedTerminalSession {
   exclusiveResources: string[];
 }
 
+interface TerminalTurnOwnership {
+  turnId: string;
+  persistent: boolean;
+}
+
 export class TerminalSessionManager {
   readonly #sessions = new Map<string, ManagedTerminalSession>();
   // Reserve before the async spawn: simultaneous identical calls must not race.
   readonly #runningCommands = new Map<string, string>();
   readonly #resourceGovernor?: ProcessResourceGovernor;
   readonly #sandboxScopes = new WindowsSandboxScopePool();
-  readonly #starting = new Set<Promise<void>>();
+  readonly #starting = new Map<Promise<void>, { ownerSessionId: string; ownership?: TerminalTurnOwnership }>();
   #closing = false;
 
   constructor(options: { resourceGovernor?: ProcessResourceGovernor } = {}) {
@@ -84,7 +90,7 @@ export class TerminalSessionManager {
 
   async close(): Promise<void> {
     this.#closing = true;
-    await Promise.all([...this.#starting]);
+    await Promise.all(this.#starting.keys());
     for (const terminal of [...this.#sessions.values()]) {
       if (terminal.state === 'running') await this.stop(terminal.ownerSessionId, terminal.sessionId);
     }
@@ -93,6 +99,7 @@ export class TerminalSessionManager {
 
   async start(input: {
     ownerSessionId: string;
+    ownership?: TerminalTurnOwnership;
     command: string;
     cwd: string;
     yieldTimeMs: number;
@@ -107,7 +114,7 @@ export class TerminalSessionManager {
     if (this.#closing) throw codedError('terminal_manager_closed', 'The terminal host is shutting down.');
     let started!: () => void;
     const pending = new Promise<void>(resolve => { started = resolve; });
-    this.#starting.add(pending);
+    this.#starting.set(pending, { ownerSessionId: input.ownerSessionId, ownership: input.ownership });
     const ready = () => { started(); this.#starting.delete(pending); };
     try { return await this.#start(input, ready); }
     finally { ready(); }
@@ -179,6 +186,7 @@ export class TerminalSessionManager {
     const terminal: ManagedTerminalSession = {
       sessionId,
       ownerSessionId: input.ownerSessionId,
+      ownership: input.ownership,
       command: input.command,
       cwd: input.cwd,
       shell: input.shell,
@@ -313,6 +321,35 @@ export class TerminalSessionManager {
 
   async stop(ownerSessionId: string, sessionId: string): Promise<Record<string, unknown>> {
     const terminal = this.#owned(ownerSessionId, sessionId);
+    await this.#stopProcess(terminal);
+    const result = this.#consume(terminal);
+    this.#sessions.delete(terminal.sessionId);
+    terminal.child.stdout?.destroy();
+    terminal.child.stderr?.destroy();
+    terminal.child.stdin?.destroy();
+    return result;
+  }
+
+  /** A failed child can only settle terminals launched by that exact Turn. Keep the output readable. */
+  async settleTurn(ownerSessionId: string, turnId: string, includePersistent = false) {
+    const owns = (item: { ownerSessionId: string; ownership?: TerminalTurnOwnership }) =>
+      item.ownerSessionId === ownerSessionId && item.ownership?.turnId === turnId;
+    await Promise.all([...this.#starting].filter(([, starting]) => owns(starting)).map(([pending]) => pending));
+    await Promise.allSettled([...this.#sessions.values()]
+      .filter(terminal => owns(terminal) && terminal.state === 'running' && (includePersistent || !terminal.ownership?.persistent))
+      .map(terminal => this.#stopProcess(terminal)));
+    return this.runningForTurn(ownerSessionId, turnId);
+  }
+
+  runningForTurn(ownerSessionId: string, turnId: string) {
+    return [...this.#sessions.values()]
+      .filter(terminal => terminal.ownerSessionId === ownerSessionId && terminal.ownership?.turnId === turnId && terminal.state === 'running')
+      .map(terminal => ({ terminalSessionId: terminal.sessionId, persistent: terminal.ownership!.persistent,
+        stopRequested: terminal.stopRequested }));
+  }
+
+  async #stopProcess(terminal: ManagedTerminalSession): Promise<void> {
+    if (terminal.state !== 'running') return;
     terminal.stopRequested = true;
     await terminateProcessTree(terminal);
     // `taskkill` completion and ChildProcess `exit` do not guarantee that the
@@ -322,12 +359,6 @@ export class TerminalSessionManager {
     if (terminal.state === "running") {
       throw codedError("terminal_stop_unconfirmed", "The terminal has not confirmed exit. Its process and session remain tracked; wait or retry stopping it.");
     }
-    const result = this.#consume(terminal);
-    this.#sessions.delete(terminal.sessionId);
-    terminal.child.stdout?.destroy();
-    terminal.child.stderr?.destroy();
-    terminal.child.stdin?.destroy();
-    return result;
   }
 
   describe(ownerSessionId: string, sessionId: string) {

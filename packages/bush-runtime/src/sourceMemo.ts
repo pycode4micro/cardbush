@@ -4,7 +4,7 @@ import { sourceMemoSchema, parseSourceMemoIdentity, parseSourceMemoReference,
 import { memoMarkdownLinks } from './memoMarkdownLinks.js';
 import type { FileMemoLocator, ToolExecutionStore } from './toolExecutionStore.js';
 import { readMemoFile } from './memoFileAccess.js';
-import type { RemoteWorkspaceBridge } from './workspaceTools.js';
+import type { RemoteWorkspaceBridge } from './workspaceToolRouting.js';
 
 const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
 /** Bind display shorthand only from notes created or explicitly read in this turn.

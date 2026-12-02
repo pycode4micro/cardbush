@@ -1003,6 +1003,7 @@ host = new InMemoryRuntimeHost({
     } : {}),
     run: (input, signal, onAccepted) => mcpHost.request('agents.delegate', input, signal, true, onAccepted),
     read: (input, signal) => mcpHost.request('agents.read-child', input, signal),
+    readReceipt: (input, signal) => mcpHost.request('agents.read-child', input, signal),
     guide: (input, signal) => mcpHost.request('agents.guide-child', input, signal),
     control: (input, signal) => mcpHost.request('agents.control', input, signal, true),
   },

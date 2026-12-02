@@ -14,8 +14,8 @@ export async function callWebRemoteAgent(configuration: { gateway: string; crede
       body: JSON.stringify({ operation, input: operation === 'agents.delegate' && input && typeof input === 'object' && !Array.isArray(input)
         ? encodeAgentPermissionInput('delegation.submit', input as Record<string, unknown>) : input }) });
     if (!response.ok) {
-      const body = await response.json().catch(() => null) as { error?: string } | null;
-      throw new Error(body?.error ?? 'Remote Agent request failed.');
+      const body = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+      throw Object.assign(new Error(body?.error ?? 'Remote Agent request failed.'), { status: response.status, code: body?.code });
     }
     if (!response.headers.get('content-type')?.startsWith('application/x-ndjson')) return await response.json();
     reader = response.body!.getReader();

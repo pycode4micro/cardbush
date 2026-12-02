@@ -107,7 +107,8 @@ test('native OpenAI transport uses the ordinary registry and approval with exact
   assert.equal(registry.resolve('mcp__plugin_mail_gmail__app_only').mcpHook.appCallable, true);
   assert.equal(state.servers[0].health, 'ready');
   const registration = registry.resolve('mcp__plugin_mail_gmail__gmail_profile');
-  assert.ok(registration); assert.equal(registration.authorize({}).kind, 'ask');
+  assert.ok(registration);
+  assert.equal((await registration.authorize({})).kind, 'ask');
   assert.equal(registry.resolve('mcp__plugin_mail_gmail__other_profile'), undefined);
   await assert.rejects(client.callTool({ name: 'other_profile', arguments: {} }), /does not belong/);
   await assert.rejects(client.readResource({ uri: 'ui://another-app/private' }), /does not belong/);

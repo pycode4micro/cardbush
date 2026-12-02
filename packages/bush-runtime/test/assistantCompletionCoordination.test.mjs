@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AssistantConversation } from '../dist/assistantConversation.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
-import { teamCompletionNotice } from '../dist/teamResults.js';
+import { teamCompletionNotice, teamResultReference } from '../dist/teamResults.js';
+import { TaskResultDelivery } from '../dist/taskResultDelivery.js';
+import { RuntimeTaskTools } from '../dist/taskTools.js';
+import { ToolRegistry } from '../dist/toolRegistry.js';
 import { assistantProfileSchema, OUTCOME_VERIFICATION_INSTRUCTIONS, REPORT_DELIVERY_INSTRUCTIONS, PERSONAL_ASSISTANT_SESSION as id } from '@cardbush/bush-protocol';
 
 const until = async fn => { for (let i=0;i<600;i++) { if(fn()) return; await new Promise(r=>setTimeout(r,10)); } assert.fail('timed out'); };
@@ -14,7 +17,7 @@ async function* answer(request, text) {
   yield {...event,sequence:0,kind:'text_delta',delta:text};
   yield {...event,sequence:1,kind:'response_completed',finishReason:'stop'};
 }
-function fixture(t, stream, terminal=false, delegate) {
+function fixture(t, stream, terminal=false, delegate, resultDelivery) {
   const root=mkdtempSync(join(tmpdir(),'assistant-completion-')), journal=new ConversationJournal(root), requests=[];
   const original={id:'request-a',role:'user',source:'text',visibility:'conversation',content:'Send my file',createdAt:new Date().toISOString(),botSourceRef:'webhook:a'};
   const other={...original,id:'request-b',botSourceRef:'webhook:b',content:'Unrelated sender'};
@@ -23,7 +26,7 @@ function fixture(t, stream, terminal=false, delegate) {
     status:terminal?'completed':'running',finalResponse:'Child final report',originMessageIds:[original.id],resultWatched:true};
   const parent={protocol:'bush.session_turn_request.v1',requestId:'r',sessionId:id,turnId:'p',model:'fixture',permissionMode:'ask_for_approval',tools:[],prefixMessages:[],inputMessages:[],metadata:{}};
   if(delegate)parent.tools.push({name:'tasks',description:'Read execution facts',inputSchema:{type:'object'}});
-  const assistant=new AssistantConversation(journal,{exists:()=>true,tasks:()=>[task],checkpoint:()=>({}),delegate:delegate ?? (async()=>assert.fail('no forced actions')),
+  const assistant=new AssistantConversation(journal,{exists:()=>true,tasks:()=>[task],checkpoint:()=>({}),delegate:delegate ?? (async()=>assert.fail('no forced actions')),resultDelivery,
     ...(delegate ? { delegationTools:()=>[{name:'tasks',description:'Read execution facts',inputSchema:{type:'object'}}] } : {}),
     provider:{async *stream(request,options){requests.push(request);yield* stream(request,options,requests.length);}}});
   t.after(()=>{assistant.close();rmSync(root,{recursive:true,force:true});});
@@ -113,18 +116,35 @@ test('a team result arriving during inspect is owned by the committed receipt, n
   const run={id:'team-a',teamId:'team',parentSessionId:id,parentTurnId:'p',originMessageIds:['request-a'],
     status:'completed',workflow:{nodes:[]},nodes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
   const notice=teamCompletionNotice(run);
+  const delivery = new TaskResultDelivery(), reference = teamResultReference(id, notice);
+  const registry = new ToolRegistry(), tasks = new RuntimeTaskTools(async () => assert.fail('Unexpected wait'));
+  tasks.addSource(() => [{ task_id: run.id, kind: 'team', status: 'running', revision: 'start', readResult: async () => {
+    inspecting = true;
+    await gate.promise;
+    return { result: notice, status: 'completed', revision: reference.attempt, reserveResult: () => delivery.reserveReference(reference) };
+  } }]);
+  tasks.register(registry);
   const f=fixture(t,async function*(request,options,n){
     if(n===1){const event={protocol:'bush.model_event.v1',requestId:request.requestId,createdAt:new Date().toISOString()};
       yield {...event,sequence:0,kind:'tool_call_delta',index:0,toolCallId:'inspect-team',nameDelta:'tasks',argumentsDelta:'{"action":"inspect","task_ids":["team-a"]}'};
       yield {...event,sequence:1,kind:'response_completed',finishReason:'tool_calls'};
     }else yield*answer(request,'Observed terminal version');
-  },true,async()=>{inspecting=true;await gate.promise;return {tasks:[{task_id:run.id,kind:'team',result:notice}]};});
+  },true,async(input, signal)=>{
+    const handler = registry.resolve('tasks');
+    return handler.execute({ sessionId: id, turnId: 'p', signal, input: handler.decodeInput(input.nativeArguments) });
+  },delivery);
   t.after(gate.resolve);f.start();await until(()=>inspecting);f.assistant.notifyTeamResult(run);gate.resolve();
   await until(()=>f.replies().length===1&&!f.read().busy);
   assert.equal(f.requests.length,2);
   assert.equal(f.requests[1].messages.filter(m=>m.name==='background_task_result').length,1);
+  const receipt = JSON.parse(f.requests[1].messages.find(message => message.role === 'tool' && message.toolCallId === 'inspect-team').content);
+  assert.equal(receipt.tasks[0].status, 'completed');
+  assert.equal(receipt.after[run.id], reference.attempt);
   const entry=f.journal.read(id).find(e=>e.id.startsWith('team-team-a-'));
   assert.ok(f.journal.modelHistory(id).read().entryIds.has(entry.id));
+  assert.deepEqual(f.journal.modelHistory(id).read().taskResults.filter(result => result.taskId === run.id), [reference]);
+  f.assistant.notifyTeamResult(run);
+  assert.equal(f.journal.read(id).filter(e => e.id.startsWith('team-team-a-')).length, 1);
 });
 
 test('closing an interrupted completion prevents a late provider response from publishing',async t=>{

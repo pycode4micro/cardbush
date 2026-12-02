@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import { modelMessageSchema, type IndividuationSettings, type ModelMessage } from '@cardbush/bush-protocol';
-import { taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
+import { taskResultKey, taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
 import { modelToolCallIds } from './modelReplay.js';
 import { assistantHistoryLocator, checkpointEvidence, type AssistantHistoryEvidence, type ReceiptProjection } from './assistantHistoryProjection.js';
 import { visibleHistoryMessage, type HistoryReadInput } from './conversationHistory.js';
@@ -164,7 +164,7 @@ export class AssistantModelHistory {
       this.records.push(...event.messages);
       for (const id of modelToolCallIds(event.messages)) this.callIds.add(id);
       if (event.replyInputs !== undefined) this.activeReplyInputs = [...event.replyInputs];
-      for (const reference of event.taskResults) this.taskResults.set(JSON.stringify([reference.sessionId, reference.taskId]), reference);
+      for (const reference of event.taskResults) this.taskResults.set(taskResultKey(reference), reference);
     } else if (event.type === 'project') {
       this.generation = event.generation; this.hasArchiveLocator = true;
       for (const update of event.updates) {

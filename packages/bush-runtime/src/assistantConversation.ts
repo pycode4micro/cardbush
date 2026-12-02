@@ -27,8 +27,9 @@ import { contextCompactionTarget } from './contextCompactionScope.js';
 import { completeContextUnits } from './contextCompactionTransaction.js';
 import type { AssistantMemory } from './assistantMemory.js';
 import type { AssistantManagement } from './assistantManagement.js';
-import { teamCompletionAlreadyRead, teamCompletionNotice } from './teamResults.js';
-import { TaskResultDelivery, resultDelivery, taskReceiptDelivery, withAutomaticChildResult, type TaskResultLease } from './taskResultDelivery.js';
+import { teamCompletionAlreadyRead, teamCompletionNotice, teamResultReference } from './teamResults.js';
+import { TaskResultDelivery, resultDelivery, taskReceiptDelivery, withAutomaticChildResult, type ResultLease, type TaskResultLease, type TaskResultReference } from './taskResultDelivery.js';
+import { childTaskReceipt } from './childExecutionReceipt.js';
 import { settleAtAbort } from './abortSettlement.js';
 import { DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS } from '@cardbush/bush-protocol';
 import type { RuntimeEnvironment } from './runtimeEnvironment.js';
@@ -97,7 +98,7 @@ export class AssistantConversation {
   private configured?: { parent: RuntimeSessionTurnRequest; profile: AssistantProfile };
   private retryRequested = false;
   private readonly results: TaskResultDelivery;
-  private notifications = new Map<string, TaskResultLease>();
+  private notifications = new Map<string, ResultLease>();
   private completionTurn?: { key: string; assignment: string; dirty: boolean };
   private readonly maintenance = new AssistantContextMaintenance();
   private requestIds = new Set<string>();
@@ -354,7 +355,7 @@ export class AssistantConversation {
       if (!lease) continue;
       const entry: ConversationEntry = { id: `task-${task.taskId}-${randomUUID()}`, role: 'user', source: 'task', visibility: 'internal',
         responseTo: origins, createdAt: new Date().toISOString(), content: JSON.stringify({ type: 'background_task_result', taskId: task.taskId,
-          status: task.status, result: task.finalResponse, error: task.errorMessage }) };
+          status: task.status, result: task.finalResponse, error: task.errorMessage, ...childTaskReceipt(task) }) };
       entries.push(entry); this.notifications.set(entry.id, lease);
       // Uncorrelated results retain independent ownership.
       assignment ??= assignmentKey(origins);
@@ -368,6 +369,21 @@ export class AssistantConversation {
       lease.commit(); this.notifications.delete(entry.id);
       this.journal.append(PERSONAL_ASSISTANT_SESSION, entry);
     }
+  }
+  private reserveJournalResults(entries: ConversationEntry[], references: Map<string, TaskResultReference>) {
+    return entries.filter(entry => {
+      const reference = references.get(entry.id);
+      if (!reference) return true;
+      const lease = this.results.reserveReference(reference);
+      if (!lease) return false;
+      this.notifications.set(entry.id, lease);
+      return true;
+    });
+  }
+  private completionAlreadyRead(entry: ConversationEntry, references: Map<string, TaskResultReference>, messages: ModelMessage[]) {
+    if (entry.source !== 'task') return false;
+    const reference = references.get(entry.id);
+    return reference ? this.results.isDelivered(reference) : teamCompletionAlreadyRead(entry.content, messages);
   }
   private userMessagePrediction(sessionId: string, entries: ConversationEntry[]) {
     const latest = entries.filter(entry => entry.visibility !== 'internal').at(-1);
@@ -423,8 +439,8 @@ export class AssistantConversation {
     const queued = unconsumed.filter(item => item.delivery !== 'queue' || this.activeTurn?.initialIds.has(item.id));
     if (queued.length < unconsumed.length) this.pending = true;
     const stale = this.staleChildInteractions(queued);
-    const redundant = queued.filter(item => stale.has(item.id) ||
-      item.source === 'task' && teamCompletionAlreadyRead(item.content, history.read().messages));
+    const references = this.journal.resultReferences(id), observed = history.read().messages;
+    const redundant = queued.filter(item => stale.has(item.id) || this.completionAlreadyRead(item, references, observed));
     const redundantIds = new Set(redundant.map(item => item.id));
     if (redundant.length) history.append([], [...redundantIds]);
     const pending = queued.filter(item => !redundantIds.has(item.id));
@@ -435,14 +451,15 @@ export class AssistantConversation {
     const sender = foreground.find(isAuthoredInput);
     const completionAssignment = assignmentKey(pending[0]?.responseTo);
     const boundQueue = (entry: ConversationEntry) => entry.delivery === 'queue' && this.journal.hasQueuedSubmission(id, entry.id);
-    const remaining = sender && boundQueue(sender) ? [sender]
+    const selected = sender && boundQueue(sender) ? [sender]
       : foreground.length ? foreground.filter(item => !boundQueue(item) && (!sender || !isAuthoredInput(item) ||
         (!item.botSourceRef && !sender.botSourceRef) || (item.originTurnId === sender.originTurnId && item.botSourceRef === sender.botSourceRef)))
       : completionAssignment ? pending.filter(item => sameAssignment(assignmentKey(item.responseTo), completionAssignment)) : pending.slice(0, 1);
-    if (remaining.length < pending.length) this.pending = true;
+    const remaining = this.reserveJournalResults(selected, references);
     // A wait may finish while its completion notice is queued. Consuming that
     // notice must not start another model reply or discard concurrent user input.
-    if (redundant.length && !remaining.length) return;
+    if (!remaining.length && (!retryRequested || redundant.length > 0)) return;
+    if (remaining.length < pending.length) this.pending = true;
     const nativeDelegation = !profile.targetAgent && !spoken;
     const interactionTurn = remaining.some(isChildInteraction);
     // Spoken work ordinarily uses compact delegation. A reply to a child
@@ -666,10 +683,11 @@ export class AssistantConversation {
       // receipt owns that exact result version, including in an active reply.
       const observed = history.read().messages;
       const stale = this.staleChildInteractions(candidates);
-      const delivered = candidates.filter(item => stale.has(item.id) || teamCompletionAlreadyRead(item.content, observed));
+      const references = this.journal.resultReferences(id);
+      const delivered = candidates.filter(item => stale.has(item.id) || this.completionAlreadyRead(item, references, observed));
       if (delivered.length) history.append([], delivered.map(item => item.id));
-      const additions = candidates.filter(item => !delivered.includes(item) &&
-        (!isChildInteraction(item) || nativeTools.some(tool => tool.name === 'subagent')));
+      const additions = this.reserveJournalResults(candidates.filter(item => !delivered.includes(item) &&
+        (!isChildInteraction(item) || nativeTools.some(tool => tool.name === 'subagent'))), references);
       if (!additions.length) return;
       const messages = additions.flatMap(modelInput);
       await prepareImages(messages);
@@ -822,7 +840,9 @@ export class AssistantConversation {
             } else {
               const selected = tasks.filter(task => !task_ids?.length || task_ids.includes(task.taskId));
               await run(() => { selected.forEach(task => this.results.watch(id, task)); this.schedule(); });
-              output = { status: selected.some(task => task.status === 'running') ? 'watching' : 'settled', tasks: selected.map(task => ({ taskId: task.taskId, status: task.status, result: task.finalResponse.slice(0, 8000) })) };
+              output = { status: selected.some(task => task.status === 'running') ? 'watching' : 'settled', tasks: selected.map(task => ({
+                taskId: task.taskId, status: task.status, result: task.finalResponse.slice(0, 8000), ...childTaskReceipt(task),
+              })) };
               const value = output as { tasks: Array<{ taskId: string; status: string; result: string }> };
               const leases = selected.flatMap(task => task.finalResponse.length <= 8000 ? [this.results.reserve(id, task)].filter((lease): lease is TaskResultLease => Boolean(lease)) : []);
               if (leases.length) {
@@ -962,12 +982,15 @@ export class AssistantConversation {
   }
   notifyTeamResult(run: TeamRun) {
     if (this.stopped || !this.configured || run.parentSessionId !== PERSONAL_ASSISTANT_SESSION) return;
-    const content = JSON.stringify(teamCompletionNotice(run));
-    if (teamCompletionAlreadyRead(content, this.journal.modelHistory(PERSONAL_ASSISTANT_SESSION).read().messages)) return;
-    this.journal.append(PERSONAL_ASSISTANT_SESSION, { id: `team-${run.id}-${randomUUID()}`, role: 'user', source: 'task', visibility: 'internal',
-      responseTo: run.originMessageIds ?? this.journal.read(PERSONAL_ASSISTANT_SESSION).filter(entry => entry.role === 'user' && entry.originTurnId === run.parentTurnId).map(entry => entry.id).slice(-256),
-      createdAt: new Date().toISOString(), content });
-    this.invalidateCompletion(run.originMessageIds ?? this.journal.read(PERSONAL_ASSISTANT_SESSION).filter(entry => isAuthoredInput(entry) && entry.originTurnId === run.parentTurnId).map(entry => entry.id).slice(-256));
+    const notice = teamCompletionNotice(run), reference = teamResultReference(run.parentSessionId, notice);
+    if (!reference || this.results.isDelivered(reference)) return;
+    const id = `team-${run.id}-${reference.attempt}`;
+    const entries = this.journal.read(run.parentSessionId);
+    if (entries.some(entry => entry.id === id)) return;
+    const responseTo = run.originMessageIds ?? entries.filter(entry => isAuthoredInput(entry) && entry.originTurnId === run.parentTurnId).map(entry => entry.id).slice(-256);
+    this.journal.append(run.parentSessionId, { id, role: 'user', source: 'task', visibility: 'internal', responseTo,
+      createdAt: new Date().toISOString(), content: JSON.stringify(notice) }, undefined, reference);
+    this.invalidateCompletion(responseTo);
     this.pending = true; void this.pump();
   }
   notifyChildInteraction(task: SubagentTask, interactionId: string, content: string) {

@@ -276,7 +276,7 @@ for (const action of ['stop', 'inspect']) {
         revision: task.status === 'running' ? '1' : '2', result: { finalResponse: task.finalResponse, errorMessage: task.errorMessage },
         readResult: async () => {
           if (timing === 'before-context-commit') t.mock.timers.tick(1200);
-          return { finalResponse: task.finalResponse, errorMessage: task.errorMessage };
+          return { result: { finalResponse: task.finalResponse, errorMessage: task.errorMessage } };
         },
         stop: async () => {
           controls.push(task.taskId);
@@ -434,6 +434,21 @@ test('partial projection releases only the undisplayed task and cancellation ret
   assert.equal(delivery.watching(id), false);
 });
 
+test('native inspection does not reserve a result before a model projection', async () => {
+  const task = terminal(), delivery = new TaskResultDelivery();
+  delivery.watch(id, task);
+  const read = taskFacade([task], delivery);
+  const native = await read({ action: 'inspect', task_ids: ['child'] });
+  assert.equal(native.tasks[0].result.finalResponse, task.finalResponse);
+  assert.equal(delivery.phase(id, task), 'ready');
+  const projected = await read({ action: 'inspect', task_ids: ['child'] });
+  const ownership = resultDelivery(projected), receipt = JSON.stringify(projected);
+  assert.equal(ownership.references(receipt).length, 1);
+  assert.equal(delivery.phase(id, task), 'delivering');
+  ownership.commit(receipt);
+  assert.equal(delivery.phase(id, task), 'delivered');
+});
+
 test('context replay restores delivery across compaction, while a new execution has fresh ownership', async t => {
   const path = join(temporary(t), 'history.jsonl'), history = new AssistantModelHistory(path);
   const task = terminal(), delivery = new TaskResultDelivery(); delivery.watch(id, task);
@@ -455,6 +470,22 @@ test('context replay restores delivery across compaction, while a new execution 
   assert.equal(restored.phase('foreign-parent', task), 'ready');
   restored.restore('foreign-parent', new AssistantModelHistory(path).read().taskResults);
   assert.equal(restored.phase('foreign-parent', task), 'ready');
+});
+
+test('compacted Assistant history restores each committed version of the same Team run', t => {
+  const path = join(temporary(t), 'history.jsonl'), history = new AssistantModelHistory(path);
+  const failed = { sessionId: id, taskId: 'team-run', attempt: 'version-1' };
+  const completed = { ...failed, attempt: 'version-2' };
+  history.append([{ role: 'user', name: 'background_task_result', visibility: 'internal', content: 'Failed' }], [], [failed]);
+  history.checkpoint(1, 'Previous attempt failed');
+  history.append([{ role: 'user', name: 'background_task_result', visibility: 'internal', content: 'Completed' }], [], [completed]);
+  const delivery = new TaskResultDelivery();
+  delivery.restore(id, new AssistantModelHistory(path).read().taskResults);
+  assert.equal(delivery.reserveReference(failed), undefined);
+  assert.equal(delivery.reserveReference(completed), undefined);
+  const retried = delivery.reserveReference({ ...completed, attempt: 'version-3' });
+  assert.ok(retried?.active());
+  retried.release();
 });
 
 for (const action of ['stop', 'inspect']) test(`normal parent turn owns the ${action} receipt without another background round`, async t => {

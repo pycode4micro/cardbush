@@ -30,42 +30,66 @@ function context(controller, turnId = 't') { return { requestId: 'r', sessionId:
   toolCall: { protocol: 'bush.tool_call.v1', id: 'start', name: 'terminal_exec', argumentsText: '{}' },
   actionManifest: manifest, turn: { signal: controller.signal, request: { sessionId: 's', turnId }, contextMessages: [] } }; }
 
-test('real terminal exit is delivered once, with no model polling and a stable message prefix', { timeout: 20000 }, async t => {
+for (const action of ['await', 'inspect']) test(`real terminal exit is delivered once through ${action}, with no model polling and a stable message prefix`, { timeout: 20000 }, async t => {
   const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
   let rounds = 0, worked = false, previous = [], taskId;
   registry.register({ definition: { name: 'independent', description: 'independent fixture', inputSchema: { type: 'object' } },
     manifest: { effect_kind: 'observation', operation: 'test', risk: 'low', owner: 'fixture', dispatch_scope: 'session', mutating: false }, decodeInput: v => v,
     execute: () => { worked = true; return { done: true }; } });
-  const host = new InMemoryRuntimeHost({ toolRegistry: registry, toolExecutionStore: store, provider: { async *stream(request) {
+  const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, toolExecutionStore: store, provider: { async *stream(request) {
     rounds++;
     assert.deepEqual(request.messages.slice(0, previous.length), previous, 'already sent messages are immutable');
     previous = structuredClone(request.messages);
-    if (rounds === 1) yield* response(request, { name: 'terminal_exec', args: { command: command('setTimeout(()=>{console.log("notice-output");process.exit(7)},600)'), cwd: root, shell, yield_time_ms: 1 } });
+    if (rounds === 1) yield* response(request, { name: 'terminal_exec', args: { command: command(`const fs=require('node:fs');setInterval(()=>{if(fs.existsSync('release')){console.log('notice-output');process.exit(7)}},20)`), cwd: root, shell, yield_time_ms: 1 } });
     else if (rounds === 2) {
       const receipt = request.messages.filter(m => m.role === 'tool').at(-1).content;
       assert.match(receipt, /"completion_notification":true/);
       assert.doesNotMatch(receipt, /"(?:next_step|nextStep|guidance|recovery_hint)"\s*:/);
       taskId = JSON.parse(receipt.split('\n\n')[0]).completion_task_id;
       yield* response(request, { name: 'independent', args: {} });
-    } else if (rounds === 3) yield* response(request, { name: 'await', args: { task_ids: [taskId], yield_time_ms: 30_000 } });
-    else {
+    } else if (rounds === 3) {
+      await writeFile(join(root, 'release'), '');
+      if (action === 'inspect') {
+        for (let i = 0; !store.listByTool('s', 'terminal_completion').length; i++) {
+          assert.ok(i < 300, 'terminal observer saves the output while the model round is active');
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        yield* response(request, { name: 'tasks', args: { action, task_ids: [taskId] } });
+      } else yield* response(request, { name: action, args: { task_ids: [taskId], yield_time_ms: 30_000 } });
+    } else {
       const notices = request.messages.filter(m => m.name === 'background_tool_result');
-      assert.equal(notices.length, 1); assert.equal(notices[0].visibility, 'internal');
-      assert.match(notices[0].content, /notice-output/); assert.match(notices[0].content, /"exitCode":7/);
-      assert.match(notices[0].content, /command failed/); assert.match(notices[0].content, /tool-result:\/\//);
+      let observation;
+      if (action === 'inspect') {
+        assert.equal(notices.length, 0, 'a committed inspect already delivered the completion');
+        const rows = JSON.parse(request.messages.filter(m => m.role === 'tool').at(-1).content).tasks;
+        assert.equal(rows[0].status, 'failed');
+        assert.match(rows[0].result.completion_reference, /tool-result:\/\//);
+        observation = rows[0].result.completion_observation;
+      } else {
+        assert.equal(notices.length, 1); assert.equal(notices[0].visibility, 'internal');
+        observation = notices[0].content;
+      }
+      assert.match(observation, /notice-output/); assert.match(observation, /"exitCode":7/);
+      assert.match(observation, /command failed/); assert.match(observation, /tool-result:\/\//);
       yield* response(request);
     }
   } } });
-  const result = await host.runModelTurn({ protocol: 'bush.model_request.v1', requestId: 'r', sessionId: 's', turnId: 't', model: 'fixture', permissionMode: 'all_free',
-    messages: [{ role: 'user', content: 'test a long command' }], tools: registry.definitions(), metadata: { workspaceDir: root } });
-  assert.equal(result.payload.status, 'completed', JSON.stringify(result));
-  assert.equal(rounds, 4); assert.equal(worked, true);
-  assert.equal(store.listByTool('s', 'terminal_poll').length, 0);
-  assert.equal(store.listByTool('s', 'terminal_completion').length, 1);
-  for (const detail of ['summary', 'full']) {
-    const history = await host.sendCommand({ kind: 'runtime.list_turn_tool_executions', payload: { sessionId: 's', turnId: 't', detail } });
-    assert.ok(history.every(record => record.toolCall.name !== 'terminal_completion'), 'reloading must not add a phantom tool row');
-  }
+  try {
+    const result = await host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: 'r', sessionId: 's', turnId: 't', model: 'fixture', permissionMode: 'all_free',
+      prefixMessages: [], inputMessages: [{ messageId: 'user', message: { role: 'user', content: 'test a long command' } }], tools: registry.definitions(),
+      metadata: { workspaceDir: root, individuation: { habits: false, predictions: false } } });
+    assert.equal(result.payload.status, 'completed', JSON.stringify(result));
+    assert.equal(rounds, 4); assert.equal(worked, true);
+    assert.equal(store.listByTool('s', 'terminal_poll').length, 0);
+    assert.equal(store.listByTool('s', 'terminal_completion').length, 1);
+    const session = await host.sendCommand({ kind: 'runtime.get_session', payload: { sessionId: 's' } });
+    assert.deepEqual(session.turns[0].messages.flatMap(item => item.metadata?.taskResultReferences ?? []),
+      [{ sessionId: 's', taskId, attempt: 't' }]);
+    for (const detail of ['summary', 'full']) {
+      const history = await host.sendCommand({ kind: 'runtime.list_turn_tool_executions', payload: { sessionId: 's', turnId: 't', detail } });
+      assert.ok(history.every(record => record.toolCall.name !== 'terminal_completion'), 'reloading must not add a phantom tool row');
+    }
+  } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
 });
 
 test('observer cancellation does not stop the process, drain logs or leak results into another turn', { timeout: 15000 }, async t => {

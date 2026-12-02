@@ -12,7 +12,8 @@ import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
 import { assertParentAgent } from './childAgentPolicy.js';
 import { settleAtAbort } from './abortSettlement.js';
 import { briefText, catalogPage, catalogPageProperties, decodeCatalogQuery, projectCatalogPage, type CatalogQuery } from './catalogPage.js';
-import { teamResultNodeIds, teamRunResult } from './teamResults.js';
+import { teamResultNodeIds, teamResultReference, teamRunResult } from './teamResults.js';
+import type { TaskResultDelivery } from './taskResultDelivery.js';
 import type { RuntimeTaskHandle } from './taskTools.js';
 import { presentTool } from './toolPresentation.js';
 import { actionFieldSchema, validateActionFields } from './toolActionRules.js';
@@ -51,6 +52,7 @@ export class TeamWorkflowManager {
   constructor(private readonly agents: RegisteredAgentStore, private readonly dispatch: Dispatch,
     private readonly options: { directory?: string; onResult?: (run: TeamRun, result: Promise<TeamRun>) => void;
       eventWorkSignal?: (request?: ModelRequest) => AbortSignal | undefined;
+      resultDelivery?: TaskResultDelivery;
       readConversation?: SubagentDispatcher['readConversation'];
       resolveNodeTaskId?: (run: TeamRun, node: TeamRun['nodes'][number]) => string | undefined } = {}) {
     this.definitions = new DefinitionStore(value => teamWorkflowSchema.parse(value), options.directory && join(options.directory, 'definitions'));
@@ -162,7 +164,10 @@ export class TeamWorkflowManager {
       readResult: async (nodeIds?: string[]) => {
         const current = await this.readRun(run.id, parentSessionId);
         if (nodeIds?.some(id => !current.nodes.some(node => node.id === id))) throw new Error('Unknown Team node ID. Use tasks inspect to read this run first.');
-        return this.result(current, nodeIds ?? teamResultNodeIds(current));
+        const result = this.result(current, nodeIds ?? teamResultNodeIds(current));
+        const reference = teamResultReference(parentSessionId, result);
+        return { result, status: current.status, revision: current.updatedAt + ':' + current.status,
+          reserveResult: reference ? () => this.options.resultDelivery?.reserveReference(reference) : undefined };
       },
       ...(this.options.readConversation ? { readConversation: async (context: ToolHandlerContext<unknown>, cursor?: string, nodeIds?: string[]) => {
         const current = await this.readRun(run.id, context.sessionId);

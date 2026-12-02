@@ -48,6 +48,7 @@ export function childSubmission(turn: { turnId: string; messages: Array<Pick<Tur
 export function childExecutionFacts(turn: Turn | undefined): ChildExecutionFacts | undefined {
   if (!turn) return undefined;
   const facts = childExecutionFactsSchema.safeParse({ turnId: turn.turnId, status: turn.status, reason: turn.reason,
+    ...(turn.childReceipt ? { receipt: turn.childReceipt } : {}),
     startedAt: turn.createdAt, completedAt: turn.completedAt,
     toolCalls: turn.messages.reduce((count, { message }) => count + (message.role === 'assistant' ? message.toolCalls?.length ?? 0 : 0), 0),
     toolReceipts: turn.messages.filter(({ message }) => message.role === 'tool').length,

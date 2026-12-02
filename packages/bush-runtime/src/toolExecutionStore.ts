@@ -114,6 +114,7 @@ export class ToolExecutionStore {
       actionManifest: outcome.actionManifest,
       ...(outcome.kind === "returned" ? { result: outcome.result } : {}),
       ...(resultError ? { resultError } : {}),
+      ...(outcome.kind === 'returned' && (outcome.rejectToolResult || outcome.hookFeedback !== undefined) ? { resultWithheld: true } : {}),
       ...(outcome.kind === "returned" && modelText !== undefined ? { modelText } : {}),
       workspaceChanges: outcome.workspaceChanges,
       ...(outcome.kind === "returned" ? {} : { error: outcome.error }),
@@ -375,6 +376,7 @@ function toolExecutionSummary(record: ToolExecutionRecord, deferred?: WeakSet<ob
     display: record.display,
     actionManifest: record.actionManifest,
     resultAvailable: Object.prototype.hasOwnProperty.call(record, "result"),
+    ...(record.resultWithheld ? { resultWithheld: true } : {}),
     ...(resultError ? { resultError } : {}),
     workspaceChanges: record.workspaceChanges.map(change => {
       const { metadata, ...summary } = change;

@@ -1,7 +1,7 @@
 import { openWorkspaceFile, withWorkspaceFileAccess } from './workspaceFileAccess.js';
 import { basename, isAbsolute, posix } from 'node:path';
 import { parseSshWorkspace, sshWorkspace } from '@cardbush/bush-protocol';
-import type { RemoteWorkspaceBridge } from './workspaceTools.js';
+import type { RemoteWorkspaceBridge } from './workspaceToolRouting.js';
 
 export type MemoFileSnapshot = { path: string; name: string; size: number; mtimeMs: number; content?: Buffer };
 

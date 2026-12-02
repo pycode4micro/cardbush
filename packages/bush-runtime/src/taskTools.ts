@@ -4,8 +4,15 @@ import { TEAM_WORKFLOW_MAX_NODES } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
 import { briefText, projectCatalogPage } from './catalogPage.js';
-import { taskReceiptDelivery, type TaskResultLease } from './taskResultDelivery.js';
+import { taskReceiptDelivery, type ResultLease } from './taskResultDelivery.js';
 import { presentTool } from './toolPresentation.js';
+
+export interface RuntimeTaskRead {
+  result: unknown;
+  status?: string;
+  revision?: string;
+  reserveResult?: () => ResultLease | undefined;
+}
 
 export interface RuntimeTaskHandle {
   task_id: string;
@@ -17,12 +24,12 @@ export interface RuntimeTaskHandle {
   progress?: RuntimeTaskProgress;
   readProgress?: () => RuntimeTaskProgress | undefined;
   result?: unknown;
-  readResult?: (nodeIds?: string[]) => Promise<unknown>;
+  readResult?: (nodeIds: string[] | undefined, action: TaskOperation['action']) => Promise<RuntimeTaskRead | undefined>;
   readConversation?: (context: ToolHandlerContext<unknown>, cursor?: string, nodeIds?: string[]) => Promise<unknown>;
   wait?: (signal: AbortSignal) => Promise<unknown>;
   stop?: (context: ToolHandlerContext<unknown>) => Promise<unknown>;
   cancelObservation?: () => void;
-  reserveResult?: () => TaskResultLease | undefined;
+  reserveResult?: () => ResultLease | undefined;
 }
 export type TaskSource = (context: ToolHandlerContext<unknown>) => Promise<RuntimeTaskHandle[]> | RuntimeTaskHandle[];
 export const taskPending = (task: RuntimeTaskHandle) => ['running', 'pending', 'waiting_user', 'stopping'].includes(task.status);
@@ -155,26 +162,27 @@ export class RuntimeTaskTools {
       }
     }
     if (input.action !== 'list' && !messagesOnly) { snapshot = await this.snapshot(context); selected = select(snapshot.handles, selected.map(task => task.task_id)); }
+    const reads = await Promise.all(selected.map(async task => {
+      const { task_id, kind, summary, readProgress, readResult, stop, cancelObservation } = task;
+      const unchanged = !input.node_ids && input.after?.[task_id] === task.revision;
+      const read = unchanged || input.action === 'list' ? undefined : readResult ? await readResult(input.node_ids, input.action) : { result: task.result };
+      const status = read?.status ?? task.status, revision = read?.revision ?? task.revision;
+      const progress = readProgress?.() ?? task.progress;
+      return { row: { task_id, kind, status, revision, ...(summary ? { summary: input.action === 'list' ? briefText(summary) : summary } : {}),
+        ...(progress ? { progress } : {}), ...(unchanged ? { unchanged: true } : read?.result !== undefined ? { result: read.result } : {}),
+        controls: { stop: !!stop, cancel_observation: !!cancelObservation } }, reserveResult: read?.reserveResult ?? task.reserveResult };
+    }));
     const result = { ...(wake ? { wake_reason: wake } : {}), ...(controls.length ? { controls } : {}),
       ...(snapshot.unavailable_sources.length ? { complete: false, unavailable_sources: snapshot.unavailable_sources, note: 'Unavailable sources do not prove tasks ended or never started. Inspect the original handles before retrying.' } : {}),
       ...(input.action === 'await' && !input.task_ids && all.filter(taskPending).length > selected.length ? { selection_limited: true, pending_count: snapshot.handles.filter(taskPending).length } : {}),
       ...(input.action === 'list' && !input.task_ids ? { scope: input.scope ?? 'active', total: listing.length, offset: input.offset, next_offset: input.offset + selected.length < listing.length ? input.offset + selected.length : null } : {}),
-      tasks: await Promise.all(selected.map(async ({ task_id, kind, status, revision, summary, progress, readProgress, result, readResult, stop, cancelObservation }) => {
-        const unchanged = !input.node_ids && input.after?.[task_id] === revision;
-        const value = !unchanged && input.action !== 'list' ? readResult ? await readResult(input.node_ids) : result : undefined;
-        progress = readProgress?.() ?? progress;
-        return { task_id, kind, status, revision, ...(summary ? { summary: input.action === 'list' ? briefText(summary) : summary } : {}), ...(progress ? { progress } : {}),
-          ...(unchanged ? { unchanged: true } : value !== undefined ? { result: value } : {}),
-          controls: { stop: !!stop, cancel_observation: !!cancelObservation } };
-      })),
-      after: Object.fromEntries(selected.map(task => [task.task_id, task.revision])),
+      tasks: reads.map(read => read.row),
+      after: Object.fromEntries(reads.map(({ row }) => [row.task_id, row.revision])),
     };
     context.signal?.throwIfAborted();
-    return taskReceiptDelivery(result, selected.flatMap((task, index) => {
-      const value = result.tasks[index]!;
-      if (taskPending(task) || !('result' in value)) return [];
-      const lease = task.reserveResult?.();
-      return lease ? [{ lease, value, taskId: task.task_id }] : [];
+    return taskReceiptDelivery(result, reads.flatMap(({ row, reserveResult }) => {
+      if (!reserveResult || taskPending(row) || !('result' in row)) return [];
+      return [{ reserveResult, value: row, taskId: row.task_id }];
     }), context.signal);
   }
 }

@@ -9,9 +9,10 @@ import { readUserPrompt, promptContextMetadata, OUTCOME_VERIFICATION_INSTRUCTION
 import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, registeredAgentSchema, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
 import { RegisteredAgentStore, registeredAgentProfile, validateRegisteredHooks } from './registeredAgents.js';
 import { TeamWorkflowManager } from './teamWorkflow.js';
-import { teamCompletionAlreadyRead, teamCompletionNotice } from './teamResults.js';
+import { teamCompletionNotice, teamResultReference } from './teamResults.js';
 import { AssistantConversation } from './assistantConversation.js';
-import { bindResultDelivery, taskResultReferenceSchema } from './taskResultDelivery.js';
+import { finalizeRuntimeTurn } from './runtimeTurnFinalization.js';
+import { bindResultDelivery, taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
 import { registerWorkerConnectionTool } from './workerConnectionTool.js';
 import { AssistantEvents } from './assistantEvents.js';
 import { EventCollector } from './eventCollector.js';
@@ -228,7 +229,7 @@ import {
 import { SubagentTaskStore } from "./subagentTaskStore.js";
 import { SubagentResumeStore } from './subagentResumeStore.js';
 import { BackgroundToolCalls } from './backgroundToolCalls.js';
-import { RuntimeTurnSignals } from './turnSignals.js';
+import { RuntimeTurnSignals, type TurnWakeReason } from './turnSignals.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { childApprovalNoticeId, finishedChildApprovals } from './childApproval.js';
 import { TerminalCompletionNotifications } from './terminalCompletionNotifications.js';
@@ -237,6 +238,7 @@ import { LocalSubagentInteractions } from './localSubagentInteractions.js';
 import { observationControl } from './subagentInteractions.js';
 import { childFinalMessageIds, childConversationReadHint, continueChildConversation, type ChildConversationSource } from './subagentConversation.js';
 import { childExecutionFacts, childSubmission } from './teamSubmission.js';
+import { childTaskReceipt } from './childExecutionReceipt.js';
 import type { RuntimeExtensionFactory } from './runtimeExtension.js';
 import { RuntimeExtensions, type RuntimeExtensionInstallOptions } from './runtimeExtensions.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
@@ -246,7 +248,7 @@ import { RuntimeEnvironment, type EnvironmentSource } from './runtimeEnvironment
 import { OBSERVE_RUNTIME_AGENT_COMMAND, runtimeAgentObservationSchema, GET_RUNTIME_ENVIRONMENT_COMMAND, runtimeEnvironmentReadSchema } from '@cardbush/bush-protocol';
 import { registerWorkspaceTools, WorkspaceObservationStore, TerminalSessionManager } from "./workspaceTools.js";
 import { parseSshWorkspace } from '@cardbush/bush-protocol';
-import type { RemoteWorkspaceBridge } from './workspaceTools.js';
+import type { RemoteWorkspaceBridge } from './workspaceToolRouting.js';
 import { RUNTIME_TERMINAL_CONTROL_COMMAND, runtimeTerminalControlSchema } from '@cardbush/bush-protocol';
 import type { ModelProvider } from "./modelProvider.js";
 import {
@@ -262,6 +264,7 @@ import {
 import { RuntimeToolLoop, modelFacingNativeToolResult } from "./runtimeToolLoop.js";
 import type { ParentWorkspaceAuthority } from './toolRegistry.js';
 import { ToolRegistry } from "./toolRegistry.js";
+import { toolTurnResources } from './toolTurnResources.js';
 import {
   InMemoryRuntimeCheckpointStore,
   type RuntimeCheckpointStore,
@@ -366,6 +369,7 @@ export interface RuntimeHostCommand {
 
 interface PendingAgentGuidance {
   taskId: string;
+  reference?: TaskResultReference;
   promise: Promise<JoinedSubagentResult["message"]>;
   settled: boolean;
   message?: JoinedSubagentResult["message"];
@@ -378,7 +382,7 @@ class ProviderInputTokenCountError extends Error {
   }
 }
 
-type SettledAgentGuidance = { taskId: string; message: ModelMessage & { role: 'user' } };
+type SettledAgentGuidance = { taskId: string; reference?: TaskResultReference; message: ModelMessage & { role: 'user' } };
 
 export class InMemoryRuntimeHost {
   readonly #requestBackgroundPermission?: InMemoryRuntimeHostOptions['requestBackgroundPermission'];
@@ -398,6 +402,7 @@ export class InMemoryRuntimeHost {
   readonly #wait: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
   readonly #projectorOptions: RuntimeEventProjectorOptions;
   readonly #toolRegistry: ToolRegistry;
+  readonly #toolTurnResources: ReturnType<typeof toolTurnResources>;
   readonly #botMessaging?: BotMessagingBridge;
   readonly #bridgePlugins: BridgePluginTools;
   readonly #pluginHookScopes: PluginHookScopes;
@@ -519,6 +524,7 @@ export class InMemoryRuntimeHost {
     this.#wait = options.wait ?? wait;
     this.#projectorOptions = options.projectorOptions ?? {};
     this.#toolRegistry = options.toolRegistry ?? new ToolRegistry();
+    this.#toolTurnResources = toolTurnResources(this.#toolRegistry);
     registerMcpDiscovery(this.#toolRegistry, options.loadSearchResultLimit, options.preparePluginSearch, options.loadPluginPackages);
     this.#toolExecutions = options.toolExecutionStore ?? new ToolExecutionStore();
     this.#solutions = new RuntimeSolutionBroker(this.#eventLog);
@@ -553,7 +559,7 @@ export class InMemoryRuntimeHost {
     }), {
       provider: this.#provider, checkpoint: () => this.#toolRegistry.definitions().find(tool => tool.name === 'checkpoint_context')!,
       wait: (milliseconds, signal) => this.#wait(milliseconds, signal),
-      releaseTurnResources: (sessionId, turnId) => this.#toolRegistry.releaseTurnResources(sessionId, turnId),
+      releaseTurnResources: (sessionId, turnId) => this.#toolTurnResources.release(sessionId, turnId),
       onMaintenanceError: options.onRecoveryError,
       exists: id => this.#sessions.hasSession(id), tasks: id => this.#subagentTasks.list(id),
       teamRuns: id => this.#teams.listRuns(id),
@@ -744,7 +750,7 @@ export class InMemoryRuntimeHost {
           : undefined,
       });
     this.#terminalNotifications = new TerminalCompletionNotifications(this.#workspaceTerminals, this.#toolExecutions, options.remoteWorkspace,
-      (session, turn, id, result) => this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result));
+      (session, turn, id, result, reference) => this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result, reference));
     if (options.registerDefaultWorkspaceTools !== false) {
       registerDesignTool(this.#toolRegistry);
       registerWorkspaceTools(this.#toolRegistry, this.#workspaceObservations, { terminals: this.#workspaceTerminals, remote: options.remoteWorkspace, commandSandbox: options.commandSandbox, loadCommandSandbox: options.loadCommandSandbox,
@@ -828,6 +834,7 @@ export class InMemoryRuntimeHost {
       return subagents.dispatch(context, input);
     }, { directory: options.dataRoot ? join(runtimeDataRoot, 'teams') : undefined,
       eventWorkSignal: request => this.#assistantEvents.workSignal(request),
+      resultDelivery: this.#subagentTasks.delivery,
       readConversation: subagents?.readConversation,
       resolveNodeTaskId: (run, node) => {
         const matches = this.#subagentTasks.list(run.parentSessionId).filter(task => task.origin === 'team'
@@ -841,11 +848,13 @@ export class InMemoryRuntimeHost {
         void promise.then(result => {
           this.#assistant.notifyTeamResult(result);
           const notice = teamCompletionNotice(result);
+          const reference = teamResultReference(result.parentSessionId, notice);
+          if (!reference) return;
           const message = { role: 'user' as const, name: 'subagent_result' as const, content: JSON.stringify(notice) };
           for (const key of this.#activeTurns) {
             const [sessionId, turnId] = JSON.parse(key);
             if (sessionId !== run.parentSessionId || (sessionId === FRIENDS_SESSION && turnId !== run.parentTurnId)) continue;
-            this.#trackAgentGuidance(key, `${run.id}-${notice.result_version}`, Promise.resolve(message));
+            this.#trackAgentGuidance(key, `${run.id}-${notice.result_version}`, Promise.resolve(message), reference);
           }
         }).catch(error => options.onRecoveryError?.(error instanceof Error ? error : new Error(String(error))));
       } });
@@ -887,15 +896,16 @@ export class InMemoryRuntimeHost {
           try { observation = await subagents.control(context, observationControl(task)) as typeof observation; observationError = undefined; }
           catch (error) { observationError = error instanceof Error ? error.message : String(error); }
         }
-        return { session_id: task.childSessionId, turn_id: task.childTurnId,
+        return { result: { session_id: task.childSessionId, turn_id: task.childTurnId,
           ...(observation ? { observation } : {}), ...(observationError ? { observation_error: observationError } : {}),
           ...(task.status === 'unavailable' ? { note: 'Local observation ended; reconcile the owning host before replacement work.' } : {}),
-          ...(task.status !== 'running' ? { output: task.finalResponse, error: task.errorMessage } : {}) };
+          ...(task.status !== 'running' ? { output: task.finalResponse, error: task.errorMessage,
+            ...childTaskReceipt(task, task.remote ? undefined : this.#workspaceTerminals.runningForTurn(task.childSessionId, task.childTurnId)) } : {}) } };
       },
       ...(subagents?.readConversation ? { readConversation: (ctx: import('./toolRegistry.js').ToolHandlerContext<unknown>, cursor?: string) => subagents.readConversation!(ctx, task.taskId, cursor) } : {}),
       wait: (signal: AbortSignal) => this.#subagentTasks.waitForCompletion(context.sessionId, task.taskId, signal),
       ...(subagents && (!task.remote || options.remoteAgents?.control &&
-          (task.status === 'unavailable' || task.status === 'running' && task.remoteAcceptedAt)) ? { stop: async () => subagents.control(context,
+          (task.status === 'unavailable' || task.status === 'running' && task.remoteAcceptedAt || task.diagnostics?.receipt?.terminals.length)) ? { stop: async () => subagents.control(context,
         { profile: 'subagent-remote-proton', version: '0.1', contextId: task.childSessionId, taskId: task.taskId, operation: 'cancel', messageId: `stop-${task.taskId}` }) } : {}),
     })); });
     taskTools.addSource(context => this.#backgroundTools.taskHandles(context.sessionId, context.turnId));
@@ -904,11 +914,20 @@ export class InMemoryRuntimeHost {
         const id = String(terminal.terminalSessionId);
         const status = local ? this.#workspaceTerminals.status(context.sessionId, id) : terminal;
         const notification = this.#terminalNotifications.list(context.sessionId, context.turnId).find(job => job.name === `terminal:${id}`);
+        const completion = notification?.locator ? notification : undefined;
+        const result = { terminal_session_id: id, state: String(status.state ?? 'unknown'), ...(status.exitCode !== undefined ? { exit_code: status.exitCode } : {}),
+          ...(notification ? { observation_status: notification.status, ...(notification.locator ? { completion_reference: notification.locator } : {}) } : {}) };
         return { task_id: id, ...(notification ? { aliases: [notification.id], cancelObservation: () => notification.controller.abort() } : {}),
           kind: 'terminal' as const, status: status.state === 'running' ? 'running' : status.exitCode === 0 ? 'completed' : status.exitCode == null ? String(status.state ?? 'unknown') : 'failed',
           revision: `${status.state}:${status.exitCode}:${notification?.status ?? ''}`, summary: String(terminal.command ?? id).slice(0, 160),
-          result: { terminal_session_id: id, state: String(status.state ?? 'unknown'), ...(status.exitCode !== undefined ? { exit_code: status.exitCode } : {}),
-            ...(notification ? { observation_status: notification.status, ...(notification.status === 'completed' || notification.status === 'failed' ? { completion_reference: `tool-result://${[context.sessionId, context.turnId, notification.id].map(encodeURIComponent).join('/')}` } : {}) } : {}) },
+          readResult: async (_nodeIds: string[] | undefined, action: string) => {
+            // Await publishes the completion as an internal event. An explicit
+            // inspect can instead consume the same archived observation in its receipt.
+            if (action !== 'inspect' || !completion) return { result };
+            const message = await completion.promise;
+            return { result: { ...result, completion_observation: message.content },
+              reserveResult: () => this.#subagentTasks.delivery.reserveReference(completion.reference) };
+          },
           wait: async (signal: AbortSignal) => {
             if (local) return this.#workspaceTerminals.waitForCompletion(context.sessionId, id, signal);
             do {
@@ -1857,14 +1876,22 @@ export class InMemoryRuntimeHost {
       case STOP_RUNTIME_TURN_COMMAND: {
         const identity = runtimeTurnIdentitySchema.parse(command.payload);
         const key = JSON.stringify([identity.sessionId, identity.turnId]);
-        const terminal = this.#eventLog.replay(identity.sessionId, identity.turnId).at(-1)?.kind === "turn_terminal";
-        if (terminal) return {
-          protocol: BUSH_RUNTIME_STOP_RECEIPT_PROTOCOL,
-          ...identity,
-          accepted: false,
-          terminal: true,
-          reason: "turn_already_terminal",
-        };
+        const terminal = this.#eventLog.replay(identity.sessionId, identity.turnId).at(-1);
+        if (terminal?.kind === 'turn_terminal') {
+          const running = this.#workspaceTerminals.runningForTurn(identity.sessionId, identity.turnId);
+          if (running.length) {
+            const terminals = await this.#workspaceTerminals.settleTurn(identity.sessionId, identity.turnId, true);
+            return { protocol: BUSH_RUNTIME_STOP_RECEIPT_PROTOCOL, ...identity, accepted: true, terminal: true,
+              reason: 'turn_already_terminal', terminals };
+          }
+          return {
+            protocol: BUSH_RUNTIME_STOP_RECEIPT_PROTOCOL,
+            ...identity,
+            accepted: false,
+            terminal: true,
+            reason: "turn_already_terminal",
+          };
+        }
         const controller = this.#activeTurnControllers.get(key);
         if (!controller) return {
           protocol: BUSH_RUNTIME_STOP_RECEIPT_PROTOCOL,
@@ -2849,59 +2876,49 @@ export class InMemoryRuntimeHost {
     };
     const finalize = async (payload: TurnTerminalPayload): Promise<RuntimeEvent> => {
       this.#finalizingTurns.add(turnKey);
-      let workspace: WorkspaceDescriptor | undefined;
-      if (input.finalizeWorkspace) {
-        try {
-          await input.finalizeWorkspace();
-          workspace = await this.#taskWorkspaces?.descriptor(request.sessionId);
-        }
-        catch (error) {
-          payload = { ...payload, details: { ...payload.details, workspaceCheckpointError: error instanceof Error ? error.message : String(error) } };
-        }
-      }
-      if ((this.#pendingAgentGuidance.get(turnKey)?.length ?? 0) > 0) {
-        this.#activeTurnControllers.get(turnKey)?.abort();
-      }
-      settleActiveContextCompaction(payload);
-      const title = titleResult && await titleResult;
-      if (input.sessionCommit) payload = { ...payload, completedAt: this.#sessionNow() };
-      input.onFinalized?.(
-        payload,
-        generatedMessages,
-        usage,
-        cacheChain.snapshot(),
-        activeContextCheckpoint,
-      );
-      if (title) {
-        try {
+      const { sessionId, turnId, metadata } = request;
+      const child = metadata.agentRole === 'child';
+      const finalizeWorkspace = input.finalizeWorkspace;
+      return finalizeRuntimeTurn(payload, {
+        child: child ? {
+          stopObserving: () => this.#terminalNotifications.endTurn(sessionId, turnId),
+          settleTerminals: () => this.#workspaceTerminals.settleTurn(sessionId, turnId),
+          runningTerminals: () => this.#workspaceTerminals.runningForTurn(sessionId, turnId),
+          toolReceipts: () => this.#toolExecutions.listTurnSummaries(sessionId, turnId),
+        } : undefined,
+        workspace: finalizeWorkspace ? {
+          checkpoint: async () => { await finalizeWorkspace(); return this.#taskWorkspaces?.descriptor(sessionId); },
+          publish: workspace => this.#publishWorkspace(workspace),
+        } : undefined,
+        prepareSession: async terminalPayload => {
+          if ((this.#pendingAgentGuidance.get(turnKey)?.length ?? 0) > 0) this.#activeTurnControllers.get(turnKey)?.abort();
+          settleActiveContextCompaction(terminalPayload);
+          return titleResult;
+        },
+        completedAt: input.sessionCommit ? () => this.#sessionNow() : undefined,
+        commitSession: terminalPayload => input.onFinalized?.(terminalPayload, generatedMessages, usage, cacheChain.snapshot(), activeContextCheckpoint),
+        updateTitle: title => {
+          if (!title) return;
           const session = this.#sessions.snapshot(request.sessionId);
           if (session?.metadata?.titleGeneration === 'pending') {
-            this.#sessions.updateMetadata({ sessionId: request.sessionId, expectedRevision: session.revision,
+            this.#sessions.updateMetadata({ sessionId, expectedRevision: session.revision,
               metadata: { ...session.metadata, ...title } });
           }
-        } catch (error) { this.#onRecoveryError?.(error instanceof Error ? error : new Error(String(error))); }
-      }
-      if (this.#pluginInterruptedTurns.delete(turnKey) && request.metadata.agentRole !== 'child') await runHook('Interrupt', {});
-      if (this.#shuttingDown) await this.#pluginHooks.closeSession(request.sessionId);
-      if (workspace) {
-        try { this.#publishWorkspace(workspace); }
-        catch (error) {
-          // The canonical workspace and Turn are already durable. A failed
-          // metadata projection must not commit this Turn a second time.
-          try { this.#onRecoveryError?.(error instanceof Error ? error : new Error(String(error))); } catch { /* Diagnostic observers cannot own finalization. */ }
-        }
-      }
-      const terminal = this.#finishTurn(identity, payload);
-      if (payload.status !== 'completed') this.#pluginBackground.stop(request.sessionId, request.turnId);
-      if (payload.status === 'completed' && Array.isArray(request.metadata.pluginBackgroundDeliveries)) {
-        try { await this.#pluginBackground.acknowledge(request.sessionId, request.metadata.pluginBackgroundDeliveries as string[]); }
-        catch (error) { this.#onRecoveryError?.(error instanceof Error ? error : new Error(String(error))); }
-      }
-      if (!input.internalTask && payload.status === 'completed' && !request.metadata.automationRunId && request.metadata.agentRole !== 'child') {
-        try { await this.#automation?.emit({ id: `${request.turnId}:completed`, sessionId: request.sessionId, event: 'Stop' }); }
-        catch (error) { this.#onRecoveryError?.(error instanceof Error ? error : new Error(String(error))); }
-      }
-      return terminal;
+        },
+        beforeTerminal: async () => {
+          try { if (this.#pluginInterruptedTurns.delete(turnKey) && !child) await runHook('Interrupt', {}); }
+          finally { if (this.#shuttingDown) await this.#pluginHooks.closeSession(sessionId); }
+        },
+        publishTerminal: terminalPayload => this.#finishTurn(identity, terminalPayload),
+        background: {
+          stop: () => this.#pluginBackground.stop(sessionId, turnId),
+          acknowledge: Array.isArray(metadata.pluginBackgroundDeliveries)
+            ? () => this.#pluginBackground.acknowledge(sessionId, metadata.pluginBackgroundDeliveries as string[]) : undefined,
+        },
+        emitStop: !input.internalTask && !metadata.automationRunId && !child && this.#automation
+          ? () => this.#automation!.emit({ id: `${turnId}:completed`, sessionId, event: 'Stop' }) : undefined,
+        reportError: this.#onRecoveryError,
+      });
     };
     const stop = (finalMessageId?: string): Promise<RuntimeEvent> =>
       finalize(input.execution.timeoutReason ? {
@@ -3760,6 +3777,7 @@ export class InMemoryRuntimeHost {
               attempts: attempt,
               ...modelAttempts.snapshot(),
               round,
+              ...(request.metadata.agentRole === 'child' ? { stage: 'model_request' } : {}),
               ...(isToolCallValidationFailure(result.error) ? { repairAttempts: toolCallRepairAttempts } : {}),
               status: result.error.status,
               providerRequestId: result.error.providerRequestId,
@@ -4134,25 +4152,19 @@ export class InMemoryRuntimeHost {
             continue;
           }
           const readyAgentResults = this.#takeSettledAgentGuidance(turnKey);
-          if (readyAgentResults.length > 0) {
-            messages = this.#appendAgentGuidance(
-              request.sessionId, request.turnId,
-              messages,
-              generatedMessages,
-              readyAgentResults,
-            );
+          const withReadyResults = this.#appendAgentGuidance(request.sessionId, request.turnId, messages, generatedMessages, readyAgentResults);
+          if (withReadyResults.length > messages.length) {
+            messages = withReadyResults;
             continue;
           }
-          if ((this.#pendingAgentGuidance.get(turnKey)?.length ?? 0) > 0) {
-            const joinedAgentResults = await this.#joinPendingAgentGuidance(turnKey);
+          if (this.#undeliveredAgentGuidance(turnKey).length > 0) {
+            const { results, wakeReason } = await this.#joinPendingAgentGuidance(turnKey);
             if (input.signal?.aborted) return await stop(completedProjector.finalMessageId);
-            messages = this.#appendAgentGuidance(
-              request.sessionId, request.turnId,
-              messages,
-              generatedMessages,
-              joinedAgentResults,
-            );
-            continue;
+            const withJoinedResults = this.#appendAgentGuidance(request.sessionId, request.turnId, messages, generatedMessages, results);
+            if (withJoinedResults.length > messages.length || wakeReason === 'user_message' || wakeReason === 'peer_message') {
+              messages = withJoinedResults;
+              continue;
+            }
           }
           if (!completedRound.text.trim()) {
             if (request.metadata.agentRole === 'child' && childSubmission({ turnId: request.turnId, messages: generatedMessages }, request.sessionId)) {
@@ -4350,7 +4362,13 @@ export class InMemoryRuntimeHost {
       }
     } catch (error) {
       if (input.signal?.aborted) return await stop();
-      if (!(error instanceof ProviderInputTokenCountError)) throw error;
+      if (!(error instanceof ProviderInputTokenCountError)) {
+        if (request.metadata.agentRole === 'child') {
+          this.#terminalNotifications.endTurn(request.sessionId, request.turnId);
+          await this.#workspaceTerminals.settleTurn(request.sessionId, request.turnId);
+        }
+        throw error;
+      }
       if (isResourceAdmissionError(error.original)) {
         return await finalize({ status: 'failed', reason: (error.original as { code: string }).code,
           details: { message: error.message, retryable: true, stage: 'model_input_preparation', providerAttempts: 0 } });
@@ -4362,7 +4380,7 @@ export class InMemoryRuntimeHost {
       });
     } finally {
       this.#backgroundTools.endTurn(request.sessionId, request.turnId);
-      await this.#toolRegistry.releaseTurnResources(request.sessionId, request.turnId);
+      await this.#toolTurnResources.release(request.sessionId, request.turnId);
       this.#asyncJobs.endTurn(request.sessionId, request.turnId);
       this.#terminalNotifications.endTurn(request.sessionId, request.turnId);
       clearMcpDiscovery(this.#toolRegistry, request);
@@ -4636,12 +4654,15 @@ export class InMemoryRuntimeHost {
     turnKey: string,
     taskId: string,
     result: Promise<JoinedSubagentResult["message"] | null>,
+    reference?: TaskResultReference,
   ): void {
     const [sessionId] = JSON.parse(turnKey) as [string, string];
+    if (reference && this.#subagentTasks.delivery.isDelivered(reference)) return;
     const task = this.#subagentTasks.get(sessionId, taskId);
     if (task && task.origin !== 'team') this.#subagentTasks.delivery.watch(sessionId, task);
     const entry: PendingAgentGuidance = {
       taskId,
+      reference,
       settled: false,
       promise: Promise.resolve(agentGuidanceFailure(taskId, "Result tracking was not initialized.")),
     };
@@ -4675,7 +4696,8 @@ export class InMemoryRuntimeHost {
     const remaining = pending.filter((entry) => !settledSet.has(entry));
     if (remaining.length > 0) this.#pendingAgentGuidance.set(turnKey, remaining);
     else this.#pendingAgentGuidance.delete(turnKey);
-    return [...peers, ...settled.filter(entry => this.#resultPending(sessionId, entry.taskId)).map((entry) => ({ taskId: entry.taskId, message: entry.message }))];
+    return [...peers, ...settled.filter(entry => this.#resultPending(sessionId, entry.taskId, entry.reference))
+      .map(({ taskId, reference, message }) => ({ taskId, reference, message }))];
   }
 
   async #joinPendingAgentGuidance(
@@ -4683,7 +4705,7 @@ export class InMemoryRuntimeHost {
     taskIds: string[] = [],
     mode: 'any' | 'all' = 'any',
     yieldTimeMs?: number,
-  ): Promise<JoinedSubagentResult[]> {
+  ): Promise<{ results: SettledAgentGuidance[]; wakeReason?: TurnWakeReason }> {
     const pending = this.#undeliveredAgentGuidance(turnKey);
     const joining = taskIds.length > 0
       ? taskIds.map((taskId) => {
@@ -4692,9 +4714,9 @@ export class InMemoryRuntimeHost {
           return entry;
         })
       : [...pending];
-    if (joining.length === 0) return [];
+    if (joining.length === 0) return { results: [] };
     const [sessionId, turnId] = JSON.parse(turnKey) as [string, string];
-    await this.#turnSignals.wait(sessionId, turnId, joining.map(entry => entry.promise), mode,
+    const wakeReason = await this.#turnSignals.wait(sessionId, turnId, joining.map(entry => entry.promise), mode,
       this.#activeTurnControllers.get(turnKey)?.signal, yieldTimeMs);
     const ready = joining.filter(entry => entry.settled && entry.message);
     const joiningSet = new Set(ready);
@@ -4702,17 +4724,20 @@ export class InMemoryRuntimeHost {
       .filter((entry) => !joiningSet.has(entry));
     if (remaining.length > 0) this.#pendingAgentGuidance.set(turnKey, remaining);
     else this.#pendingAgentGuidance.delete(turnKey);
-    return ready.filter(entry => this.#resultPending(sessionId, entry.taskId)).map(entry => ({ taskId: entry.taskId, message: entry.message! }));
+    const results = ready.filter(entry => this.#resultPending(sessionId, entry.taskId, entry.reference))
+      .map(({ taskId, reference, message }) => ({ taskId, reference, message: message! }));
+    return { results, wakeReason };
   }
 
-  #resultPending(sessionId: string, taskId: string) {
+  #resultPending(sessionId: string, taskId: string, reference?: TaskResultReference) {
+    if (reference) return !this.#subagentTasks.delivery.isDelivered(reference);
     const task = this.#subagentTasks.get(sessionId, taskId);
     return !task || task.origin === 'team' || this.#subagentTasks.delivery.phase(sessionId, task) !== 'delivered';
   }
 
   #undeliveredAgentGuidance(turnKey: string) {
     const [sessionId] = JSON.parse(turnKey) as [string, string];
-    const pending = (this.#pendingAgentGuidance.get(turnKey) ?? []).filter(entry => this.#resultPending(sessionId, entry.taskId));
+    const pending = (this.#pendingAgentGuidance.get(turnKey) ?? []).filter(entry => this.#resultPending(sessionId, entry.taskId, entry.reference));
     if (pending.length) this.#pendingAgentGuidance.set(turnKey, pending);
     else this.#pendingAgentGuidance.delete(turnKey);
     return pending;
@@ -4726,21 +4751,24 @@ export class InMemoryRuntimeHost {
     results: SettledAgentGuidance[],
   ): ModelMessage[] {
     // Child results are model context, not messages authored by the user.
-    const internalResults = results.filter(result => !teamCompletionAlreadyRead(result.message.content, messages)).map(result => ({ ...result, message: {
-      ...result.message, visibility: 'internal' as const,
-    } }));
-    for (const result of internalResults) {
+    const internalResults: ModelMessage[] = [];
+    for (const result of results) {
       const task = this.#subagentTasks.get(sessionId, result.taskId);
-      const lease = task && task.origin !== 'team' ? this.#subagentTasks.delivery.reserve(sessionId, task) : undefined;
+      const settledChild = task && task.origin !== 'team' && task.status !== 'running' ? task : undefined;
+      const lease = result.reference ? this.#subagentTasks.delivery.reserveReference(result.reference)
+        : settledChild ? this.#subagentTasks.delivery.reserve(sessionId, settledChild) : undefined;
+      if ((result.reference || settledChild) && !lease) continue;
+      const message = { ...result.message, visibility: 'internal' as const };
       generatedMessages.push({
         messageId: `msg_subagent_result_${turnId}_${result.taskId}`,
         createdAt: this.#sessionNow(),
-        message: result.message,
+        message,
         ...(lease ? { metadata: { taskResultReferences: [lease.reference] } } : {}),
       });
       lease?.commit();
+      internalResults.push(message);
     }
-    return [...messages, ...internalResults.map((result) => result.message)];
+    return internalResults.length ? [...messages, ...internalResults] : messages;
   }
 
   #automationReminderMessage(reminder: Awaited<ReturnType<AutomationScheduler['reminder']>>, messages: ModelMessage[]): ModelMessage | undefined {
@@ -4926,8 +4954,17 @@ export class InMemoryRuntimeHost {
     }
     const { sessionId, turnId, toolCallId } = reference;
     if (readerSessionId && readerSessionId !== sessionId) {
-      const scope = executionHistoryScope(await this.#sessions.listMetadata(signal), readerSessionId);
-      if (!scope.sessions.some(session => session.sessionId === sessionId)) throw new Error('Archived result is outside this conversation/project.');
+      const owned = this.#subagentTasks.list(readerSessionId).find(task => task.diagnostics?.receipt?.toolReceipts.some(item => item.reference === locator) &&
+        (task.remote || task.childSessionId === sessionId && task.childTurnId === turnId));
+      if (owned?.remote) {
+        if (!this.#remoteAgents?.readReceipt) throw new Error('Remote child tool result lookup is unavailable.');
+        const result = await this.#remoteAgents.readReceipt({ ...owned.remote, parentSessionId: readerSessionId, sessionId: owned.childSessionId, locator }, signal);
+        return omitToolImageDataFromText(result.text);
+      }
+      if (!owned) {
+        const scope = executionHistoryScope(await this.#sessions.listMetadata(signal), readerSessionId);
+        if (!scope.sessions.some(session => session.sessionId === sessionId)) throw new Error('Archived result is outside this conversation/project.');
+      }
     }
     const record = this.#toolExecutions.get(sessionId!, turnId!, toolCallId!);
     if (!record) throw new Error("Archived Tool result was not found.");
@@ -5068,7 +5105,7 @@ export class InMemoryRuntimeHost {
     this.#assistant.forget(sessionId);
     this.#subagentTasks.delivery.forget(sessionId);
     this.#conversations.forget(sessionId);
-    this.#toolRegistry.forgetDesktopControlSession(sessionId);
+    this.#toolTurnResources.desktopControl.forgetSession(sessionId);
     await this.#subagentResume.remove(sessionId);
     for (const task of this.#subagentTasks.list(sessionId)) await this.#subagentResume.remove(task.childSessionId);
     await this.#pluginHooks.closeSession(sessionId);
@@ -5356,9 +5393,8 @@ export class InMemoryRuntimeHost {
     try {
       this.#recovery.remove(identity.sessionId, identity.turnId);
     } catch (error) {
-      this.#onRecoveryError?.(
-        error instanceof Error ? error : new Error(String(error)),
-      );
+      try { this.#onRecoveryError?.(error instanceof Error ? error : new Error(String(error))); }
+      catch { /* A terminal event already owns the turn. */ }
     }
     return terminal;
 }

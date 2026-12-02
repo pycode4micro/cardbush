@@ -5,14 +5,15 @@ import { z } from 'zod';
 import { conversationEntrySchema, isAssistantPageMessage, assistantReactionsSchema, assistantProfileSchema, runtimeSessionTurnRequestSchema,
   type AssistantReaction, type ConversationEntry } from '@cardbush/bush-protocol';
 import { AssistantModelHistory } from './assistantModelHistory.js';
+import { taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
 import { cacheFiles, temporaryCacheEntries } from './cacheMaintenance.js';
 
 const submissionSchema = z.object({ parent: runtimeSessionTurnRequestSchema, profile: assistantProfileSchema });
-const journalEntrySchema = conversationEntrySchema.extend({ submission: submissionSchema.optional() });
+const journalEntrySchema = conversationEntrySchema.extend({ submission: submissionSchema.optional(), taskResultReference: taskResultReferenceSchema.optional() });
 type JournalEntry = z.infer<typeof journalEntrySchema>;
 type QueuedSubmission = z.infer<typeof submissionSchema>;
 
-function visibleEntry({ submission: _submission, ...entry }: JournalEntry): ConversationEntry { return entry; }
+function visibleEntry({ submission: _submission, taskResultReference: _reference, ...entry }: JournalEntry): ConversationEntry { return entry; }
 
 /** External conversation messages never reserve or alter a foreground Turn sequence. */
 export class ConversationJournal {
@@ -87,8 +88,11 @@ export class ConversationJournal {
       : !after.at ? byId.size : Array.from(byId.values()).filter(item => item.at > after.at).length;
     return { unread, ...(!after && latest ? { latest: { ...latest } } : {}) };
   }
-  append(sessionId: string, value: ConversationEntry, submission?: QueuedSubmission) {
-    const entry = journalEntrySchema.parse({ ...value, submission }), entries = this.entries(sessionId);
+  resultReferences(sessionId: string): Map<string, TaskResultReference> {
+    return new Map(this.entries(sessionId).flatMap(entry => entry.taskResultReference ? [[entry.id, entry.taskResultReference] as const] : []));
+  }
+  append(sessionId: string, value: ConversationEntry, submission?: QueuedSubmission, taskResultReference?: TaskResultReference) {
+    const entry = journalEntrySchema.parse({ ...value, submission, taskResultReference }), entries = this.entries(sessionId);
     if (entry.replyTo && (entry.role !== 'user' || !entries.some(item => item.id === entry.replyTo!.messageId && isAssistantPageMessage(item) && item.source !== 'task'))) throw Error('assistant_quote_unavailable');
     const old = entries.find(item => item.id === entry.id);
     if (old) {

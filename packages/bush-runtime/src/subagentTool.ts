@@ -46,6 +46,7 @@ import { presentTool } from './toolPresentation.js';
 import { onlySubagentArguments, subagentInputSchema } from './subagentContract.js';
 import { childApprovalReceipt } from './childApproval.js';
 import { SubagentInteractions, observationControl, queuedChild } from './subagentInteractions.js';
+import { childTaskReceipt } from './childExecutionReceipt.js';
 
 export const SUBAGENT_TOOL = "subagent" as const;
 
@@ -64,6 +65,7 @@ export interface RemoteSubagentBridge {
   /** Acknowledge only after the remote service durably accepts this task. */
   run(input: RemoteSubagentRequest, signal?: AbortSignal, onAccepted?: () => void): Promise<RemoteSubagentResult>;
   read?(input: { connectionId: string; agentId?: string; parentSessionId: string; sessionId: string }, signal?: AbortSignal): Promise<SessionSnapshot | undefined>;
+  readReceipt?(input: { connectionId: string; agentId?: string; parentSessionId: string; sessionId: string; locator: string }, signal?: AbortSignal): Promise<{ text: string }>;
   guide?(input: { connectionId: string; agentId?: string; parentSessionId: string; sessionId: string; turnId: string; messageId: string; content: string }, signal?: AbortSignal): Promise<unknown>;
   control?(input: { connectionId: string; agentId?: string; parentSessionId: string; control: RemoteControl }, signal?: AbortSignal): Promise<unknown>;
 }
@@ -201,7 +203,11 @@ export function registerSubagentTool(
           metadata: { subagentAuthor: 'parent', realtimeParent: true, realtimeParentSessionId: context.sessionId, realtimeTaskId: task.taskId } });
       }
       if (control.operation === 'cancel') {
-        if (task.status !== 'running') return { status: task.status };
+        if (task.status !== 'running') {
+          if (!task.diagnostics?.receipt?.terminals.length || !options.localControl) return { status: task.status };
+          const result = await options.localControl(task, control, context.signal) as { terminals?: unknown[] };
+          return { status: task.status, terminals: result.terminals ?? [] };
+        }
         const run = localRuns.get(task.taskId);
         if (run) {
           run.controller.abort(new DOMException('Child task stopped by its parent', 'AbortError'));
@@ -629,7 +635,7 @@ export function asyncResultMessage(
   return {
     role: "user",
     name: "subagent_result",
-    content: `<subagent_result task_id="${task.taskId}"${task.agentName ? ` agent_name="${task.agentName.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}"` : ''} status="${task.status}">\n${body}\n${childConversationReadHint(task.taskId)}\n</subagent_result>`,
+    content: `<subagent_result task_id="${task.taskId}"${task.agentName ? ` agent_name="${task.agentName.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}"` : ''} status="${task.status}">\n${body}${task.diagnostics?.receipt ? `\n${JSON.stringify(childTaskReceipt(task))}` : ''}\n${childConversationReadHint(task.taskId)}\n</subagent_result>`,
   };
 }
 
@@ -691,6 +697,7 @@ function taskResult(task: ReturnType<SubagentTaskStore["finish"]>, tasks: Subage
     mode: task.inheritContext ? 'fork' : 'clean',
     inheritedMessageCount: task.inheritedMessageCount,
     finalResponse: task.finalResponse,
+    ...childTaskReceipt(task),
     ...(task.submission ? { submission: task.submission } : {}), ...(task.diagnostics ? { diagnostics: task.diagnostics } : {}),
     ...(task.remote ? { remote: task.remote } : {}),
     errorMessage: task.errorMessage,

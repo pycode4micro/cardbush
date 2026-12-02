@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ModelMessage, TeamRun } from '@cardbush/bush-protocol';
 import { briefText } from './catalogPage.js';
+import type { TaskResultReference } from './taskResultDelivery.js';
 
 export function teamDeliveryStatus(run: TeamRun) {
   if (run.nodes.some(node => node.delivery?.status === 'blocked')) return 'blocked';
@@ -42,6 +43,12 @@ export function teamRunResult(run: TeamRun, outputNodeIds?: string[]) {
 /** Async completion carries the final deliverable without a second model/tool round. */
 export function teamCompletionNotice(run: TeamRun) {
   return { type: 'team_result', ...teamRunResult(run, teamResultNodeIds(run)) };
+}
+
+export function teamResultReference(sessionId: string, result: ReturnType<typeof teamRunResult>): TaskResultReference | undefined {
+  if (result.status === 'running' || !result.output_node_ids ||
+      !result.result_node_ids.every(id => result.output_node_ids!.includes(id))) return;
+  return { sessionId, taskId: result.run_id, attempt: result.result_version };
 }
 
 function jsonObject(text: string): Record<string, unknown> | undefined {

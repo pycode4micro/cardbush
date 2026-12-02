@@ -45,6 +45,7 @@ import {
   type ToolHandlerContext,
   type ToolRegistration,
   ToolRegistry,
+  toolTurnResources,
   withToolFailureFacts,
 } from "@cardbush/bush-runtime";
 
@@ -126,6 +127,7 @@ export class McpClientManager {
   readonly #oauth?: McpOAuthCoordinator;
   readonly #interactive: McpInteractiveCalls;
   readonly #registry: ToolRegistry;
+  readonly #turnResources: ReturnType<typeof toolTurnResources>;
   readonly #canApply: () => boolean;
   readonly #createClient: (server: McpServerSnapshot) => Client;
   readonly #createTransport: (server: McpServerSnapshot, signal?: AbortSignal) => Transport | Promise<Transport>;
@@ -199,6 +201,7 @@ export class McpClientManager {
     this.#onAuthenticationRequired = options.onAuthenticationRequired;
     this.#interactive = new McpInteractiveCalls(options.onElicitation);
     this.#registry = options.registry;
+    this.#turnResources = toolTurnResources(this.#registry);
     this.#canApply = options.canApply ?? (() => true);
     this.#createClient = server => {
       const listChanged: ClientOptions['listChanged'] = { tools: { onChanged: (error, tools) => {
@@ -704,7 +707,7 @@ export class McpClientManager {
     const desktopControl = this.#options.turnControlServers?.includes(connection.config.id) &&
       meta['cardbush/plugin_id'] === 'computer_use' && meta['cardbush/control_lifecycle'] === 'turn';
     const startControl = (context: Parameters<typeof mcpRequestMetadata>[0], input: Record<string, unknown>) => {
-      if (desktopControl && typeof input.action === 'string' && input.action !== 'finish') this.#registry.beginDesktopControl(context);
+      if (desktopControl && typeof input.action === 'string' && input.action !== 'finish') this.#turnResources.desktopControl.begin(context);
     };
     const recordControl = (context: Parameters<typeof mcpRequestMetadata>[0], input: Record<string, unknown>, result: {
       isError?: boolean; structuredContent?: unknown;
@@ -717,16 +720,16 @@ export class McpClientManager {
       const error = receipt?.error, output = receipt?.output;
       if (result.isError && (error?.code === 'user_stopped' ||
           (error?.code === 'policy_blocked' || error?.code === 'application_control_blocked') && error.details?.terminal === true)) {
-        this.#registry.finishDesktopControl(context, true);
+        this.#turnResources.desktopControl.finish(context, true);
       } else if (input.action === 'finish' && !result.isError && output?.released === true) {
-        this.#registry.finishDesktopControl(context, output.control_stopped === true);
+        this.#turnResources.desktopControl.finish(context, output.control_stopped === true);
       }
     };
     const retainControl = (context: Parameters<typeof mcpRequestMetadata>[0]) => {
       if (!desktopControl) return;
       const client = connection.client;
       const requestMetadata = mcpRequestMetadata(context, connection.config.id, tool.remote);
-      this.#registry.retainTurnResource(context.sessionId, context.turnId, client, async () => {
+      this.#turnResources.retain(context.sessionId, context.turnId, client, async () => {
         // Never send an old lease's release to a reconnected service or another turn.
         if (connection.retired || connection.client !== client || connection.health !== 'ready') return;
         try {

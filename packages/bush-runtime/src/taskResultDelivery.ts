@@ -32,33 +32,34 @@ export function withAutomaticChildResult<T extends object>(receipt: T) {
   return result;
 }
 
-export interface TaskResultLease {
-  task: SubagentTask;
+export interface ResultLease {
   reference: TaskResultReference;
   active(): boolean;
   commit(): void;
   release(): void;
 }
+export interface TaskResultLease extends ResultLease { task: SubagentTask }
 type State = {
   task: SubagentTask;
   attempt: string;
-  phase: 'running' | 'ready' | 'delivering' | 'delivered';
   watched: boolean;
-  owner?: symbol;
 };
+
+export const taskResultKey = (reference: TaskResultReference) => JSON.stringify([reference.sessionId, reference.taskId, reference.attempt]);
 
 /** Execution and delivery are separate lifecycles. Only a committed parent
  * context owns a delivered result; failed reads return ownership to the queue. */
 export class TaskResultDelivery {
   private sessions = new Map<string, Map<string, State>>();
-  private committed = new Map<string, string>();
+  private committed = new Map<string, Set<string>>();
+  private claims = new Map<string, Map<string, symbol>>();
   constructor(private persistence?: { watch(sessionId: string, task: SubagentTask): void; forget(sessionId: string): void }) {}
   restore(sessionId: string, references: TaskResultReference[]) {
     for (const reference of references) {
       if (reference.sessionId !== sessionId) continue;
-      this.committed.set(JSON.stringify([reference.sessionId, reference.taskId]), reference.attempt);
+      this.record(reference);
       const state = this.sessions.get(reference.sessionId)?.get(reference.taskId);
-      if (state?.attempt === reference.attempt) { state.phase = 'delivered'; state.watched = false; state.owner = undefined; }
+      if (state?.attempt === reference.attempt) state.watched = false;
     }
   }
   private state(sessionId: string, task: SubagentTask): State {
@@ -67,14 +68,13 @@ export class TaskResultDelivery {
     const attempt = JSON.stringify([task.childSessionId, task.childTurnId, task.createdAt]);
     let state = session.get(task.taskId);
     if (!state || state.attempt !== attempt) {
-      state = { task: structuredClone(task), attempt, phase: task.status === 'running' ? 'running' : 'ready', watched: false };
-      if (this.committed.get(JSON.stringify([sessionId, task.taskId])) === attempt) state.phase = 'delivered';
+      if (state) this.claims.get(sessionId)?.delete(taskResultKey(this.reference(sessionId, state)));
+      state = { task: structuredClone(task), attempt, watched: false };
       session.set(task.taskId, state);
     } else if (!(state.task.status !== 'running' && task.status === 'running') &&
       !(typeof state.task.revision === 'number' && typeof task.revision === 'number' && task.revision <= state.task.revision)) {
       // Execution revisions are monotonic within an attempt. A late observation
       // cannot reopen a terminal execution or replace its result snapshot.
-      if (state.phase === 'running' && task.status !== 'running') state.phase = 'ready';
       state.task = structuredClone(task);
     }
     return state;
@@ -82,7 +82,7 @@ export class TaskResultDelivery {
   observe(sessionId: string, task: SubagentTask) { this.state(sessionId, task); }
   watch(sessionId: string, task: SubagentTask) {
     const state = this.state(sessionId, task);
-    if (state.phase !== 'delivered') {
+    if (this.phaseOf(sessionId, state) !== 'delivered') {
       this.persistence?.watch(sessionId, task);
       state.watched = true;
     }
@@ -92,64 +92,100 @@ export class TaskResultDelivery {
   }
   ready(sessionId: string): SubagentTask[] {
     return [...this.sessions.get(sessionId)?.values() ?? []]
-      .filter(state => state.watched && state.phase === 'ready').map(state => structuredClone(state.task));
+      .filter(state => state.watched && this.phaseOf(sessionId, state) === 'ready').map(state => structuredClone(state.task));
   }
   watching(sessionId: string) {
-    return [...this.sessions.get(sessionId)?.values() ?? []].some(state => state.watched && state.phase !== 'delivered');
+    return [...this.sessions.get(sessionId)?.values() ?? []].some(state => state.watched);
   }
-  phase(sessionId: string, task: SubagentTask) { return this.state(sessionId, task).phase; }
+  private reference(sessionId: string, state: State): TaskResultReference {
+    return { sessionId, taskId: state.task.taskId, attempt: state.attempt };
+  }
+  private phaseOf(sessionId: string, state: State) {
+    const reference = this.reference(sessionId, state);
+    if (this.isDelivered(reference)) return 'delivered';
+    if (state.task.status === 'running') return 'running';
+    return this.claims.get(sessionId)?.has(taskResultKey(reference)) ? 'delivering' : 'ready';
+  }
+  phase(sessionId: string, task: SubagentTask) { return this.phaseOf(sessionId, this.state(sessionId, task)); }
   reserve(sessionId: string, task: SubagentTask): TaskResultLease | undefined {
     const state = this.state(sessionId, task);
-    if (state.phase !== 'ready') return;
+    if (state.task.status === 'running') return;
+    const lease = this.reserveReference(this.reference(sessionId, state));
+    if (!lease) return;
+    return { ...lease, task: structuredClone(state.task), commit: () => {
+      if (!lease.active()) return;
+      lease.commit();
+      state.watched = false;
+    } };
+  }
+  isDelivered(reference: TaskResultReference) {
+    return this.committed.get(reference.sessionId)?.has(taskResultKey(reference)) ?? false;
+  }
+  private record(reference: TaskResultReference) {
+    const { sessionId } = reference, key = taskResultKey(reference);
+    let committed = this.committed.get(sessionId);
+    if (!committed) this.committed.set(sessionId, committed = new Set());
+    committed.add(key);
+    this.claims.get(sessionId)?.delete(key);
+  }
+  reserveReference(reference: TaskResultReference): ResultLease | undefined {
+    const { sessionId } = reference, key = taskResultKey(reference);
+    if (this.isDelivered(reference) || this.claims.get(sessionId)?.has(key)) return;
     const owner = Symbol('task result delivery');
-    const taskId = state.task.taskId;
-    state.phase = 'delivering'; state.owner = owner;
-    const active = () => state.owner === owner && this.sessions.get(sessionId)?.get(taskId) === state;
-    const settle = (phase: 'ready' | 'delivered') => {
-      if (!active()) return;
-      state.phase = phase; state.owner = undefined;
-      if (phase === 'delivered') {
-        state.watched = false;
-        this.committed.set(JSON.stringify([sessionId, taskId]), state.attempt);
-      }
-    };
-    return { task: structuredClone(state.task), reference: { sessionId, taskId, attempt: state.attempt }, active, commit: () => settle('delivered'), release: () => settle('ready') };
+    let claims = this.claims.get(sessionId);
+    if (!claims) this.claims.set(sessionId, claims = new Map());
+    claims.set(key, owner);
+    const active = () => this.claims.get(sessionId)?.get(key) === owner;
+    return { reference, active, commit: () => { if (active()) this.record(reference); },
+      release: () => { if (active()) claims.delete(key); } };
   }
   forget(sessionId: string) {
     this.persistence?.forget(sessionId);
     this.sessions.delete(sessionId);
-    for (const key of this.committed.keys()) if (JSON.parse(key)[0] === sessionId) this.committed.delete(key);
+    this.committed.delete(sessionId);
+    this.claims.delete(sessionId);
   }
 }
 
 /** Commit only rows that survived model projection in full. A list, archive
  * preview, unchanged revision or failed read cannot acknowledge a result. */
-export function taskReceiptDelivery<T extends object>(result: T, rows: Array<{ lease: TaskResultLease; value: unknown; taskId?: string }>, signal?: AbortSignal): T {
+type ReceiptRow = { value: unknown; taskId?: string } & ({ lease: ResultLease } | { reserveResult: () => ResultLease | undefined });
+
+export function taskReceiptDelivery<T extends object>(result: T, rows: ReceiptRow[], signal?: AbortSignal): T {
   if (!rows.length) return result;
+  const candidates = rows.map(row => ({ ...row, lease: 'lease' in row ? row.lease : undefined, attempted: false }));
+  let closed = false;
   const presentedRows = (presented: string) => {
+    if (closed) return [];
     let output: Record<string, unknown> | undefined;
     try { const value: unknown = JSON.parse(presented); if (value && typeof value === 'object' && !Array.isArray(value)) output = value as Record<string, unknown>; }
     catch { /* An archive preview has no result ownership. */ }
-    return rows.filter(row => {
-      if (!row.lease.active()) return false;
+    return candidates.flatMap(row => {
       const delivered = row.taskId && Array.isArray(output?.tasks)
         ? output.tasks.find((task: unknown) => task && typeof task === 'object' && 'task_id' in task && task.task_id === row.taskId)
         : row.taskId ? undefined : output;
-      return delivered && JSON.stringify(delivered) === JSON.stringify(row.value);
+      if (!delivered || JSON.stringify(delivered) !== JSON.stringify(row.value)) return [];
+      // Only projecting a complete row can acquire ownership. Native callers
+      // may inspect raw results without ever appending a model receipt.
+      if (!row.attempted && 'reserveResult' in row) {
+        row.attempted = true;
+        row.lease = row.reserveResult();
+      }
+      return row.lease?.active() ? [row.lease] : [];
     });
   };
-  const release = () => { signal?.removeEventListener('abort', release); rows.forEach(row => row.lease.release()); };
+  const release = () => {
+    closed = true;
+    signal?.removeEventListener('abort', release);
+    candidates.forEach(row => row.lease?.release());
+  };
   if (signal?.aborted) release();
   else signal?.addEventListener('abort', release, { once: true });
   return bindResultDelivery(result, {
-    references: presented => presentedRows(presented).map(row => row.lease.reference),
+    references: presented => presentedRows(presented).map(lease => lease.reference),
     commit(presented) {
-      signal?.removeEventListener('abort', release);
-      const accepted = new Set(presentedRows(presented));
-      for (const row of rows) {
-        if (accepted.has(row)) row.lease.commit();
-        else row.lease.release();
-      }
+      try { for (const lease of presentedRows(presented)) lease.commit(); }
+      finally { release(); }
     },
     release,
   });

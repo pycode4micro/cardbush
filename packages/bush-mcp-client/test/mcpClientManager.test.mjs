@@ -8,6 +8,7 @@ import {
 import {
   ToolExecutionCoordinator,
   ToolRegistry,
+  toolTurnResources,
   InMemoryRuntimeCapabilityStore,
   registerWorkspaceTools,
 } from "@cardbush/bush-runtime";
@@ -164,10 +165,10 @@ for (const [pluginId, serverId] of [['chrome', 'browser_use'], ['computer_use', 
   assert.equal(fake.calls[0]._meta.runtime_tool_result_protocol, undefined);
   assert.equal(fake.calls[0]._meta.receipt_id, undefined);
   assert.equal(fake.calls[0]._meta.action_manifest, undefined);
-  await registry.releaseTurnResources('session', 'another-turn');
+  await toolTurnResources(registry).release('session', 'another-turn');
   assert.equal(fake.calls.length, 1, 'another turn cannot release this control lease');
-  await registry.releaseTurnResources('session', 'turn');
-  await registry.releaseTurnResources('session', 'turn');
+  await toolTurnResources(registry).release('session', 'turn');
+  await toolTurnResources(registry).release('session', 'turn');
   if (pluginId === 'computer_use') {
     assert.equal(fake.calls.length, 2, 'one scoped release, with no action replay');
     assert.deepEqual(fake.calls[1].arguments, { action: 'finish' });
@@ -182,7 +183,7 @@ test('untrusted MCP metadata cannot opt into privileged end-of-turn calls',async
   t.after(()=>manager.close());await manager.apply(snapshot({permission:'allow'}));
   const coordinator=new ToolExecutionCoordinator({registry});
   assert.equal((await executeEcho(coordinator,'untrusted')).kind,'returned');
-  await registry.releaseTurnResources('session','turn');assert.equal(fake.calls.length,1);
+  await toolTurnResources(registry).release('session','turn');assert.equal(fake.calls.length,1);
 });
 
 test('desktop stop prevents terminal fallback for the same task, including after finish and a follow-up turn', async t => {
@@ -232,7 +233,7 @@ test('desktop stop prevents terminal fallback for the same task, including after
   await assertStopped('terminal_exec', execArgs);
   await call(desktop, { action: 'finish' });
   await assertStopped('terminal_write', writeArgs);
-  await registry.releaseTurnResources('child', 'turn');
+  await toolTurnResources(registry).release('child', 'turn');
   await assertStopped('terminal_exec', execArgs, 'wechat', 'follow-up');
   assert.deepEqual(started, []);
   assert.deepEqual(written, []);
@@ -256,7 +257,7 @@ test('reconnected desktop service never receives an old connection lease release
   t.after(async()=>{gate.resolve();await manager.close();});await manager.apply(snapshot({permission:'allow'}));
   const coordinator=new ToolExecutionCoordinator({registry});assert.equal((await executeEcho(coordinator,'before-reconnect')).kind,'returned');
   old.onclose();gate.resolve();await waitFor(()=>manager.snapshot().servers[0].health==='ready');
-  await registry.releaseTurnResources('session','turn');
+  await toolTurnResources(registry).release('session','turn');
   assert.equal(old.calls.length,1);assert.equal(next.calls.length,0);
 });
 
@@ -269,9 +270,9 @@ test('a desktop adapter ignoring cancellation cannot block turn cleanup',async t
   t.after(async()=>{clearTimeout(keepAlive);gate.resolve();await manager.close();});
   await manager.apply(snapshot({permission:'allow'}));
   await executeEcho(new ToolExecutionCoordinator({registry}),'before-timeout');
-  const started=Date.now();await registry.releaseTurnResources('session','turn');
+  const started=Date.now();await toolTurnResources(registry).release('session','turn');
   assert.ok(Date.now()-started<4000);assert.ok(diagnostics.some(message=>message.includes('release timed out')));
-  await registry.releaseTurnResources('session','turn');assert.equal(fake.calls.length,2);
+  await toolTurnResources(registry).release('session','turn');assert.equal(fake.calls.length,2);
 });
 
 test("binds default MCP permission to one exact server Tool resource", async () => {

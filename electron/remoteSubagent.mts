@@ -5,6 +5,7 @@ import type { AgentJob, AgentInfo, AgentOperation, AgentEventRequest, AgentEvent
 import { AgentNetworkError, AgentHttpError } from './agentHttpClient.mjs';
 import { uiText } from '@cardbush/platform/i18n';
 import { childSubmission, childExecutionFacts } from '@cardbush/bush-runtime';
+import { ownedRemoteChildHistory } from './remoteChildHistory.mjs';
 
 export interface RemoteSubagentConnection {
   connect(id: string): Promise<AgentInfo>;
@@ -41,8 +42,8 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
   let cursor: number | undefined;
   let failures = 0;
   const resultFor = async (job: AgentJob, readSignal = signal): Promise<RemoteSubagentResult> => {
-    const snapshot = await manager.call(connectionId, 'sessions.get', { sessionId: input.sessionId }, readSignal) as SessionSnapshot;
-    if (snapshot.sessionId !== input.sessionId || snapshot.metadata?.delegationOwner !== input.parentSessionId) throw new Error('Remote child ownership changed.');
+    const snapshot = ownedRemoteChildHistory(await manager.call(connectionId, 'sessions.get', { sessionId: input.sessionId }, readSignal) as SessionSnapshot | null,
+      input.sessionId, input.parentSessionId, request.language);
     const turn = snapshot.turns.find(item => item.turnId === input.turnId);
     return { status: job.status === 'completed' ? 'completed' : job.status === 'stopped' ? 'stopped' : 'failed',
       finalResponse: [...(turn?.messages ?? [])].reverse().find(item => item.message.role === 'assistant'

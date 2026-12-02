@@ -82,7 +82,7 @@ async function directory(t) {
   fixtureCleanup(t, async () => { assert.ok(resolve(root).startsWith(tempRoot + '\\') || resolve(root).startsWith(tempRoot + '/')); await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }); });
   return root;
 }
-async function modelFixture(t, delay = 80, toolPath, compatibility = false) {
+async function modelFixture(t, delay = 80, toolPath, compatibility = false, rejectRound) {
   const calls = [], titleCalls = [];
   const titlePrompt = renderPromptTemplate('conversation-title', { limit: conversationTitleLimit }).trim();
   const server = createServer(async (req, res) => {
@@ -99,6 +99,11 @@ async function modelFixture(t, delay = 80, toolPath, compatibility = false) {
     const isTitle = body.instructions?.includes(titlePrompt) || body.input?.some?.(message =>
       ['system','developer'].includes(message.role) && JSON.stringify(message.content).includes(titlePrompt));
     const n = isTitle ? 'title-' + titleCalls.push(body) : calls.push(body);
+    if (rejectRound !== undefined && n === rejectRound) {
+      res.writeHead(400, { 'content-type': 'application/json', 'x-request-id': 'worker-fixture-400' });
+      res.end(JSON.stringify({ error: { code: 'InvalidParameter', message: 'Fixture parameter rejected' } }));
+      return;
+    }
     if (compatibility && n === 1) {
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: 'Unsupported parameter: store', type: 'invalid_request_error' } })); return;
     }
@@ -484,6 +489,33 @@ test('remote result preserves explicit child submission and execution facts with
   assert.deepEqual(result.submission, submission); assert.equal(result.diagnostics.toolCalls, 1);
   receiptTurn = 'previous-turn';
   assert.equal((await runRemoteSubagent(manager, request)).submission, undefined);
+});
+
+test('a real HTTP worker preserves the failed model request in its child receipt and history', async t => {
+  const root = await directory(t), model = await modelFixture(t, 0, undefined, false, 1);
+  const service = await openFixtureAgent(t, { dataRoot: root, env: { CARDBUSH_RUNTIME_PROVIDER_MAX_ATTEMPTS: '1' } });
+  await service.call('product.command', { kind: 'models.update', config: { defaultModelId: 'fixture', models: [{
+    id: 'fixture', provider: 'openai', model: 'fixture', apiKey: 'fixture-secret', baseURL: model.url,
+  }] } });
+  const token = 'remote-child-receipt-test-token-1234567890';
+  const listener = await serveAgentHttp(service, { port: 0, token });
+  fixtureCleanup(t, () => listener.close());
+  const manager = new AgentConnectionManager(join(root, 'connections.json'), { encrypt: value => value, decrypt: value => value });
+  fixtureCleanup(t, () => manager.close());
+  const [connection] = await manager.save({ name: 'Worker', transport: 'http', url: `http://127.0.0.1:${listener.port}`, token });
+  const request = { ...workerInput('failed-receipt'), connectionId: connection.id, agentId: service.info().id };
+  const result = await callRemoteWorker(manager, 'agents.delegate', request);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.finalResponse, '');
+  assert.deepEqual(result.diagnostics.receipt, { failure: {
+    stage: 'model_request', code: 'InvalidParameter', round: 1, httpStatus: 400, providerRequestId: 'worker-fixture-400',
+  }, toolReceipts: [], terminals: [] });
+  const read = { connectionId: connection.id, agentId: request.agentId, parentSessionId: request.parentSessionId, sessionId: request.sessionId };
+  const snapshot = await callRemoteWorker(manager, 'agents.read-child', read);
+  assert.deepEqual(snapshot.turns[0].childReceipt, result.diagnostics.receipt);
+  await assert.rejects(callRemoteWorker(manager, 'agents.read-child', { ...read, sessionId: 'delegated-missing' }), { code: 'remote_child_history_unavailable' });
+  await assert.rejects(callRemoteWorker(manager, 'agents.read-child', { ...read, parentSessionId: 'unrelated' }), { code: 'remote_child_history_forbidden' });
+  assert.equal(model.calls.length, 1);
 });
 
 test('unavailable observation and unconfirmed cancellation never report a remote task as stopped', async () => {

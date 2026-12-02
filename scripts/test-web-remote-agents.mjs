@@ -187,6 +187,10 @@ test('gateway scopes remote identifiers, returns async results, isolates reads a
       }
       if (operation === 'chat.jobs') return jobs.get(input.sessionId) ?? [];
       if (operation === 'sessions.get') return sessions.get(input.sessionId);
+      if (operation === 'runtime.command' && input.kind === 'runtime.read_tool_result_reference') {
+        assert.equal(input.payload.sessionId, submitted[0].sessionId);
+        return input.payload.offset === 0 ? { text: '{"revision":', nextOffset: 12 } : { text: '1}', nextOffset: null };
+      }
       throw Error('Unexpected operation ' + operation);
     },
     async *events() { yield { type: 'end', afterSequence: 0 }; },
@@ -204,7 +208,18 @@ test('gateway scopes remote identifiers, returns async results, isolates reads a
   assert.equal(submitted[0].permissionMode, 'all_free'); assert.equal(submitted[0].turnId, 'turn-' + submitted[0].taskId);
   const read = { connectionId: input.connectionId, agentId: input.agentId, parentSessionId: input.parentSessionId, sessionId: input.sessionId };
   assert.ok(!JSON.stringify(await callWebRemoteAgent(f.configuration, 'agents.read-child', read)).includes('SECRET'));
-  await assert.rejects(callWebRemoteAgent(f.configuration, 'agents.read-child', { ...read, sessionId: 'delegated-foreign' }));
+  await assert.rejects(callWebRemoteAgent(f.configuration, 'agents.read-child', { ...read, sessionId: 'delegated-missing' }),
+    { status: 404, code: 'remote_child_history_unavailable' });
+  const remoteSession = sessions.get(submitted[0].sessionId);
+  const locator = `tool-result://${remoteSession.sessionId}/${remoteSession.turns[0].turnId}/publish`;
+  remoteSession.turns[0].childReceipt = { toolReceipts: [{ tool: 'edit_home_component', reference: locator }], terminals: [] };
+  assert.deepEqual(await callWebRemoteAgent(f.configuration, 'agents.read-child', { ...read, locator }), { text: '{"revision":1}' });
+  await assert.rejects(callWebRemoteAgent(f.configuration, 'agents.read-child', { ...read, locator: locator.replace(/publish$/, 'other') }),
+    { status: 403, code: 'remote_child_history_forbidden' });
+  const owner = remoteSession.metadata.delegationOwner;
+  remoteSession.metadata.delegationOwner = 'another-parent';
+  await assert.rejects(callWebRemoteAgent(f.configuration, 'agents.read-child', read), { status: 403, code: 'remote_child_history_forbidden' });
+  remoteSession.metadata.delegationOwner = owner;
   await assert.rejects(callWebRemoteAgent(f.configuration, 'agents.delegate', { ...input, parentSessionId: 'parent-bob' }));
   const bob = { gateway: f.base + '/internal/remote-agents/bob', credential: remoteAgentToken(secret, 'bob') };
   assert.deepEqual(await callWebRemoteAgent(bob, 'agents.list', {}), []);

@@ -1,6 +1,6 @@
 import { readMemoFile } from './memoFileAccess.js';
 import { memoMarkdownLinks } from './memoMarkdownLinks.js';
-import type { RemoteWorkspaceBridge } from './workspaceTools.js';
+import type { RemoteWorkspaceBridge } from './workspaceToolRouting.js';
 import { fileMemoMarkdown, fileMemoSchema, parseFileMemoReference,
   type FileMemo, type FileMemoResolution, type ToolExecutionRecord } from '@cardbush/bush-protocol';
 import type { ToolExecutionStore } from './toolExecutionStore.js';

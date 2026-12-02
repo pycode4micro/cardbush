@@ -48,6 +48,8 @@ export * from "./toolExecutionCoordinator.js";
 export { withToolFailureFacts } from './toolFailureFacts.js';
 export * from "./toolExecutionStore.js";
 export * from "./toolRegistry.js";
+export { toolTurnResources } from './toolTurnResources.js';
+export { localCommandExecutionChannel } from './desktopControl.js';
 export { isParentApprovedChild, pathAdmission, resolveToolPath } from './workspaceAccessPolicy.js';
 export * from './pluginCommandTools.js';
 export * from './pluginSkills.js';

@@ -4,6 +4,7 @@ import type { AgentConnectionManager } from './agentConnections.mjs';
 import { runRemoteSubagent } from './remoteSubagent.mjs';
 import { workerConnectionStatus } from './workerConnectionStatus.mjs';
 import { uiText } from '@cardbush/platform/i18n';
+import { ownedRemoteChildHistory, readRemoteChildReceipt } from './remoteChildHistory.mjs';
 
 function connectionManagementFailure() {
   return Object.assign(new Error(uiText('en')('workerConnection.error.verification_failed')), { code: 'worker_connection_failed' });
@@ -43,12 +44,18 @@ export async function callRemoteWorker(manager: AgentConnectionManager, operatio
     if (!operations.includes(input.control.operation === 'message' ? input.control.delivery : input.control.operation)) throw new Error('unsupported_operation');
     return manager.call(input.connectionId, 'delegation.control', { parentSessionId: input.parentSessionId, control: input.control }, signal);
   }
-  const input = identity.extend({ sessionId: z.string().min(1), turnId: z.string().optional(), messageId: z.string().optional(), content: z.string().optional(), worker: z.unknown().optional() }).strict().parse(payload);
+  const input = identity.extend({ sessionId: z.string().min(1), turnId: z.string().optional(), messageId: z.string().optional(), content: z.string().optional(),
+    locator: z.string().min(1).max(4096).optional(), worker: z.unknown().optional() }).strict().parse(payload);
   const info = await manager.connect(input.connectionId); signal?.throwIfAborted();
   if (!input.agentId || info.id !== input.agentId) throw new Error('Remote worker identity is not verified or has changed.');
-  const session = await manager.call(input.connectionId, 'sessions.get', { sessionId: input.sessionId }, signal) as SessionSnapshot | undefined;
-  if (!session || session.metadata?.delegationOwner !== input.parentSessionId) throw new Error('This child conversation belongs to another parent.');
-  if (operation === 'agents.read-child') return session;
+  const session = ownedRemoteChildHistory(await manager.call(input.connectionId, 'sessions.get', { sessionId: input.sessionId }, signal) as SessionSnapshot | null,
+    input.sessionId, input.parentSessionId);
+  if (operation === 'agents.read-child') {
+    const locator = input.locator;
+    return locator ? readRemoteChildReceipt(session, locator, offset => manager.call(input.connectionId, 'runtime.command', {
+      kind: 'runtime.read_tool_result_reference', payload: { sessionId: session.sessionId, locator, offset },
+    }, signal), signal) : session;
+  }
   if (operation !== 'agents.guide-child' || !input.turnId || !input.messageId || !input.content) throw new Error('Invalid worker operation.');
   return manager.call(input.connectionId, 'runtime.command', { kind: 'runtime.enqueue_guidance', payload: {
     protocol: 'bush.runtime_guidance.v1', sessionId: input.sessionId, turnId: input.turnId, messageId: input.messageId,

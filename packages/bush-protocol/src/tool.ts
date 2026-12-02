@@ -222,6 +222,7 @@ export const toolExecutionRecordSchema = z.object({
   result: z.unknown().optional(),
   // Semantic failure declared by a returned tool, separate from transport errors.
   resultError: runtimeToolErrorSchema.optional(),
+  resultWithheld: z.literal(true).optional(),
   // Frozen, tool-owned presentation for model input and stable archive offsets.
   // Native result remains authoritative for execution, review and consumers.
   modelText: z.string().optional(),
@@ -291,6 +292,7 @@ export const toolExecutionSummarySchema = z.object({
   outcome: z.enum(["returned", "failed", "cancelled"]),
   actionManifest: actionManifestSchema.optional(),
   resultAvailable: z.boolean(),
+  resultWithheld: z.literal(true).optional(),
   resultError: runtimeToolErrorSchema.optional(),
   workspaceChanges: z.array(workspaceChangeSummarySchema).default([]),
   error: runtimeToolErrorSchema.optional(),

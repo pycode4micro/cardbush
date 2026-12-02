@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { childExecutionReceiptSchema } from './childExecutionReceipt.js';
 
 /** Agent-authored declarations. The host never interprets or verifies their content. */
 export const teamSubmissionSchema = z.object({
@@ -19,6 +20,7 @@ export const childExecutionFactsSchema = z.object({
   toolCalls: z.number().int().nonnegative(), toolReceipts: z.number().int().nonnegative(),
   inputTokens: z.number().nonnegative().optional(), outputTokens: z.number().nonnegative().optional(),
   finishReason: z.string().optional(), rounds: z.number().int().nonnegative().optional(),
+  receipt: childExecutionReceiptSchema.optional(),
 }).strict();
 export type ChildExecutionFacts = z.infer<typeof childExecutionFactsSchema>;
 

@@ -358,6 +358,7 @@ export class RuntimeSessionCoordinator {
           completedAt: payload.completedAt ?? this.#now(),
           status: payload.status,
           reason: payload.reason,
+          ...(payload.childReceipt ? { childReceipt: payload.childReceipt } : {}),
           ...(payload.reason === 'task_plan_waiting' && planWaiting.success ? { planWaiting: planWaiting.data } : {}),
           messages: [...inputMessages, ...generated],
           usage,

@@ -1,7 +1,7 @@
 import { parseSshWorkspace, sshShellOptions, sshShells, sshWorkspace, windowsShellPath, workspaceChangeSchema, type SshShell } from '@cardbush/bush-protocol';
 import { posix } from 'node:path';
 import type { ToolAdmissionContext, ToolHandlerContext, ToolRegistration } from './toolRegistry.js';
-import type { RemoteWorkspaceBridge, TerminalSessionManager } from './workspaceTools.js';
+import type { TerminalSessionManager } from './terminalSessionManager.js';
 import { protectedPosixTerminalDeletion, protectedTerminalDeletion, type TerminalCommandShell } from './terminalCommandSafety.js';
 import { resolveToolPath, normalizeIdentity } from './workspaceAccessPolicy.js';
 import { sandboxError } from './executionSandbox.js';
@@ -13,6 +13,10 @@ import { executionWorkspace } from './workspaceExecutionMode.js';
 type Context<T> = ToolAdmissionContext<T> | ToolHandlerContext<T>;
 type RoutedInput = Record<string, unknown> & { environment?: string };
 const handleTools = new Set(['terminal_poll', 'terminal_write', 'terminal_stop']);
+
+export interface RemoteWorkspaceBridge {
+  request(action: 'authorize' | 'execute' | 'directory' | 'terminals', payload: Record<string, unknown>, signal?: AbortSignal): Promise<any>;
+}
 
 function environment(value: unknown): string | undefined {
   if (value === undefined) return;
@@ -68,10 +72,11 @@ function tagged(result: unknown, uri?: string): unknown {
 }
 
 /** The selected workspace determines the host, including access to old handles. */
-export function routeWorkspaceTool<T>(registration: ToolRegistration<T>, terminals: TerminalSessionManager, remote?: RemoteWorkspaceBridge, requireCommandSandbox = false): ToolRegistration<T> {
+export function routeWorkspaceTool<T>(registration: ToolRegistration<T>, remote?: RemoteWorkspaceBridge,
+  terminalOptions?: { sessions: TerminalSessionManager; requireSandbox: boolean }): ToolRegistration<T> {
   const name = registration.definition.name;
   function enforceRemoteSandbox() {
-    if (requireCommandSandbox && (name === 'terminal_exec' || name === 'terminal_write')) {
+    if (terminalOptions?.requireSandbox && (name === 'terminal_exec' || name === 'terminal_write')) {
       throw sandboxError('sandbox_remote_unavailable', 'This host requires command isolation, but the SSH workspace has no verified sandbox backend. Connect to a CardBush Agent with its own sandbox policy. No remote command was sent.');
     }
   }
@@ -83,7 +88,7 @@ export function routeWorkspaceTool<T>(registration: ToolRegistration<T>, termina
     const selected = chosenRemote(context);
     if (handleTools.has(name)) {
       const connectionId = parseSshWorkspace(selected)?.connectionId;
-      const local = selected ? undefined : terminals.list(context.sessionId).find(item => item.terminalSessionId === input.sessionId);
+      const local = selected ? undefined : terminalOptions?.sessions.list(context.sessionId).find(item => item.terminalSessionId === input.sessionId);
       const terminal = local ?? (selected ? (await remoteTerminals(context.sessionId, context.signal)).find(item =>
         item.terminalSessionId === input.sessionId && parseSshWorkspace(item.uri)?.connectionId === connectionId) : undefined);
       if (!terminal) throw Error('Terminal session is not available in this Runtime session. Use terminal_list; load its schema if needed. Do not restart the command.');
@@ -190,7 +195,7 @@ export function routeWorkspaceTool<T>(registration: ToolRegistration<T>, termina
       if (name === 'terminal_list') {
         const uri = chosenRemote(context);
         if (uri && !remote) throw Error('SSH execution is unavailable in this host.');
-        if (!uri) return { sessions: terminals.list(context.sessionId).map(item => tagged(item)) };
+        if (!uri) return { sessions: terminalOptions?.sessions.list(context.sessionId).map(item => tagged(item)) ?? [] };
         const remotes = await remoteTerminals(context.sessionId, context.signal);
         const connectionId = parseSshWorkspace(uri)?.connectionId;
         return { sessions: remotes.filter(item => parseSshWorkspace(item.uri)?.connectionId === connectionId).map(item => tagged(item, item.uri)) };

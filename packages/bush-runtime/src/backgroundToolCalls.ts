@@ -36,7 +36,7 @@ export class BackgroundToolCalls {
       task_id: job.id, kind: 'mcp', status: job.status, revision: `${job.status}:${job.attempts}`, summary: job.name,
       wait: () => job.promise,
       stop: async () => { job.controller.abort(); return { stop_requested: true }; },
-      readResult: async () => job.status === 'running' ? undefined : { message: (await job.promise).content },
+      readResult: async () => job.status === 'running' ? undefined : { result: { message: (await job.promise).content } },
     }));
   }
   stopReason(session: string, turn: string) { return [...this.jobs.values()].find(job => job.key === this.key(session, turn) && job.stop)?.stop; }

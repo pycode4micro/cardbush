@@ -445,6 +445,8 @@
     "modelFormDialog.protectedHeadersDiscovery": "Re-enter saved headers in Advanced options to fetch models.",
     "modelFormDialog.protectedHeadersHint": "{marker} keeps a saved header without revealing its value. Replace it to update the value, or remove the header to delete it.",
     "remoteSubagent.taskNotFound": "The remote worker task was not found. It may not have been accepted or may have been removed.",
+    "remoteSubagent.historyUnavailable": "The remote Agent has no available history for this child conversation.",
+    "remoteSubagent.historyForbidden": "This remote child conversation belongs to another parent.",
     "browserConnectionSettings.defaultConnected": "Default browser connected: {name} ({id})",
     "browserConnectionSettings.defaultOffline": "Default browser offline: {name} ({id})",
     "browserConnectionSettings.connectedWithoutDefault": "{count} browser connections online; no default selected",

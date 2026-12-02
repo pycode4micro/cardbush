@@ -50,7 +50,8 @@ test('plugin Command discovery is bounded, searchable and has an explicit full m
 test('background task discovery omits large answers; selected read and wait preserve results and ownership', async t => {
   const root = await temporary(t), registry = new ToolRegistry(), tasks = new SubagentTaskStore();
   const observer = new RuntimeTaskTools(async () => 'task_completed');
-  observer.addSource(ctx => tasks.list(ctx.sessionId).map(task => ({ task_id: task.taskId, kind: 'subagent', status: task.status, revision: task.status, readResult: async () => ({ finalResponse: task.finalResponse }) })));
+  observer.addSource(ctx => tasks.list(ctx.sessionId).map(task => ({ task_id: task.taskId, kind: 'subagent', status: task.status, revision: task.status,
+    readResult: async () => ({ result: { finalResponse: task.finalResponse } }) })));
   observer.register(registry);
   const answer = 'COMPLETE TASK ANSWER '.repeat(2000);
   for (let i = 0; i < 35; i++) {

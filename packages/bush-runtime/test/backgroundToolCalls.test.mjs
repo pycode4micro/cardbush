@@ -145,7 +145,7 @@ test('new and already queued user guidance wake observers without stopping the j
   assert.match((await f.completions[0].promise).content, /finished/);
 });
 
-test('user guidance resumes the model from an implicit join; pending work then completes exactly once', { timeout: 5000 }, async t => {
+for (const draft of ['done', '']) test(`user guidance resumes an implicit join with ${draft ? 'a draft' : 'no draft'}; pending work completes once`, { timeout: 5000 }, async t => {
   let release, jobSignal, waiting, wake;
   const joining = new Promise(resolve => { waiting = resolve; });
   const registry = new ToolRegistry(); let rounds = 0, handledGuidance = false;
@@ -154,10 +154,11 @@ test('user guidance resumes the model from an implicit join; pending work then c
     rounds++;
     if (rounds === 1) yield* response(request, { name: 'get_tool_schema', args: { name: remoteName } });
     else if (rounds === 2) yield* response(request, { name: 'start_mcp_tool', args: { name: remoteName, arguments: {} } });
-    else if (rounds === 3) { yield* response(request); setImmediate(waiting); }
+    else if (rounds === 3) { yield* response(request, undefined, draft); setImmediate(waiting); }
     else if (rounds === 4) {
       assert.equal(jobSignal.aborted, false);
       assert.equal(request.messages.filter(m => m.content === 'do this independent step first').length, 1);
+      assert.ok(!request.messages.some(m => m.name === 'empty_stop_recovery'));
       handledGuidance = true;
       release({ structuredContent: { text: 'final background result' } });
       yield* response(request);

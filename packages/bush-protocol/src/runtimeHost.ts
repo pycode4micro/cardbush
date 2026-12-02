@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { childExecutionReceiptSchema } from './childExecutionReceipt.js';
 
 import { cacheChainObservationPayloadSchema, providerInputObservationSchema } from "./cacheChain.js";
 import { toolDisplaySchema, toolErrorKindSchema, runtimeToolErrorSchema } from "./tool.js";
@@ -511,6 +512,7 @@ export const runtimeEventSchema = z.discriminatedUnion("kind", [
       ]),
       reason: z.string().min(1),
       finalMessageId: z.string().min(1).optional(),
+      childReceipt: childExecutionReceiptSchema.optional(),
       details: z.record(z.string(), z.unknown()).default({}),
     }),
   }),

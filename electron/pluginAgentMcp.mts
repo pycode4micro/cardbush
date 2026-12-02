@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { mcpSnapshotSchema, BUSH_MCP_SNAPSHOT_PROTOCOL } from '@cardbush/bush-protocol';
-import { ToolRegistry, type PluginAgent } from '@cardbush/bush-runtime';
+import { ToolRegistry, toolTurnResources, type PluginAgent } from '@cardbush/bush-runtime';
 import type { RuntimeSessionTurnRequest } from '@cardbush/bush-protocol';
 import type { McpClientManager } from '@cardbush/bush-mcp-client';
 import { pluginMcpServer } from './pluginMcpConfiguration.mjs';
@@ -36,7 +36,7 @@ export async function openPluginAgentMcp(manager: McpClientManager, agent: Plugi
     });
     return { registrations, close: async () => {
       signal?.removeEventListener('abort', abort);
-      await registry.releaseTurnResources(request.sessionId, request.turnId);
+      await toolTurnResources(registry).release(request.sessionId, request.turnId);
       await scoped.close();
     } };
   } catch (error) { signal?.removeEventListener('abort', abort); await scoped.close(); throw error; }
