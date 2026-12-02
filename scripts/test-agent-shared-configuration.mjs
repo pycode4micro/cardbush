@@ -9,6 +9,9 @@ import { ProductModelConfigStore, ProductMcpConfigStore } from '../packages/card
 import { McpClientManager } from '../packages/bush-mcp-client/dist/index.js';
 import { ToolRegistry } from '../packages/bush-runtime/dist/index.js';
 import { BUSH_MCP_SNAPSHOT_PROTOCOL } from '../packages/bush-protocol/dist/index.js';
+import { useIsolatedProductCredentials } from '../packages/cardbush-product-host/test/credentialFixture.mjs';
+
+useIsolatedProductCredentials();
 
 const base = resolve('tmp/shared-configuration-tests');
 const digest = data => createHash('sha256').update(data).digest('hex');
