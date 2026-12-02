@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { join, resolve } = require('node:path');
 const { writeFileSync } = require('node:fs');
 app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('force-prefers-no-reduced-motion');
 app.setPath('userData', join(resolve(process.argv[2]), 'profile'));
 app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false, width: 1160, height: 840, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true } });
