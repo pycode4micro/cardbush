@@ -4,6 +4,9 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CardbushAppsConfigStore, ProductMcpConfigStore, ProductModelConfigStore, ProductSubagentConfigStore } from '../dist/index.js';
+import { useIsolatedProductCredentials } from './credentialFixture.mjs';
+
+useIsolatedProductCredentials();
 
 test('concurrent config calls serialize across instances and preserve revisions/credentials', async () => {
   const root = await mkdtemp(join(tmpdir(), 'cardbush-config-race-'));

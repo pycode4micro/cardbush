@@ -546,8 +546,8 @@ test("sandboxed bundled ripgrep searches BOM encodings with an empty host PATH",
   writeFileSync(join(root, "utf16be.txt"), Buffer.from("\ufeff首行\rneedle 中文😀\r", "utf16le").swap16());
   writeFileSync(join(root, "utf8bom.txt"), "\ufeffneedle UTF-8\n");
   writeFileSync(join(root, "binary.txt"), Buffer.from("needle\0binary"));
-  const setup = tools(root);
   await withSearchEnvironment(async () => {
+    const setup = tools(root);
     process.env.PATH = "";
     delete process.env.CARDBUSH_RG_PATH;
     const outcome = await setup.execute("session", "search_file_content", {
@@ -555,7 +555,7 @@ test("sandboxed bundled ripgrep searches BOM encodings with an empty host PATH",
       query: "needle",
       globs: ["**/*.txt"],
     });
-    assert.equal(outcome.kind, "returned");
+    assert.equal(outcome.kind, "returned", JSON.stringify(outcome));
     assert.equal(outcome.result.matched, true);
     assert.match(outcome.result.output, /first\.txt:2:1:needle here/);
     assert.match(outcome.result.output, /utf16le\.txt:2:1:needle 中文😀/);

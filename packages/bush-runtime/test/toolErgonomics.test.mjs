@@ -78,10 +78,11 @@ test('failed exact edits guide a version-checked line retry without changing ind
 });
 
 test('sandboxed search context includes adjacent lines once with configured or bundled ripgrep', async t => {
-  const root = temporary(t), path = join(root, 'context.txt'), { registry, run } = fixture(root);
+  const root = temporary(t), path = join(root, 'context.txt');
   writeFileSync(path, 'before\nneedle one\nbetween\nneedle two\nafter\nunrelated');
   for (const fallback of [false, true]) {
     await withSearchEnvironment(async () => {
+      const { registry, run } = fixture(root);
       if (fallback) { process.env.PATH = ''; delete process.env.CARDBUSH_RG_PATH; }
       const result = await run('search_file_content', { path, query: 'needle', context_before: 1, context_after: 1 });
       assert.equal(result.kind, 'returned', JSON.stringify(result));
@@ -96,9 +97,9 @@ test('sandboxed search context includes adjacent lines once with configured or b
       const empty = await run('search_file_content', { path: ending, query: '^$', regex: true, context_after: 3 });
       assert.equal(empty.kind, 'returned', JSON.stringify(empty));
       assert.equal(empty.result.output, '');
+      assert.throws(() => registry.resolve('search_file_content').decodeInput({ path, query: 'x', context_before: -1 }));
     });
   }
-  assert.throws(() => registry.resolve('search_file_content').decodeInput({ path, query: 'x', context_before: -1 }));
 });
 
 test('archive literal search paginates with exact Unicode offsets, budgets and replay-safe snippets', async () => {
