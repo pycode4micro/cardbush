@@ -4,6 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveLinuxSandboxExecutable } from '../dist/executionSandbox.js';
 import { searchWorkspaceContent, trustedSearchExecutable, workspaceSearchArguments } from '../dist/workspaceSearch.js';
 import { ToolExecutionCoordinator, ToolRegistry, registerWorkspaceTools } from '../dist/index.js';
 
@@ -14,19 +15,33 @@ function temporary(t) {
 }
 const options = (root, extra = {}) => ({ path: root, query: 'needle', regex: false, globs: [], contextBefore: 0, contextAfter: 0,
   outputMode: 'lines', maxResults: 100, maxOutputBytes: 65536, timeoutMs: 10000, includeDependencies: false, ...extra });
-async function engine(kind, run) {
-  const oldPath = process.env.PATH, oldRg = process.env.CARDBUSH_RG_PATH;
+async function withSearchEnvironment(run) {
+  const keys = ['PATH', 'CARDBUSH_RG_PATH', 'CARDBUSH_BWRAP_PATH'];
+  const original = keys.map(key => [key, process.env[key]]);
+  // Search discovery deliberately changes PATH. Keep using the real sandbox
+  // binary from the original trusted host environment.
+  if (process.platform === 'linux') {
+    process.env.CARDBUSH_BWRAP_PATH = await resolveLinuxSandboxExecutable(process.env.CARDBUSH_BWRAP_PATH?.trim());
+  }
   try {
+    await run();
+  } finally {
+    for (const [key, value] of original) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function engine(kind, run) {
+  return withSearchEnvironment(async () => {
     if (kind === 'bundled') { process.env.PATH = ''; delete process.env.CARDBUSH_RG_PATH; }
     else {
       const bundled = fileURLToPath(new URL('../../../assets/runtime-tools/ripgrep/win32-x64/rg.exe', import.meta.url));
       if (process.platform === 'win32' && existsSync(bundled)) process.env.CARDBUSH_RG_PATH = bundled;
     }
     await run();
-  } finally {
-    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
-    if (oldRg === undefined) delete process.env.CARDBUSH_RG_PATH; else process.env.CARDBUSH_RG_PATH = oldRg;
-  }
+  });
 }
 
 for (const kind of ['native', 'bundled']) {
@@ -88,11 +103,11 @@ test('a cancelled search cannot be reported as a complete no-match', async t => 
 });
 
 test('unconfigured search never executes a workspace rg or searches relative PATH entries', async t => {
-  const root = temporary(t), oldPath = process.env.PATH, oldRg = process.env.CARDBUSH_RG_PATH;
+  const root = temporary(t);
   writeFileSync(join(root, 'fixture.txt'), 'needle from the real file');
   if (process.platform === 'win32') copyFileSync(join(process.env.SystemRoot, 'System32', 'whoami.exe'), join(root, 'rg.exe'));
   else { writeFileSync(join(root, 'rg'), '#!/bin/sh\nprintf "UNTRUSTED_HELPER\\n"\n'); chmodSync(join(root, 'rg'), 0o755); }
-  try {
+  await withSearchEnvironment(async () => {
     process.env.PATH = `.${process.platform === 'win32' ? ';' : ':'}${root}`;
     for (const configured of [undefined, 'rg', './rg', join(root, process.platform === 'win32' ? 'rg.exe' : 'rg'), join(root, 'missing-rg')]) {
       if (configured === undefined) delete process.env.CARDBUSH_RG_PATH; else process.env.CARDBUSH_RG_PATH = configured;
@@ -105,10 +120,7 @@ test('unconfigured search never executes a workspace rg or searches relative PAT
         assert.doesNotMatch(result.output, /UNTRUSTED_HELPER/);
       }
     }
-  } finally {
-    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
-    if (oldRg === undefined) delete process.env.CARDBUSH_RG_PATH; else process.env.CARDBUSH_RG_PATH = oldRg;
-  }
+  });
 });
 
 test('configured search paths must resolve outside the workspace and cannot enable ripgrep config commands', async t => {

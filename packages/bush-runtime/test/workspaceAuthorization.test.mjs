@@ -99,7 +99,14 @@ test('replacement during asynchronous preflight cannot redirect a subsequent tru
   };
   const result = await f.run('write_file', { path, content: 'replacement should survive' });
   if (blocked) assert.equal(result.kind, 'returned', JSON.stringify(result));
-  else { assert.equal(result.error.code, 'workspace_authorization_changed'); assert.equal(readFileSync(path, 'utf8'), 'outside secret'); }
+  else {
+    // Linux pins the parent and checks the replacement inode against the
+    // observed revision. Windows separately preserves the authorization error.
+    assert.equal(result.error.code, process.platform === 'linux' ? 'workspace_revision_conflict' : 'workspace_authorization_changed');
+    assert.equal(result.execution.effects, 'none');
+    assert.equal(readFileSync(path, 'utf8'), 'outside secret');
+    assert.equal(readFileSync(join(f.safe, 'old.txt'), 'utf8'), 'authorized');
+  }
   assert.equal(readFileSync(join(f.outside, 'file.txt'), 'utf8'), 'outside secret');
 });
 
@@ -134,6 +141,10 @@ test('redirecting the worker open request cannot read or truncate an ungranted f
     const read = await f.run('read_file', { path });
     assert.ok(['EACCES', 'ENOENT'].includes(read.error.code), JSON.stringify(read)); assert.equal(read.result, undefined);
     redirectWrites = true;
+    // ENOENT invalidates the previous read evidence. Refresh it with a genuine
+    // read before testing that the sandbox also rejects the redirected write.
+    const refreshed = await f.run('read_file', { path });
+    assert.equal(refreshed.result?.content, 'authorized', JSON.stringify(refreshed));
     const write = await f.run('write_file', { path, content: 'must not truncate the other object' });
     assert.ok(['EACCES', 'ENOENT'].includes(write.error.code), JSON.stringify(write));
     assert.equal(readFileSync(outside, 'utf8'), 'outside secret'); assert.equal(readFileSync(path, 'utf8'), 'authorized');
