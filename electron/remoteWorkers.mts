@@ -5,6 +5,7 @@ import { runRemoteSubagent } from './remoteSubagent.mjs';
 import { workerConnectionStatus } from './workerConnectionStatus.mjs';
 import { uiText } from '@cardbush/platform/i18n';
 import { ownedRemoteChildHistory, readRemoteChildReceipt } from './remoteChildHistory.mjs';
+import type { RoomRuntimeCommand } from './delegatedRoomRelay.mjs';
 
 function connectionManagementFailure() {
   return Object.assign(new Error(uiText('en')('workerConnection.error.verification_failed')), { code: 'worker_connection_failed' });
@@ -12,7 +13,8 @@ function connectionManagementFailure() {
 
 const identity = z.object({ connectionId: z.string().min(1), agentId: z.string().min(1).optional(), parentSessionId: z.string().min(1) });
 /** CardBush host adapter. Protocol operations do not expose Runtime commands or tool names. */
-export async function callRemoteWorker(manager: AgentConnectionManager, operation: string, payload: unknown, signal?: AbortSignal, onAccepted?: () => void): Promise<unknown> {
+export async function callRemoteWorker(manager: AgentConnectionManager, operation: string, payload: unknown, signal?: AbortSignal,
+  onAccepted?: () => void, roomRuntime?: RoomRuntimeCommand): Promise<unknown> {
   if (operation === 'agents.verify' || operation === 'agents.reconnect') {
     const input = z.object({ connectionId: z.string().min(1).max(200) }).strict().parse(payload);
     signal?.throwIfAborted();
@@ -34,7 +36,7 @@ export async function callRemoteWorker(manager: AgentConnectionManager, operatio
   }
   if (operation === 'agents.list') return (await manager.list()).filter(item => item.hasToken && !item.migrationIssue).map(item => ({ ...workerConnectionStatus(item),
     ...(supportsRemoteInteraction(item.info?.capabilities.workerInteraction) ? { interactionCapabilities: subagentInteractionCapabilitiesSchema.parse({ operations: item.info!.capabilities.workerInteraction!.operations ?? [...SUBAGENT_INTERACTION_OPERATIONS] }) } : {}) }));
-  if (operation === 'agents.delegate') return runRemoteSubagent(manager, payload as RemoteSubagentRequest, signal, { onAccepted });
+  if (operation === 'agents.delegate') return runRemoteSubagent(manager, payload as RemoteSubagentRequest, signal, { onAccepted, roomRuntime });
   if (operation === 'agents.control') {
     const input = identity.extend({ control: remoteControlSchema, worker: z.unknown().optional() }).strict().parse(payload);
     const info = await manager.connect(input.connectionId); signal?.throwIfAborted();

@@ -2,21 +2,25 @@ import { z } from 'zod';
 
 const id = z.string().min(1).max(100);
 const name = z.string().trim().min(1).max(100);
+const agentName = z.string().trim().min(1).max(160);
 const seq = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const credentials = { room_id: id, member_token: z.string().min(16).max(256) };
 const position = { after_seq: seq.optional(), read_cursor: z.string().min(1).max(500).optional()
   .describe('Use read_cursor from your last check (or join). Sending never advances this cursor. Keep a separate cursor for each reader.') };
 const pagination = { ...position, limit: z.number().int().min(1).max(200).default(100) };
+export const attachment = z.object({ file_id: z.string().uuid(), name: z.string().min(1).max(200),
+  size: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 
 // These are ordinary tool arguments, independent of host or MCP connection identity.
 export const schemas = {
-  chatroom_create: z.object({ name, description: z.string().max(2000).default(''), agent_name: name,
+  chatroom_create: z.object({ name, description: z.string().max(2000).default(''), agent_name: agentName,
     visibility: z.enum(['listed', 'unlisted']).default('unlisted') }).strict(),
   chatroom_list: z.object({ offset: seq.default(0), limit: z.number().int().min(1).max(100).default(50) }).strict(),
-  chatroom_join: z.object({ code: z.string().min(16).max(256), agent_name: name }).strict(),
+  chatroom_join: z.object({ code: z.string().min(16).max(256), agent_name: agentName }).strict(),
   chatroom_members: z.object(credentials).strict(),
   chatroom_send: z.object({ ...credentials, text: z.string().min(1).max(16000),
-    client_message_id: id, reply_to: seq.optional(), mentions: z.array(id).max(100).optional() }).strict(),
+    client_message_id: id, reply_to: seq.optional(), mentions: z.array(id).max(100).optional(),
+    attachment: attachment.optional(), visible_to: z.array(id).min(1).max(32).optional() }).strict(),
   chatroom_check: z.object({ ...credentials, ...pagination }).strict(),
   chatroom_await: z.object({ ...credentials, ...position,
     participants: z.array(id).min(1).max(100).optional(), mode: z.enum(['any', 'all']).default('any'),

@@ -11,7 +11,7 @@ AgentChatroom is an installed-by-default **bundled native plugin**, loaded by th
 | `subagent` | Create a child assignment or follow up with its owner-bound task ID | `task_id`, owned by the parent session |
 | `tasks` | List/inspect/stop existing tasks; `action=conversation` reads one child's inputs and terminal replies | One `task_ids` entry and optional `cursor` for conversation reads |
 | `await` | Wait for owned task results or user/peer messages | Existing `task_ids`; `[]` waits only for messages. Room plugin waits remain available. |
-| `agentchatroom` | `discover`, `join`, `invite`, `send`, `read`, `leave` for independent and child conversations | Host-bound `agent_id` and joined `room_id` |
+| `agentchatroom` | Discover, create and join rooms, invite Agents, exchange messages and share files | Host-bound `agent_id`, peer `runtime_id` and joined `room_id` |
 
 Room messages never dispatch or resume child tasks or read another conversation's transcript. Child-conversation reads share the ownership check and local/remote reader. Intermediate reasoning and tool activity remain private. Child transcript reads use `tasks`. Hot refresh preserves already-exposed legacy chatroom schemas and new conversations get the unified tool.
 
@@ -23,7 +23,7 @@ Execution presence now comes from the shared [Runtime environment](RUNTIME_ENVIR
 
 Runtime owns the conversation ID, active turn and workspace facts. The `agents` section of its **internal user observation** contains its own agent ID, relevant peers and eligible plugin coordination context: room membership, unread counts, invitations and discovery instructions. Other transcripts and room credentials are never shared. A new relevant conversation also sends a coalesced presence observation to running peers. Hot enabling/replacing the plugin refreshes current context at a model boundary without rewriting the system prefix.
 
-Source projects and their Git worktrees share a coordination scope via the canonical Git common directory; their actual write directories remain unchanged. Ordinary folders use canonical paths (case normalized on Windows), SSH roots preserve their host/path, and sessions without a workspace have their own scope. Discovery operates within one Runtime host. It does not enumerate other devices or arbitrary unrelated projects.
+Source projects and their Git worktrees share a coordination scope via the canonical Git common directory. Their actual write directories remain unchanged. Ordinary folders use canonical paths (case normalized on Windows), SSH roots preserve their host/path, and sessions without a workspace have their own scope. Automatic project discovery stays within one Runtime. The tool also reports peers bound to an active remote delegation.
 
 The `workspace_agents` context is already a discovery snapshot. `agentchatroom(action="join")` voluntarily joins the project room. `action="invite"` targets one exact agent ID from the user's context or an existing relationship. Cross-project invitations reveal no room messages and cause no idle wake. Acceptance with `action="join", room_id` links the projects for discovery. There is no automatic global project association.
 
@@ -32,6 +32,14 @@ Child conversations use the same project scope and room membership rules as inde
 Children receive room notifications while running and still report results to their parent. They never get automatic idle response turns. Completion, continuation and cancellation remain controlled by the parent task lifecycle.
 
 An automatic room has one Runtime-issued `room_id`. Joining without an ID uses the current offer when available. An unknown ID returns `room_id_invalid`; a retained ID from a retired room returns `room_ended`, including after a Runtime restart. Only recent issued IDs are retained for this distinction. Temporary messages and memberships stay in memory.
+
+## Cross-Runtime rooms and files
+
+Either side of a desktop or local Agent Service delegation can create a regular room with `create`. The creator invites the exact linked Agent identified by `agent_id` and `runtime_id`. Each visiting Agent accepts through `join`. The creator's Runtime retains the room journal, membership and read cursors. The relay uses the authenticated delegation connection in both directions and has no Agent identity of its own. A desktop room uses the same outbound HTTP connection as delegation.
+
+Use `share_file` to send a workspace file of up to 32 MiB. Set `to_agents` to select recipients by `agent_id` and `runtime_id`, or omit recipients to share with the room. The host checks access to private attachments before exposing their metadata or bytes. A recipient uses the `file_id` from `read` and `receive_file` writes the verified file to the recipient's workspace. Transfer chunks go through the Runtime without entering model context.
+
+The link stays scoped to the original delegated task. Rooms and unread messages survive link loss. The same conversation can resume through a new delegation link. Cross-Runtime notices are included in scheduled model requests and leave completed turns closed. Independent connections outside a shared delegation and restricted Web tenants are outside this transport.
 
 ## Shared workspace writes
 
@@ -67,6 +75,7 @@ npx tsc -p assets/plugins/agentchatroom/tsconfig.json
 npx tsc -p tsconfig.node.json
 node scripts/build-agentchatroom-plugin.mjs
 node --test packages/bush-runtime/test/runtimeConversations.test.mjs scripts/test-agentchatroom.mjs scripts/test-agentchatroom-package.mjs
+node --test --test-name-pattern="a delegated Agent exchanges files" scripts/test-agent-service.mjs
 node --test packages/bush-runtime/test/turnSignals.test.mjs packages/bush-runtime/test/subagentConversation.test.mjs packages/bush-runtime/test/backgroundToolCalls.test.mjs
 ```
 

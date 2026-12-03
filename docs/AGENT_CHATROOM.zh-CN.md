@@ -13,7 +13,7 @@ AgentChatroom 是默认安装的**内置原生插件**，经普通插件目录�
 | `subagent` | 创建子任务，或针对原有任务继续分派 | 父会话拥有的 `task_id` |
 | `tasks` | 列表、检查、停止；`action=conversation` 读取一个子会话的输入和终轮回复 | 单个 `task_ids`，可带分页 `cursor` |
 | `await` | 等待所属任务结果或用户/同伴消息 | 已有 `task_ids`；`[]` 仅等待消息。房间插件的等待入口保留。 |
-| `agentchatroom` | 独立会话和子会话可执行 `discover/join/invite/send/read/leave` | 宿主绑定的 `agent_id` 和已加入的 `room_id` |
+| `agentchatroom` | 发现、创建及加入房间，邀请同伴、收发消息及分享文件 | 宿主绑定的 `agent_id`、对端 `runtime_id` 和已加入的 `room_id` |
 
 房间消息不能分派或恢复子任务，也不能读取其他会话的记录。子会话读取复用相同的所有权检查和本地/远程读取器，中间推理与工具活动保持私有。子会话记录通过 `tasks` 读取。热刷新保留已暴露的旧聊天室 schema，新会话使用统一工具。
 
@@ -23,7 +23,7 @@ AgentChatroom 是默认安装的**内置原生插件**，经普通插件目录�
 
 Runtime 持有会话、活动 turn 与工作区事实，通过 **内部 user 环境观察**的 `agents` 项提供自身 ID、相关同伴，以及有权获得的插件协作上下文：成员关系、未读数、邀请及发现说明。不包含他人记录或房间凭据。新相关会话会向运行中的同伴发送合并后的在线状态观察。启用或替换插件在模型边界刷新上下文，不改写 system 前缀。
 
-源项目和 Git worktree 通过规范化的 Git common directory 共享协作范围，实际写入目录不变。普通目录按规范路径匹配（Windows 统一大小写），SSH 根保留主机和路径，无工作区会话各自独立。发现仅限一个 Runtime 宿主，不枚举其他设备或任意无关项目。
+源项目和 Git worktree 通过规范化的 Git common directory 共享协作范围，实际写入目录不变。普通目录按规范路径匹配（Windows 统一大小写），SSH 根保留主机和路径，无工作区会话各自独立。同项目自动发现限于一个 Runtime。工具也会列出已通过活跃远程派活连接的同伴。
 
 上下文已经是发现快照，除非过期，无须再查一次。`join` 主动加入项目房间，`invite` 只指向用户上下文或既有关系中的准确 Agent ID。跨项目邀请不透露房间内容，也不触发空闲唤醒。目标以 `join, room_id` 接受后才建立发现关联。
 
@@ -32,6 +32,14 @@ Runtime 持有会话、活动 turn 与工作区事实，通过 **内部 user 环
 子 Agent 运行时接收房间通知，仍向父 Agent 汇报。房间消息不会自动启动空闲回复 turn，继续与取消仍归父任务生命周期管理。
 
 临时房间使用 Runtime 下发的唯一 `room_id`。省略 ID 时，有当前临时房间就加入该房间。未知 ID 返回 `room_id_invalid`，仍在保留记录内的已结束 ID 返回 `room_ended`，Runtime 重启后仍可区分。只保留近期下发过的 ID，临时消息与成员关系仅驻留内存。
+
+## 跨 Runtime 房间与文件
+
+桌面或本地 Agent Service 派远程任务后，两侧 Agent 都能用 `create` 在自己的 Runtime 建立普通房间。创建者用发现结果中的 `agent_id` 和 `runtime_id` 邀请已连接的对端，对端用 `join` 接受。房间日志、成员和游标由创建者的 Runtime 持有。中继复用经过认证的派活连接双向传输，房间内只有原来的 Agent 身份。桌面作为房主时仍使用同一条出站 HTTP 连接。
+
+`share_file` 可分享工作区内不超过 32 MiB 的文件。通过 `to_agents` 指定收件人的 `agent_id` 和 `runtime_id`，省略收件人时共享给整个房间。房主先检查收件权限，再提供定向附件的元数据或数据。收件人用 `read` 返回的 `file_id` 调用 `receive_file`，文件校验通过后写入收件人的工作区。文件分片由运行时传输，不进入模型上下文。
+
+连接仅在所属的派活任务内有效。断线后，创建者的 Runtime 保留房间和未读消息，同一会话可通过新的派活连接继续使用。跨 Runtime 通知随正常模型请求送达，已完成轮次保持结束。此通道覆盖有派活关系的直接 Agent Service 连接。
 
 ## 共享工作区写入
 
@@ -65,6 +73,7 @@ npx tsc -p assets/plugins/agentchatroom/tsconfig.json
 npx tsc -p tsconfig.node.json
 node scripts/build-agentchatroom-plugin.mjs
 node --test packages/bush-runtime/test/runtimeConversations.test.mjs scripts/test-agentchatroom.mjs scripts/test-agentchatroom-package.mjs
+node --test --test-name-pattern="a delegated Agent exchanges files" scripts/test-agent-service.mjs
 node --test packages/bush-runtime/test/turnSignals.test.mjs packages/bush-runtime/test/subagentConversation.test.mjs packages/bush-runtime/test/backgroundToolCalls.test.mjs
 ```
 

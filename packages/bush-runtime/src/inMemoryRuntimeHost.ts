@@ -241,6 +241,7 @@ import { childExecutionFacts, childSubmission } from './teamSubmission.js';
 import { childTaskReceipt } from './childExecutionReceipt.js';
 import type { RuntimeExtensionFactory } from './runtimeExtension.js';
 import { RuntimeExtensions, type RuntimeExtensionInstallOptions } from './runtimeExtensions.js';
+import { roomWorkspaceFiles } from './roomWorkspaceFiles.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import { RuntimeConversations } from './runtimeConversations.js';
 import { RuntimeCacheMaintenance } from './runtimeCacheMaintenance.js';
@@ -1189,6 +1190,7 @@ export class InMemoryRuntimeHost {
       api: {
         withToolFailureFacts,
         bindResultDelivery,
+        workspaceAttachments: roomWorkspaceFiles,
         environment: { read: (sessionId, signal) => this.readEnvironment(sessionId, signal) },
         wait: (id, turn, event, signal) => this.#turnSignals.wait(id, turn, [event], 'any', signal),
         subagentTasks: this.#subagentTasks,
@@ -3065,7 +3067,7 @@ export class InMemoryRuntimeHost {
         }
         let dispatchPressure: ContextPressure | undefined;
         if (input.signal?.aborted) return await stop();
-        const readyAtRoundBoundary = compactionTransaction || activeContextCompaction ? [] : this.#takeSettledAgentGuidance(turnKey);
+        const readyAtRoundBoundary = compactionTransaction || activeContextCompaction ? [] : this.#takeSettledAgentGuidance(turnKey, true);
         if (readyAtRoundBoundary.length > 0) {
           messages = this.#appendAgentGuidance(
             request.sessionId, request.turnId,
@@ -4697,9 +4699,9 @@ export class InMemoryRuntimeHost {
     this.#pendingAgentGuidance.set(turnKey, pending);
   }
 
-  #takeSettledAgentGuidance(turnKey: string): SettledAgentGuidance[] {
+  #takeSettledAgentGuidance(turnKey: string, includePassive = false): SettledAgentGuidance[] {
     const [sessionId, turnId] = JSON.parse(turnKey) as [string, string];
-    const peers = this.#conversations.take(sessionId, turnId);
+    const peers = this.#conversations.take(sessionId, turnId, includePassive);
     const pending = this.#undeliveredAgentGuidance(turnKey);
     if (pending.length === 0) return peers;
     const settled = pending.filter(

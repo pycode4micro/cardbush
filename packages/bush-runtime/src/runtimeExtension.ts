@@ -6,12 +6,14 @@ import type { ModelMessage, RuntimeEnvironmentSnapshot } from '@cardbush/bush-pr
 import type { RuntimeConversation, RuntimeConversationsApi } from './runtimeConversations.js';
 import type { withToolFailureFacts } from './toolFailureFacts.js';
 import type { bindResultDelivery } from './taskResultDelivery.js';
+import type { roomWorkspaceFiles } from './roomWorkspaceFiles.js';
 
 /** Versioned API for installed, trusted native plugins. It is not a sandbox. */
 export interface RuntimeExtensionApi {
   tools: ToolRegistry;
   withToolFailureFacts?: typeof withToolFailureFacts;
   bindResultDelivery?: typeof bindResultDelivery;
+  workspaceAttachments?: typeof roomWorkspaceFiles;
   dataDirectory?: string;
   getToolDefinitions: () => ReturnType<ToolRegistry['definitions']>;
   subagentTasks: SubagentTaskStore;

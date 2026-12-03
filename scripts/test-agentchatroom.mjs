@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -10,6 +10,7 @@ import { modelToolDefinitions } from '../packages/bush-runtime/dist/mcpToolDisco
 import { synchronizeBuiltinSchemas } from '../packages/bush-runtime/dist/builtinToolDisclosure.js';
 import { bindResultDelivery, resultDelivery } from '../packages/bush-runtime/dist/taskResultDelivery.js';
 import { PERSONAL_ASSISTANT_SESSION, assistantProfileSchema } from '@cardbush/bush-protocol';
+import { roomWorkspaceFiles } from '../packages/bush-runtime/dist/roomWorkspaceFiles.js';
 
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'cardbush-chatroom-'));
@@ -488,6 +489,187 @@ test('cross-project rooms stay private until targeted invitation is accepted; un
   await assert.rejects(f.call('outsider', 'join', { room_id }), /explicit invitation/);
   await assert.rejects(f.call('outsider', 'send', { room_id, text: 'no', client_message_id: 'no' }), /Join this room/);
   assert.equal((await f.call('outsider', 'discover')).rooms.length, 0);
+});
+
+test('a new regular room uses the creator’s identity and accepts only addressed invitations', async t => {
+  const f = await fixture(t); f.add('owner'); f.add('invited'); f.add('other');
+  const created = await f.call('owner', 'create');
+  const { room_id } = created;
+  assert.equal(created.creator_agent_id, 'owner');
+  assert.equal((await f.call('other', 'discover')).rooms.some(room => room.room_id === room_id), false);
+  await assert.rejects(f.call('other', 'join', { room_id }), /invitation addressed/);
+  await f.call('owner', 'invite', { room_id, agent_id: 'invited', reason: 'Coordinate the contract.' });
+  await f.call('invited', 'join', { room_id });
+  await f.call('owner', 'send', { room_id, text: 'I own the contract.', client_message_id: 'owner-scope' });
+  const page = await f.call('invited', 'read', { room_id });
+  assert.equal(page.messages[0].name, 'owner');
+  assert.equal(page.messages[0].participant_id, page.room.owner_id);
+  assert.deepEqual((await f.call('owner', 'discover')).rooms.find(room => room.room_id === room_id).members, ['owner', 'invited']);
+  await f.call('owner', 'leave', { room_id });
+  await assert.rejects(f.call('owner', 'send', { room_id, text: 'I left.', client_message_id: 'left' }), /Join this room/);
+  await f.reopen();
+  await f.call('owner', 'join', { room_id });
+  const resumed = await f.call('owner', 'send', { room_id, text: 'I am back.', client_message_id: 'resumed' });
+  assert.equal(resumed.message.participant_id, page.room.owner_id);
+});
+
+test('only intended room members can see and receive a verified binary attachment',
+  { skip: process.platform !== 'win32' && !process.env.CARDBUSH_BWRAP_PATH }, async t => {
+  const f = await fixture(t); await f.plugin.dispose();
+  const registry = new ToolRegistry(), host = new InMemoryRuntimeHost({ toolRegistry: registry, registerDefaultWorkspaceTools: false });
+  let extension;
+  f.api.tools = registry;
+  const install = () => host.installExtension(api => extension = create({ ...api, conversations: f.api.conversations }),
+    { id: 'agentchatroom', enabled: true, dataDirectory: join(f.directory, 'host-plugin') });
+  install();
+  t.after(async () => { host.removeExtension('agentchatroom'); await extension.dispose(); });
+  const a = f.add('a', 'work-a'), b = f.add('b', 'work-b'), c = f.add('c', 'work-c');
+  await Promise.all([a, b, c].map(fact => mkdir(fact.workspaceDir)));
+  const bytes = Buffer.from([0, 255, 10, 27, 0, 128]), path = join(a.workspaceDir, 'handoff.bin');
+  await writeFile(path, bytes);
+  const { room_id } = await f.call('a', 'create');
+  for (const target of ['b', 'c']) {
+    await f.call('a', 'invite', { room_id, agent_id: target, reason: 'Review the handoff.' });
+    await f.call(target, 'join', { room_id });
+  }
+  const args = { room_id, path, client_message_id: 'binary-v1', to_agent_ids: ['b'] };
+  const share = await f.call('a', 'share_file', args);
+  assert.equal(share.file.sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(share.message.name, 'a');
+  assert.equal((await f.call('a', 'share_file', args)).duplicate, true);
+  await assert.rejects(f.call('a', 'share_file', { ...args, to_agent_ids: ['c'] }), /already used/);
+  assert.equal(f.notifications.filter(notice => notice.key === 'room:' + room_id && notice.id === 'b').length, 1);
+  assert.equal(f.notifications.filter(notice => notice.key === 'room:' + room_id && notice.id === 'c').length, 0);
+  assert.equal((await f.call('c', 'discover')).rooms.find(room => room.room_id === room_id).unread, 0);
+  const hiddenPage = await f.call('c', 'read', { room_id });
+  assert.deepEqual(hiddenPage.messages, []);
+  const receive = { room_id, file_id: share.file.file_id };
+  await assert.rejects(f.call('c', 'receive_file', receive), { code: 'room_file_unavailable' });
+  assert.deepEqual((await f.call('b', 'read', { room_id })).messages.map(message => message.attachment), [share.file]);
+  host.removeExtension('agentchatroom');
+  await extension.dispose();
+  install();
+  const copied = await f.call('b', 'receive_file', receive);
+  assert.equal(copied.path, join(b.workspaceDir, '.cardbush-attachments', share.file.file_id, 'handoff.bin'));
+  assert.deepEqual(await readFile(copied.path), bytes);
+  assert.deepEqual(await f.call('b', 'receive_file', receive), copied);
+  await assert.rejects(f.call('b', 'share_file', { room_id, path, client_message_id: 'outside' }), /current conversation workspace/);
+  const broadcast = await f.call('a', 'share_file', { room_id, path, client_message_id: 'room-file' });
+  const visible = await f.call('c', 'read', { room_id }, { presented: '{}' });
+  assert.deepEqual(visible.messages.map(message => message.attachment), [broadcast.file]);
+  assert.deepEqual((await f.call('c', 'read', { room_id })).messages, visible.messages);
+  assert.deepEqual((await f.call('c', 'read', { room_id })).messages, []);
+  await writeFile(copied.path, 'changed');
+  await assert.rejects(f.call('b', 'receive_file', receive), /different file/);
+  assert.equal(await readFile(copied.path, 'utf8'), 'changed');
+});
+
+test('two remote Agents with the same session ID join a creator room as distinct origins and retain the correct cursor after reconnect',
+  { skip: process.platform !== 'win32' && !process.env.CARDBUSH_BWRAP_PATH }, async t => {
+  const host = await fixture(t), first = await fixture(t), second = await fixture(t);
+  for (const fixture of [host, first, second]) fixture.api.workspaceAttachments = roomWorkspaceFiles;
+  const a = host.add('owner'), b = first.add('worker'), c = second.add('worker');
+  const disposers = [];
+  const relay = async (fixture, fact) => {
+    const controller = new AbortController(), link_id = randomUUID(), command = 'plugin.agentchatroom.relay';
+    const here = host.plugin.commands[command], there = fixture.plugin.commands[command];
+    const [local, remote] = await Promise.all([here({ action: 'identity' }), there({ action: 'identity' })]);
+    await Promise.all([
+      here({ action: 'attach', link_id, local_runtime_id: local.runtime_id, local_agent_id: a.agentId, peer: { ...remote, agent_id: fact.agentId } }),
+      there({ action: 'attach', link_id, local_runtime_id: remote.runtime_id, local_agent_id: fact.agentId, local_turn_id: fact.turnId, peer: { ...local, agent_id: a.agentId } }),
+    ]);
+    const forward = async (source, target) => {
+      while (!controller.signal.aborted) {
+        const packets = await source({ action: 'poll', link_id });
+        for (const packet of packets) {
+          if (controller.signal.aborted) return;
+          const response = await target({ action: 'dispatch', link_id, packet });
+          await source({ action: 'resolve', link_id, request_id: packet.id, response });
+        }
+      }
+    };
+    const work = Promise.allSettled([forward(here, there), forward(there, here)]);
+    const stop = async () => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      await Promise.all([here({ action: 'detach', link_id }), there({ action: 'detach', link_id })]);
+      const results = await work;
+      for (const outcome of results) if (outcome.status === 'rejected' && outcome.reason.name !== 'AbortError' && outcome.reason.code !== 'room_link_unavailable')
+        throw outcome.reason;
+    };
+    disposers.push(stop);
+    return stop;
+  };
+  try {
+    await Promise.all([a, b, c].map(fact => mkdir(fact.workspaceDir)));
+    const original = Buffer.from([0, 2, 0, 255]);
+    await writeFile(join(a.workspaceDir, 'origin.bin'), original);
+    const { room_id } = await host.call(a.agentId, 'create');
+    let firstLink = await relay(first, b);
+    const secondLink = await relay(second, c);
+    const firstId = (await first.plugin.commands['plugin.agentchatroom.relay']({ action: 'identity' })).runtime_id;
+    const secondId = (await second.plugin.commands['plugin.agentchatroom.relay']({ action: 'identity' })).runtime_id;
+    assert.notEqual(firstId, secondId);
+    assert.equal((await host.call('owner', 'discover')).peers.filter(peer => peer.runtime_id).length, 2);
+    await assert.rejects(host.call('owner', 'invite', { room_id, agent_id: 'worker', reason: 'Match my room.' }), /Specify the invited Agent Runtime/);
+    await host.call('owner', 'invite', { room_id, agent_id: 'worker', runtime_id: firstId, reason: 'Match my room.' });
+    const membershipFile = join(host.directory, 'memberships.json');
+    const beforeJoin = await readFile(membershipFile);
+    assert.equal((await first.call('worker', 'join', { room_id })).joined, true);
+    const intro = { room_id, text: 'Joined the creator room.', client_message_id: 'join-intro' };
+    const sentBeforeRestart = await first.call('worker', 'send', intro);
+    await Promise.all([firstLink(), secondLink()]);
+    await host.plugin.dispose();
+    // Recover between the durable room join and the membership snapshot.
+    await writeFile(membershipFile, beforeJoin);
+    await host.reopen();
+    firstLink = await relay(first, b); await relay(second, c);
+    assert.equal((await first.call('worker', 'join', { room_id })).joined, true);
+    const replay = await first.call('worker', 'send', intro);
+    assert.equal(replay.duplicate, true);
+    assert.equal(replay.message.participant_id, sentBeforeRestart.message.participant_id);
+    await host.call('owner', 'invite', { room_id, agent_id: 'worker', runtime_id: secondId, reason: 'Match my room.' });
+    assert.equal((await second.call('worker', 'join', { room_id })).joined, true);
+    for (const fixture of [first, second]) assert.deepEqual((await fixture.call('worker', 'read', { room_id })).messages.map(item => item.text), [intro.text]);
+    const sent = await host.call('owner', 'share_file', { room_id, path: 'origin.bin', client_message_id: 'one-owner',
+      to_agents: [{ agent_id: 'worker', runtime_id: firstId }] });
+    assert.deepEqual((await second.call('worker', 'read', { room_id })).messages, []);
+    await assert.rejects(second.call('worker', 'receive_file', { room_id, file_id: sent.file.file_id }), { code: 'room_file_unavailable' });
+    const firstRead = await first.call('worker', 'read', { room_id });
+    assert.equal(firstRead.messages[0].attachment.file_id, sent.file.file_id);
+    assert.deepEqual(firstRead.agents.map(item => item.runtime_id).sort(), [firstId, secondId,
+      (await host.plugin.commands['plugin.agentchatroom.relay']({ action: 'identity' })).runtime_id].sort());
+    const received = await first.call('worker', 'receive_file', { room_id, file_id: sent.file.file_id });
+    assert.deepEqual(await readFile(received.path), original);
+    await firstLink();
+    await first.reopen();
+    await assert.rejects(first.call('worker', 'read', { room_id }), { code: 'room_link_unavailable' });
+    await host.call('owner', 'send', { room_id, text: 'Ready after reconnect.', client_message_id: 'while-offline' });
+    await relay(first, b);
+    assert.equal((await first.call('worker', 'discover')).hosted_by_peers[0].connected, true);
+    assert.deepEqual((await first.call('worker', 'read', { room_id })).messages.map(message => message.text), ['Ready after reconnect.']);
+    const fromFirst = await first.call('worker', 'send', { room_id, text: 'Original Agent continued.', client_message_id: 'rejoined' });
+    assert.equal(fromFirst.message.name, 'worker');
+    assert.equal(fromFirst.message.runtime_id, firstId);
+    assert.equal((await host.call('owner', 'discover')).rooms.find(room => room.room_id === room_id).agents.length, 3);
+
+    let waiting = Promise.withResolvers();
+    first.api.conversations.wait = async (_agent, _turn, event) => { waiting.resolve(); await event; return 'task_completed'; };
+    await first.call('worker', 'read', { room_id });
+    const readWait = first.call('worker', 'read', { room_id, wait_ms: 30000 });
+    await waiting.promise;
+    await host.call('owner', 'send', { room_id, text: 'Wake the explicit reader.', client_message_id: 'explicit-wait' });
+    const awoken = await readWait;
+    assert.equal(awoken.wake, 'messages');
+    assert.deepEqual(awoken.messages.map(message => message.text), ['Wake the explicit reader.']);
+    waiting = Promise.withResolvers();
+    const departure = first.call('worker', 'read', { room_id, wait_ms: 30000 });
+    await waiting.promise;
+    await host.call('owner', 'leave', { room_id });
+    assert.equal((await departure).status, 'peer_left');
+  } finally {
+    await Promise.all(disposers.map(dispose => dispose()));
+  }
 });
 
 test('room wait wakes for committed messages, cancellation, departure and plugin reload', async t => {

@@ -10,17 +10,19 @@ export class ChatError extends Error {
 export const secret = () => randomBytes(24).toString('base64url');
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 type Member = { participant_id: string; name: string; kind: 'agent' | 'human'; token_hash: string;
-  invited_by_agent_id?: string; joined_at: string; active: boolean };
+  invited_by_agent_id?: string; runtime_id?: string; joined_at: string; active: boolean };
 type Invite = { invite_id: string; code_hash: string; agent_id: string; expires_at: number; consumed: boolean };
 type Room = { room_id: string; name: string; description: string; visibility: 'listed' | 'unlisted';
   code_hash: string; owner_id: string; created_at: string; closed: boolean; members: Member[]; invites: Invite[] };
 export type Message = { seq: number; message_id: string; participant_id: string; kind: Member['kind'];
-  name: string; invited_by_agent_id?: string; text: string; timestamp: string; client_message_id: string; reply_to?: number; mentions?: string[] };
+  name: string; invited_by_agent_id?: string; runtime_id?: string; text: string; timestamp: string; client_message_id: string; reply_to?: number; mentions?: string[];
+  attachment?: Input<'chatroom_send'>['attachment']; visible_to?: string[] };
 type Event = { type: 'room'; room: Room } | { type: 'message'; room_id: string; message: Message };
 const publicMember = ({ token_hash: _token, ...member }: Member) => member;
 const publicRoom = (room: Room) => ({ room_id: room.room_id, name: room.name, description: room.description,
   visibility: room.visibility, owner_id: room.owner_id, created_at: room.created_at, closed: room.closed });
 const timestamp = () => new Date().toISOString();
+const canRead = (message: Message, reader: string) => !message.visible_to || message.participant_id === reader || message.visible_to.includes(reader);
 function fail(code: string, message: string, status = 400): never { throw new ChatError(code, message, status); }
 
 /** A single writer durably appends events before exposing them or waking readers. */
@@ -154,8 +156,7 @@ export class RoomStore {
     } catch { return fail('invalid_cursor', 'Use an unchanged read_cursor from this membership; do not combine it with a different after_seq.'); }
   }
   private active(room: Room) { if (room.closed) fail('room_closed', 'The room is closed.', 409); }
-  private newMember(name: string, kind: Member['kind'], invitedBy?: string) {
-    const token = secret();
+  private newMember(name: string, kind: Member['kind'], invitedBy?: string, token = secret()) {
     const member: Member = { participant_id: randomUUID(), name, kind, token_hash: hash(token),
       ...(invitedBy ? { invited_by_agent_id: invitedBy } : {}), joined_at: timestamp(), active: true };
     return { member, token };
@@ -206,37 +207,67 @@ export class RoomStore {
       has_more: rooms.length > args.offset + args.limit, next_offset: Math.min(rooms.length, args.offset + args.limit) };
   }
 
-  private join(args: Input<'chatroom_join'>) {
+  joinRuntimePeer(code: string, agentId: string, runtimeId: string) {
+    return this.join(schemas.chatroom_join.parse({ code, agent_name: agentId }), runtimeId);
+  }
+
+  private join(args: Input<'chatroom_join'>, runtimeId?: string) {
     return this.mutate(async () => {
       const found = [...this.rooms.values()].find(room => !room.closed && room.code_hash === hash(args.code));
       if (!found) fail('invalid_code', 'Invalid or expired room code.', 403);
       const room = structuredClone(found);
+      const peerToken = runtimeId ? createHmac('sha256', args.code)
+        .update(JSON.stringify(['runtime-peer', room.room_id, runtimeId, args.agent_name])).digest('base64url') : undefined;
+      if (peerToken) {
+        // A journal append can survive an interrupted membership snapshot. The
+        // originally authenticated peer can recover its token and member ID.
+        const previous = room.members.find(member => member.token_hash === hash(peerToken));
+        if (previous) {
+          if (!previous.active) {
+            previous.active = true;
+            await this.commit({ type: 'room', room });
+          }
+          return this.joined(room, previous, peerToken);
+        }
+      }
       if (room.members.length >= 2000) fail('capacity', 'Room participant capacity reached.', 429);
-      const { member, token } = this.newMember(args.agent_name, 'agent');
+      const { member, token } = this.newMember(args.agent_name, 'agent', undefined, peerToken);
+      if (runtimeId) member.runtime_id = runtimeId;
       room.members.push(member);
       await this.commit({ type: 'room', room });
       return this.joined(room, member, token);
     });
   }
 
-  private send(args: Input<'chatroom_send'>) {
+  postAttachment(input: Input<'chatroom_send'>, prepare: () => Promise<void>) {
+    return this.send(schemas.chatroom_send.parse(input), prepare);
+  }
+
+  private send(args: Input<'chatroom_send'>, prepare?: () => Promise<void>) {
     return this.mutate(async () => {
       const room = this.room(args.room_id), member = this.member(room, args.member_token);
       this.active(room);
       const previous = this.dedup.get(this.messageKey(room.room_id, member.participant_id, args.client_message_id));
       const mentions = [...new Set(args.mentions ?? [])].sort();
+      const recipients = [...new Set(args.visible_to ?? [])].sort();
+      if (recipients.some(id => !room.members.some(member => member.participant_id === id))) fail('invalid_recipient', 'Recipient is not a member of this room.');
       if (mentions.some(id => !room.members.some(member => member.participant_id === id))) fail('invalid_mention', 'Mentioned participant is not a member of this room.');
       if (previous) {
-        if (previous.text !== args.text || previous.reply_to !== args.reply_to || JSON.stringify(previous.mentions ?? []) !== JSON.stringify(mentions)) fail('id_conflict', 'client_message_id was already used for different content.', 409);
+        if (previous.text !== args.text || previous.reply_to !== args.reply_to || JSON.stringify(previous.mentions ?? []) !== JSON.stringify(mentions) ||
+          JSON.stringify(previous.visible_to ?? []) !== JSON.stringify(recipients) || JSON.stringify(previous.attachment) !== JSON.stringify(args.attachment))
+          fail('id_conflict', 'client_message_id was already used for different content.', 409);
         return { message: previous, duplicate: true, read_cursor_advanced: false };
       }
       const messages = this.messages.get(room.room_id)!;
       if (messages.length >= 100000) fail('capacity', 'Room message capacity reached; create another room.', 429);
-      if (args.reply_to !== undefined && (args.reply_to < 1 || args.reply_to > messages.length)) fail('invalid_reply', 'reply_to must name an existing message sequence.');
+      if (args.reply_to !== undefined && (!messages[args.reply_to - 1] || !canRead(messages[args.reply_to - 1], member.participant_id)))
+        fail('invalid_reply', 'reply_to must name a visible message sequence.');
       const { token_hash: _token, active: _active, joined_at: _joined, ...identity } = member;
       const message: Message = { ...identity, seq: messages.length + 1, message_id: randomUUID(),
         text: args.text, timestamp: timestamp(), client_message_id: args.client_message_id,
-        ...(args.reply_to === undefined ? {} : { reply_to: args.reply_to }), ...(mentions.length ? { mentions } : {}) };
+        ...(args.reply_to === undefined ? {} : { reply_to: args.reply_to }), ...(mentions.length ? { mentions } : {}),
+        ...(args.attachment ? { attachment: args.attachment } : {}), ...(recipients.length ? { visible_to: recipients } : {}) };
+      await prepare?.();
       await this.commit({ type: 'message', room_id: room.room_id, message });
       return { message, duplicate: false, read_cursor_advanced: false };
     });
@@ -247,9 +278,39 @@ export class RoomStore {
     const after = this.position(room, member, args);
     const messages = this.messages.get(room.room_id)!;
     if (after > messages.length) fail('invalid_cursor', 'after_seq is ahead of this room.');
-    const page = messages.slice(after, after + args.limit);
-    const next = page.at(-1)?.seq ?? after;
-    return { room: publicRoom(room), messages: page, next_seq: next, read_cursor: this.cursor(room, member, next), latest_seq: messages.length, has_more: next < messages.length };
+    const page: Message[] = [];
+    let next = after;
+    for (; next < messages.length; next++) {
+      const message = messages[next]!;
+      if (!canRead(message, member.participant_id)) continue;
+      if (page.length === args.limit) break;
+      page.push(message);
+    }
+    return { room: publicRoom(room), messages: page, read_after_seq: after, next_seq: next,
+      read_cursor: this.cursor(room, member, next), latest_seq: messages.length, has_more: next < messages.length };
+  }
+
+  getAttachment(roomId: string, token: string, fileId: string) {
+    const room = this.room(roomId), member = this.member(room, token);
+    this.active(room);
+    const message = this.messages.get(roomId)!.find(item => item.attachment?.file_id === fileId && canRead(item, member.participant_id));
+    if (!message?.attachment) fail('room_file_unavailable', 'This file is unavailable to this member.', 404);
+    return message.attachment;
+  }
+
+  countUnread(roomId: string, token: string, after: number) {
+    const room = this.room(roomId), member = this.member(room, token);
+    this.active(room);
+    const messages = this.messages.get(roomId)!;
+    let count = 0;
+    for (let i = after; i < messages.length; i++) if (canRead(messages[i]!, member.participant_id)) count++;
+    return count;
+  }
+
+  readPosition(roomId: string, token: string, cursor: string) {
+    const room = this.room(roomId), member = this.member(room, token);
+    this.active(room);
+    return this.position(room, member, { read_cursor: cursor });
   }
 
   private wait(args: Input<'chatroom_await'>, signal?: AbortSignal, watchPeerLeave = false): Promise<Record<string, unknown>> {
@@ -296,7 +357,7 @@ export class RoomStore {
         const messages = this.messages.get(args.room_id)!;
         for (; scannedThrough < messages.length;) {
           const message = messages[scannedThrough++];
-          if ((!args.include_self && message.participant_id === caller.participant_id)
+          if (!canRead(message, caller.participant_id) || (!args.include_self && message.participant_id === caller.participant_id)
             || (participants && !participants.includes(message.participant_id))
             || (args.mentioned_only && !message.mentions?.includes(caller.participant_id))
             || (args.reply_to !== undefined && message.reply_to !== args.reply_to)) continue;
@@ -339,10 +400,24 @@ export class RoomStore {
     });
   }
 
-  private leave(args: Input<'chatroom_leave'>) {
+  leaveRuntimeMember(roomId: string, token: string) {
+    return this.leave({ room_id: roomId, member_token: token }, true);
+  }
+
+  resumeRuntimeMember(roomId: string, token: string) {
+    return this.mutate(async () => {
+      const room = structuredClone(this.room(roomId)), member = this.member(room, token, true);
+      this.active(room);
+      if (member.active) return;
+      member.active = true;
+      await this.commit({ type: 'room', room });
+    });
+  }
+
+  private leave(args: Input<'chatroom_leave'>, runtimeOwned = false) {
     return this.mutate(async () => {
       const room = structuredClone(this.room(args.room_id)), member = this.member(room, args.member_token, true);
-      if (member.participant_id === room.owner_id) fail('owner_required', 'The owner must close the room instead of leaving.');
+      if (member.participant_id === room.owner_id && !runtimeOwned) fail('owner_required', 'The owner must close the room instead of leaving.');
       member.active = false;
       room.invites = room.invites.filter(invite => invite.agent_id !== member.participant_id);
       await this.commit({ type: 'room', room });

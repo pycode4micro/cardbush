@@ -2,13 +2,16 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { RoomStore } from './vendor/store.js';
+import type { PeerIdentity } from './relay.js';
 
 export type Membership = { token: string; participant: string; cursor: string; after: number; project: string; active: boolean;
-  turnId?: string };
+  turnId?: string; peer?: PeerIdentity };
 export type Room = { id: string; code: string; projects: string[]; members: Record<string, Membership>;
   invitations: Record<string, { from: string; project: string; reason: string }>;
+  creator?: string; invitationOnly?: boolean;
   temporaryTurns?: Map<string, string> };
-type Data = { version: 1; rooms: Room[] };
+export type RemoteRoom = { room_id: string; agent_id: string; host: PeerIdentity; reason: string; joined: boolean; project?: string };
+type Data = { version: 1; rooms: Room[]; remoteRooms?: RemoteRoom[] };
 const temporaryIdsFile = 'temporary-room-ids.json';
 const retainedTemporaryIds = 256;
 
@@ -24,7 +27,7 @@ export class CollaborationState {
   private tail: Promise<unknown> = Promise.resolve();
   private transientRooms: Room[] = [];
   readonly temporaryStore = RoomStore.inMemory();
-  private constructor(readonly store: RoomStore, readonly directory: string, private data: Data,
+  private constructor(readonly store: RoomStore, readonly directory: string, readonly runtimeId: string, private data: Data,
     private issuedTemporaryIds: Set<string>) {}
   static async open(directory: string) {
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -38,10 +41,25 @@ export class CollaborationState {
       ids = JSON.parse(await readFile(join(directory, temporaryIdsFile), 'utf8'));
       if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw new Error('Invalid temporary room ID state.');
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    return new CollaborationState(await RoomStore.open(join(directory, 'rooms')), directory, data, new Set(ids));
+    const store = await RoomStore.open(join(directory, 'rooms')), identityPath = join(directory, 'runtime-id.json');
+    try {
+      const runtimeId = await readFile(identityPath, 'utf8').then(value => {
+        const identity = JSON.parse(value);
+        if (typeof identity !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(identity))
+          throw new Error('Invalid AgentChatroom Runtime identity.');
+        return identity;
+      }, async error => {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        const identity = randomUUID();
+        await persist(identityPath, identity);
+        return identity;
+      });
+      return new CollaborationState(store, directory, runtimeId, data, new Set(ids));
+    } catch (error) { await store.close(); throw error; }
   }
   get rooms() { return this.data.rooms; }
   get temporaryRooms() { return this.transientRooms; }
+  get remoteRooms() { return this.data.remoteRooms ?? []; }
   hasIssuedTemporaryId(id: string) { return this.issuedTemporaryIds.has(id); }
   /** Only issued IDs are durable. Any ID with no active room has ended, including after restart. */
   async rememberTemporaryId(id: string) {
@@ -53,7 +71,7 @@ export class CollaborationState {
     this.issuedTemporaryIds = new Set(ids);
   }
   transaction<T>(operation: (rooms: Room[], temporary: boolean) => Promise<T>, chooseTemporary: boolean | (() => boolean) = false): Promise<T> {
-    const run = this.tail.then(async () => {
+    return this.enqueue(async () => {
       const temporary = typeof chooseTemporary === 'function' ? chooseTemporary() : chooseTemporary;
       const rooms = structuredClone(temporary ? this.transientRooms : this.data.rooms);
       const result = await operation(rooms, temporary);
@@ -62,10 +80,23 @@ export class CollaborationState {
         return result;
       }
       const draft = { ...this.data, rooms };
-      await persist(join(this.directory, 'memberships.json'), draft);
-      this.data = draft;
+      await this.save(draft);
       return result;
     });
+  }
+  updateRemoteRooms<T>(operation: (rooms: RemoteRoom[]) => T) {
+    return this.enqueue(async () => {
+      const remoteRooms = structuredClone(this.remoteRooms), result = operation(remoteRooms);
+      await this.save({ ...this.data, remoteRooms });
+      return result;
+    });
+  }
+  private async save(draft: Data) {
+    await persist(join(this.directory, 'memberships.json'), draft);
+    this.data = draft;
+  }
+  private enqueue<T>(operation: () => Promise<T>) {
+    const run = this.tail.then(operation);
     this.tail = run.catch(() => {});
     return run;
   }

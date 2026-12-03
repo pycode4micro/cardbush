@@ -4215,7 +4215,14 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
         }
         if (['agents.list', 'agents.verify', 'agents.reconnect', 'agents.delegate', 'agents.read-child', 'agents.guide-child', 'agents.control'].includes(operation)) {
           const { callRemoteWorker } = await import('./remoteWorkers.mjs');
-          return callRemoteWorker(await agentConnections(), operation, payload, signal, onAccepted);
+          return callRemoteWorker(await agentConnections(), operation, payload, signal, onAccepted, async (kind, value) => {
+            if (!runtimeHostController) return null;
+            const response = await runtimeHostController.command({ protocol: bushRuntimeIpcProtocol, type: 'command', operationId: randomUUID(),
+              command: { kind, payload: value } });
+            if (response.type !== 'command_response') throw new Error('Invalid room relay command response.');
+            if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });
+            return response.result;
+          });
         }
         if (operation === 'subagent.models' || operation === 'subagent.prepare-model') {
           if (!productHostController) throw new Error('Product Host is not ready.');

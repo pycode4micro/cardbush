@@ -21,6 +21,7 @@ import { callRemoteWorker } from '../dist-electron/remoteWorkers.mjs';
 import { InMemoryRuntimeHost, ToolRegistry, SubagentTaskStore } from '../packages/bush-runtime/dist/index.js';
 import { createProductAgentTurnRequest, createTurnTimeContext } from '../packages/bush-product-agent/dist/index.js';
 import { useIsolatedProductCredentials } from '../packages/cardbush-product-host/test/credentialFixture.mjs';
+import createAgentChatroom from '../assets/plugins/agentchatroom/runtime/index.mjs';
 
 useIsolatedProductCredentials();
 
@@ -112,8 +113,9 @@ async function modelFixture(t, delay = 80, toolPath, compatibility = false, reje
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const emit = value => res.write(`data: ${JSON.stringify(value)}\n\n`);
-    const item = toolPath && n === 1
-      ? { id: 'function-1', call_id: 'call-1', type: 'function_call', name: typeof toolPath === 'string' ? 'read_file' : toolPath.name, arguments: JSON.stringify(typeof toolPath === 'string' ? { path: toolPath } : toolPath.arguments), status: 'completed' }
+    const tool = !isTitle && (typeof toolPath === 'function' ? await toolPath(n, body) : n === 1 ? toolPath : undefined);
+    const item = tool
+      ? { id: `function-${n}`, call_id: `call-${n}`, type: 'function_call', name: typeof tool === 'string' ? 'read_file' : tool.name, arguments: JSON.stringify(typeof tool === 'string' ? { path: tool } : tool.arguments), status: 'completed' }
       : { id: `msg_${n}`, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: `answer-${n}`, annotations: [] }] };
     const response = { id: `resp_${n}`, object: 'response', model: body.model, status: 'in_progress', store: false, output: [] };
     emit({ type: 'response.created', response });
@@ -192,6 +194,139 @@ test('new clients and configuration archives keep the strict Agent v1 permission
   assert.equal((await client.call('chat.events', {})).events[0].payload.scope.mode, 'ask_for_approval');
   const archive = await packSharedConfiguration({ models: {}, instructions: '', subagents: { childPermissionMode: 'ask_for_approval' } }, await directory(t));
   assert.equal(JSON.parse(gunzipSync(archive.data)).subagents.childPermissionMode, 'task_free');
+});
+
+test('a delegated Agent exchanges files and messages in either creator Runtime through the real Agent Service',
+  { skip: process.platform !== 'win32' && !process.env.CARDBUSH_BWRAP_PATH }, async t => {
+  const plan = Promise.withResolvers(), fileReady = Promise.withResolvers(), cloudOffered = Promise.withResolvers(), done = Promise.withResolvers();
+  void cloudOffered.promise.catch(() => {});
+  const guard = AbortSignal.timeout(25000);
+  const wait = promise => Promise.race([promise, new Promise((_, reject) => {
+    guard.addEventListener('abort', () => reject(guard.reason), { once: true });
+  })]);
+  const tool = (action, value = {}) => ({ name: 'call_tool', arguments: { name: 'agentchatroom', arguments: { action, ...value } } });
+  const output = body => JSON.parse(body.input.findLast(item => item.type === 'function_call_output').output);
+  let parentRoom, desktop, receivedId, remote;
+  const f = await openService(t, 'room-relay', 0, async (round, body) => {
+    try {
+      if (round === 1) {
+        assert.match(JSON.stringify(body.input), /delegated_runtime/);
+        assert.ok(JSON.stringify(body.input).includes(desktop.runtime_id), 'first model request knows the original parent Runtime');
+        await wait(plan.promise);
+        return { name: 'get_tool_schema', arguments: { name: 'agentchatroom' } };
+      }
+      if (round === 2) return tool('join', { room_id: parentRoom });
+      if (round === 3) { assert.equal(output(body).joined, true); await wait(fileReady.promise); return tool('read', { room_id: parentRoom }); }
+      if (round === 4) {
+        const page = output(body);
+        assert.equal(page.messages.length, 1);
+        assert.equal(page.messages[0].name, 'parent');
+        receivedId = page.messages[0].attachment.file_id;
+        return tool('receive_file', { room_id: parentRoom, file_id: receivedId });
+      }
+      if (round === 5) return tool('share_file', { room_id: parentRoom, path: output(body).path, client_message_id: 'cloud-return',
+        to_agents: [desktop] });
+      if (round === 6) { assert.equal(output(body).status, 'shared'); return tool('create'); }
+      if (round === 7) {
+        remote = output(body).room_id;
+        return tool('invite', { room_id: remote, ...desktop, reason: 'Review the return file.' });
+      }
+      if (round === 8) {
+        assert.equal(output(body).invited, 'parent');
+        cloudOffered.resolve(remote);
+        await wait(done.promise);
+        return;
+      }
+      assert.fail('The relay does not start an additional model turn.');
+    } catch (error) { cloudOffered.reject(error); return undefined; }
+  }, false, fileURLToPath(new URL('../assets', import.meta.url)));
+  const root = await directory(t), workspace = join(root, 'work');
+  await mkdir(workspace);
+  const source = Buffer.alloc(420 * 1024, 0x88); source[0] = 0; source[source.length - 1] = 0x7a;
+  await writeFile(join(workspace, 'handoff.bin'), source);
+  const registry = new ToolRegistry(), active = Promise.withResolvers(), finish = Promise.withResolvers();
+  const parent = new InMemoryRuntimeHost({ dataRoot: join(root, 'runtime'), toolRegistry: registry,
+    provider: { async *stream(request) {
+      active.resolve();
+      await finish.promise;
+      const event = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
+      yield { ...event, sequence: 0, kind: 'text_delta', delta: 'Parent finished.' };
+      yield { ...event, sequence: 1, kind: 'response_completed', finishReason: 'stop' };
+    } } });
+  parent.installExtension(createAgentChatroom, { id: 'agentchatroom', enabled: true, dataDirectory: join(root, 'room-plugin') });
+  const relayCommand = (kind, payload) => parent.sendCommand({ kind, payload });
+  const parentTurn = parent.runSessionTurn({ protocol: 'bush.session_turn_request.v1', sessionId: 'parent', turnId: 'parent-turn', requestId: 'parent-request',
+    model: 'fixture', prefixMessages: [], inputMessages: [{ messageId: 'u', message: { role: 'user', content: 'Exchange a binary.' } }],
+    tools: registry.definitions(), permissionMode: 'all_free', metadata: { projectDir: workspace, workspaceDir: workspace, environmentContext: true } });
+  const token = 'delegated-room-relay-fixture-'.repeat(2), server = await serveAgentHttp(f.service, { token, port: 0 });
+  const client = new AgentHttpClient('http://127.0.0.1:' + server.port, token);
+  const call = async (action, value = {}, presented) => {
+    const registration = registry.resolve('agentchatroom');
+    const result = await registration.execute({ sessionId: 'parent', turnId: 'parent-turn',
+      input: registration.decodeInput({ action, ...value }), turn: { request: { metadata: {} } }, signal: guard });
+    const binding = (await import('../packages/bush-runtime/dist/taskResultDelivery.js')).resultDelivery(result);
+    try { await binding?.commit(presented ?? JSON.stringify(result)); }
+    finally { binding?.release(); }
+    return result;
+  };
+  let run;
+  try {
+    await wait(active.promise);
+    const roomIdentity = await relayCommand('plugin.agentchatroom.relay', { action: 'identity' });
+    desktop = { ...roomIdentity, agent_id: 'parent' };
+    parentRoom = (await call('create')).room_id;
+    const info = await client.info();
+    const input = { ...workerInput('room-binary'), agentId: info.id, connectionId: 'room-worker', permissionMode: 'all_free' };
+    let cloudSends = 0, link_id;
+    run = runRemoteSubagent({ connect: async () => info, call: async (_id, operation, value, signal) => {
+      if (operation === 'delegation.submit') link_id = value.room_relay?.link_id;
+      const result = await client.call(operation, value, signal);
+      if (operation === 'delegation.room_relay' && value.packet.action === 'dispatch' && value.packet.packet.input.action === 'send' && ++cloudSends === 1)
+        throw new AgentNetworkError('The fixture lost the acknowledgement after the host committed the message.');
+      return result;
+    },
+      events: (_id, ...args) => client.events(...args) }, input, guard, { roomRuntime: relayCommand });
+    const linked = await until(() => call('discover'), view => view.peers.some(peer => peer.agent_id === input.sessionId), 5000);
+    const cloud = linked.peers.find(peer => peer.agent_id === input.sessionId);
+    assert.notEqual(cloud.runtime_id, desktop.runtime_id);
+    await assert.rejects(client.call('delegation.room_relay', { ...Object.fromEntries(['taskId', 'sessionId', 'turnId'].map(key => [key, input[key]])),
+      parentSessionId: 'different-parent', packet: { action: 'poll', link_id } }), /owned task/);
+    await assert.rejects(client.call('runtime.command', { kind: 'plugin.agentchatroom.relay', payload: { action: 'identity' } }), /scoped delegation/);
+    await call('invite', { room_id: parentRoom, agent_id: cloud.agent_id, runtime_id: cloud.runtime_id, reason: 'Exchange a binary.' });
+    plan.resolve();
+    const joined = await until(() => call('discover'), view => view.rooms.find(room => room.room_id === parentRoom)?.members.includes(cloud.agent_id));
+    assert.deepEqual(joined.rooms.find(room => room.room_id === parentRoom).members, ['parent', cloud.agent_id]);
+    await call('share_file', { room_id: parentRoom, path: 'handoff.bin', client_message_id: 'desktop-send', to_agents: [{ agent_id: cloud.agent_id, runtime_id: cloud.runtime_id }] });
+    fileReady.resolve();
+    const cloudRoom = await wait(cloudOffered.promise);
+    assert.notEqual(cloudRoom, parentRoom);
+    assert.equal((await call('discover')).hosted_by_peers.find(room => room.room_id === cloudRoom).host.agent_id, cloud.agent_id);
+    const remoteJoin = await call('join', { room_id: cloudRoom });
+    assert.equal(remoteJoin.host.runtime_id, cloud.runtime_id);
+    const sent = await call('send', { room_id: cloudRoom, client_message_id: 'desktop-in-cloud', text: 'The file matched.' });
+    assert.equal(sent.message.name, 'parent');
+    assert.equal(sent.duplicate, false);
+    assert.equal(cloudSends, 2, 'the lost acknowledgement retries the same relay operation');
+    assert.equal((await call('send', { room_id: cloudRoom, client_message_id: 'desktop-in-cloud', text: 'The file matched.' })).duplicate, true);
+    assert.equal((await call('read', { room_id: cloudRoom }, '{}')).messages[0].text, 'The file matched.');
+    assert.equal((await call('read', { room_id: cloudRoom })).messages.length, 1);
+    assert.equal((await call('read', { room_id: cloudRoom })).messages.length, 0);
+    const returned = (await call('read', { room_id: parentRoom })).messages.find(item => item.name === cloud.agent_id);
+    assert.notEqual(returned.attachment.file_id, receivedId);
+    const received = await call('receive_file', { room_id: parentRoom, file_id: returned.attachment.file_id });
+    assert.deepEqual(await readFile(received.path), source);
+    done.resolve();
+    assert.equal((await run).status, 'completed');
+    assert.equal(f.model.calls.length, 8);
+    await assert.rejects(client.call('delegation.room_relay', { ...Object.fromEntries(['taskId', 'sessionId', 'turnId', 'parentSessionId'].map(key => [key, input[key]])),
+      packet: { action: 'poll', link_id } }), /no longer active/);
+  } finally {
+    plan.resolve(); fileReady.resolve(); done.resolve(); finish.resolve();
+    await run?.catch(() => {});
+    await parentTurn.catch(() => {});
+    await parent.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+    client.close(); await server.close();
+  }
 });
 
 test('a legacy client and persisted job keep one submission and normalized approval mode on a new Agent', async t => {

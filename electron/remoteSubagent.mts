@@ -6,6 +6,7 @@ import { AgentNetworkError, AgentHttpError } from './agentHttpClient.mjs';
 import { uiText } from '@cardbush/platform/i18n';
 import { childSubmission, childExecutionFacts } from '@cardbush/bush-runtime';
 import { ownedRemoteChildHistory } from './remoteChildHistory.mjs';
+import { prepareDelegatedRoomRelay, runDelegatedRoomRelay, type RoomRuntimeCommand } from './delegatedRoomRelay.mjs';
 
 export interface RemoteSubagentConnection {
   connect(id: string): Promise<AgentInfo>;
@@ -20,7 +21,7 @@ function transient(error: unknown): boolean {
 
 /** Credentials remain in the main process. A detached HTTP reader never owns the remote job. */
 export async function runRemoteSubagent(manager: RemoteSubagentConnection, request: RemoteSubagentRequest, signal?: AbortSignal,
-  recovery: { attempts?: number; delayMs?: number; onAccepted?: () => void } = {}): Promise<RemoteSubagentResult> {
+  recovery: { attempts?: number; delayMs?: number; onAccepted?: () => void; roomRuntime?: RoomRuntimeCommand } = {}): Promise<RemoteSubagentResult> {
   signal?.throwIfAborted();
   const { connectionId, agentId, ...input } = request;
   const info = await manager.connect(connectionId);
@@ -38,9 +39,14 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
   if (input.worker && !supportsRemoteInteraction(info.capabilities.workerInteraction)) throw new Error('Update this worker service before using a registered role and interactive delegation.');
   if (input.queue && (!supportsRemoteInteraction(info.capabilities.workerInteraction) ||
       !subagentInteractionCapabilitiesSchema.parse({ operations: info.capabilities.workerInteraction!.operations ?? [...SUBAGENT_INTERACTION_OPERATIONS] }).operations.includes('queue'))) throw new Error('Worker queue capability is unavailable.');
-  let submitted = false;
+  const roomRuntime = info.capabilities.roomRelay === 1 ? recovery.roomRuntime : undefined;
+  const roomOffer = roomRuntime ? await prepareDelegatedRoomRelay(roomRuntime) : undefined;
+  let submitted = false, remoteRoomRuntime: string | undefined;
   let cursor: number | undefined;
   let failures = 0;
+  let roomRelayStarted = false;
+  const roomScope = new AbortController();
+  const roomSignal = signal ? AbortSignal.any([roomScope.signal, signal]) : roomScope.signal;
   const resultFor = async (job: AgentJob, readSignal = signal): Promise<RemoteSubagentResult> => {
     const snapshot = ownedRemoteChildHistory(await manager.call(connectionId, 'sessions.get', { sessionId: input.sessionId }, readSignal) as SessionSnapshot | null,
       input.sessionId, input.parentSessionId, request.language);
@@ -57,13 +63,23 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
       signal?.throwIfAborted();
       try {
         // This endpoint is idempotent by taskId, including uncertain acknowledgements.
-        if (!submitted) { await manager.call(connectionId, 'delegation.submit', input, signal); submitted = true; recovery.onAccepted?.(); }
+        if (!submitted) {
+          const receipt = await manager.call(connectionId, 'delegation.submit', { ...input, ...(roomOffer ? { room_relay: roomOffer } : {}) }, signal);
+          const runtimeId = (receipt as { room_runtime_id?: unknown } | null)?.room_runtime_id;
+          if (typeof runtimeId === 'string') remoteRoomRuntime = runtimeId;
+          submitted = true;
+          recovery.onAccepted?.();
+        }
         const jobs = await manager.call(connectionId, 'chat.jobs', { sessionId: input.sessionId }, signal) as AgentJob[];
         const job = jobs.find(item => item.id === input.taskId);
         if (!job) throw new Error('The remote delegated task is missing.');
         if (job.sessionId !== input.sessionId || job.turnId !== input.turnId || job.delegation?.parentSessionId !== input.parentSessionId) throw new Error('Remote task ownership changed.');
         if (!['running', 'queued'].includes(job.status)) {
           return await resultFor(job);
+        }
+        if (!roomRelayStarted && roomRuntime && roomOffer && remoteRoomRuntime) {
+          roomRelayStarted = true;
+          void runDelegatedRoomRelay(manager, request, roomRuntime, roomSignal, roomOffer, remoteRoomRuntime).catch(() => undefined);
         }
         for await (const frame of manager.events(connectionId, { sessionId: input.sessionId, turnId: input.turnId, ...(cursor === undefined ? {} : { afterSequence: cursor }) }, signal ?? new AbortController().signal)) {
           if (frame.type === 'event') { cursor = frame.event.sequence; failures = 0; }
@@ -98,5 +114,7 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
     if (submitted) return { status: 'unavailable', finalResponse: '', usage: {},
       errorMessage: `Remote observation stopped after task acceptance. Task ${input.taskId} may still be running; verify its original service and inspect it before retrying. ${error instanceof Error ? error.message : String(error)}` };
     throw error;
+  } finally {
+    roomScope.abort();
   }
 }
