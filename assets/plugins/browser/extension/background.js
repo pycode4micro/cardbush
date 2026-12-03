@@ -601,17 +601,17 @@ async function dispatch(method, params, progress = () => {}) {
     const tabId = requiredTabId(params.tabId);
     const action = String(params.action || 'url');
     if (action === 'back') {
-      await requireTabAccess(scope, tabId);
+      verifyExpectedPage(await requireTabAccess(scope, tabId), params);
       await chrome.tabs.goBack(tabId);
     } else if (action === 'forward') {
-      await requireTabAccess(scope, tabId);
+      verifyExpectedPage(await requireTabAccess(scope, tabId), params);
       await chrome.tabs.goForward(tabId);
     } else if (action === 'reload') {
-      await requireTabAccess(scope, tabId);
+      verifyExpectedPage(await requireTabAccess(scope, tabId), params);
       await chrome.tabs.reload(tabId, { bypassCache: params.ignoreCache === true });
     } else {
       const targetUrl = safeNavigationUrl(params.url);
-      await requireTabAccess(scope, tabId, originForUrl(targetUrl));
+      verifyExpectedPage(await requireTabAccess(scope, tabId, originForUrl(targetUrl)), params);
       await chrome.tabs.update(tabId, { url: targetUrl });
     }
     return publicTab(await chrome.tabs.get(tabId));
@@ -622,9 +622,10 @@ async function dispatch(method, params, progress = () => {}) {
       CardBushExtensionI18n.uiText(chrome.i18n.getUILanguage())('browser.extension.authorization.unsupportedCommand'));
     const tabId = requiredTabId(params.tabId);
     progress('checking_access');
-    await requireTabAccess(scope, tabId);
+    verifyExpectedPage(await requireTabAccess(scope, tabId), params);
     progress('attaching_debugger');
     await ensureAttached(scope, tabId);
+    if (typeof params.expectedUrl === 'string') verifyExpectedPage(await requireTabAccess(scope, tabId), params);
     progress('debugger_ready');
     touchControlTimer(scope.id);
     progress('command_pending');
@@ -767,6 +768,16 @@ async function requireManagedTab(scope, tabId) {
     );
   }
   return tab;
+}
+
+function verifyExpectedPage(tab, params) {
+  if (typeof params.expectedUrl !== 'string') return;
+  const currentUrl = tab.url || '';
+  if (currentUrl !== params.expectedUrl ||
+      (typeof params.expectedTargetKey === 'string' && params.expectedTargetKey !== tabReferenceKeys.get(tab.id))) {
+    throw connectorError('browser_target_changed', 'The requested page identity changed. Use list_pages before retrying.',
+      { pageId: tab.id, expectedUrl: params.expectedUrl, currentUrl, execution: 'not_dispatched' });
+  }
 }
 
 async function isTabManaged(scope, tab) {

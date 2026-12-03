@@ -298,10 +298,22 @@ test('MV3 worker isolates sessions and recovers screenshot timeouts without over
   const crossOriginA = await nativeRequest(nativeMessages, posted, 'tabs.navigate', {
     ...SCOPE_A,
     tabId: tabA.id,
+    expectedTargetKey: continuedA.result.targetKey,
+    expectedUrl: continuedA.result.url,
     action: 'url',
     url: 'https://different.example/',
   });
   assert.equal(crossOriginA.result.url, 'https://different.example/');
+  const staleTarget = { ...SCOPE_A, tabId: tabA.id, expectedTargetKey: continuedA.result.targetKey, expectedUrl: continuedA.result.url };
+  const staleNavigation = await nativeRequest(nativeMessages, posted, 'tabs.navigate', { ...staleTarget, url: 'https://a.example/' });
+  assert.equal(staleNavigation.error.code, 'browser_target_changed');
+  assert.equal(staleNavigation.error.details.execution, 'not_dispatched');
+  const staleRead = await nativeRequest(nativeMessages, posted, 'debugger.command', { ...staleTarget, command: 'Page.getFrameTree' });
+  assert.equal(staleRead.error.code, 'browser_target_changed');
+  const replacedRead = await nativeRequest(nativeMessages, posted, 'debugger.command', {
+    ...staleTarget, expectedUrl: crossOriginA.result.url, expectedTargetKey: 'external:old-reference', command: 'Page.getFrameTree',
+  });
+  assert.equal(replacedRead.error.code, 'browser_target_changed');
   assert.equal(tabA.url, 'https://different.example/');
   await flush();
   assert.equal(consentWindows.length, 0, 'connection consent covers cross-site navigation without another dialog');

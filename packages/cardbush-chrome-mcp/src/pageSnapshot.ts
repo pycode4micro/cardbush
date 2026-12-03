@@ -4,7 +4,19 @@ import { BrowserConnectorError } from './bridgeClient.js';
 import type { PageCommand } from './pageCapture.js';
 import { readElement } from './pageInspection.js';
 
+export const pageTargetFields = {
+  pageId: z.number().int().nonnegative().optional().describe('Numeric id from a browser page receipt. Omit to use the selected page.'),
+  expectedUrl: z.string().min(1).optional().describe('Current URL of pageId from a browser receipt, including any redirect.'),
+};
+
+export function validatePageTarget(input: { pageId?: number; expectedUrl?: string }, ctx: z.RefinementCtx) {
+  if (input.expectedUrl !== undefined && input.pageId === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['expectedUrl'], message: 'expectedUrl requires pageId.' });
+  }
+}
+
 export const snapshotSchema = z.object({
+  ...pageTargetFields,
   rootUid: z.string().regex(/^cb_\d+$/).optional(),
   query: z.string().trim().min(1).max(200).optional(),
   roles: z.array(z.string().trim().min(1).max(60)).min(1).max(10).optional(),
@@ -14,14 +26,15 @@ export const snapshotSchema = z.object({
   limit: z.number().int().min(1).max(100).optional(),
   cursor: z.string().max(200).optional(),
 }).strict().superRefine((input, ctx) => {
-  if (input.cursor && (input.rootUid || input.query || input.roles || input.fullText !== undefined || input.interactiveOnly !== undefined || input.inspectLimit !== undefined)) ctx.addIssue({ code: 'custom', message: 'A cursor continues its original query. Pass only cursor and optional limit.' });
+  validatePageTarget(input, ctx);
+  if (input.cursor && (input.rootUid || input.query || input.roles || input.fullText !== undefined || input.interactiveOnly !== undefined || input.inspectLimit !== undefined)) ctx.addIssue({ code: 'custom', message: 'A cursor continues its original query. Pass cursor, optional limit and the original page target.' });
   if (input.fullText && !input.rootUid) ctx.addIssue({ code: 'custom', message: 'fullText requires rootUid to read long fields in a focused subtree.' });
 });
 
 type SnapshotInput = z.infer<typeof snapshotSchema>;
 type Row = { text: string; preview: boolean };
 type Capture = {
-  id: string; scope: string; pageId: number; document: string; capturedAt: string; expiresAt: number;
+  id: string; scope: string; pageId: number; document: string; url: string; capturedAt: string; expiresAt: number;
   rows: Row[]; bytes: number; nodeCount: number; matchedNodes: number; omittedNodes: number; previewNodes: number;
   filter: { rootUid?: string; query?: string; roles?: string[]; fullText?: boolean; interactiveOnly?: boolean };
   inspection: { requestedLimit: number; checkedNodes: number; unavailableNodes: number };
@@ -45,7 +58,7 @@ export class PageSnapshots {
     this.scheduleExpiry();
   }
 
-  async read(command: PageCommand, scope: string, pageId: number, input: SnapshotInput) {
+  async read(command: PageCommand, scope: string, pageId: number, input: SnapshotInput, expectedUrl?: string) {
     this.prune();
     let capture: Capture, offset = 0;
     if (input.cursor) {
@@ -62,7 +75,10 @@ export class PageSnapshots {
       }
       capture = cached;
     } else {
-      const document = await documentIdentity(command);
+      const { identity: document, url } = await documentDetails(command);
+      if (expectedUrl !== undefined && url !== expectedUrl) {
+        throw new BrowserConnectorError('browser_target_changed', 'The requested page now has a different URL. List pages before reading it.', { pageId, expectedUrl, currentUrl: url });
+      }
       await command('Accessibility.enable');
       const result = object(await command('Accessibility.getFullAXTree'));
       const nodes = (Array.isArray(result.nodes) ? result.nodes : []).map(object);
@@ -88,7 +104,7 @@ export class PageSnapshots {
         if (omitted) omittedNodes++;
         if (!input.fullText && preview.some(row => row.preview)) previewNodes++;
       }
-      capture = { id: randomBytes(12).toString('hex'), scope, pageId, document, capturedAt: new Date().toISOString(), expiresAt: Date.now() + TTL,
+      capture = { id: randomBytes(12).toString('hex'), scope, pageId, document, url, capturedAt: new Date().toISOString(), expiresAt: Date.now() + TTL,
         rows, bytes, nodeCount: nodes.length, matchedNodes, omittedNodes, previewNodes,
         filter: { ...(input.rootUid ? { rootUid: input.rootUid } : {}), ...(input.query ? { query: input.query } : {}), ...(input.roles ? { roles: input.roles } : {}), ...(input.fullText ? { fullText: true } : {}), ...(input.interactiveOnly ? { interactiveOnly: true } : {}) },
         inspection: { requestedLimit: input.inspectLimit ?? 0, checkedNodes: 0, unavailableNodes: 0 } };
@@ -134,12 +150,13 @@ export class PageSnapshots {
     const hasMore = offset < capture.rows.length;
     const nextCursor = hasMore ? `${capture.id}.${offset}.${this.sign(capture.id, String(offset))}` : undefined;
     const emptyReason = lines.length ? undefined : (capture.matchedNodes ? 'capture_budget_exceeded' : Object.keys(capture.filter).length ? 'no_matches' : 'empty_accessibility_tree');
-    const metadata = { pageId, capturedAt: capture.capturedAt, nodeCount: capture.nodeCount, matchedNodes: capture.matchedNodes,
+    const metadata = { pageId, url: capture.url, capturedAt: capture.capturedAt, nodeCount: capture.nodeCount, matchedNodes: capture.matchedNodes,
       returned: lines.length, hasMore, ...(nextCursor ? { nextCursor } : {}), ...(emptyReason ? { emptyReason } : {}),
       ...(capture.previewNodes ? { previewNodes: capture.previewNodes } : {}),
       ...(capture.omittedNodes ? { omittedNodes: capture.omittedNodes, captureTruncated: true } : {}), filter: capture.filter,
       inspection: capture.inspection, virtualizedTotal: 'unknown' };
-    const footer = [hasMore ? `More: take_snapshot({"cursor":"${nextCursor}"}).` : 'End of this snapshot.',
+    const nextInput = input.pageId === undefined ? { cursor: nextCursor } : { cursor: nextCursor, pageId, expectedUrl };
+    const footer = [hasMore ? `More: take_snapshot(${JSON.stringify(nextInput)}).` : 'End of this snapshot.',
       capture.previewNodes ? 'Long fields are previews. Read a focused subtree with rootUid and fullText:true, then continue its cursor.' : '',
       capture.omittedNodes ? `${capture.omittedNodes} nodes were omitted or incomplete at the capture budget. Narrow with rootUid/query/roles; for very long text use a targeted evaluate_script read with explicit offsets.` : '',
       'Rows without observation were not inspected. Snapshot facts are historical; hit targets are checked by click. Counts cover this AX tree, not unloaded virtual items.',
@@ -167,11 +184,16 @@ export class PageSnapshots {
   }
 }
 
-async function documentIdentity(command: PageCommand) {
+async function documentDetails(command: PageCommand) {
   const result = object(await command('Page.getFrameTree'));
   const frame = object(object(result.frameTree).frame);
   if (!frame.id || !frame.loaderId) throw new BrowserConnectorError('snapshot_document_unavailable', 'The page document is not ready. Wait for it to load before taking a snapshot.');
-  return JSON.stringify([frame.id, frame.loaderId, frame.url]);
+  const url = string(frame.url) + string(frame.urlFragment);
+  return { identity: JSON.stringify([frame.id, frame.loaderId, url]), url };
+}
+
+async function documentIdentity(command: PageCommand) {
+  return (await documentDetails(command)).identity;
 }
 
 function subtree(nodes: Record<string, unknown>[], uid?: string) {

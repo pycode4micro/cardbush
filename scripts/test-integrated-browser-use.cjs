@@ -20,9 +20,17 @@ async function run() {
   let stalledRequests=0;
   fixture=http.createServer((req,res)=>{
     if (req.url==='/stalled') { stalledRequests++; return; }
+    const markers = {
+      '/source-a': 'Unique evidence from Alpha',
+      '/source-b': 'Unique evidence from Beta',
+      '/pika-search': 'Pika 2.5 Prompt Guide search result',
+      '/runway-guide': 'Runway Gen-4 Video Prompting Guide',
+    };
+    const sourceMarker = Object.hasOwn(markers,req.url) ? `<p id="source-evidence">${markers[req.url]}</p>` : '';
     res.setHeader('Content-Type','text/html; charset=utf-8');
     res.end(`<title>Same URL browser fixture</title><style>body{margin:24px}button,input{padding:15px}</style>
       <button id="video" onclick="window.clicks++;this.textContent='Video opened'">Play first video</button><input aria-label="Search text" />
+      ${sourceMarker}
       ${Array.from({length:30},(_,i)=>`<p>Snapshot row ${i}</p>`).join('')}
       <label>Upload avatar <input id="avatar" type="file" accept=".txt" /></label>
       <input id="documents" type="file" multiple hidden />
@@ -397,6 +405,55 @@ async function run() {
   failure(await call('take_snapshot',{cursor:oldSnapshot.nextCursor},'unrelated-current'),'snapshot_cursor_expired');
   success(await call('take_snapshot',{query:'Play first video'},'unrelated-current'));
   success(await call('close_page',{pageId:quietPage.id},'unrelated-current'));
+  const research = 'shared-source-research', reader = 'shared-source-child', unrelated = 'shared-source-unrelated';
+  const sourceA = url+'source-a', sourceB = url+'source-b';
+  await router.request('browser.select',{scopeId:research,connectionId:'cardbush'});
+  const sharedPage = success(await call('new_page',{url:sourceA},research));
+  const otherPage = success(await call('new_page',{url,reuseExisting:false},research));
+  await router.inheritScope(research,reader);
+  const childPages = success(await call('list_pages',{},reader));
+  assert.ok(childPages.pages.some(page=>page.id===sharedPage.id && page.url===sourceA));
+  const snapshotArgs = {pageId:sharedPage.id,expectedUrl:sourceA,query:'Unique evidence'};
+  const alpha = await call('take_snapshot',snapshotArgs,research);
+  assert.equal(success(alpha).url,sourceA);
+  assert.match(alpha.content[0].text,/evidence from Alpha/);
+  const firstPage = success(await call('take_snapshot',{pageId:sharedPage.id,expectedUrl:sourceA,limit:3},research));
+  assert.ok(firstPage.nextCursor);
+  success(await call('take_snapshot',{cursor:firstPage.nextCursor,pageId:sharedPage.id,expectedUrl:sourceA,limit:3},research));
+  await router.request('browser.select',{scopeId:unrelated,connectionId:'cardbush'});
+  failure(await call('take_snapshot',snapshotArgs,unrelated),'browser_page_missing');
+  failure(await call('navigate_page',{pageId:sharedPage.id,expectedUrl:sourceA,url:sourceB},unrelated),'browser_page_missing');
+  const navigatedByChild = success(await call('navigate_page',{pageId:sharedPage.id,expectedUrl:sourceA,url:sourceB},reader));
+  assert.equal(navigatedByChild.currentUrl,sourceB);
+  assert.equal(navigatedByChild.targetKey,sharedPage.targetKey,'plain navigation retains the shared tab identity');
+  assert.equal(success(await call('list_pages',{},reader)).selectedPageId,otherPage.id);
+  const staleRead = await call('take_snapshot',snapshotArgs,research);
+  failure(staleRead,'browser_target_changed');
+  assert.doesNotMatch(staleRead.content[0].text,/evidence from Beta/);
+  failure(await call('take_snapshot',{cursor:firstPage.nextCursor,pageId:sharedPage.id,expectedUrl:sourceA},research),'browser_target_changed');
+  failure(await call('navigate_page',{pageId:sharedPage.id,url:sourceA},research),'browser_target_changed');
+  const beta = await call('take_snapshot',{...snapshotArgs,expectedUrl:sourceB},reader);
+  assert.equal(success(beta).url,sourceB);
+  assert.match(beta.content[0].text,/evidence from Beta/);
+  assert.doesNotMatch(beta.content[0].text,/evidence from Alpha/);
+  assert.equal(success(await call('list_pages',{},research)).selectedPageId,otherPage.id);
+  const runwayUrl = url+'runway-guide', pikaUrl = url+'pika-search';
+  success(await call('navigate_page',{url:runwayUrl},research));
+  const pika = success(await call('navigate_page',{pageId:sharedPage.id,expectedUrl:sourceB,url:pikaUrl},research));
+  assert.equal(pika.selected,false);
+  const expression = '({ href: location.href, evidence: document.querySelector("#source-evidence").textContent })';
+  assert.deepEqual(success(await call('evaluate_script',{expression,resultType:'json'},research)),
+    {pageId:otherPage.id,value:{href:runwayUrl,evidence:'Runway Gen-4 Video Prompting Guide'}},'implicit evaluation still reads the selected tab');
+  const pikaRead = success(await call('evaluate_script',{pageId:pika.id,expectedUrl:pika.currentUrl,expression,resultType:'json'},research));
+  assert.deepEqual(pikaRead,{pageId:sharedPage.id,url:pikaUrl,value:{href:pikaUrl,evidence:'Pika 2.5 Prompt Guide search result'}});
+  const staleScript = await call('evaluate_script',{pageId:pika.id,expectedUrl:sourceB,expression:'window.staleScriptRan = true'},research);
+  failure(staleScript,'browser_target_changed');
+  assert.equal(staleScript.structuredContent.error.details.execution,'not_dispatched');
+  assert.equal(await webContents.fromId(pika.id).executeJavaScript('window.staleScriptRan === undefined'),true);
+  failure(await call('evaluate_script',{pageId:pika.id,expectedUrl:pikaUrl,expression},unrelated),'browser_page_missing');
+  assert.equal(success(await call('list_pages',{},research)).selectedPageId,otherPage.id,'explicit evaluation leaves Runway selected');
+  success(await call('close_page',{pageId:sharedPage.id},research));
+  success(await call('close_page',{pageId:otherPage.id},research));
   const slowScope='slow-navigation';
   await router.request('browser.select',{scopeId:slowScope,connectionId:'cardbush'});
   let slowPage;

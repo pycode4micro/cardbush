@@ -382,8 +382,17 @@ export class IntegratedBrowser {
     const key = this.key(entry.ownerId, entry.tabId);
     if (this.reusingTabs.has(key)) unavailable('The Agent tab is being reused. List pages before issuing another command.', 'cardbush_agent_tab_busy');
     if (typeof params.expectedTargetKey === 'string' && params.expectedTargetKey !== entry.targetKey)
-      unavailable('The Agent tab now contains a different document. List pages and take a fresh snapshot before using it again.', 'browser_target_changed');
+      unavailable('The Agent tab now contains a different document. List pages and take a fresh snapshot before using it again.', 'browser_target_changed', { pageId: entry.guestId, execution: 'not_dispatched' });
     const guest = this.guest(entry);
+    const verifyExpectedUrl = () => {
+      if (typeof params.expectedUrl !== 'string') return;
+      const currentUrl = guest.getURL();
+      if (currentUrl !== params.expectedUrl || (typeof params.expectedTargetKey === 'string' && params.expectedTargetKey !== entry.targetKey)) {
+        unavailable('The requested page identity changed. Use list_pages before retrying.', 'browser_target_changed',
+          { pageId: guest.id, expectedUrl: params.expectedUrl, currentUrl, execution: 'not_dispatched' });
+      }
+    };
+    verifyExpectedUrl();
     const tab = this.agentTabs.get(key);
     if (tab && (tab.scopeId !== scopeId || method === 'tabs.activate' && params.bringToFront === true)) this.retainTab(entry);
     if (method === 'tabs.activate') {
@@ -442,6 +451,7 @@ export class IntegratedBrowser {
       }
       else if (!this.attached.has(guest.id)) unavailable('This tab is being debugged elsewhere. Close its developer tools before controlling it.', 'cardbush_debugger_busy');
       signal?.throwIfAborted();
+      verifyExpectedUrl();
       return abortable(guest.debugger.sendCommand(command, params.commandParams as Record<string, unknown> ?? {}), signal, () => this.detach(guest.id));
     }
     unavailable('This operation is not available in the CardBush browser. The request was not redirected to Chrome or Edge.', 'cardbush_browser_unsupported_method');

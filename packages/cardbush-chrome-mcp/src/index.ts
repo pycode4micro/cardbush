@@ -9,7 +9,7 @@ import { BrowserArtifacts, digest, exportedImage, type BrowserArtifact } from '.
 import { prepareCapture, captureClip, setViewport, evaluate, canvasExportExpression, type Viewport } from './pageCapture.js';
 import { dispatchPointer } from './pagePointer.js';
 import { uploadFiles } from './pageUpload.js';
-import { PageSnapshots, snapshotSchema } from './pageSnapshot.js';
+import { PageSnapshots, pageTargetFields, snapshotSchema, validatePageTarget } from './pageSnapshot.js';
 import { waitForPage, waitSchema } from './pageWait.js';
 
 import {
@@ -52,6 +52,7 @@ type BrowserScope = {
   id: string;
   title: string;
 };
+type PageTarget = Pick<BrowserPage, 'url' | 'targetKey'>;
 
 const viewportSchema = z.object({ width: z.number().int().min(64).max(4096), height: z.number().int().min(64).max(4096),
   deviceScaleFactor: z.number().min(0.5).max(3).optional() });
@@ -70,7 +71,7 @@ function bridgeAvailability(code: string): string | undefined {
 /** HTTP MCP uses per-request server instances; browser selections and snapshot cursors belong to the host. */
 export function createBrowserUseState(artifactsDirectory?: string) {
   return {
-    selectedPageIds: new Map<string, number>(), targetKeys: new Map<string, string>(), snapshots: new PageSnapshots(),
+    selectedPageIds: new Map<string, number>(), pageTargets: new Map<string, PageTarget>(), snapshots: new PageSnapshots(),
     requestedViewports: new Map<string, Viewport>(), artifacts: new BrowserArtifacts(artifactsDirectory),
     screenshotFailures: new Map<string, { attempts: number; elapsedMs: number; firstFailureAt: number }>(),
   };
@@ -94,11 +95,16 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
       'For visual verification use take_screenshot (viewport/selector supported) or export_image; images are attached to the model and saved automatically. Do not trigger a browser download or open a popup merely to inspect an image.',
       'Tracked file downloads (download_file/download_status) are currently supported only in Chrome/Edge. Integrated tabs return an explicit unsupported error, never redirect to another browser. Reuse pending download taskIds instead of starting repeated downloads.',
       'For local file uploads use upload_file with absolute filePaths and a file-input uid or observed CSS selector (hidden inputs supported). Do not build a localhost file server or inject file bytes/Base64 to select files. For native file dialogs, crop/drag controls or other UI the browser interface cannot operate, discover Computer Use and observe the same authorized browser window before mouse/keyboard input; preserve the browser/profile and verify the result before continuing.',
-      'take_snapshot returns a bounded page of accessibility text only once, with a nextCursor when more is available. Prefer rootUid/query/roles to narrow the page; continue only as needed. Click receipts confirm checked targeting and dispatched input, not that the page completed the requested operation; observe the relevant state afterwards.',
+      'For navigation, snapshots, and JavaScript evaluation, prefer pageId from a page receipt and pass its current URL as expectedUrl when reading a particular source. No select_page call is needed. take_snapshot returns bounded accessibility text with a nextCursor. Prefer rootUid/query/roles to narrow the page. Click receipts confirm checked targeting and dispatched input, not that the page completed the requested operation; observe the relevant state afterwards.',
     ].join(' '),
   });
-  const { selectedPageIds, targetKeys, snapshots, requestedViewports, artifacts, screenshotFailures } = options.state ?? createBrowserUseState(options.artifactsDirectory);
-  const viewportKey = (context: ToolContext, tabId: number) => JSON.stringify([scopeFromContext(context).id, tabId]);
+  const { selectedPageIds, pageTargets, snapshots, requestedViewports, artifacts, screenshotFailures } = options.state ?? createBrowserUseState(options.artifactsDirectory);
+  const scopedPageKey = (scopeId: string, tabId: number) => JSON.stringify([scopeId, tabId]);
+  const viewportKey = (context: ToolContext, tabId: number) => scopedPageKey(scopeFromContext(context).id, tabId);
+  const rememberPageTarget = (scopeId: string, id: number, page: Record<string, unknown>) => {
+    if (typeof page.url !== 'string') return;
+    pageTargets.set(scopedPageKey(scopeId, id), { url: page.url, targetKey: typeof page.targetKey === 'string' ? page.targetKey : undefined });
+  };
   const clearScreenshotFailures = (scopeId: string, tabId?: unknown) => {
     for (const key of screenshotFailures.keys()) {
       if (tabId !== undefined ? key === JSON.stringify([scopeId, tabId]) : key.startsWith(`[${JSON.stringify(scopeId)},`)) screenshotFailures.delete(key);
@@ -108,7 +114,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     const id = integer(page.id) ?? integer(fallbackId);
     if (id == null) return;
     if (page.selected === true) selectedPageIds.set(scopeId, id);
-    if (typeof page.targetKey === 'string') targetKeys.set(JSON.stringify([scopeId, id]), page.targetKey);
+    rememberPageTarget(scopeId, id, page);
     snapshots.clear(scopeId, id);
     clearScreenshotFailures(scopeId, id);
   };
@@ -121,10 +127,10 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     onDiagnostics?: (diagnostics: BrowserConnectorDiagnostics) => void,
   ) => {
     const scope = scopeFromContext(context);
+    const targetKey = typeof params.tabId === 'number' ? pageTargets.get(scopedPageKey(scope.id, params.tabId))?.targetKey : undefined;
     const result = await (options.connector ?? requestBrowserConnector)(method, {
+      ...(targetKey === undefined ? {} : { expectedTargetKey: targetKey }),
       ...params,
-      ...(typeof params.tabId === 'number' && targetKeys.has(JSON.stringify([scope.id, params.tabId]))
-        ? { expectedTargetKey: targetKeys.get(JSON.stringify([scope.id, params.tabId])) } : {}),
       scopeId: scope.id,
       scopeTitle: scope.title,
     }, {
@@ -152,17 +158,20 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
       clearScreenshotFailures(scope.id, params.tabId);
       snapshots.clear(scope.id, params.tabId);
     }
-    if (method === 'tabs.close') requestedViewports.delete(JSON.stringify([scope.id, params.tabId]));
+    if (method === 'tabs.close' && typeof params.tabId === 'number') {
+      requestedViewports.delete(scopedPageKey(scope.id, params.tabId));
+      pageTargets.delete(scopedPageKey(scope.id, params.tabId));
+    }
     if (method === 'debugger.detachScope') for (const key of requestedViewports.keys()) {
       if (key.startsWith(`[${JSON.stringify(scope.id)},`)) requestedViewports.delete(key);
     }
     return result;
   };
 
-  const commandFor = (target: number, context: ToolContext, deadline?: number) => async (command: string, commandParams: Record<string, unknown> = {}) => {
+  const commandFor = (target: number, context: ToolContext, deadline?: number, identity?: { expectedTargetKey?: string; expectedUrl: string }) => async (command: string, commandParams: Record<string, unknown> = {}) => {
     const remaining = deadline === undefined ? undefined : deadline - Date.now();
     if (remaining !== undefined && remaining <= 0) throw new BrowserConnectorError('bridge_timeout', 'The observation deadline expired before dispatch.');
-    return request('debugger.command', { tabId: target, command, commandParams }, context, remaining);
+    return request('debugger.command', { tabId: target, command, commandParams, ...identity }, context, remaining);
   };
   const imageResult = async (context: ToolContext, image: { data: string; mimeType: string }, details: Record<string, unknown> = {}) => {
     const saved = await artifacts.image(scopeFromContext(context).id, image, context.mcpReq.signal);
@@ -170,7 +179,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
       structured: { ...details, width: saved.width, height: saved.height, bytes: saved.artifact.size, path: saved.artifact.path, artifacts: [saved.artifact] } };
   };
 
-  const pages = async (context: ToolContext) => {
+  const pages = async (context: ToolContext, remember = true) => {
     const scope = scopeFromContext(context);
     const result = await request('tabs.list', {}, context);
     const snapshot = record(result);
@@ -178,7 +187,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     const listed: BrowserPage[] = items.flatMap((item) => {
       const value = record(item);
       const id = integer(value.id);
-      if (id != null && typeof value.targetKey === 'string') targetKeys.set(JSON.stringify([scopeFromContext(context).id, id]), value.targetKey);
+      if (remember && id != null) rememberPageTarget(scope.id, id, value);
       return id == null ? [] : [{
         id,
         title: string(value.title),
@@ -202,7 +211,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     const selectedPageId = explicit ?? (missing ? previous : snapshot.selectionState === 'none' ? undefined
       : previous ?? listed.find(page => page.active)?.id ?? listed[0]?.id);
     const selectionState = explicit != null ? 'selected' : missing ? 'missing' : selectedPageId == null ? 'none' : 'selected';
-    if (selectedPageId != null) selectedPageIds.set(scope.id, selectedPageId);
+    if (remember && selectedPageId != null) selectedPageIds.set(scope.id, selectedPageId);
     return { listed, selectedPageId, selectionState };
   };
 
@@ -221,6 +230,24 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     return page;
   };
   const pageId = async (context: ToolContext) => (await selectedPage(context)).id;
+  const explicitPageTarget = async (context: ToolContext, id: number, expectedUrl?: string) => {
+    const scopeId = scopeFromContext(context).id;
+    const key = scopedPageKey(scopeId, id);
+    const remembered = pageTargets.get(key);
+    if (remembered?.targetKey?.startsWith('cardbush:')) return { expectedTargetKey: remembered.targetKey, expectedUrl: expectedUrl ?? remembered.url };
+    // Older external connectors can ignore the guard fields. Check their current
+    // scoped inventory as well. Keep the original receipt for the comparison.
+    const live = (await pages(context, false)).listed.find(page => page.id === id);
+    if (!live) {
+      throw new BrowserConnectorError('browser_page_missing', 'This pageId is unavailable in the current conversation. Use list_pages to inspect its tabs.', { pageId: id, execution: 'not_dispatched' });
+    }
+    const url = expectedUrl ?? remembered?.url ?? live.url;
+    if ((remembered && live.targetKey !== remembered.targetKey) || live.url !== url) {
+      throw new BrowserConnectorError('browser_target_changed', 'The requested page identity changed. Use list_pages before retrying.', { pageId: id, expectedUrl: url, currentUrl: live.url, execution: 'not_dispatched' });
+    }
+    if (!remembered) pageTargets.set(key, { url: live.url, targetKey: live.targetKey });
+    return { expectedTargetKey: live.targetKey, expectedUrl: url };
+  };
   const captureViewport = (page: BrowserPage, command: ReturnType<typeof commandFor>, context: ToolContext,
     viewport?: Viewport, autoViewport = true) => page.browser === 'cardbush'
       ? prepareCapture(command, undefined, false)
@@ -254,7 +281,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     const scopeId = scopeFromContext(context).id;
     selectedPageIds.delete(scopeId); clearScreenshotFailures(scopeId);
     snapshots.clear(scopeId);
-    for (const key of targetKeys.keys()) if (key.startsWith(`[${JSON.stringify(scopeId)},`)) targetKeys.delete(key);
+    for (const key of pageTargets.keys()) if (key.startsWith(`[${JSON.stringify(scopeId)},`)) pageTargets.delete(key);
     for (const key of requestedViewports.keys()) if (key.startsWith(`[${JSON.stringify(scopeId)},`)) requestedViewports.delete(key);
     return { text: 'Browser selected. Use list_pages or new_page, then take a fresh snapshot.', structured: result };
   }));
@@ -286,6 +313,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     const result = record(await request('tabs.activate', { tabId: input.pageId, bringToFront: input.bringToFront === true }, context));
     result.reference = browserPageReference(result);
     selectedPageIds.set(scope.id, input.pageId);
+    rememberPageTarget(scope.id, input.pageId, result);
     return { text: `Selected browser tab ${input.pageId}: ${browserPageLink(result)}${presentationNotice(result)}`, structured: result };
   }));
 
@@ -304,7 +332,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     const selectedPageId = integer(result.id);
     if (selectedPageId != null) {
       selectedPageIds.set(scope.id, selectedPageId);
-      if (typeof result.targetKey === 'string') targetKeys.set(JSON.stringify([scope.id, selectedPageId]), result.targetKey);
+      rememberPageTarget(scope.id, selectedPageId, result);
     }
     if (result.reused === true && selectedPageId != null) {
       snapshots.clear(scope.id, selectedPageId);
@@ -327,8 +355,9 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
 
   server.registerTool('navigate_page', toolDefinition(
     'Navigate browser page',
-    'Navigate, reload, go back, or go forward in the selected browser tab. CardBush URL navigation reports the current and requested URLs and a phase even after an interruption. Keep using a reusable pageId. Use reload to reload the same URL explicitly.',
+    'Navigate, reload, go back, or go forward. Pass pageId from a page receipt to navigate that tab without selecting it. expectedUrl optionally specifies its current URL before navigation, not the destination. Omit pageId to navigate the selected tab. For subsequent take_snapshot or evaluate_script calls, reuse that pageId and pass the returned current URL as expectedUrl. CardBush returns the observed current URL and phase even after an interruption. Keep using a reusable pageId.',
     z.object({
+      ...pageTargetFields,
       type: z.enum(['url', 'back', 'forward', 'reload']).default('url'),
       url: z.string().optional(),
       ignoreCache: z.boolean().optional(),
@@ -336,12 +365,15 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
       if (input.type === 'url' && !input.url?.trim()) {
         issue.addIssue({ code: 'custom', path: ['url'], message: 'url is required when type is url.' });
       }
+      validatePageTarget(input, issue);
     }),
     false,
   ), async (input, context) => withToolResult(async () => {
-    const target = await pageId(context);
+    const target = input.pageId ?? await pageId(context);
+    const identity = input.pageId === undefined ? undefined : await explicitPageTarget(context, target, input.expectedUrl);
     const result = record(await request('tabs.navigate', {
       tabId: target,
+      ...identity,
       action: input.type,
       ...(input.url ? { url: input.url } : {}),
       ignoreCache: input.ignoreCache === true,
@@ -352,12 +384,13 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
 
   server.registerTool('take_snapshot', toolDefinition(
     'Take page snapshot',
-    'Read webpage text, links and web search results as a bounded accessibility snapshot (default 60 rows, about 7000 escaped characters). Use returned uids with click/fill/hover. Narrow with rootUid, query, roles or interactiveOnly:true (interactive candidates, including disabled controls). AX states preserve false, mixed, popup types and relationships. Optional inspectLimit:1..20 checks geometry/style facts for that many first-page candidates; unmarked rows are unchecked and no snapshot guarantees clickability. Continue with cursor and optional limit; a cursor reads the same captured snapshot for up to 3 minutes, not live updates. Navigation or a fresh snapshot invalidates it. Long fields are marked previews; use rootUid with fullText:true to read their text in chunks with offsets, then continue the cursor. Counts describe the loaded AX tree, not a virtual list total. Page text appears only in content; structuredContent contains pagination metadata.',
+    'Read webpage text, links and web search results as a bounded accessibility snapshot (default 60 rows, about 7000 escaped characters). Pass pageId to read that tab without selecting it and expectedUrl to verify the current source URL. Omit pageId to use the selected tab. Use returned uids with click/fill/hover only on the same selected page. Narrow with rootUid, query, roles or interactiveOnly:true (including disabled controls). AX states preserve false, mixed, popup types and relationships. Optional inspectLimit:1..20 checks geometry/style for first-page candidates; unmarked rows are unchecked and no snapshot guarantees clickability. Continue with cursor, the original page target and optional limit. A cursor reads the same capture for up to 3 minutes; navigation or a new capture invalidates it. Long fields are previews; use rootUid with fullText:true to read them in chunks. Counts describe the loaded AX tree, not a virtual list total. Page text appears only in content.',
     snapshotSchema,
     true,
   ), async (input, context) => withToolResult(async () => {
-    const target = await pageId(context);
-    return snapshots.read(commandFor(target, context), scopeFromContext(context).id, target, input);
+    const target = input.pageId ?? await pageId(context);
+    const identity = input.pageId === undefined ? undefined : await explicitPageTarget(context, target, input.expectedUrl);
+    return snapshots.read(commandFor(target, context, undefined, identity), scopeFromContext(context).id, target, input, identity?.expectedUrl);
   }));
 
   server.registerTool('click', toolDefinition(
@@ -568,32 +601,32 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
 
   server.registerTool('evaluate_script', toolDefinition(
     'Evaluate JavaScript',
-    'Evaluate JavaScript. By default, image data URLs and {url:dataURL}/{data,mimeType} (including JSON-stringified results) become attached, saved images. Use resultType=image to require an image or json for literal JSON. Prefer export_image for canvas/SVG and download_file for files; a.click() does not confirm download completion.',
-    z.object({ expression: z.string().min(1), resultType: z.enum(['auto', 'json', 'image']).default('auto') }),
+    'Evaluate JavaScript on a browser page. Pass pageId from the navigation receipt and its current URL as expectedUrl to target that page without selecting it. Omit pageId to use the selected page. By default, image data URLs and {url:dataURL}/{data,mimeType} (including JSON-stringified results) become attached, saved images. Use resultType=image to require an image or json for literal JSON. Prefer export_image for canvas/SVG and download_file for files; a.click() does not confirm download completion.',
+    z.object({ ...pageTargetFields, expression: z.string().min(1), resultType: z.enum(['auto', 'json', 'image']).default('auto') })
+      .superRefine(validatePageTarget),
     false,
   ), async (input, context) => withToolResult(async () => {
-    const target = await pageId(context);
-    const result = record(await request('debugger.command', {
-      tabId: target,
-      command: 'Runtime.evaluate',
-      commandParams: {
-        expression: input.expression,
-        awaitPromise: true,
-        returnByValue: true,
-        userGesture: true,
-      },
-    }, context));
+    const target = input.pageId ?? await pageId(context);
+    const identity = input.pageId === undefined ? undefined : await explicitPageTarget(context, target, input.expectedUrl);
+    const command = commandFor(target, context, undefined, identity);
+    const result = record(await command('Runtime.evaluate', {
+      expression: input.expression,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true,
+    }));
     if (result.exceptionDetails) {
       throw new BrowserConnectorError('javascript_exception', JSON.stringify(result.exceptionDetails));
     }
     const remote = record(result.result);
     const value = 'value' in remote ? remote.value : remote.description;
+    const page = { pageId: target, ...(identity ? { url: identity.expectedUrl } : {}) };
     if (input.resultType !== 'json') {
       let image;
       try { image = exportedImage(value); } catch (error) { if (input.resultType === 'image') throw error; }
-      if (image) return imageResult(context, image, { pageId: target });
+      if (image) return imageResult(context, image, page);
     }
-    const structured = { pageId: target, value };
+    const structured = { ...page, value };
     return { text: JSON.stringify(structured, null, 2), structured };
   }));
 
