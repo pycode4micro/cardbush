@@ -11,16 +11,17 @@ if (typeof electron === 'string') {
   if (process.argv.includes('--attachments')) env.CARDBUSH_ASSISTANT_UI_CASE = 'attachments';
   if (process.argv.includes('--message-actions')) env.CARDBUSH_ASSISTANT_UI_CASE = 'message-actions';
   if (process.argv.includes('--markdown')) env.CARDBUSH_ASSISTANT_UI_CASE = 'markdown';
+  if (process.argv.includes('--sidebar-layout')) env.CARDBUSH_ASSISTANT_UI_CASE = 'sidebar-layout';
   const directory = fs.mkdtempSync(path.resolve('tmp/assistant-ui-'));
   // Keep the native bundler in Node so Electron can close its Windows I/O loop cleanly.
-  buildFixture(directory).then(async () => {
+  buildFixture(directory, env.CARDBUSH_ASSISTANT_UI_CASE).then(async () => {
     process.exitCode = await launchElectronFixture(electron, [__filename, directory], env);
   }).catch(error => { console.error(error); process.exitCode = 1; });
 } else {
   runRendererFixture();
 }
 
-async function buildFixture(directory) {
+async function buildFixture(directory, scenario) {
   const { build } = await import('vite'), { default: react } = await import('@vitejs/plugin-react');
   const file = value => JSON.stringify(path.resolve(value).replaceAll('\\', '/'));
   const result = await build({ configFile: false, logLevel: 'error', define: { 'process.env.NODE_ENV': '"production"' }, plugins: [react(), {
@@ -64,6 +65,8 @@ async function buildFixture(directory) {
         import {AssistantView} from ${file('src/features/assistant/AssistantView.tsx')};
         import {uiText} from ${file('src/i18n/index.ts')};
         import {ChatSidebar} from ${file('src/features/sidebar/ChatSidebar.tsx')};
+        import {WindowSidebarToggle} from ${file('src/components/WindowSidebarToggle.tsx')};
+        import {useCompactSidebar} from ${file('src/hooks/useCompactSidebar.ts')};
         import {AssistantStageButton} from ${file('src/features/desktop/AssistantStageButton.tsx')};
         import {WindowConversationBar} from ${file('src/features/desktop/WindowConversationBar.tsx')};
         import {AssistantSkinContext} from ${file('src/features/assistant/assistantSkinContext.ts')};
@@ -97,13 +100,15 @@ async function buildFixture(directory) {
         fixture.voiceState=()=>applicationVoiceSession().snapshot();
         function Fixture(){const [language,setLanguage]=useState('zh'),[active,setActive]=useState(true),[theme,setTheme]=useState('dark'),[inspector,setInspector]=useState(false),[portal,setPortal]=useState(false),[target,setTarget]=useState(null),[noticeTarget,setNoticeTarget]=useState(undefined);const profile=useAssistantProfile();
           const permissions=useAssistantPermissions();
+          const {drawerLayout,sidebarCollapsed,setSidebarCollapsed}=useCompactSidebar();
+          const desktopLayout=${scenario === 'sidebar-layout'};
           fixture.hide=()=>setActive(false);fixture.show=()=>setActive(true);fixture.theme=setTheme;fixture.language=setLanguage;fixture.portal=setPortal;fixture.inspector=setInspector;
           fixture.locateNotice=id=>setNoticeTarget(id?{id}:undefined);
           const [skin,setSkin]=useState(pixelRobot);
           const [header,showHeader]=useState(false);fixture.showHeader=showHeader;
           fixture.changeSkin=custom=>setSkin(custom?{...pixelRobot,props:{anchor:{x:10,y:45,size:40},paths:{pencil:'M1 1h3v3H1z'},gestures:{pencil:'scan'}}}:pixelRobot);
-          return <div className={'app theme-'+theme} style={{height:'100vh',display:'flex'}}><AssistantSkinContext.Provider value={skin}><ApplicationVoiceHost><ProfileCenter language={language} ready={false} prepare={noop} settings={noop}>
-            <ChatSidebar language={language} section="assistant" activeConversationId="" projects={[]} conversations={[]} changeReportsByConversation={{}}
+          const content=<>
+            <ChatSidebar language={language} section="assistant" activeConversationId="" projects={[]} conversations={[]} changeReportsByConversation={{}} railCollapsed={desktopLayout&&sidebarCollapsed}
               assistantEntry={<AssistantStageButton language={language} active={active} onOpen={noop}/>}
               onSectionChange={noop} onConversationChange={noop} onAddProject={noop} onProjectAction={noop}
               onDeleteConversation={noop} onRenameConversation={async()=>true} onOpenConversationChanges={noop} onOpenSettings={noop} onOpenSearch={noop}/>
@@ -113,6 +118,11 @@ async function buildFixture(directory) {
               composerControls={{...controls,...permissions}} prepare={async()=>{if(fixture.holdPrepare)await new Promise(resolve=>fixture.releasePrepare=resolve);return {sessionId:'personal-assistant',model:'fixture',userInput:'',...readAssistantPermissions()};}} inspectorOpen={inspector} onToggleInspector={()=>{fixture.inspected=true;setInspector(value=>!value);}}
               composerPortalTarget={portal?target:null} subagentObservabilityAvailable browserTabs={[{kind:"browser",tabId:"test-tab",url:"https://example.com",title:"网页参考"}]}/></section>
             {portal&&<aside ref={setTarget} className="inspector-quick-input" style={{position:"fixed",bottom:20,left:300,width:450,zIndex:30}}/>}
+          </>;
+          return <div className={'app theme-'+theme} style={{height:'100vh',display:'flex',...(desktopLayout?{'--sidebar-width':'362px'}:{})}}><AssistantSkinContext.Provider value={skin}><ApplicationVoiceHost><ProfileCenter language={language} ready={false} prepare={noop} settings={noop}>
+            {desktopLayout?<main className={'desktop-shell'+(sidebarCollapsed?' sidebar-is-collapsed':'')} data-sidebar-layout={drawerLayout?'drawer':'docked'} style={{width:'100%'}}>
+              <WindowSidebarToggle language={language} collapsed={sidebarCollapsed} onToggle={()=>setSidebarCollapsed(value=>!value)}/>{content}
+            </main>:content}
           </ProfileCenter></ApplicationVoiceHost></AssistantSkinContext.Provider></div>;
         }createRoot(document.getElementById('root')).render(<Fixture/>);`;
     },
@@ -153,6 +163,35 @@ runElectronFixture(app, async () => {
   const fill = (selector, value) => read(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(n instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(n,${JSON.stringify(value)});n.dispatchEvent(new Event('input',{bubbles:true}));})();`);
   try {
     await win.loadFile(path.join(directory, 'index.html')); await until('document.querySelectorAll(".assistant-message").length===2');
+    if (process.env.CARDBUSH_ASSISTANT_UI_CASE === 'sidebar-layout') {
+      const geometry = () => read(`Object.fromEntries(['.desktop-shell', '.sidebar', '.main-stage', '.assistant-view',
+        '.assistant-message', '.composer-surface', '.composer-actions'].map(selector => {
+          const {left,right}=document.querySelector(selector).getBoundingClientRect();return [selector,{left,right}];
+        }))`);
+      const fits = bounds => {
+        const stage = bounds['.main-stage'];
+        for (const selector of ['.assistant-view', '.assistant-message', '.composer-surface', '.composer-actions']) {
+          assert.ok(bounds[selector].left >= stage.left - 1 && bounds[selector].right <= stage.right + 1,
+            selector + ' fits the current conversation width ' + JSON.stringify(bounds));
+        }
+      };
+      for (const width of [1098, 761, 1279]) {
+        win.setSize(width, 760);
+        await until(`innerWidth===${width} && document.querySelector('.desktop-shell').dataset.sidebarLayout==='drawer' && document.querySelector('.desktop-shell').classList.contains('sidebar-is-collapsed')`);
+        const collapsed = await geometry(); fits(collapsed);
+        await click('.window-sidebar-toggle');
+        await until("document.querySelector('.sidebar').getBoundingClientRect().width >= 361");
+        const expanded = await geometry(); fits(expanded);
+        assert.ok(Math.abs(expanded['.assistant-view'].left - expanded['.sidebar'].right) <= 2, 'chat starts next to the expanded drawer');
+        await click('.window-sidebar-toggle');
+        await until("document.querySelector('.sidebar').getBoundingClientRect().width <= 49");
+        const reopenedTrack = await geometry(); fits(reopenedTrack);
+        assert.ok(Math.abs(reopenedTrack['.assistant-view'].left - collapsed['.assistant-view'].left) <= 1, 'closing restores the full chat track');
+      }
+      assert.deepEqual(errors, []);
+      console.log('Assistant drawer layout passed: 1098px screenshot width and both layout boundaries, with visible transcript and composer.');
+      return;
+    }
     if (['character', 'submission', 'shortcuts', 'timeline', 'management', 'attachments', 'message-actions', 'markdown'].includes(process.env.CARDBUSH_ASSISTANT_UI_CASE)) {
       await require('./helpers/assistant-' + process.env.CARDBUSH_ASSISTANT_UI_CASE + '.cjs')({ read, until, fill, click, pause, win, directory });
       assert.deepEqual(errors, []); return;
@@ -389,25 +428,28 @@ runElectronFixture(app, async () => {
     assert.equal(await read(`${badge}.textContent`), '1', 'a queued follow-up does not count as a second child');
     await read(`fixture.tasks[0]={...fixture.tasks[0],status:'completed',terminal:true};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until('document.querySelector(".assistant-task-bubble").getAttribute("aria-label").includes("本轮结束后执行")');
+    assert.equal(await read(`${badge}.textContent`), '1', 'the queued child is still counted');
     assert.equal(await read(`${badge}.hasAttribute("data-spinning")`), false, 'a queued-only child does not spin');
     await read(`fixture.tasks[1]={...fixture.tasks[1],raw:{...fixture.tasks[1].raw,executionStartedAt:new Date().toISOString()}};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until('!document.querySelector(".assistant-task-bubble").getAttribute("aria-label").includes("本轮结束后执行")');
     await read(`fixture.tasks=fixture.tasks.map(task=>({...task,status:'completed',terminal:true,completedAt:new Date().toISOString()}));window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until('document.querySelector(".assistant-task-bubble[data-status=completed]")');
     assert.match(await read('document.querySelector(".assistant-task-bubble").getAttribute("aria-label")'),/已完成/);
-    assert.equal(await read(`${badge}.textContent`), '1', 'the completed child stays counted until viewed');
-    assert.equal(await read(`getComputedStyle(${badge}, "::after").animationName`), 'none');
+    assert.equal(await read(`!!${badge}`), false, 'completion clears the badge before either the summary or the result is opened');
+    assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要');
     await read(`fixture.tasks.push({...fixture.tasks[0],taskId:'task-new',childSessionId:'child-new',agentName:'新子任务',remote:undefined,status:'running',terminal:false,createdAt:new Date().toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until(`${badge}?.textContent === "2" && ${badge}.hasAttribute("data-spinning")`);
-    await click('.assistant-task-bubble[data-status=completed]');
     await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
+    assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要（1 个子 Agent 运行中或排队）');
+    await click('.assistant-task-bubble[data-status=completed]');
+    assert.equal(await read(`${badge}.textContent`), '1', 'opening a finished child leaves the active count intact');
     await read(`fixture.tasks[2]={...fixture.tasks[2],status:'completed',terminal:true,completedAt:new Date().toISOString()};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until(`${badge}?.textContent === "1" && !${badge}.hasAttribute("data-spinning")`);
+    await until(`!${badge}`);
     await read(`document.querySelector('[data-work-summary-toggle]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}));void 0`);
     await until('document.querySelector(".conversation-work-summary.soft-panel-visible .work-summary-subagent-list")');
-    assert.equal(await read(`${badge}.textContent`), '1', 'hover preview does not mark results viewed');
+    assert.equal(await read('document.querySelectorAll(".work-summary-subagent-list .work-summary-subagent-status.complete").length'), 2,
+      'the work summary still lists both completed child conversations');
     await click('[data-work-summary-toggle]');
-    await until(`!${badge}`);
+    await until('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-expanded")==="true"');
     await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));void 0');
     await until('!document.querySelector(".conversation-work-summary")');
     await menu();await choose('重置上下文');await until('document.querySelector(".confirm-action-dialog[open]")');

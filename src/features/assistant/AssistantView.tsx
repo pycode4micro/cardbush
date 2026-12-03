@@ -31,8 +31,7 @@ import '../chat/conversationComposerLayout.css';
 import './assistant.css';
 import { useLoopSubagentTasks } from '../subagents/useLoopSubagentTasks';
 import { AssistantTaskBubble } from './AssistantTaskBubble';
-import { childConversationSummaries } from '../subagents/subagentTaskPresentation';
-import { useAssistantSubagentBadge } from './useAssistantSubagentBadge';
+import { childConversationSummaries, isQueuedSubagentTask } from '../subagents/subagentTaskPresentation';
 import { PromptReferenceFallback } from '../composer/PromptReferenceLink';
 import { usePublishRegionConversation } from '../inspector/RegionConversationContext';
 import { localInspectorWorkspace } from '../inspector/inspectorSessions';
@@ -100,7 +99,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     (task.createdAt || task.startedAt || '') >= firstEntryAt), [allTasks, firstEntryAt]);
   const taskSummaries = useMemo(() => childConversationSummaries(currentTasks), [currentTasks]);
   const tasks = taskSummaries.filter(task => task.origin === 'subagent');
-  const subagentBadge = useAssistantSubagentBadge(taskSummaries, active && !floating && ready);
+  const activeTasks = taskSummaries.filter(task => !task.terminal);
   const timeline = [...pageEntries.map(entry => ({ key: entry.id, at: entry.createdAt, entry })),
     ...tasks.map(task => ({ key: task.taskId!, at: task.createdAt || task.startedAt || '', task }))]
     .sort((a, b) => a.at.localeCompare(b.at));
@@ -149,7 +148,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   const chatBody = useRef<HTMLDivElement>(null), activeRef = useRef(active); activeRef.current = active;
   const scroller = useRef<HTMLDivElement>(null), composerDock = useRef<HTMLDivElement>(null);
   const viewport = useAssistantViewport({ active: active && !floating, bodyRef: chatBody, dockRef: composerDock, scrollerRef: scroller, revision: lastPageEntry, portaled: Boolean(composerPortalTarget) });
-  const summary = useConversationWorkSummary(chatBody, sessionId, inspectorOpen, () => subagentBadge.markSeen());
+  const summary = useConversationWorkSummary(chatBody, sessionId, inspectorOpen);
   const activeEvent = useAssistantEventExecution();
   const historyLoaded = useRef(false), animationTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [arriving, setArriving] = useState<Set<string>>(() => new Set());
@@ -393,7 +392,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       {'tasks' in row
         ? <div className="message-list-item assistant-message-row">
           <div className="assistant-task-strip">
-            {row.tasks.map(task => <AssistantTaskBubble key={task.taskId} task={task} language={language} onOpen={() => subagentBadge.markSeen(task)}/>)}
+            {row.tasks.map(task => <AssistantTaskBubble key={task.taskId} task={task} language={language}/>)}
           </div>
         </div>
         : renderTimelineMessage(row.entry, quick)}
@@ -422,7 +421,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     <TopBar language={language} inspectorOpen={inspectorOpen} onToggleInspector={onToggleInspector}
       actionsTarget={headerActionsTarget} showActionTooltips={Boolean(headerActionsTarget)}
       conversationContentAvailable={workSummaryAvailable && (timeline.length > 0 || taskSummaries.length > 0 || Boolean(activeEvent))} workSummaryVisible={summary.showWorkSummary}
-      workSummarySubagents={subagentBadge.badge}
+      workSummarySubagents={{ active: activeTasks.length, spinning: activeTasks.some(task => !isQueuedSubagentTask(task)) }}
       workSummaryHoverProps={summary.workSummaryHoverProps} onToggleWorkSummary={summary.toggleWorkSummary}/>
     {eventDialog && active && <AssistantEventsDialog language={language} initialEventId={eventDialog.eventId} close={() => setEventDialog(undefined)}/>}
     {active && management?.permissions[0] && <AssistantPermissionCard key={management.permissions[0].permissionId}

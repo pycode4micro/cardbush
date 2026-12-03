@@ -33,7 +33,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
         h('main',{className:'desktop-shell'+(layout.sidebarCollapsed?' sidebar-is-collapsed':'') ,'data-settings-visible':settings || undefined,'data-sidebar-layout':layout.drawerLayout?'drawer':'docked'},
           h(views.WindowSidebarToggle,{language:'zh',collapsed:layout.sidebarCollapsed,onToggle:toggle}),
           h(views.CompactSidebarBackdrop,{visible:layout.compactLayout&&!layout.sidebarCollapsed,language:'zh',onClose:close}),
-          h('div',{ref:setPinnedHost, popover:'manual', id:'compact-pins'}), h(views.ChatSidebar,{recentList:pinnedHost && {tab:'pinned', element:pinnedHost, selectedId:'draft', limit:40, select:()=>{setHistory(true);close();}, enter:()=>{},more:noop},language:'zh',section:'chat',activeConversationId:'draft',projects:[],
+          h('div',{ref:setPinnedHost, popover:'manual', id:'compact-pins'}), h(views.ChatSidebar,{recentList:pinnedHost && {tab:'pinned', element:pinnedHost, selectedId:'draft', limit:40, enter:()=>{setHistory(true);close();},more:noop},language:'zh',section:'chat',activeConversationId:'draft',projects:[],
             conversations:[{id:'draft',title:'今天有更新邮件么',preview:'',updatedAt:''}],changeReportsByConversation:{},railCollapsed:layout.sidebarCollapsed,onExpandRail:()=>layout.setSidebarCollapsed(false),
             onSectionChange:close,onConversationChange:()=>{setHistory(true);if(layout.compactLayout)close();},onCreateConversation:()=>{setHistory(false);if(layout.compactLayout)close();},
             onAddProject:noop,onProjectAction:noop,onDeleteConversation:noop,onRenameConversation:async()=>true,onOpenConversationChanges:noop,onOpenSettings:()=>{close();setSettings(true);},onOpenPlugins:noop,onOpenSearch:noop}),

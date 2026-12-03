@@ -23,7 +23,7 @@ export function TopBar({
   language: AppLanguage;
   conversationContentAvailable?: boolean;
   workSummaryVisible?: boolean;
-  workSummarySubagents?: { active: number; unread: number; spinning: boolean };
+  workSummarySubagents?: { active: number; spinning: boolean };
   inspectorOpen: boolean;
   onToggleWorkSummary?: (anchor: HTMLElement) => void;
   workSummaryHoverProps?: ComponentProps<'button'>;
@@ -33,10 +33,10 @@ export function TopBar({
   showActionTooltips?: boolean;
 }) {
   const t = uiText(language);
-  const subagentCount = (workSummarySubagents?.active ?? 0) + (workSummarySubagents?.unread ?? 0);
+  const subagentCount = workSummarySubagents?.active ?? 0;
   const number = new Intl.NumberFormat(resolveUiLanguage(language));
-  const summaryLabel = subagentCount && workSummarySubagents
-    ? t('topBar.workSummarySubagentActivity', { active: number.format(workSummarySubagents.active), unread: number.format(workSummarySubagents.unread) })
+  const summaryLabel = subagentCount > 0
+    ? t('topBar.workSummarySubagentActivity', { active: number.format(subagentCount) })
     : t('topBar.showOrHideWorkSummary');
   const inspectorLabel = t(inspectorOpen ? 'app.closeInspector' : 'topBar.expandSidebar');
   const actions = (

@@ -51,11 +51,12 @@
 .sidebar-is-collapsed[data-sidebar-layout] .sidebar-footer { padding-inline: 0; margin-block-start: auto; }
 
 .desktop-shell[data-sidebar-layout="drawer"] { padding-inline-start: var(--sidebar-rail-width); }
-/* Keep the page backing under the glass. Center ordinary chats, including the
-   welcome canvas, in the part of the workspace beside the expanded drawer. */
+/* Keep the backing under the glass and size the conversation beside the drawer.
+   The offset must come out of the panel width, including for Assistant. */
 @media (min-width: 761px) {
   .desktop-shell[data-sidebar-layout="drawer"]:not(.sidebar-is-collapsed) > .main-stage > .chat-panel {
     margin-inline-start: clamp(0px, calc(100% - var(--conversation-pane-min-width)), calc(var(--sidebar-width) - var(--sidebar-rail-width)));
+    inline-size: auto;
   }
 }
 .desktop-shell[data-sidebar-layout="drawer"] > .sidebar {
