@@ -44,32 +44,22 @@ assert.match(main, /attention:consume-open-session/);
 assert.match(main, /mainWindow\.restore\(\);[\s\S]*?mainWindow\.show\(\);[\s\S]*?mainWindow\.focus\(\);[\s\S]*?mainWindow\.moveTop\(\)/);
 assert.match(main, /mainWindow\.setOverlayIcon\(/);
 assert.match(main, /attention:set-count/);
-assert.match(main, /const cardbushProductionAppUserModelId = 'com\.cardbush\.desktop'/);
-assert.match(
-  main,
-  /`\$\{cardbushProductionAppUserModelId\}\.development\.\$\{cardbushDevelopmentRuntimeIdentity\}`/,
-);
-assert.match(main, /app\.setAppUserModelId\(cardbushAppUserModelId\)/);
-assert.match(
-  main,
-  /match\(\/\^cardbush-dev-\(\[a-f0-9\]\+\)\\\.exe\$\/i\)/,
-  'development AppUserModelId should track the branded runtime icon identity',
-);
-assert.match(
-  main,
-  /development\.\$\{cardbushDevelopmentRuntimeIdentity\}/,
-  'development taskbar grouping should invalidate stale icon caches when the runtime icon changes',
-);
+assert.match(main, /cardbushAppUserModelId = windowsShellAppUserModelId\(\{\s*msix: process\.windowsStore === true, packaged: cardbushRuntimeIsPackaged, executablePath: process\.execPath/);
+const processIdentityWrites = main.split(/\r?\n/).filter(line => line.includes('app.setAppUserModelId('));
+assert.ok(processIdentityWrites.length > 0, 'standalone Windows startup sets its explicit AppUserModelID');
+for (const line of processIdentityWrites) {
+  assert.match(line, /if \(cardbushAppUserModelId\) app\.setAppUserModelId\(cardbushAppUserModelId\)/);
+}
 assert.match(main, /window\.setIcon\(icon\)/);
 assert.match(main, /const logoAssetNames = \['cardbush-app-icon\.png', 'cardbush\.ico'\]/);
 assert.match(main, /const icon = loadCardbushTrayIcon\(32\)/);
 assert.match(main, /function cropTransparentIconPadding\(image: NativeImage\)/);
 assert.match(main, /const cropped = cropTransparentIconPadding\(image\)/);
 assert.match(main, /const safePadding = Math\.ceil\(Math\.max\(contentWidth, contentHeight\) \* 0\.06\)/);
-assert.match(main, /window\.setAppDetails\(\{[\s\S]*?appIconPath:/);
+assert.match(main, /if \(cardbushAppUserModelId\) window\.setAppDetails\(\{\s*appId: cardbushAppUserModelId,[\s\S]*?appIconPath:/);
 assert.match(main, /relaunchCommand:\s*windowsRelaunchCommand\(\)/);
 assert.match(main, /relaunchDisplayName:\s*cardbushDisplayName/);
-assert.match(main, /function ensureWindowsTaskbarShortcut\(\)/);
+assert.match(main, /function ensureWindowsTaskbarShortcut\(\) \{\s*if \(process\.platform !== 'win32' \|\| !cardbushAppUserModelId\) \{\s*return false;/);
 assert.match(main, /Start Menu'[\s\S]*?'Programs'/);
 assert.match(main, /const operation = fs\.existsSync\(shortcutPath\) \? 'replace' : 'create'/);
 assert.match(main, /shell\.writeShortcutLink\(shortcutPath, operation/);

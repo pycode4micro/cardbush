@@ -60,7 +60,7 @@ import { sendToLiveRenderer } from './rendererDelivery';
 import { restoreEditorFocus } from './rendererFocus';
 import { windowMenuContext, executeWindowMenuAction } from './windowMenu';
 import { WindowScrollDiagnostics } from './windowScrollDiagnostics';
-import { windowsShellIconPath } from './windowsAppIdentity';
+import { windowsShellAppUserModelId, windowsShellIconPath } from './windowsAppIdentity';
 import { buildFileContextMenu, type FileContextMenuOptions } from './fileContextMenu';
 import { PluginMarketplaceService } from './pluginMarketplaces';
 import { collectPluginAcquisitionCache, runAcquisitionCommand } from './pluginAcquisition';
@@ -120,7 +120,6 @@ import { connectorDataRoot } from './browserConnectorFiles';
 const devServerUrl = process.env.CARDBUSH_ELECTRON_DEV_SERVER_URL?.trim();
 const localFileProtocol = 'cardbush-file';
 let modelPreviewService: ModelPreviewService | undefined;
-const cardbushProductionAppUserModelId = 'com.cardbush.desktop';
 const cardbushDevelopmentRuntime =
   process.env.CARDBUSH_DEVELOPMENT_RUNTIME?.trim() === '1';
 const cardbushRuntimeIsPackaged = app.isPackaged && !cardbushDevelopmentRuntime;
@@ -131,14 +130,9 @@ process.env.CARDBUSH_PROCESS_HOST_DIRECTORY = cardbushRuntimeIsPackaged
 process.env.CARDBUSH_MSIX_INSTALL_ROOT = process.windowsStore === true ? path.dirname(process.execPath) : '';
 const windowCompositionDebugEnabled =
   process.env.CARDBUSH_WINDOW_COMPOSITION_DEBUG?.trim() === '1';
-const cardbushDevelopmentRuntimeIdentity =
-  path
-    .basename(process.execPath)
-    .match(/^cardbush-dev-([a-f0-9]+)\.exe$/i)?.[1]
-    ?.toLowerCase() ?? 'default';
-const cardbushAppUserModelId = cardbushRuntimeIsPackaged
-  ? cardbushProductionAppUserModelId
-  : `${cardbushProductionAppUserModelId}.development.${cardbushDevelopmentRuntimeIdentity}`;
+const cardbushAppUserModelId = windowsShellAppUserModelId({
+  msix: process.windowsStore === true, packaged: cardbushRuntimeIsPackaged, executablePath: process.execPath,
+});
 const cardbushDisplayName = 'cardbush';
 const desktopStartupStartedAt = Date.now();
 const runtimeStartupStatusChannel = 'app:runtime-startup-status';
@@ -377,7 +371,7 @@ const packagedSmokeRendererReady = new Promise<void>((resolve) => {
 });
 if (process.platform === 'win32') {
   app.setName(cardbushDisplayName);
-  app.setAppUserModelId(cardbushAppUserModelId);
+  if (cardbushAppUserModelId) app.setAppUserModelId(cardbushAppUserModelId);
 }
 const applicationInstance = installApplicationInstance(app, showMainWindow);
 let sessionAttentionCount = 0;
@@ -1408,7 +1402,7 @@ function applyCardbushWindowIcon(
     executablePath: process.execPath, candidates: cardbushIconAssetPaths('cardbush.ico') });
   try {
     window.setIcon(icon);
-    window.setAppDetails({
+    if (cardbushAppUserModelId) window.setAppDetails({
       appId: cardbushAppUserModelId,
       ...(iconPath ? { appIconPath: iconPath, appIconIndex: 0 } : {}),
       relaunchCommand: windowsRelaunchCommand(),
@@ -1430,7 +1424,7 @@ function applyCardbushWindowIcon(
         iconPath: iconPath ?? '',
         iconPathExists: Boolean(iconPath),
         iconSize: icon.getSize(),
-        relaunchCommand: windowsRelaunchCommand(),
+        relaunchCommand: cardbushAppUserModelId ? windowsRelaunchCommand() : '',
       });
     }
   } catch (error) {
@@ -1447,7 +1441,7 @@ function applyCardbushWindowIcon(
 }
 
 function ensureWindowsTaskbarShortcut() {
-  if (process.platform !== 'win32') {
+  if (process.platform !== 'win32' || !cardbushAppUserModelId) {
     return false;
   }
   const iconPath = windowsShellIconPath({ packaged: cardbushRuntimeIsPackaged,
@@ -3673,7 +3667,7 @@ app.whenReady().then(async () => {
     await localModelAccessBroker.start(app.getPath('userData'), browserConnectorNativeHostPath());
   } catch { console.warn('[local-model-access] Desktop account bridge could not start.'); }
   if (process.platform === 'win32') {
-    app.setAppUserModelId(cardbushAppUserModelId);
+    if (cardbushAppUserModelId) app.setAppUserModelId(cardbushAppUserModelId);
     Notification.handleActivation((details) => {
       const target = decodeSessionAttentionActivation(details.arguments);
       if (target) {

@@ -52,7 +52,7 @@ npm run package:msix -- --test
 必须核对：
 
 - 包身份下启动、持久化、Runtime 子进程、终端、搜索、插件、浏览器、更新和卸载。
-- 通知、任务栏身份及快捷方式（当前使用桌面 AppUserModelID）。
+- 使用 Windows 注册的 MSIX 应用标识验证通知、任务栏归组和从固定项重新启动。
 - 用本次打包扩展真实配对 Chrome 和 Edge；先重新加载旧的 unpacked 扩展。记录 manifest 版本，验证同时独立配对、默认选择、显式切换、会话隔离及单独撤销。连接使用鉴权 loopback WebSocket；包数据在 LocalState/browser-connector，无 Native Messaging、执行别名或虚拟化豁免。
 - 核对 `preference.json/pairing.json/routes.json/bridge.json`。普通退出保留配对/路由；暂时禁用停止控制并保留配对；移除连接撤销对应凭据，移除配置撤销全部；共享本机 broker 保留无效路由，旧独立连接器则清理 routes 文件。离线/撤销不能静默切换或重放不确定操作。
 - 显式禁用、撤销、App/浏览器重启、端口占用、升级及旧外部注册迁移；清理命令在退出 CardBush 后于包身份外运行。

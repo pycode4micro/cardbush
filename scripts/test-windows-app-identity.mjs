@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { windowsShellIconPath } from '../dist-electron/windowsAppIdentity.js';
+import { windowsShellAppUserModelId, windowsShellIconPath } from '../dist-electron/windowsAppIdentity.js';
+
+test('an installed MSIX inherits its Windows package identity', () => {
+  assert.equal(windowsShellAppUserModelId({ msix: true, packaged: true,
+    executablePath: 'C:/Program Files/WindowsApps/CardBush.PackagingTest_1.0.0.0_x64__example/app/CardBush.exe' }), undefined);
+});
+
+test('the standalone installer and development launchers retain their own stable Shell identities', () => {
+  assert.equal(windowsShellAppUserModelId({ msix: false, packaged: true,
+    executablePath: 'C:/Program Files/CardBush/CardBush.exe' }), 'com.cardbush.desktop');
+  const developmentId = executablePath => windowsShellAppUserModelId({ msix: false, packaged: false, executablePath });
+  assert.equal(developmentId('C:/workspace/cardbush-dev-A12B.exe'), 'com.cardbush.desktop.development.a12b');
+  assert.equal(developmentId('C:\\workspace\\cardbush-dev-e56f.exe'), 'com.cardbush.desktop.development.e56f');
+  assert.equal(developmentId('C:/workspace/electron.exe'), 'com.cardbush.desktop.development.default');
+});
 
 test('packaged Shell identity uses the branded executable even when Electron can read ASAR icons', () => {
   const executablePath = 'C:\\Program Files\\应用 space\\CardBush.exe';

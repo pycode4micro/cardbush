@@ -105,8 +105,8 @@ In particular verify:
 
 - Startup, persistence, runtime child processes, terminal, bundled search, plugins,
   browser, update and uninstall behavior under the MSIX package identity.
-- Notifications, taskbar identity and shortcut handling, which currently use the
-  desktop application's AppUserModelID.
+- Notifications, taskbar grouping and relaunch from a pinned shortcut using the
+  Windows-registered MSIX application identity.
 - Browser Use: pair real Chrome and Edge with the extension bundled in this build over
   authenticated loopback WebSocket. Reload old loaded extension copies first.
   Validate simultaneous independent pairings, default selection, explicit switching,

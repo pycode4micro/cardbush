@@ -38,6 +38,15 @@ try {
   const runtimeRelative = path.relative(root, isolatedExecutable);
   const outsideCheckout = path.isAbsolute(runtimeRelative) || runtimeRelative.startsWith(`..${path.sep}`);
   report.isolation = { outsideCheckout, installed, sourceExecutable: executable, executable: isolatedExecutable };
+  if (process.platform === 'win32' && report.success) {
+    const entries = (await readFile(path.join(userDataPath, 'logs', 'taskbar.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line).payload);
+    const windowEntry = entries.find(entry => entry.stage === 'create-window');
+    assert.equal(windowEntry?.success, true, 'The packaged window must load its Windows icon.');
+    assert.equal(windowEntry.appId, installed ? undefined : 'com.cardbush.desktop',
+      'Installed MSIX windows inherit the registered package identity; standalone windows use the installer identity.');
+    assert.equal(Boolean(windowEntry.relaunchCommand), !installed, 'Use the Windows package activation entry for MSIX relaunch.');
+    report.taskbarIdentity = installed ? 'windows_package' : windowEntry.appId;
+  }
   // Preserve failures too; a package that cannot boot needs a useful receipt.
   if (process.env.CARDBUSH_SMOKE_REPORT) await writeFile(process.env.CARDBUSH_SMOKE_REPORT, JSON.stringify(report, null, 2) + '\n');
   assert.equal(exitCode, 0, report.error || `Packaged app exited with ${exitCode}.`);
@@ -59,6 +68,7 @@ try {
     isolated: true, installed,
     elapsedMs: report.elapsedMs,
     runtimeElapsedMs: report.runtimeStatus?.elapsedMs,
+    taskbarIdentity: report.taskbarIdentity,
     assets: report.assets,
   }));
 } finally {
