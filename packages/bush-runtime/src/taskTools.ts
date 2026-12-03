@@ -172,6 +172,21 @@ export class RuntimeTaskTools {
         ...(progress ? { progress } : {}), ...(unchanged ? { unchanged: true } : read?.result !== undefined ? { result: read.result } : {}),
         controls: { stop: !!stop, cancel_observation: !!cancelObservation } }, reserveResult: read?.reserveResult ?? task.reserveResult };
     }));
+    context.signal?.throwIfAborted();
+    const deliveries = reads.flatMap((read): Parameters<typeof taskReceiptDelivery>[1] => {
+      const { row, reserveResult } = read;
+      if (!reserveResult || taskPending(row) || !('result' in row)) return [];
+      // Script completions can also arrive through the automatic result queue.
+      // Claim before projection so two awaits in one model batch cannot both return the payload.
+      if (context.turn && input.action === 'await' && row.kind === 'script') {
+        const lease = reserveResult();
+        if (lease) return [{ lease, value: row, taskId: row.task_id }];
+        const { result: _payload, ...status } = row;
+        read.row = status;
+        return [];
+      }
+      return [{ reserveResult, value: row, taskId: row.task_id }];
+    });
     const result = { ...(wake ? { wake_reason: wake } : {}), ...(controls.length ? { controls } : {}),
       ...(snapshot.unavailable_sources.length ? { complete: false, unavailable_sources: snapshot.unavailable_sources, note: 'Unavailable sources do not prove tasks ended or never started. Inspect the original handles before retrying.' } : {}),
       ...(input.action === 'await' && !input.task_ids && all.filter(taskPending).length > selected.length ? { selection_limited: true, pending_count: snapshot.handles.filter(taskPending).length } : {}),
@@ -179,10 +194,6 @@ export class RuntimeTaskTools {
       tasks: reads.map(read => read.row),
       after: Object.fromEntries(reads.map(({ row }) => [row.task_id, row.revision])),
     };
-    context.signal?.throwIfAborted();
-    return taskReceiptDelivery(result, reads.flatMap(({ row, reserveResult }) => {
-      if (!reserveResult || taskPending(row) || !('result' in row)) return [];
-      return [{ reserveResult, value: row, taskId: row.task_id }];
-    }), context.signal);
+    return taskReceiptDelivery(result, deliveries, context.signal);
   }
 }

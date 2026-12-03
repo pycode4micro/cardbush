@@ -863,8 +863,8 @@ export class InMemoryRuntimeHost {
     };
     this.#teams.register(this.#toolRegistry);
     registerBuiltinToolDisclosure(this.#toolRegistry);
-    this.#asyncJobs = new RuntimeAsyncJobs(this.#toolExecutions, (session, turn, id, result) =>
-      this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result));
+    this.#asyncJobs = new RuntimeAsyncJobs(this.#toolExecutions, (session, turn, id, result, reference) =>
+      this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result, reference), this.#subagentTasks.delivery);
     registerAsyncInteraction(this.#toolRegistry, this.#solutions, this.#asyncJobs);
     registerToolScript(this.#toolRegistry, this.#asyncJobs);
     const taskTools = new RuntimeTaskTools((context, promises, mode, signal, duration) =>
@@ -2536,6 +2536,7 @@ export class InMemoryRuntimeHost {
     this.#toolLoops.add(toolLoop);
     let messages: ModelMessage[] = [...input.messages];
     let round = input.nextRound - 1;
+    let scriptBeforeNextRequest: string | undefined;
     let emptyStopRetries = 0;
     let referenceRetries = input.sessionCommit?.generatedMessages.filter(message => message.messageId.startsWith(`msg_reference_${request.turnId}_`)).length ?? 0;
     let toolCallRepairAttempts = input.sessionCommit?.toolCallRepairAttempts ?? 0;
@@ -3012,6 +3013,17 @@ export class InMemoryRuntimeHost {
         if (catalogUpdate) {
           messages.push(catalogUpdate);
           generatedMessages.push({ messageId: `plugin_catalog_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message: catalogUpdate });
+        }
+        const previousScript = scriptBeforeNextRequest;
+        scriptBeforeNextRequest = undefined;
+        if (previousScript && !compactionTransaction && !activeContextCompaction) {
+          const script = this.#asyncJobs.scriptObservation(request.sessionId, request.turnId, previousScript);
+          const pending = script && this.#undeliveredAgentGuidance(turnKey).find(entry => entry.taskId === script.taskId);
+          // Give a sole script a short chance to deliver via the existing queue.
+          // User/peer guidance, approval and cancellation can end the observation.
+          if (script && pending && !pending.settled) {
+            await this.#turnSignals.wait(request.sessionId, request.turnId, [pending.promise, script.permissionRequested], 'any', input.signal, 100);
+          }
         }
         // Also drain at entry: guidance can arrive during preflight/retry recovery,
         // before there is a model request to interrupt. Maintenance is atomic.
@@ -4345,6 +4357,9 @@ export class InMemoryRuntimeHost {
           generatedMessages,
         });
         messages = appliedGuidance.messages;
+        if (!appliedGuidance.count && completedRound.toolCalls.length === 1 && completedRound.toolCalls[0]?.name === 'run_tools') {
+          scriptBeforeNextRequest = completedRound.toolCalls[0].id;
+        }
         if (toolRound.childApprovals && !input.signal?.aborted && completedRound.finishReason !== 'length' &&
             !(this.#pendingAgentGuidance.get(turnKey)?.length ?? 0) && !this.#conversations.hasPending(request.sessionId, request.turnId)) {
           for (const id of toolRound.childApprovals) approvedInteractions.add(id);
