@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { open, readdir, stat } from 'node:fs/promises';
+import { open, readFile, readdir, stat } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
@@ -23,6 +23,7 @@ export function pluginRuntimeSource(path: string) {
 type CachedFile = { stamp: string; hash: string };
 const roots = new Map<string, Map<string, CachedFile>>();
 const stamp = (info: Stats) => [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':');
+const sourceChanged = 'Plugin source changed while refreshing. Wait for the package update to finish and refresh again.';
 
 async function fileIdentity(path: string): Promise<{ stamp: string; physical: boolean }> {
   if (process.versions.electron) {
@@ -48,6 +49,14 @@ async function fileHash(path: string, previous: CachedFile | undefined): Promise
   const current = await fileIdentity(path);
   const pathStamp = current.stamp;
   if (previous?.stamp === pathStamp) return previous;
+  if (!current.physical) {
+    // Electron can read ASAR bytes directly. Opening a packed entry first
+    // extracts a temporary file, which can fail during concurrent Windows scans.
+    const hash = createHash('sha256').update(await readFile(path)).digest('hex');
+    if (pathStamp !== (await fileIdentity(path)).stamp) throw new Error(sourceChanged);
+    return { stamp: pathStamp, hash };
+  }
+
   const file = await open(path, 'r');
   try {
     const info = await file.stat();
@@ -60,11 +69,8 @@ async function fileHash(path: string, previous: CachedFile | undefined): Promise
       if (!bytesRead) break;
       hash.update(buffer.subarray(0, bytesRead));
     }
-    // ASAR open() returns a temporary extracted file. Validate that handle and
-    // its container independently; physical paths must also match the handle.
-    if (before !== stamp(await file.stat()) || pathStamp !== (await fileIdentity(path)).stamp ||
-      (current.physical && before !== pathStamp)) {
-      throw new Error('Plugin source changed while refreshing. Wait for the package update to finish and refresh again.');
+    if (before !== stamp(await file.stat()) || pathStamp !== (await fileIdentity(path)).stamp || before !== pathStamp) {
+      throw new Error(sourceChanged);
     }
     return { stamp: pathStamp, hash: hash.digest('hex') };
   } finally { await file.close(); }

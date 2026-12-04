@@ -4,11 +4,14 @@ import { mkdtemp, writeFile, rm, access, cp, mkdir, copyFile, realpath } from 'n
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { loadProductPluginCatalog, loadEnabledProductPluginMcpServers, loadEnabledProductPluginSkillRootEntries } from '../dist-electron/productPlugins.js';
 import { listProductSkills } from '../dist-electron/productSkills.js';
+import { pluginRuntimeFingerprint } from '../dist-electron/pluginRuntimeFingerprint.js';
 import { assistantProfileSchema, PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
 import { InMemoryRuntimeHost, SessionStore, SubagentTaskStore, ToolExecutionCoordinator, ToolRegistry } from '@cardbush/bush-runtime';
 import { libraries } from '@cardbush/document-tools/sdk';
@@ -241,6 +244,37 @@ test('document launcher also runs under the shipped Electron executable', { skip
   assert.equal(result.isError, undefined, JSON.stringify(result));
   assert.equal(JSON.parse(result.content[0].text).ready, true);
   await client.close();
+});
+
+test('concurrent Electron plugin fingerprints read packed entries without opening temporary extractions', { timeout: 15000 }, async t => {
+  const { root } = await fixture(t);
+  const stage = join(root, 'stage');
+  const archive = join(root, 'plugins.asar');
+  await mkdir(stage);
+  await writeFile(join(stage, 'entry.cjs'), 'module.exports = true;\n');
+  const { createPackage } = await import('@electron/asar');
+  await createPackage(stage, archive);
+  const version = '1.0.0';
+  const expected = await pluginRuntimeFingerprint(stage, version);
+
+  const probe = `
+    const assert = require('node:assert/strict');
+    const { sep } = require('node:path');
+    const fs = require('node:fs/promises');
+    const [implementation, archive, version, expected] = process.argv.slice(1);
+    const open = fs.open;
+    fs.open = (file, ...args) => {
+      assert.ok(typeof file !== 'string' || !file.startsWith(archive + sep),
+        'Opening a packed entry extracts a temporary file and can fail on Windows');
+      return open(file, ...args);
+    };
+    const { pluginRuntimeFingerprint } = require(implementation);
+    Promise.all(Array.from({ length: 8 }, () => pluginRuntimeFingerprint(archive, version)))
+      .then(results => assert.deepEqual(results, Array(8).fill(expected)))
+      .catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+  await promisify(execFile)(require('electron'), ['-e', probe, resolve('dist-electron/pluginRuntimeFingerprint.js'),
+    archive, version, expected], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: 10000 });
 });
 
 test('ASAR plugin and worker can create and render a PDF with a real external working directory', { timeout: 45000 }, async t => {
