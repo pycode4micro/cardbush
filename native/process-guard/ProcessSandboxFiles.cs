@@ -13,9 +13,11 @@ internal static partial class CardBushProcessHost
     private sealed class SandboxAclException : Win32Exception
     {
         public readonly string FilePath;
+        public readonly string Operation;
         public SandboxAclException(int code, string operation, string path) : base(code, operation + ": " + path)
         {
             FilePath = path;
+            Operation = operation;
         }
     }
 
@@ -30,20 +32,59 @@ internal static partial class CardBushProcessHost
                 var pending = new Stack<string>(); pending.Push(root);
                 while (pending.Count > 0) {
                     string path = pending.Pop();
-                    IntPtr handle = OpenScopeDirectory(path, 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
-                    Check(handle != new IntPtr(-1), "Pin sandbox tree entry");
+                    IntPtr handle = OpenScopeDirectory(ExtendedSandboxTreePath(path), 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+                    if (handle == new IntPtr(-1)) throw new SandboxAclException(Marshal.GetLastWin32Error(), "Pin sandbox tree entry", path);
                     handles.Add(handle);
                     WorkspaceHandleInformation info;
                     Check(GetWorkspaceHandleInformation(handle, out info), "Inspect sandbox tree entry");
                     if ((info.Attributes & 0x400) != 0) continue;
                     if ((info.Attributes & 0x10) != 0) {
-                        foreach (string child in Directory.EnumerateFileSystemEntries(path)) pending.Push(child);
+                        foreach (string child in SandboxTreeEntries(path)) pending.Push(child);
                     } else if (info.Links != 1) throw new IOException("Sandbox access cannot include a file with multiple hard links: " + path + ". No command was started.");
                 }
             } catch { Dispose(); throw; }
         }
         public void Dispose() { foreach (IntPtr handle in handles) CloseHandle(handle); handles.Clear(); }
     }
+
+    // The policy validates the canonical local root. Descendants come from
+    // directory enumeration, while pinned ancestors prevent name replacement.
+    // Keep policy identities in DOS form and use extended paths only for I/O.
+    private static string ExtendedSandboxTreePath(string path) { return @"\\?\" + path; }
+
+    private static IEnumerable<string> SandboxTreeEntries(string directory)
+    {
+        string prefix = directory.TrimEnd('\\') + "\\";
+        SandboxFindData entry;
+        IntPtr search = FindFirstSandboxEntry(ExtendedSandboxTreePath(prefix + "*"), out entry);
+        if (search == new IntPtr(-1)) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 2) yield break; // No matching children in the pinned directory.
+            throw new SandboxAclException(error, "Enumerate sandbox tree", directory);
+        }
+        try {
+            do {
+                if (entry.Name != "." && entry.Name != "..") yield return prefix + entry.Name;
+            } while (FindNextSandboxEntry(search, out entry));
+            int error = Marshal.GetLastWin32Error();
+            if (error != 18) throw new SandboxAclException(error, "Enumerate sandbox tree", directory);
+        } finally { CloseSandboxSearch(search); }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct SandboxFindData {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+        public uint SizeHigh, SizeLow, Reserved0, Reserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string AlternateName;
+    }
+    [DllImport("kernel32.dll", EntryPoint = "FindFirstFileW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstSandboxEntry(string path, out SandboxFindData entry);
+    [DllImport("kernel32.dll", EntryPoint = "FindNextFileW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool FindNextSandboxEntry(IntPtr search, out SandboxFindData entry);
+    [DllImport("kernel32.dll", EntryPoint = "FindClose")]
+    private static extern bool CloseSandboxSearch(IntPtr search);
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct WorkspaceStandardInformation {

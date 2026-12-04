@@ -43,10 +43,10 @@ export function projectTerminalResult(result: unknown, maxChars: number): string
   const full = renderTerminalResult(result);
   if (full === undefined || full.length <= maxChars) return full;
   const value = result as Record<string, unknown>;
-  const essentials: Record<string, unknown> = Object.fromEntries(['terminalSessionId', 'state', 'exitCode', 'signal', 'errorCode', 'nativeErrorCode', 'commandStarted', 'supervisorExitCode', 'cwd', 'resolvedShell'].flatMap(key => {
+  const essentials: Record<string, unknown> = Object.fromEntries(['terminalSessionId', 'state', 'exitCode', 'signal', 'errorCode', 'nativeErrorCode', 'commandStarted', 'supervisorExitCode', 'sandboxPath', 'sandboxOperation', 'cwd', 'resolvedShell'].flatMap(key => {
     const item = value[key];
     return item === null || typeof item === 'number' || typeof item === 'string' || typeof item === 'boolean'
-      ? [[key, typeof item === 'string' ? item.slice(0, 160) : item]] : [];
+      ? [[key, typeof item === 'string' ? item.slice(0, key === 'sandboxPath' ? 1024 : 160) : item]] : [];
   }));
   const diagnostic = value.shellDiagnostic as Record<string, unknown> | undefined;
   if (diagnostic?.source === 'powershell') essentials.shellDiagnostic = {

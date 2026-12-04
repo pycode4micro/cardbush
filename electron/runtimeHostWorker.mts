@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os';
+import { readVisualThemeContext } from './visualThemeContext.js';
 import { readAgentDesktopBridge, agentDesktopBridgeTransport, syncAgentDesktopBridgePolicy } from './agentDesktopBridge.mjs';
 import { z } from 'zod';
 import { parentPort as nodeParentPort } from 'node:worker_threads';
@@ -938,6 +939,7 @@ if (skillRoots.length > 0 || pluginRoots.length > 0) {
   }, loadSearchResultLimit);
 }
 
+const visualThemePath = process.env.CARDBUSH_THEME_CONTEXT_PATH?.trim();
 host = new InMemoryRuntimeHost({
   preparePluginSearch,
   loadPluginPackages: () => loadPluginSearchPackages(pluginRoots, process.env.CARDBUSH_APPS_CONFIG_PATH?.trim()),
@@ -954,6 +956,7 @@ host = new InMemoryRuntimeHost({
   // Product prompts no longer request tool_summary; reuse recorded tool facts.
   preferRecordedToolHandoffs: true,
   environmentSources: {
+    ...(visualThemePath ? { visualTheme: ({ signal }) => readVisualThemeContext(visualThemePath, signal) } : {}),
     hostResources: ({ request, signal }) => mcpHost.request('environment.snapshot', { sessionId: request.sessionId }, signal),
     mcp: () => ({ servers: (publishedMcpCatalog()?.servers ?? []).map(server => ({ id: server.id, health: server.health, updateState: server.updateState })) }),
   },

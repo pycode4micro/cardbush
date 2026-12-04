@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { RuntimeToolError } from '@cardbush/bush-protocol';
+import type { RuntimeToolError, ToolExecutionFacts } from '@cardbush/bush-protocol';
 import type { ToolHandlerContext, ToolPermissionWaitObserver } from './toolRegistry.js';
 import type { RuntimeTaskHandle, TaskSource } from './taskTools.js';
 import type { ToolExecutionStore } from './toolExecutionStore.js';
 import type { JoinedSubagentResult } from './subagentTool.js';
 import type { TaskResultDelivery, TaskResultReference } from './taskResultDelivery.js';
+import { toolFailureFacts } from './toolFailureFacts.js';
 
 type Job = RuntimeTaskHandle & { session: string; turn: string; toolCallId: string; controller: AbortController;
   completion: Promise<void>; permissionRequested: Promise<void>; hookStop?: string };
@@ -54,16 +55,27 @@ export class RuntimeAsyncJobs {
     const message = (async (): Promise<JoinedSubagentResult['message']> => {
       let result: unknown;
       let failure: RuntimeToolError | undefined;
+      let execution: ToolExecutionFacts | undefined;
       const hookMessages: string[] = [];
-      try { controller.signal.throwIfAborted(); result = await run(controller.signal, (messages, stop) => { hookMessages.push(...messages); job.hookStop ??= stop; }, onPermissionWait); job.status = 'completed'; }
-      catch (error) {
-        job.status = controller.signal.aborted ? 'cancelled' : 'failed';
+      try {
+        controller.signal.throwIfAborted();
+        result = await run(controller.signal, (messages, stop) => { hookMessages.push(...messages); job.hookStop ??= stop; }, onPermissionWait);
+        controller.signal.throwIfAborted();
+        job.status = 'completed';
+      } catch (rejection) {
+        const cancelled = controller.signal.aborted;
+        job.status = cancelled ? 'cancelled' : 'failed';
+        const error = cancelled ? controller.signal.reason : rejection;
         const code = (error as { code?: unknown })?.code;
-        const recovery = kind === 'script' ? 'inspect_existing' : 'do_not_retry';
-        failure = { kind: job.status === 'cancelled' ? 'cancelled' : 'tool',
-          code: job.status === 'cancelled' ? 'async_task_cancelled' : typeof code === 'string' && code.trim() ? code : 'async_task_failed',
+        const facts = toolFailureFacts(error);
+        const recovery = cancelled ? 'do_not_retry' : facts?.recovery ?? (kind === 'script' ? 'inspect_existing' : 'do_not_retry');
+        if (facts?.dispatch === 'not_started' && !cancelled) {
+          execution = { dispatch: facts.dispatch, effects: facts.effects, result: facts.result, recovery };
+        }
+        failure = { kind: cancelled ? 'cancelled' : 'tool',
+          code: cancelled ? 'async_task_cancelled' : typeof code === 'string' && code.trim() ? code : 'async_task_failed',
           message: error instanceof Error ? error.message : String(error),
-          details: { source: `${kind}_completion`, recovery, cause: (error as { details?: unknown })?.details } };
+          details: { source: `${kind}_completion`, recovery, ...(execution ? { execution } : {}), cause: (error as { details?: unknown })?.details } };
         result = { error: failure, recovery };
       } finally { outer?.removeEventListener('abort', cancel); permissionWaits.clear(); job.summary = undefined; }
       revise();
@@ -73,6 +85,7 @@ export class RuntimeAsyncJobs {
       this.store.record({ protocol: 'bush.tool_call.v1', id, name: `${kind}_completion`, argumentsText: '{}' },
         { requestId: context.requestId, sessionId: context.sessionId, turnId: context.turnId, round: 1, ordinal: 0 },
         { ...(failure ? { kind: job.status === 'cancelled' ? 'cancelled' as const : 'failed' as const, error: failure } : { kind: 'returned' as const, result }),
+          ...(execution ? { execution } : {}),
           actionManifest: { ...context.actionManifest, mutating: false, effect_kind: 'observation', operation: `${kind}.completion` }, workspaceChanges: [] }, rendered);
       const locator = `tool-result://${[context.sessionId, context.turnId, id].map(encodeURIComponent).join('/')}`;
       const receipt = { locator, ...(rendered.length <= 6000 ? { value: result } : { preview: rendered.slice(0, 6000), truncated: true }) };

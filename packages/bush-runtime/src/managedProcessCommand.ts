@@ -1,4 +1,4 @@
-import { spawnResourceManagedProcess, type ManagedProcessOptions, type ManagedProcessScope } from './processResourceGuard.js';
+import { processReportError, spawnResourceManagedProcess, type ManagedProcessOptions, type ManagedProcessScope } from './processResourceGuard.js';
 import { decodeCommandOutput } from '@cardbush/platform';
 import { processExecutionDeadline } from './processExecutionDeadline.js';
 
@@ -64,8 +64,7 @@ export async function runResourceManagedCommand(input: ManagedCommandOptions) {
       cancelDeadline?.();
       const report = await managed.complete();
       if (input.signal?.aborted) { reject(input.signal.reason); return; }
-      if (!failure && report?.code) failure = Object.assign(new Error(report.message), { code: report.code,
-        ...(report.sandboxPath ? { details: { sandboxPath: report.sandboxPath } } : {}) });
+      if (!failure && report?.code) failure = processReportError(report);
       if (failure) { reject(failure); return; }
       resolve({ stdout: output.text('stdout'), stderr: output.text('stderr'), exitCode, outputTruncated: output.truncated });
     });

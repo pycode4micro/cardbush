@@ -1,7 +1,7 @@
 import { commandInvocation, decodeCommandOutput as decodeProcessOutput, type CommandShell } from '@cardbush/platform';
 import { randomUUID } from 'node:crypto';
 import { spawnResourceManagedProcess, reserveProcessResources, isResourceAdmissionError, type ProcessResourceGovernor, type GuardedProcess } from './processResourceGuard.js';
-import { withToolFailureFacts } from './toolFailureFacts.js';
+import { commandNotStarted, withToolFailureFacts } from './toolFailureFacts.js';
 import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 import type { ExecutionSandboxPolicy } from './executionSandbox.js';
 import { decodeExclusiveResources, runtimeExclusiveResources } from './exclusiveResources.js';
@@ -34,6 +34,8 @@ interface ManagedTerminalSession {
   errorCode?: string;
   commandStarted?: boolean;
   nativeErrorCode?: number;
+  sandboxPath?: string;
+  sandboxOperation?: string;
   supervisorExitCode?: number;
   shellDiagnostic?: TerminalShellDiagnostic;
   hostCommandLookup?: HostCommandLookup;
@@ -241,6 +243,8 @@ export class TerminalSessionManager {
       }
       terminal.commandStarted = report?.commandStarted;
       terminal.nativeErrorCode = report?.nativeErrorCode || undefined;
+      terminal.sandboxPath = report?.sandboxPath;
+      terminal.sandboxOperation = report?.sandboxOperation;
       terminal.state = terminal.stopRequested ? "stopped" : terminal.error || terminal.errorCode ? "failed" : "exited";
       terminal.exitCode = report?.commandStarted === false ? null : exitCode;
       if (report?.commandStarted === false && exitCode !== null) terminal.supervisorExitCode = exitCode;
@@ -416,7 +420,7 @@ export class TerminalSessionManager {
       terminal.stdoutBytes = 0; terminal.stderrBytes = 0;
       terminal.stdoutTruncated = false; terminal.stderrTruncated = false;
     }
-    return {
+    const receipt = {
       terminalSessionId: terminal.sessionId,
       pid: terminal.pid,
       state: terminal.state,
@@ -436,6 +440,8 @@ export class TerminalSessionManager {
       ...(terminal.errorCode ? { errorCode: terminal.errorCode } : {}),
       ...(terminal.commandStarted === undefined ? {} : { commandStarted: terminal.commandStarted }),
       ...(terminal.nativeErrorCode === undefined ? {} : { nativeErrorCode: terminal.nativeErrorCode }),
+      ...(terminal.sandboxPath ? { sandboxPath: terminal.sandboxPath } : {}),
+      ...(terminal.sandboxOperation ? { sandboxOperation: terminal.sandboxOperation } : {}),
       ...(terminal.supervisorExitCode === undefined ? {} : { supervisorExitCode: terminal.supervisorExitCode }),
       ...(terminal.shellDiagnostic ? { shellDiagnostic: terminal.shellDiagnostic } : {}),
       ...(() => {
@@ -445,6 +451,7 @@ export class TerminalSessionManager {
         return environmentDiagnostic ? { environmentDiagnostic } : {};
       })(),
     };
+    return terminal.commandStarted === false ? withToolFailureFacts(receipt, commandNotStarted) : receipt;
   }
 
   #notify(terminal: ManagedTerminalSession): void {

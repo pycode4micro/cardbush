@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child
 import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { promisify } from 'node:util';
-import { withToolFailureFacts, toolFailureFacts } from './toolFailureFacts.js';
+import { commandNotStarted, withToolFailureFacts, toolFailureFacts } from './toolFailureFacts.js';
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { freemem, tmpdir, totalmem } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -251,8 +251,19 @@ export interface ProcessResourceReport {
   commandStarted?: boolean;
   blockedExecutable?: string;
   sandboxPath?: string;
+  sandboxOperation?: string;
   sandboxCleaned?: boolean;
   sandboxScopeStale?: boolean;
+}
+
+export function processReportError(report: ProcessResourceReport, code = report.code) {
+  const failure = Object.assign(new Error(report.message), { code, details: {
+    ...(report.commandStarted === undefined ? {} : { commandStarted: report.commandStarted }),
+    ...(report.nativeErrorCode === undefined ? {} : { nativeErrorCode: report.nativeErrorCode }),
+    ...(report.sandboxPath ? { sandboxPath: report.sandboxPath } : {}),
+    ...(report.sandboxOperation ? { sandboxOperation: report.sandboxOperation } : {}),
+  } });
+  return report.commandStarted === false ? withToolFailureFacts(failure, commandNotStarted) : failure;
 }
 
 export interface GuardedProcess {

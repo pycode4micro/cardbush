@@ -38,6 +38,8 @@ export function returnedToolError(name: string, result: unknown, registeredMcp =
       details: { source: 'terminal', ...(typeof exitCode === 'number' ? { exitCode } : {}), ...(typeof signal === 'string' ? { signal: text(signal, 128) } : {}),
         ...(typeof native?.commandStarted === 'boolean' ? { commandStarted: native.commandStarted } : {}),
         ...(typeof native?.nativeErrorCode === 'number' ? { nativeErrorCode: native.nativeErrorCode } : {}),
+        ...(typeof native?.sandboxPath === 'string' ? { sandboxPath: native.sandboxPath } : {}),
+        ...(typeof native?.sandboxOperation === 'string' ? { sandboxOperation: native.sandboxOperation } : {}),
         ...(permission ? { permissionDenied: true } : {}) } };
   }
   return undefined;

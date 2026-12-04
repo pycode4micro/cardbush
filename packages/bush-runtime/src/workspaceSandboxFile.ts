@@ -2,7 +2,7 @@ import { type BigIntStats, type Stats } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
-import { resolveProcessResourceHost, spawnResourceManagedProcess, type GuardedProcess } from './processResourceGuard.js';
+import { processReportError, resolveProcessResourceHost, spawnResourceManagedProcess, type GuardedProcess } from './processResourceGuard.js';
 import { verifyFileSandboxBackend, type ExecutionSandboxPolicy } from './executionSandbox.js';
 import { workspaceFileWorkerMain } from './workspaceFileWorker.js';
 import { processExecutionDeadline } from './processExecutionDeadline.js';
@@ -96,10 +96,8 @@ export class SandboxFileHandle {
       })]);
       if (next.done) {
         const report = await this.process.complete();
-        throw Object.assign(Error(report?.message || this.#stderr || 'Sandbox file worker exited without a result.'), {
-          code: report?.code || 'sandbox_file_worker_failed',
-          ...(report?.sandboxPath ? { details: { sandboxPath: report.sandboxPath } } : {}),
-        });
+        if (report?.code) throw processReportError(report);
+        throw Object.assign(Error(this.#stderr || 'Sandbox file worker exited without a result.'), { code: 'sandbox_file_worker_failed' });
       }
       if (next.value.length > 128 * 1024) throw Error('Sandbox file response exceeded its budget.');
       const response = JSON.parse(next.value);

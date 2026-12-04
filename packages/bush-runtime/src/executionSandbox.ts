@@ -202,6 +202,7 @@ export function sandboxEnvironment(source: NodeJS.ProcessEnv, privateRoot: strin
     HOME: privateRoot, USERPROFILE: privateRoot,
     APPDATA: join(privateRoot, 'config'), LOCALAPPDATA: join(privateRoot, 'local'),
     XDG_CONFIG_HOME: join(privateRoot, 'config'), XDG_CACHE_HOME: join(privateRoot, 'cache'),
+    NPM_CONFIG_CACHE: join(privateRoot, 'cache', 'npm'),
     TMPDIR: join(privateRoot, 'tmp'), TEMP: join(privateRoot, 'tmp'), TMP: join(privateRoot, 'tmp'),
   });
 }

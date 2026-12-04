@@ -2,7 +2,7 @@ import { decodeCommandOutput } from '@cardbush/platform';
 import { realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { runtimeDistributionRoot } from './distributionRoot.js';
-import { spawnResourceManagedProcess } from './processResourceGuard.js';
+import { processReportError, spawnResourceManagedProcess } from './processResourceGuard.js';
 import { WorkspacePathGuard, pathChanged } from './workspacePathGuard.js';
 import type { ExecutionSandboxPolicy, ExecutionSandboxStatus } from './executionSandbox.js';
 import { workspaceAuthorizedIdentity, workspaceLinuxSandboxExecutable } from './workspaceFileAccess.js';
@@ -171,13 +171,12 @@ async function runRipgrep(executable: string, args: string[], cwd: string, budge
         if (error) throw error;
         if (report?.code === 'resource_spawn_failed') {
           const mapped = ({ 2: 'ENOENT', 3: 'ENOENT', 5: 'EACCES', 193: 'ENOEXEC' } as Record<number, string>)[report.nativeErrorCode ?? 0];
-          if (mapped) throw Object.assign(new Error(report.message), { code: mapped });
+          if (mapped) throw processReportError(report, mapped);
         }
         const diagnostic = decodeCommandOutput(Buffer.concat(stderr));
         if (code === 78 || code === 79) throw Object.assign(Error(diagnostic || 'Sandbox startup failed.'), { code: code === 78 ? 'sandbox_approval_changed' : 'sandbox_spawn_failed' });
         if (diagnostic) budget.warn(diagnostic);
-        if (report?.code && !budget.limit) throw Object.assign(Error(report.message), { code: report.code,
-          ...(report.sandboxPath ? { details: { sandboxPath: report.sandboxPath } } : {}) });
+        if (report?.code && !budget.limit) throw processReportError(report);
         resolveResult({ code, sandbox: guarded.sandbox });
       } catch (value) { reject(value); }
     });

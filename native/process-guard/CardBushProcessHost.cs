@@ -60,6 +60,7 @@ internal static partial class CardBushProcessHost
         bool resumed = false;
         bool startingCommand = false;
         string sandboxPath = null;
+        string sandboxOperation = null;
         SandboxSession sandbox = null;
         bool sandboxCleaned = false;
         var inheritedHandles = new List<IntPtr>();
@@ -220,7 +221,7 @@ internal static partial class CardBushProcessHost
         {
             var nativeError = error as Win32Exception;
             var aclError = error as SandboxAclException;
-            if (aclError != null) sandboxPath = aclError.FilePath;
+            if (aclError != null) { sandboxPath = aclError.FilePath; sandboxOperation = aclError.Operation; }
             nativeErrorCode = nativeError == null ? (error is UnauthorizedAccessException ? 5 : 0) : nativeError.NativeErrorCode;
             Fail(startingCommand ? "resource_spawn_failed" : "resource_protection_failed",
                 "Process protection could not be established or maintained: " + error.Message);
@@ -266,6 +267,7 @@ internal static partial class CardBushProcessHost
                         + ",\"taskMemoryBytes\":" + taskMemory + ",\"totalMemoryBytes\":" + totalMemory
                         + ",\"nativeErrorCode\":" + nativeErrorCode + ",\"commandStarted\":" + (resumed ? "true" : "false")
                         + (sandboxPath == null ? "" : ",\"sandboxPath\":" + JsonString(sandboxPath))
+                        + (sandboxOperation == null ? "" : ",\"sandboxOperation\":" + JsonString(sandboxOperation))
                         + ",\"sandboxCleaned\":" + (sandboxCleaned ? "true" : "false")
                         + ",\"sandboxScopeStale\":" + (sandbox != null && sandbox.ScopeWasStale ? "true" : "false") + "}";
                     File.WriteAllText(reportPath, report, new UTF8Encoding(false));

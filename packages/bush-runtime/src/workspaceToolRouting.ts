@@ -9,6 +9,7 @@ import { commandPermission, terminalInputPermission } from './commandPermission.
 import { uiText } from '@cardbush/platform/i18n';
 import { commandShells, type CommandShell } from '@cardbush/platform';
 import { executionWorkspace } from './workspaceExecutionMode.js';
+import { toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
 
 type Context<T> = ToolAdmissionContext<T> | ToolHandlerContext<T>;
 type RoutedInput = Record<string, unknown> & { environment?: string };
@@ -67,8 +68,10 @@ function tag(uri?: string) {
 }
 
 function tagged(result: unknown, uri?: string): unknown {
-  return result && typeof result === 'object' && !Array.isArray(result)
-    ? { ...result, executionEnvironment: tag(uri) } : result;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+  const receipt = { ...result, executionEnvironment: tag(uri) };
+  const facts = toolFailureFacts(result);
+  return facts ? withToolFailureFacts(receipt, facts) : receipt;
 }
 
 /** The selected workspace determines the host, including access to old handles. */

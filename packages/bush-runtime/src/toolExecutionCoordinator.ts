@@ -142,7 +142,7 @@ export class ToolExecutionCoordinator {
     const dispatched = trace.dispatched && (trace.failureFacts?.dispatch !== 'not_started'
       || trace.nestedDispatched || effects !== 'none');
     const execution: ToolExecutionFacts = {
-      dispatch: outcome.kind === 'returned' ? 'returned' : dispatched ? 'started' : 'not_started',
+      dispatch: dispatched ? outcome.kind === 'returned' ? 'returned' : 'started' : 'not_started',
       effects,
       result,
       recovery: !error ? 'none' : trace.denied || error.kind === 'permission' || outcome.kind === 'cancelled' ? 'do_not_retry'
@@ -151,7 +151,12 @@ export class ToolExecutionCoordinator {
     };
     if (error) {
       error.details = { ...error.details, execution };
-      if (execution.effects === 'none' && execution.dispatch === 'not_started') annotateToolRouteRecovery(error, toolCall, turn?.contextMessages ?? []);
+      if (execution.effects === 'none' && execution.dispatch === 'not_started') {
+        if (outcome.kind === 'returned' && outcome.result && typeof outcome.result === 'object') {
+          withToolFailureFacts(outcome.result, { ...execution, dispatch: 'not_started' });
+        }
+        annotateToolRouteRecovery(error, toolCall, turn?.contextMessages ?? []);
+      }
     }
     return { ...outcome, execution };
   }
@@ -582,6 +587,7 @@ export class ToolExecutionCoordinator {
     }
 
     const resultError = returnedToolError(toolCall.name, stableResult, Boolean(registration.mcpHook));
+    if (resultError) trace.failureFacts = toolFailureFacts(nativeResult);
     const outcome: ToolExecutionOutcome = {
       kind: "returned",
       result: stableResult,

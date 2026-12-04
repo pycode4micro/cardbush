@@ -7,6 +7,7 @@ import type { JoinedSubagentResult } from './subagentTool.js';
 import { renderTerminalResult, projectTerminalResult } from './toolResultText.js';
 import type { BackgroundToolJob } from './backgroundToolCalls.js';
 import type { TaskResultReference } from './taskResultDelivery.js';
+import { commandNotStarted, toolFailureFacts } from './toolFailureFacts.js';
 
 type TerminalObservation = BackgroundToolJob & { reference: TaskResultReference; locator?: string };
 
@@ -42,7 +43,8 @@ export class TerminalCompletionNotifications {
         // Separate immutable journal entry gives long logs a normal archive locator.
         this.store.record({ protocol: 'bush.tool_call.v1', id, name: 'terminal_completion', argumentsText: JSON.stringify({ session_id: sessionId }) },
           { requestId: context.requestId, sessionId: context.sessionId, turnId: context.turnId, round: 1, ordinal: 0 },
-          { kind: 'returned', result, actionManifest: { ...context.actionManifest, effect_kind: 'observation', operation: 'terminal.completion', mutating: false }, workspaceChanges: [] }, rendered);
+          { kind: 'returned', result, ...(toolFailureFacts(result)?.dispatch === 'not_started' ? { execution: commandNotStarted } : {}),
+            actionManifest: { ...context.actionManifest, effect_kind: 'observation', operation: 'terminal.completion', mutating: false }, workspaceChanges: [] }, rendered);
         const locator = `tool-result://${[context.sessionId, context.turnId, id].map(encodeURIComponent).join('/')}`;
         if (result.state !== 'running') job.locator = locator;
         return { role: 'user', name: 'background_tool_result', content:

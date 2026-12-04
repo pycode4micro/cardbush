@@ -61,6 +61,28 @@ test('native authorization rejects a directory replaced after JavaScript prepara
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
 });
 
+test('npm cache paths above MAX_PATH work with fresh and reused native directory grants', { skip: !windows, timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const input = { executable: f.executable, args: ['read-private', join(f.work, 'input.txt')], cwd: f.work,
+    sandbox: { readableRoots: [f.tools], writableRoots: [f.work], network: 'disabled' } };
+  await writeFile(input.args[1], 'render input');
+  let result = await runResourceManagedCommand({ ...input, sandboxScopePool: f.pool });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const cache = join(f.work, '.npm-cache', '_cacache', 'content-v2', 'sha512', '00', '6c');
+  const nested = join(cache, 'a'.repeat(160), 'deeper');
+  await mkdir(nested, { recursive: true });
+  const hashEntry = join(cache, 'b'.repeat(262 - cache.length - 1));
+  assert.equal(hashEntry.length, 262);
+  assert.ok(nested.length > 260, 'directory enumeration itself must support long paths');
+  await writeFile(hashEntry, 'reproducible package cache');
+  await writeFile(join(nested, 'data'), 'nested file');
+  for (const pool of [f.pool, undefined]) {
+    result = await runResourceManagedCommand({ ...input, sandboxScopePool: pool });
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.match(result.stdout, /peerPrivateRead=allowed/);
+  }
+});
+
 test('a reused directory capability rejects a new hard-link alias at native startup', { skip: !windows }, async t => {
   const f = await fixture(t), secret = join(f.outside, 'private.txt'), path = join(f.work, 'allowed.txt');
   await writeFile(secret, 'outside secret'); await writeFile(path, 'allowed');
@@ -68,9 +90,13 @@ test('a reused directory capability rejects a new hard-link alias at native star
   const first = await runResourceManagedCommand({ executable: f.executable, args: ['read-private', path], cwd: f.work,
     sandbox, sandboxScopePool: f.pool });
   assert.equal(first.exitCode, 0, first.stderr);
+  const nested = join(f.work, 'a'.repeat(165), 'b'.repeat(65));
+  await mkdir(nested, { recursive: true });
+  const alias = join(nested, 'late-alias.txt');
+  assert.ok(alias.length > 260);
   const original = childProcess.spawn; let injected = false;
   t.mock.method(childProcess, 'spawn', (executable, args, options) => {
-    if (args.includes('--sandbox')) { linkSync(secret, join(f.work, 'late-alias.txt')); injected = true; }
+    if (args.includes('--sandbox')) { linkSync(secret, alias); injected = true; }
     return original(executable, args, options);
   }); syncBuiltinESMExports();
   try {

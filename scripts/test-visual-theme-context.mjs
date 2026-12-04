@@ -3,8 +3,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { VisualThemeContextStore } from '../dist-electron/visualThemeContext.js';
+import { readVisualThemeContext, VisualThemeContextStore } from '../dist-electron/visualThemeContext.js';
 import { visualThemeTokens } from '../dist-electron/visualThemeContextSchema.js';
+import { RuntimeEnvironment } from '../packages/bush-runtime/dist/runtimeEnvironment.js';
 
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cardbush-theme-context-'));
 try {
@@ -37,6 +38,17 @@ try {
   const missing = read({CARDBUSH_THEME_CONTEXT_PATH:path.join(directory,'missing.json')});
   assert.equal(missing.status, 1, 'missing snapshots do not silently become a guessed dark or light theme');
   assert.match(missing.stderr, /Do not assume a theme/);
+  const { version, updatedAt, ...appearance } = context;
+  const environment = new RuntimeEnvironment();
+  environment.register('visualTheme', ({ signal }) => readVisualThemeContext(target, signal));
+  const request = { sessionId: 'theme-fixture', turnId: 't', metadata: {} };
+  const first = await environment.message(request, []);
+  assert.deepEqual(JSON.parse(first.content).sections.visualTheme, appearance);
+  await store.write(appearance);
+  assert.equal(await environment.message(request, [first]), undefined, 'republishing the same theme adds no model input');
+  await store.write(snapshot);
+  assert.equal(JSON.parse((await environment.message(request, [first])).content).sections.visualTheme.theme, 'dark');
+  assert.equal(await readVisualThemeContext(path.join(directory,'missing.json')), null);
   console.log('Visual theme context passed: computed snapshot contract, ordered atomic writes, skill lookup and unavailable-theme handling.');
 } finally {
   assert.equal(path.dirname(directory), os.tmpdir());

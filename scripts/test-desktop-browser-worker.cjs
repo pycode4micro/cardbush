@@ -18,12 +18,12 @@ if (typeof electron === 'string') {
   process.exit(child.status ?? 1);
 }
 
-const { app } = electron;
+const { app, session } = electron;
 const root = path.resolve(process.argv[2]);
 assert.ok(root.startsWith(parent + path.sep + 'cardbush-desktop-browser-'));
 fs.mkdirSync(path.join(root, 'electron-data')); app.setPath('userData', path.join(root, 'electron-data'));
 app.on('window-all-closed', () => {});
-let chrome, controller, server, requests = [], heartbeats = 0, launches = 0;
+let chrome, controller, network, server, requests = [], heartbeats = 0, launches = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check, message) {
   const deadline = Date.now() + 10_000;
@@ -35,6 +35,7 @@ async function run() {
   await app.whenReady();
   const { RuntimeUtilityProcessController } = await import('../dist-electron/runtimeHostController.mjs');
   const { McpDesktopHost } = await import('../dist-electron/mcpDesktopHost.js');
+  const { PluginNetwork } = await import('../dist-electron/pluginNetwork.mjs');
   server = require('node:http').createServer(async (request, response) => {
     if (request.url === '/alive') { heartbeats++; response.end('ok'); return; }
     if (request.url === '/page') {
@@ -81,11 +82,16 @@ async function run() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CARDBUSH_')));
   const appsConfig = path.join(root, 'apps.json');
   fs.writeFileSync(appsConfig, JSON.stringify({ protocol: 'cardbush.apps_config.v1', revision: 1, serviceEnabled: false, plugins: [] }));
+  network = new PluginNetwork(appsConfig, partition => session.fromPartition(partition));
   const options = { modulePath: path.resolve('dist-electron/runtimeHostWorker.mjs'), startupTimeoutMs: 25000,
     onStderr: text => process.stderr.write(text),
     env: { ...env, CARDBUSH_RUNTIME_STATE_ROOT: path.join(root, 'runtime'), CARDBUSH_APPS_CONFIG_PATH: appsConfig,
       CARDBUSH_RUNTIME_SKILL_ROOTS: '[]', CARDBUSH_RUNTIME_PLUGIN_ROOTS: '[]', CARDBUSH_MCP_DESKTOP_BRIDGE: '1' },
-    onMcpHostRequest: (operation, payload, signal) => desktop.handle(operation, payload, signal),
+    onMcpHostRequest: async (operation, payload, signal) => {
+      if (operation === 'network.configuration') return payload?.model === true ? network.modelConfiguration() : network.configuration();
+      if (operation === 'network.route') return network.endpoint(payload);
+      return desktop.handle(operation, payload, signal);
+    },
   };
   controller = new RuntimeUtilityProcessController(options);
   const command = async (kind, payload = {}) => {
@@ -100,12 +106,38 @@ async function run() {
     turnId: 'turn-browser', model: 'fixture', providerBinding: binding.binding, permissionMode: 'all_free',
     messages: [{ role: 'user', content: 'Open the fixture webpage and leave it running.' }], tools });
   assert.equal(turn.payload.status, 'completed', JSON.stringify(turn));
-  assert.equal(launches, 1); assert.equal(requests.length, 3);
+  assert.equal(launches, 1);
   const receipt = requests[1].input.find(item => item.type === 'function_call_output' && item.call_id === 'call_open');
   assert.match(receipt.output, /dispatched/); assert.match(receipt.output, /"pageLoadVerified":false/);
   const terminalReceipt = requests[2].input.find(item => item.type === 'function_call_output' && item.call_id === 'call_terminal');
-  const ownedPid = Number(terminalReceipt.output.match(/ownedChild=(\d+)/)?.[1]);
-  assert.ok(ownedPid > 0, terminalReceipt.output);
+  const initial = JSON.parse(terminalReceipt.output.split('\n\n')[0]);
+  const completionPrefix = '[background_tool_result]\nTerminal completion observation ';
+  const completions = requests.flatMap((request, index) => request.input
+    .filter(item => item.type === 'message' && item.role === 'user')
+    .flatMap(item => typeof item.content === 'string' ? [item.content] : item.content.map(part => part.text))
+    .filter(text => text?.startsWith(completionPrefix))
+    .map(text => ({ index, text })));
+  let terminalOutput = terminalReceipt.output;
+  if (initial.state === 'running') {
+    // The native shell may still be starting when the terminal call yields.
+    assert.equal(initial.completion_notification, true, terminalOutput);
+    assert.equal(completions.length, 1);
+    const notice = completions[0];
+    assert.equal(requests.length, notice.index === 2 ? 3 : 4, 'only a completion that misses the next request needs another request');
+    assert.equal(notice.index, requests.length - 1);
+    const completion = JSON.parse(notice.text.split('\n')[2]);
+    assert.equal(completion.terminalSessionId, initial.terminalSessionId);
+    assert.equal(completion.state, 'exited');
+    assert.equal(completion.exitCode, 0);
+    terminalOutput += '\n' + notice.text;
+  } else {
+    assert.equal(initial.state, 'exited', terminalOutput);
+    assert.equal(initial.exitCode, 0, terminalOutput);
+    assert.equal(requests.length, 3, 'a completed command must not add a second receipt');
+    assert.equal(completions.length, 0);
+  }
+  const ownedPid = Number(terminalOutput.match(/ownedChild=(\d+)/)?.[1]);
+  assert.ok(ownedPid > 0, terminalOutput);
   await until(() => { try { process.kill(ownedPid, 0); return false; } catch { return true; } }, 'terminal descendants still need cleanup');
   await until(() => heartbeats >= 3, 'real Chrome must load the page');
   controller.stop();
@@ -122,6 +154,7 @@ async function run() {
 
 async function cleanup() {
   controller?.stop();
+  await network?.close();
   if (chrome && chrome.exitCode === null) {
     try {
       const [port, endpoint] = fs.readFileSync(path.join(root, 'chrome-profile/DevToolsActivePort'), 'utf8').trim().split('\n');

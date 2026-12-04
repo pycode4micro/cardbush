@@ -18,11 +18,14 @@ test('command sandbox removes host secrets and execution injection variables fro
   const environment = sandboxEnvironment({ Path: 'tools', SystemRoot: 'system', LANG: 'en_US.UTF-8',
     CARDBUSH_MCP_DESKTOP_BRIDGE: '1', CARDBUSH_TEST_SECRET: 'secret', OPENAI_API_KEY: 'secret',
     NODE_OPTIONS: '--require malicious.js', LD_PRELOAD: 'malicious.so', PYTHONPATH: 'injection', HTTP_PROXY: 'credential', UV_LINK_MODE: 'hardlink',
+    npm_config_cache: resolve('foreign-cache'),
   }, resolve('private'));
   assert.equal(environment.Path, 'tools'); assert.equal(environment.SystemRoot, 'system');
   for (const key of ['CARDBUSH_MCP_DESKTOP_BRIDGE', 'CARDBUSH_TEST_SECRET', 'OPENAI_API_KEY', 'NODE_OPTIONS', 'LD_PRELOAD', 'PYTHONPATH', 'HTTP_PROXY']) assert.equal(environment[key], undefined, key);
   assert.equal(environment.HOME, resolve('private')); assert.equal(environment.TEMP, resolve('private/tmp'));
   assert.equal(environment.UV_LINK_MODE, 'copy');
+  assert.equal(environment.NPM_CONFIG_CACHE, resolve('private/cache/npm'));
+  assert.equal(environment.npm_config_cache, undefined);
 });
 
 test('Windows AppContainer enforces file, child process, network and environment boundaries', { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {

@@ -7,6 +7,7 @@ import { ToolResourceScheduler } from './toolResourceScheduler.js';
 import { resolveToolReferenceName, unknownToolReferenceError } from './toolReferenceNames.js';
 import { toolScriptInputSchema as schema } from './toolScriptSchema.js';
 import { scheduledToolName, TOOL_CONCURRENCY_LIMIT, TOOL_SCRIPT_CALL_LIMIT } from './toolScheduling.js';
+import { commandNotStarted, toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
 
 export function registerToolScript(registry: ToolRegistry, jobs: RuntimeAsyncJobs) {
   registry.register({
@@ -43,6 +44,7 @@ export async function executeToolScript(code: string, context: ToolHandlerContex
   };
   const remaining = () => deadline - (approvalStarted ?? Date.now());
   let alive = true, calls = 0, failures = 0, cpu = 0, sliceDeadline = 0;
+  let allFailuresBeforeDispatch = true;
   const controller = new AbortController(), scopedSignal = AbortSignal.any([signal, controller.signal]);
   runtime.setInterruptHandler(() => scopedSignal.aborted || performance.now() >= sliceDeadline || cpu > 1000 || remaining() <= 0);
   const runGuest = <T>(action: () => T): T => {
@@ -68,10 +70,19 @@ export async function executeToolScript(code: string, context: ToolHandlerContex
         const result = await context.invokeTool(name, input, { signal: scopedSignal, record: true, onHooks, onPermissionWait: permissionWait,
           scheduling: { scheduler, resources } });
         const error = returnedToolError(name, result);
-        if (error) throw Object.assign(new Error(error.message), { code: error.code, details: error.details });
+        if (error) {
+          const failure = Object.assign(new Error(error.message), { code: error.code, details: error.details });
+          const facts = toolFailureFacts(result);
+          throw facts ? withToolFailureFacts(failure, facts) : failure;
+        }
         envelope = { value: result };
         if (JSON.stringify(envelope).length > 8 * 1024 * 1024) throw new Error('Tool result exceeds script memory budget. Read a bounded result or its journal archive.');
-      } catch (error) { failures++; envelope = { error: { message: error instanceof Error ? error.message : String(error), code: (error as { code?: string })?.code, details: (error as { details?: unknown })?.details } }; }
+      } catch (error) {
+        failures++;
+        const facts = toolFailureFacts(error);
+        allFailuresBeforeDispatch &&= facts?.dispatch === 'not_started' && facts.recovery === 'correct_input';
+        envelope = { error: { message: error instanceof Error ? error.message : String(error), code: (error as { code?: string })?.code, details: (error as { details?: unknown })?.details } };
+      }
       if (alive) {
         const handle = vm.newString(JSON.stringify(envelope));
         try { promise.resolve(handle); } finally { handle.dispose(); }
@@ -96,7 +107,14 @@ export async function executeToolScript(code: string, context: ToolHandlerContex
       const jobs = runGuest(() => runtime.executePendingJobs(64));
       if (jobs.error) { const error = jobs.error.context.dump(jobs.error); jobs.error.dispose(); throw new Error(JSON.stringify(error)); }
       const state = runGuest(() => vm.getPromiseState(script!));
-      if (state.type === 'rejected') { const error = vm.dump(state.error); state.error.dispose(); throw Object.assign(new Error(error.message ?? JSON.stringify(error)), { code: error.code, details: error.details }); }
+      if (state.type === 'rejected') {
+        const error = vm.dump(state.error); state.error.dispose();
+        const failure = Object.assign(new Error(error.message ?? JSON.stringify(error)), { code: error.code, details: error.details });
+        // A guest can report arbitrary errors. Use only host-observed outcomes
+        // and retain the conservative recovery when any action may have run.
+        throw calls > 0 && failures === calls && !pending.size && allFailuresBeforeDispatch
+          ? withToolFailureFacts(failure, commandNotStarted) : failure;
+      }
       if (state.type === 'fulfilled') {
         const value = vm.getString(state.value); state.value.dispose();
         if (value.length > 2 * 1024 * 1024) throw new Error('Script output exceeds 2 MiB; return a smaller projection.');

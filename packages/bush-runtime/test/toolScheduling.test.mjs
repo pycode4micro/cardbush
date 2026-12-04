@@ -9,6 +9,8 @@ import { executeToolScript, registerToolScript } from '../dist/toolScript.js';
 import { ToolResourceScheduler } from '../dist/toolResourceScheduler.js';
 import { RuntimeAsyncJobs } from '../dist/runtimeAsyncJobs.js';
 import { BackgroundToolCalls } from '../dist/backgroundToolCalls.js';
+import { commandNotStarted, withToolFailureFacts } from '../dist/toolFailureFacts.js';
+import { processReportError } from '../dist/processResourceGuard.js';
 
 const manifest = { effect_kind: 'observation', operation: 'fixture', owner: 'fixture', risk: 'low', dispatch_scope: 'session', mutating: false };
 const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -113,6 +115,36 @@ test('partial batch failures retain successful results and never replay complete
   assert.deepEqual(outcome.result[11], { index: 11 });
   assert.deepEqual(executed.sort((a,b) => a-b), Array.from({ length: 12 }, (_, i) => i));
   assert.equal(f.store.listTurn('s', 't').filter(r => r.toolCall.name === 'read_item' && r.outcome === 'failed').length, 2);
+});
+
+test('native pre-start facts survive direct receipts and background scripts without hiding earlier effects', async t => {
+  const f = fixture(t), completions = new Map();
+  registerToolScript(f.registry, new RuntimeAsyncJobs(f.store, (_session, _turn, id, message) => completions.set(id, message)));
+  const native = { code: 'resource_protection_failed', message: 'Failed to pin entry', commandStarted: false,
+    nativeErrorCode: 3, sandboxPath: 'C:\\fixture\\cache\\entry', sandboxOperation: 'Pin sandbox tree entry' };
+  const terminal = { state: 'failed', exitCode: null, errorCode: native.code, error: native.message,
+    commandStarted: false, nativeErrorCode: native.nativeErrorCode, sandboxPath: native.sandboxPath, sandboxOperation: native.sandboxOperation };
+  const mutating = { manifest: { ...manifest, effect_kind: 'mutation', mutating: true } };
+  f.add('terminal_exec', () => withToolFailureFacts({ ...terminal }, commandNotStarted), mutating);
+  f.add('broken_search', () => { throw processReportError(native); });
+  f.add('perform_write', () => ({}), mutating);
+  f.add('fake_terminal', () => ({ ...terminal }), mutating);
+  const direct = await f.run('terminal_exec');
+  assert.deepEqual(direct.execution, commandNotStarted);
+  assert.equal(direct.resultError.details.sandboxOperation, native.sandboxOperation);
+  assert.deepEqual((await f.run('broken_search')).execution, commandNotStarted);
+  assert.equal((await f.run('fake_terminal')).execution.effects, 'possible');
+  for (const [code, recovery] of [
+    ['return await tools.terminal_exec({});', 'correct_input'],
+    ['return await tools.broken_search({});', 'correct_input'],
+    ['await tools.perform_write({}); return await tools.broken_search({});', 'inspect_existing'],
+  ]) {
+    const handle = result(await f.run('run_tools', { code }));
+    await completions.get(handle.task_id);
+    const completion = f.store.get('s', 't', handle.task_id);
+    assert.equal(completion.error.details.recovery, recovery);
+    assert.deepEqual(completion.execution, recovery === 'correct_input' ? commandNotStarted : undefined);
+  }
 });
 
 test('cancellation removes queued calls before Hooks or handlers and journals every item', { timeout: 8000 }, async t => {

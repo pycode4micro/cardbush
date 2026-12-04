@@ -17,7 +17,7 @@ import { BackgroundToolCalls } from '../dist/backgroundToolCalls.js';
 import { registerBuiltinToolDisclosure, synchronizeBuiltinSchemas } from '../dist/builtinToolDisclosure.js';
 import { modelToolDefinitions } from '../dist/mcpToolDiscovery.js';
 import { SubagentTaskStore } from '../dist/subagentTaskStore.js';
-import { withToolFailureFacts } from '../dist/toolFailureFacts.js';
+import { commandNotStarted, withToolFailureFacts } from '../dist/toolFailureFacts.js';
 import { toolExecutionError } from '@cardbush/bush-protocol';
 import { summarizeExecution } from '../dist/executionHistory.js';
 
@@ -244,6 +244,40 @@ test('successful async scripts keep error-looking business values as ordinary re
   assert.equal(toolExecutionError(record), undefined);
   assert.equal(record.result.result.error.code, 'business_value');
   assert.equal(summarizeExecution(record).outcome, 'returned');
+});
+
+for (const finish of ['success', 'preflight failure']) test(`a late ${finish} cannot change a stopped script receipt`, async t => {
+  const f = fixture(t), release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  f.add('start_delayed_script', context => f.jobs.start(context, 'script', async () => {
+    await release.promise;
+    if (finish === 'preflight failure') {
+      throw withToolFailureFacts(Object.assign(new Error('Fixture launch denied'), { code: 'resource_protection_failed' }), commandNotStarted);
+    }
+    return { value: 'late result' };
+  }));
+
+  const start = await f.run('start_delayed_script', {});
+  assert.equal(start.kind, 'returned');
+  const id = start.result.task_id;
+  assert.equal(start.result.status, 'running');
+  const stopped = await f.run('tasks', { action: 'stop', task_ids: [id] });
+  assert.equal(stopped.result.controls[0].result.stop_requested, true);
+  release.resolve();
+
+  const deliveries = f.deliveries.filter(item => item.id === id);
+  assert.equal(deliveries.length, 1);
+  const completion = JSON.parse((await deliveries[0].message).content);
+  assert.equal(completion.status, 'cancelled');
+  assert.equal(completion.result.value.recovery, 'do_not_retry');
+  const record = f.store.get('s', 't', id);
+  assert.equal(record.outcome, 'cancelled');
+  assert.equal(record.error.code, 'async_task_cancelled');
+  assert.equal(record.error.details.recovery, 'do_not_retry');
+  assert.equal(record.execution, undefined);
+  const inspected = await f.run('tasks', { action: 'inspect', task_ids: [id] });
+  assert.equal(inspected.result.tasks[0].status, 'cancelled');
+  assert.equal(inspected.result.tasks[0].result.locator, completion.result.locator);
 });
 
 test('cancelling an unanswered async question persists cancellation without inferring an answer', async t => {
