@@ -387,12 +387,16 @@ internal static partial class CardBushProcessHost
         IntPtr owner, group, dacl, sacl, descriptor;
         uint error = GetSecurityInfo(handle, 1, 4, out owner, out group, out dacl, out sacl, out descriptor);
         if (error != 0) throw new SandboxAclException((int)error, "Read pinned filesystem ACL", path);
-        try {
-            uint length = GetSecurityDescriptorLength(descriptor);
-            if (length == 0 || length > 65536) throw new IOException("Invalid filesystem security descriptor.");
-            var bytes = new byte[length]; Marshal.Copy(descriptor, bytes, 0, bytes.Length);
-            return bytes;
-        } finally { LocalFree(descriptor); }
+        try { return CopySandboxSecurityDescriptor(descriptor); }
+        finally { LocalFree(descriptor); }
+    }
+
+    private static byte[] CopySandboxSecurityDescriptor(IntPtr descriptor)
+    {
+        uint length = GetSecurityDescriptorLength(descriptor);
+        if (length == 0 || length > 65536) throw new IOException("Invalid filesystem security descriptor.");
+        var bytes = new byte[length]; Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+        return bytes;
     }
 
     private static void CloseSandboxAclHandles()

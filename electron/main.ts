@@ -334,7 +334,6 @@ function saveResidentPreference(enabled: boolean) {
 let isQuitting = false;
 let hostShutdownComplete = false;
 let hostShutdownPromise: Promise<void> | null = null;
-let quitFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 let startupRevealFallback: ReturnType<typeof setTimeout> | null = null;
 let legacyProductSkillMigration: Promise<void> | null = null;
 const legacyProductSkillNamesOwnedByCardbush = [
@@ -1278,27 +1277,7 @@ function updateTrayMenu() {
 }
 
 function requestAppQuit() {
-  if (isQuitting && quitFallbackTimer != null) {
-    return;
-  }
-  isQuitting = true;
-  if (startupRevealFallback != null) {
-    clearTimeout(startupRevealFallback);
-    startupRevealFallback = null;
-  }
-  if (tray != null) {
-    tray.destroy();
-    tray = null;
-  }
-  for (const window of BrowserWindow.getAllWindows()) {
-    if (!window.isDestroyed()) {
-      window.close();
-    }
-  }
-  quitFallbackTimer = setTimeout(() => {
-    app.exit(0);
-  }, 1200);
-  app.quit();
+  if (!isQuitting) app.quit();
 }
 
 function loadCardbushIconWithSource(size: number) {
@@ -2248,14 +2227,32 @@ ipcMain.handle('cardbush-product-host:command', async (event, command: unknown) 
       throw new Error('Shadow can only resolve its preselected model binding.');
     }
   }
-  const controller = await ensureRuntimeServicesReady();
-  return controller.execute(command);
+  try {
+    const controller = await ensureRuntimeServicesReady();
+    assertRuntimeServicesRunning();
+    return controller.execute(command);
+  } catch (error) {
+    if (!(error instanceof RuntimeShutdownError)) throw error;
+    return {
+      protocol: 'cardbush.product_host_ipc.v1', ok: false,
+      error: { code: 'runtime_shutting_down', message: nativeText()('main.runtimeShuttingDown') },
+    };
+  }
 });
 
+class RuntimeShutdownError extends Error {
+  constructor() { super('CardBush Runtime is shutting down.'); }
+}
+
+function assertRuntimeServicesRunning() {
+  if (runtimeServicesStopping) throw new RuntimeShutdownError();
+}
+
 async function ensureRuntimeServicesReady(): Promise<NonNullable<typeof productHostController>> {
-  if (runtimeServicesStopping) throw new Error('CardBush Runtime is shutting down.');
+  assertRuntimeServicesRunning();
   if (runtimeStartupStatus.phase !== 'ready' || !productHostController) {
     await (runtimeServicesInitialization ?? startRuntimeServices());
+    assertRuntimeServicesRunning();
   }
   if (runtimeStartupStatus.phase !== 'ready' || !productHostController) {
     const error = new Error(
@@ -2271,6 +2268,7 @@ async function ensureRuntimeServicesReady(): Promise<NonNullable<typeof productH
 
 async function ensureRuntimeHostReady(): Promise<RuntimeHostController> {
   await ensureRuntimeServicesReady();
+  assertRuntimeServicesRunning();
   if (!runtimeHostController) throw new Error('CardBush Runtime is unavailable.');
   return runtimeHostController;
 }
@@ -2962,7 +2960,7 @@ async function collectTemporaryCaches() {
   return mergeCleanup(...results);
 }
 
-async function clearApplicationCaches() {
+async function clearApplicationCaches(clearBrowserCookies: boolean) {
   cacheSessions.add(session.defaultSession);
   // Include persistent partitions from plugins that have not been opened this launch.
   const partitions = path.join(app.getPath('sessionData'), 'Partitions');
@@ -2978,7 +2976,7 @@ async function clearApplicationCaches() {
   }
   const webhooks = await contextWebhookHostPromise?.then(host => host.collectCache()).catch(error =>
     ({ counts: {}, errors: [error instanceof Error ? error.message : String(error)] }));
-  return mergeCleanup(await clearBrowserCaches(cacheSessions), await collectTemporaryCaches(), ...(webhooks ? [webhooks] : []));
+  return mergeCleanup(await clearBrowserCaches(cacheSessions, clearBrowserCookies), await collectTemporaryCaches(), ...(webhooks ? [webhooks] : []));
 }
 ipcMain.handle('plugins:market-sources', async event => {
   assertMainWindowSender(event.sender.id);
@@ -3944,10 +3942,11 @@ async function startRuntimeServices(force = false): Promise<void> {
   // Background reads must not turn a failed boot into an automatic retry loop.
   runtimeServicesInitialization = Promise.resolve().then(async () => {
     if (force) await disposeRuntimeServices();
-    if (runtimeServicesStopping) throw new Error('CardBush Runtime is shutting down.');
+    assertRuntimeServicesRunning();
     await initializeRuntimeHost();
   })
     .then(() => {
+      if (runtimeServicesStopping) return disposeRuntimeServices();
       publishRuntimeStartupStatus({
         phase: 'ready',
         attempt,
@@ -3956,12 +3955,13 @@ async function startRuntimeServices(force = false): Promise<void> {
         elapsedMs: Date.now() - startedAtMs,
       });
       // Runtime-dependent work starts only after the complete boot succeeds.
-      if (!runtimeServicesStopping && !isQuitting && runtimeHostController) {
+      if (!isQuitting && runtimeHostController) {
         startRuntimeAutomations(runtimeHostController);
         if (!packagedSmokeMode && !assistantResident) void embodiedHost().catch(error => console.warn('[embodied] startup:', String(error)));
       }
     })
     .catch((error) => {
+      if (error instanceof RuntimeShutdownError) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error('[bush-runtime] IPC initialization failed', error);
       publishRuntimeStartupStatus({
@@ -4040,10 +4040,11 @@ async function initializeRuntimeHost() {
     })), runtimeServicesStartupTimeoutMs, abort, 'settings');
     abort.signal.throwIfAborted();
   } catch (error) {
-    abort.abort(error);
-    await disposeRuntimeServices(error instanceof Error ? error : new Error(String(error)))
+    const cause = abort.signal.reason instanceof RuntimeShutdownError ? abort.signal.reason : error;
+    abort.abort(cause);
+    await disposeRuntimeServices(cause instanceof Error ? cause : new Error(String(cause)))
       .catch(cleanupError => console.warn('[bush-runtime] startup cleanup failed', cleanupError));
-    throw error;
+    throw cause;
   } finally {
     if (runtimeServicesAbort === abort) runtimeServicesAbort = null;
   }
@@ -4790,13 +4791,17 @@ async function shutdownDesktopHosts() {
   const startup = runtimeServicesInitialization;
   const automation = runtimeAutomationStartup;
   const catalog = disposeCapabilityCatalogWatcher;
-  const product = productHostController;
+  const ready = runtimeStartupStatus.phase === 'ready';
+  const product = ready ? productHostController : null;
+  const startingRuntime = startup && !ready ? runtimeHostController : null;
   runtimeAutomationStartup = null;
   disposeCapabilityCatalogWatcher = undefined;
-  runtimeServicesAbort?.abort(new Error('CardBush Runtime is shutting down.'));
+  runtimeServicesAbort?.abort(new RuntimeShutdownError());
 
   // Stop main-process commands while the Product Host still has its dependencies.
   const ownedCleanup = settleRuntimeCleanup([
+    // A worker waiting for startup must release that wait so boot can roll back.
+    ['starting runtime', () => startingRuntime?.dispose()],
     ['host processes', closeHostProcesses],
     ['automation startup', () => automation?.abort()],
     ['capability catalogue', () => catalog?.()],
@@ -4826,6 +4831,12 @@ app.on('before-quit', (event) => {
   if (hostShutdownComplete) return;
   event.preventDefault();
   if (hostShutdownPromise == null) {
+    if (startupRevealFallback != null) {
+      clearTimeout(startupRevealFallback);
+      startupRevealFallback = null;
+    }
+    tray?.destroy();
+    tray = null;
     hostShutdownPromise = shutdownDesktopHosts().catch(error => {
       console.warn('[bush-runtime] shutdown failed:', error);
     }).finally(() => {
@@ -4837,7 +4848,7 @@ app.on('before-quit', (event) => {
 
 app.on('will-quit', () => {
   runtimeServicesStopping = true;
-  runtimeServicesAbort?.abort(new Error('CardBush Runtime is shutting down.'));
+  runtimeServicesAbort?.abort(new RuntimeShutdownError());
   browserConnectorLifecycle?.dispose();
   browserConnectorBroker = null;
   disposeDesktopControlMonitor();
@@ -4846,10 +4857,6 @@ app.on('will-quit', () => {
   runtimeHostController?.dispose();
   runtimeHostController = null;
   productHostController = null;
-  if (quitFallbackTimer != null) {
-    clearTimeout(quitFallbackTimer);
-    quitFallbackTimer = null;
-  }
 });
 
 app.on('window-all-closed', () => {

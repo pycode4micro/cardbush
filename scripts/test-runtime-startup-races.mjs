@@ -9,9 +9,9 @@ import ts from 'typescript';
 // Execute the desktop's real initialization and IPC handlers with controlled
 // service boundaries. No user profile, network, model, or sandbox is touched.
 const source = ts.createSourceFile('main.ts', readFileSync('electron/main.ts', 'utf8'), ts.ScriptTarget.Latest, true);
-const names = ['ensureRuntimeServicesReady', 'ensureRuntimeHostReady', 'startRuntimeServices',
+const names = ['assertRuntimeServicesRunning', 'ensureRuntimeServicesReady', 'ensureRuntimeHostReady', 'startRuntimeServices',
   'disposeRuntimeServices', 'settleRuntimeCleanup', 'closeRuntimeBridges', 'shutdownDesktopHosts', 'initializeRuntimeHost', 'prepareRuntimeHost',
-  'withRuntimeStartupTimeout', 'initializeProductHost', 'startRuntimeAutomations', 'runtimeStartupStep', 'contextWebhookHost'];
+  'withRuntimeStartupTimeout', 'initializeProductHost', 'startRuntimeAutomations', 'runtimeStartupStep', 'contextWebhookHost', 'requestAppQuit'];
 const functions = names.map(name => {
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   assert.ok(declaration, name); return declaration.getText(source);
@@ -23,7 +23,13 @@ const registrations = handlers.map(channel => {
     && node.expression.expression.getText(source) === 'ipcMain.handle' && node.expression.arguments[0]?.text === channel);
   assert.ok(statement, channel); return statement.getText(source);
 });
-const code = ts.transpileModule([...functions, ...registrations].join('\n'), {
+const quitRegistration = source.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+  && node.expression.expression.getText(source) === 'app.on' && node.expression.arguments[0]?.text === 'before-quit'
+  && node.getText(source).includes('hostShutdownComplete'));
+assert.ok(quitRegistration, 'desktop shutdown registration');
+const shutdownError = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'RuntimeShutdownError');
+assert.ok(shutdownError, 'Runtime shutdown error');
+const code = ts.transpileModule([shutdownError.getText(source), ...functions, ...registrations, quitRegistration.getText(source)].join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   transformers: { before: [context => root => ts.visitNode(root, function visit(node) {
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
@@ -37,19 +43,21 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture(timeout = 2000) {
   const gates = {}, controllers = [], managers = [], browserEndpoints = [], products = [], calls = [], statuses = [], warnings = [], ipc = new Map();
-  const catalogSubscriptions = [], windowEvents = [];
+  const catalogSubscriptions = [], windowEvents = [], errors = [], quitEvents = [];
   const wait = name => gates[name]?.promise ?? Promise.resolve();
   class Controller {
     disposed = false;
-    constructor() { controllers.push(this); this.boot = wait('worker'); }
-    async start() { await this.boot; if (this.disposed) throw Error('disposed'); }
-    dispose() { this.disposed = true; }
+    constructor() { controllers.push(this); this.boot = wait('worker'); this.stopped = deferred(); }
+    async start() { await Promise.race([this.boot, this.stopped.promise]); if (this.disposed) throw Error('disposed'); }
+    dispose() { this.disposed = true; this.stopped.resolve(); }
     async command(message) { await this.start(); calls.push(message); return { ok: true, result: message.operationId }; }
   }
   class Product {
     constructor(options) { this.options = options; products.push(this); }
     async stopMaintenance() { this.maintenanceStops = (this.maintenanceStops ?? 0) + 1; }
-    async execute(input) { await wait('apps'); return input; }
+    commands = [];
+    async execute(input) { this.commands.push(input); await wait('apps'); return input; }
+    async shutdown() { await this.stopMaintenance(); }
     async refreshMcp(_uninstall, _update, signal) { this.refreshSignal = signal; this.refreshCount = (this.refreshCount ?? 0) + 1; await wait('refresh'); signal?.throwIfAborted(); }
     async pluginTroubleshootingContext() { return 'troubleshooting'; }
     async savePluginConnections() { return 'connections'; }
@@ -57,12 +65,24 @@ function fixture(timeout = 2000) {
   }
   const context = {
     Promise, Date, Error, AbortController, setTimeout, clearTimeout,
-    console: { warn(...args) { warnings.push(args); }, error() {} }, path, pathToFileURL, __dirname: '/fixture',
+    console: { warn(...args) { warnings.push(args); }, error(...args) { errors.push(args); } }, path, pathToFileURL, __dirname: '/fixture',
     process: { env: {}, platform: 'win32', arch: 'x64', resourcesPath: '/resources' },
-    app: { getPath: () => '/profile', getAppPath: () => '/app', commandLine: { getSwitchValue: () => '' } },
+    app: { getPath: () => '/profile', getAppPath: () => '/app', commandLine: { getSwitchValue: () => '' },
+      on(name, listener) { assert.equal(name, 'before-quit'); this.beforeQuit = listener; },
+      quit() {
+        let prevented = false;
+        this.beforeQuit({ preventDefault() { prevented = true; } });
+        quitEvents.push(prevented ? 'waiting' : 'exited');
+      },
+      exit() { quitEvents.push('forced'); },
+    },
     browserConnectorDataRoot: () => '/connector-profile',
     cardbushRuntimeIsPackaged: false, packagedSmokeMode: false, assistantResident: false, residentBootTimer: undefined, runtimeServicesStartupTimeoutMs: timeout,
     runtimeServicesInitialization: null, runtimeServicesAbort: null, runtimeServicesStopping: false, isQuitting: false, runtimeAutomationStartup: null,
+    hostShutdownComplete: false, hostShutdownPromise: null, tray: null, startupRevealFallback: null,
+    closeHostProcesses() {}, localModelAccessBroker: undefined, openAiAccountPromise: undefined, siwcAccountsPromise: undefined,
+    modelPreviewService: undefined, agentConnectionsPromise: undefined, sshConnectionsPromise: undefined, pluginNetworkPromise: undefined,
+    nativeText: () => key => { assert.equal(key, 'main.runtimeShuttingDown'); return 'CardBush Runtime is shutting down.'; },
     contextWebhookHostPromise: undefined, webhookHosts: [],
     runtimeStartupStatus: { phase: 'initializing', attempt: 0 }, runtimeHostController: null,
     productHostController: null, sandboxSetup: undefined, productMcpManagement: null,
@@ -83,7 +103,7 @@ function fixture(timeout = 2000) {
       catalogSubscriptions.push(watcher);
       return () => { watcher.disposed = true; };
     },
-    BrowserWindow: { getAllWindows: () => [{}] },
+    BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, close: () => quitEvents.push('window closed') }] },
     sendToLiveRenderer(_window, channel) { windowEvents.push(channel); },
     desktopHomeLibrary: () => ({}), pluginMarkets: {},
     assistantWindow: null, requireAppFrame() { return {}; }, assertMainWindowSender() {}, assertRuntimeRendererSender() {},
@@ -112,7 +132,7 @@ function fixture(timeout = 2000) {
   };
   vm.runInNewContext(code, context);
   const invoke = (channel, ...args) => ipc.get(channel)({ sender: { id: 1 } }, ...args);
-  return { context, gates, controllers, managers, browserEndpoints, products, calls, statuses, warnings, invoke, catalogSubscriptions, windowEvents };
+  return { context, gates, controllers, managers, browserEndpoints, products, calls, statuses, warnings, errors, invoke, catalogSubscriptions, windowEvents, quitEvents };
 }
 
 test('early desktop requests wait for one boot and each dispatches once', async () => {
@@ -222,6 +242,54 @@ test('shutdown blocks new initialization and late automation callbacks', async (
   assert.equal(f.controllers.length, 1); assert.equal(f.calls.length, 0);
   assert.equal(f.products[0].refreshSignal.aborted, true);
   assert.equal(f.warnings.length, 0, 'expected cancellation must not appear as automation startup failure');
+});
+
+test('desktop quit rejects late Product Host commands as protocol failures and waits for cleanup', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  await f.context.startRuntimeServices();
+  const [product] = f.products;
+  const protocol = 'cardbush.product_host_ipc.v1';
+  const read = { protocol, kind: 'models.get' };
+  assert.equal(await f.invoke('cardbush-product-host:command', read), read);
+  const drain = deferred(); let shutdowns = 0;
+  product.shutdown = () => { shutdowns++; return drain.promise; };
+  const pending = f.invoke('cardbush-product-host:command', { protocol, kind: 'mcp.get' });
+  f.context.requestAppQuit();
+  f.context.requestAppQuit();
+  const late = f.invoke('cardbush-product-host:command', { protocol, kind: 'maintenance.clear_cache' });
+  try {
+    for (const response of await Promise.all([pending, late])) {
+      assert.equal(response.protocol, protocol);
+      assert.equal(response.ok, false);
+      assert.equal(response.error.code, 'runtime_shutting_down');
+    }
+    assert.deepEqual(product.commands.map(command => command.kind), ['apps.get', 'models.get']);
+    assert.equal(shutdowns, 1);
+    t.mock.timers.tick(1_200);
+    assert.deepEqual(f.quitEvents, ['waiting']);
+  } finally { drain.resolve(); await f.context.hostShutdownPromise; }
+  assert.deepEqual(f.quitEvents, ['waiting', 'exited']);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.warnings, []);
+});
+
+test('quit cancels Product Host requests waiting for the initial Runtime boot', async () => {
+  const f = fixture(); f.gates.worker = deferred();
+  const pending = f.invoke('cardbush-product-host:command', { protocol: 'cardbush.product_host_ipc.v1', kind: 'models.get' });
+  await flush();
+  assert.equal(f.controllers.length, 1);
+  f.context.app.quit();
+  const result = await pending;
+  await f.context.hostShutdownPromise;
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'runtime_shutting_down');
+  assert.equal(f.controllers[0].disposed, true);
+  assert.ok(f.products.every(product => !product.commands.some(command => command.kind === 'models.get')));
+  assert.ok(f.statuses.every(status => status.phase === 'initializing'));
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.warnings, []);
+  assert.deepEqual(f.quitEvents, ['waiting', 'exited']);
 });
 
 test('automation initialization starts only after all startup steps finish', async () => {

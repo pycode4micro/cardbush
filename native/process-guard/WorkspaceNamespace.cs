@@ -49,7 +49,9 @@ internal static partial class CardBushProcessHost
             throw new IOException("Invalid replacement path.");
         const uint readMetadata = 0x00020080, delete = 0x00010000, writeDacl = 0x00040000;
         const uint shareReadDelete = 5, openExisting = 3, noReparse = 0x00200000;
-        IntPtr source = OpenScopeDirectory(stage, readMetadata | delete | writeDacl, shareReadDelete, IntPtr.Zero, openExisting, noReparse, IntPtr.Zero);
+        // Keep the staged data inaccessible to other opens while its final ACL
+        // is installed and its name is committed.
+        IntPtr source = OpenScopeDirectory(stage, readMetadata | delete | writeDacl, 0, IntPtr.Zero, openExisting, noReparse, IntPtr.Zero);
         Check(source != new IntPtr(-1), "Pin atomic write staging file");
         IntPtr destination = new IntPtr(-1);
         try {
@@ -62,36 +64,75 @@ internal static partial class CardBushProcessHost
                 var info = WorkspaceNamespaceInfo(destination);
                 CheckWorkspaceNamespaceRevision(info, expected, input["mtimeNs"], input["size"]);
                 if ((info.Attributes & 1) != 0) throw new UnauthorizedAccessException("The destination is read-only.");
-                WriteSandboxDirectorySecurity(source, ReadSandboxFileSecurity(destination, target), stage);
-                CheckWorkspaceNamespaceRevision(WorkspaceNamespaceInfo(destination), expected, input["mtimeNs"], input["size"]);
-                CheckWorkspaceNamespaceRevision(WorkspaceNamespaceInfoAtPath(target), expected, input["mtimeNs"], input["size"]);
             }
             CheckWorkspaceNamespaceRevision(WorkspaceNamespaceInfo(source), input["stageIdentity"], null, null);
-            var name = Encoding.Unicode.GetBytes(Path.GetFileName(target));
-            // A basename and NULL root rename in the source's pinned parent.
-            // No reopening the directory with write sharing or following a target link.
-            // FILE_RENAME_INFO uses an aligned HANDLE followed by the byte length.
-            int handleOffset = IntPtr.Size, lengthOffset = 2 * IntPtr.Size, nameOffset = lengthOffset + 4;
-            int size = nameOffset + name.Length + 2;
-            IntPtr buffer = Marshal.AllocHGlobal(size);
-            try {
-                Marshal.WriteInt32(buffer, 0, expected == null ? 0 : 3); // replace + POSIX semantics
-                Marshal.WriteIntPtr(buffer, handleOffset, IntPtr.Zero);
-                Marshal.WriteInt32(buffer, lengthOffset, name.Length);
-                Marshal.Copy(name, 0, IntPtr.Add(buffer, nameOffset), name.Length);
-                Marshal.WriteInt16(buffer, nameOffset + name.Length, 0);
-                WorkspaceRenameStatus result;
-                int status = NtSetWorkspaceFileInformation(source, out result, buffer, (uint)size, 65); // FileRenameInformationEx
-                if (status < 0) {
-                    int error = (int)RtlWorkspaceStatusToDosError(status);
-                    if (expected == null && (error == 80 || error == 183)) throw new IOException("workspace_revision_conflict");
-                    throw new System.ComponentModel.Win32Exception(error, "Atomic workspace file replacement: " + new System.ComponentModel.Win32Exception(error).Message);
+            // Directory grants and their cleanup can change inherited ACLs.
+            // Use the same lock as the sandbox for ACL selection and publication.
+            WithSandboxAclLock(delegate {
+                var security = expected == null ? WorkspaceNewFileSecurity(parent) : ReadSandboxFileSecurity(destination, target);
+                WriteSandboxDirectorySecurity(source, security, stage);
+                if (expected != null) {
+                    CheckWorkspaceNamespaceRevision(WorkspaceNamespaceInfo(destination), expected, input["mtimeNs"], input["size"]);
+                    CheckWorkspaceNamespaceRevision(WorkspaceNamespaceInfoAtPath(target), expected, input["mtimeNs"], input["size"]);
                 }
-            } finally { Marshal.FreeHGlobal(buffer); }
+                PublishWorkspaceFile(source, target, expected != null);
+            });
         } finally {
             if (destination != new IntPtr(-1)) CloseHandle(destination);
             CloseHandle(source);
         }
+    }
+
+    private static FileSecurity WorkspaceNewFileSecurity(string parent)
+    {
+        IntPtr handle = OpenScopeDirectory(parent, 0x00020080, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        Check(handle != new IntPtr(-1), "Read pinned workspace parent security");
+        try {
+            byte[] parentBytes = ReadSandboxSecurityDescriptor(handle, parent);
+            var mapping = new WorkspaceFileGenericMapping {
+                Read = (uint)(FileSystemRights.Read | FileSystemRights.Synchronize),
+                Write = (uint)(FileSystemRights.Write | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize),
+                Execute = (uint)(FileSystemRights.ReadPermissions | FileSystemRights.ReadAttributes | FileSystemRights.ExecuteFile | FileSystemRights.Synchronize),
+                All = (uint)FileSystemRights.FullControl
+            };
+            IntPtr descriptor;
+            const uint inheritDacl = 1; // SEF_DACL_AUTO_INHERIT
+            // Let Windows select the inheritable ACEs and the creator's default
+            // DACL if the parent contributes none. The stage ACL is private.
+            using (var creator = WindowsIdentity.GetCurrent())
+                Check(CreatePrivateObjectSecurityEx(parentBytes, IntPtr.Zero, out descriptor, IntPtr.Zero,
+                    false, inheritDacl, creator.Token, ref mapping), "Derive workspace file ACL");
+            try {
+                var security = new FileSecurity();
+                security.SetSecurityDescriptorBinaryForm(CopySandboxSecurityDescriptor(descriptor), AccessControlSections.Access);
+                return security;
+            } finally { DestroyPrivateObjectSecurity(ref descriptor); }
+        } finally { CloseHandle(handle); }
+    }
+
+    private static void PublishWorkspaceFile(IntPtr source, string target, bool replace)
+    {
+        var name = Encoding.Unicode.GetBytes(Path.GetFileName(target));
+        // A basename and NULL root rename in the source's pinned parent.
+        // No reopening the directory with write sharing or following a target link.
+        // FILE_RENAME_INFO uses an aligned HANDLE followed by the byte length.
+        int handleOffset = IntPtr.Size, lengthOffset = 2 * IntPtr.Size, nameOffset = lengthOffset + 4;
+        int size = nameOffset + name.Length + 2;
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        try {
+            Marshal.WriteInt32(buffer, 0, replace ? 3 : 0); // replace + POSIX semantics
+            Marshal.WriteIntPtr(buffer, handleOffset, IntPtr.Zero);
+            Marshal.WriteInt32(buffer, lengthOffset, name.Length);
+            Marshal.Copy(name, 0, IntPtr.Add(buffer, nameOffset), name.Length);
+            Marshal.WriteInt16(buffer, nameOffset + name.Length, 0);
+            WorkspaceRenameStatus result;
+            int status = NtSetWorkspaceFileInformation(source, out result, buffer, (uint)size, 65); // FileRenameInformationEx
+            if (status < 0) {
+                int error = (int)RtlWorkspaceStatusToDosError(status);
+                if (!replace && (error == 80 || error == 183)) throw new IOException("workspace_revision_conflict");
+                throw new System.ComponentModel.Win32Exception(error, "Atomic workspace file replacement: " + new System.ComponentModel.Win32Exception(error).Message);
+            }
+        } finally { Marshal.FreeHGlobal(buffer); }
     }
 
     private static WorkspaceHandleInformation WorkspaceNamespaceInfoAtPath(string path)
@@ -105,6 +146,13 @@ internal static partial class CardBushProcessHost
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WorkspaceRenameStatus { public IntPtr Status, Information; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WorkspaceFileGenericMapping { public uint Read, Write, Execute, All; }
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CreatePrivateObjectSecurityEx(byte[] parent, IntPtr creator, out IntPtr descriptor, IntPtr objectType,
+        bool directory, uint inheritFlags, IntPtr token, ref WorkspaceFileGenericMapping mapping);
+    [DllImport("advapi32.dll")]
+    private static extern bool DestroyPrivateObjectSecurity(ref IntPtr descriptor);
     [DllImport("ntdll.dll", EntryPoint = "NtSetInformationFile")]
     private static extern int NtSetWorkspaceFileInformation(IntPtr handle, out WorkspaceRenameStatus status, IntPtr info, uint size, int infoClass);
     [DllImport("ntdll.dll", EntryPoint = "RtlNtStatusToDosError")]

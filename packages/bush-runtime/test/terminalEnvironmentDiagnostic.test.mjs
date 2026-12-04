@@ -38,6 +38,13 @@ test('installed but unresolved, denied and unverified native-interpreter failure
   assert.equal(diagnostic.availability, 'unverified');
   const denied = terminalEnvironmentDiagnostic({ ...result, exitCode: 0, shellDiagnostic: { ...missing, exceptionType: 'System.UnauthorizedAccessException', permissionDenied: true } });
   assert.equal(denied.availability, 'access_denied');
+  const wrappedDenial = { ...result, commandStarted: true, shellDiagnostic: { ...missing, permissionDenied: true } };
+  const projectedDenial = terminalEnvironmentDiagnostic(wrappedDenial);
+  assert.equal(projectedDenial.availability, 'access_denied', 'the interpreter error category cannot override a typed permission denial');
+  assert.equal(projectedDenial.phase, 'command');
+  assert.equal(projectedDenial.command_started, true);
+  assert.equal(projectedDenial.host_command.status, 'not_checked');
+  assert.match(projectTerminalResult({ ...wrappedDenial, stdout: 'large\n'.repeat(10000) }, 0), /"availability":"access_denied"/);
   assert.equal(terminalEnvironmentDiagnostic({ state: 'exited', exitCode: 0, sandbox }), undefined);
   for (const value of [venv, { ...result, environmentDiagnostic: installed }]) {
     assert.match(renderTerminalResult(value), /environmentDiagnostic/);

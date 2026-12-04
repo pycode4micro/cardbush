@@ -94,8 +94,13 @@ export async function commandSandboxPlan(configuration: CommandSandboxConfigurat
   if (!writeScope && !covered(cwd, [...writableRoots, ...readableRoots, ...read, ...write])) extraWrite.push(cwd);
   const extraRead = read.filter(path => !covered(path, [...writableRoots, ...readableRoots, ...extraWrite]));
   const [readFiles, writeFiles] = await Promise.all([canonicalSandboxFiles(requested?.readFiles ?? []), canonicalSandboxFiles(requested?.writeFiles ?? [])]);
-  const extraWriteFiles = writeFiles.filter(path => !covered(path, [...writableRoots, ...extraWrite]));
-  const extraReadFiles = readFiles.filter(path => !covered(path, [...writableRoots, ...readableRoots, ...extraRead, ...extraWrite]) && !extraWriteFiles.includes(path));
+  // AppContainer directory grants rely on Windows ACL inheritance. A file can
+  // block that inheritance even when its path is inside an admitted directory.
+  // Preserve explicit file grants and bind them to this invocation and inode.
+  const inheritsDirectoryGrant = process.platform !== 'win32';
+  const extraWriteFiles = writeFiles.filter(path => !inheritsDirectoryGrant || !covered(path, [...writableRoots, ...extraWrite]));
+  const extraReadFiles = readFiles.filter(path => !extraWriteFiles.includes(path) &&
+    (!inheritsDirectoryGrant || !covered(path, [...writableRoots, ...readableRoots, ...extraRead, ...extraWrite])));
   const network = requested?.network === true && base.network !== 'enabled';
   const expanded = extraRead.length > 0 || extraWrite.length > 0 || extraReadFiles.length > 0 || extraWriteFiles.length > 0 || network;
   if (expanded && configuration.mode === 'required') return { admission: { kind: 'deny', code: 'sandbox_host_limit',

@@ -17,6 +17,7 @@ Remote executions are projected from the existing delegation task ledger, with `
 | `services` | Bot source/connection observations, registered MCP catalog identifiers, current MCP App view status |
 | `mcp` | Existing MCP manager health and update state, without schemas, configuration or error bodies |
 | `processes` | Current session's local terminals and current turn's background jobs |
+| `terminal` | Local shell choices and selected managed Node and Python executables. Includes version-specific sandbox read roots, the npm CLI path when available and its argument prefix for the Windows sandbox. SSH turns do not receive local paths. |
 | `hostResources` | Existing browser connection status, integrated browser authorized tab identities, session-owned SSH terminals and configured Worker connection state |
 | `plugins` | Namespaced state sources contributed by enabled native plugins |
 

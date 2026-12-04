@@ -222,7 +222,7 @@ export class TerminalSessionManager {
     };
     const diagnostics = diagnosticToken ? new TerminalDiagnosticStream(diagnosticToken, appendError,
       value => { terminal.shellDiagnostic = value;
-        terminal.hostCommandLookup = value.commandName ? inspectHostCommand(value.commandName) : undefined; }) : undefined;
+        terminal.hostCommandLookup = !value.permissionDenied && value.commandName ? inspectHostCommand(value.commandName) : undefined; }) : undefined;
     child.stderr?.on("data", (chunk: Buffer) => diagnostics ? diagnostics.write(chunk) : appendError(chunk));
     let finishing = false;
     const finish = async (exitCode: number | null, signal: NodeJS.Signals | null) => {

@@ -1755,8 +1755,11 @@ export async function clearConversationHistory(): Promise<MaintenanceClearResult
   return result;
 }
 
-export async function clearApplicationCache(): Promise<MaintenanceClearResult> {
-  return maintenanceClearResultFromPayload(await productHostValue({ kind: 'maintenance.clear_cache' }));
+export async function clearApplicationCache(clearBrowserCookies = false): Promise<MaintenanceClearResult> {
+  return maintenanceClearResultFromPayload(await productHostValue({
+    kind: 'maintenance.clear_cache',
+    ...(clearBrowserCookies ? { clearBrowserCookies } : {}),
+  }));
 }
 
 export async function clearLogsCache(): Promise<MaintenanceClearResult> {

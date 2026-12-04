@@ -167,10 +167,79 @@ test('history clear is one runtime command and cache failure never reports uncon
   assert.equal(result.ok, true); assert.deepEqual(commands, ['runtime.clear_sessions']); assert.deepEqual(result.value.errors, ['one locked file']);
 });
 
-test('real Chromium cache clear preserves login, localStorage and IndexedDB in an isolated profile', { timeout: 30000 }, async t => {
+test('manual application cache clear bypasses Runtime history scanning and coalesces duplicate requests', async t => {
+  const root = await fixture(t), cache = join(root, 'browser-cache'), journal = join(root, 'runtime', 'conversation-journal');
+  await Promise.all([mkdir(cache), mkdir(journal, { recursive: true })]);
+  const history = join(journal, 'assistant.model.jsonl');
+  await writeFile(history, 'assistant history');
+  await writeFile(join(cache, 'entry'), 'cached response');
+  const gate = Promise.withResolvers();
+  let runtimeCalls = 0, clearCalls = 0;
+  const host = new ElectronProductHostController({ ...controllerOptions(root),
+    runtimeBridge: { command: async () => {
+      runtimeCalls++;
+      throw Object.assign(new Error('Fixture history cannot be opened'), { code: 'EPERM', path: history });
+    } },
+    async clearApplicationCaches() {
+      clearCalls++;
+      await gate.promise;
+      return clearDiagnosticFiles(cache);
+    },
+  });
+  t.after(() => host.stopMaintenance());
+  const action = { protocol: 'cardbush.product_host_ipc.v1', kind: 'maintenance.clear_cache' };
+  const pending = Promise.all([host.execute(action), host.execute(action)]);
+  gate.resolve();
+  const [first, second] = await pending;
+  assert.equal(first.ok, true);
+  assert.deepEqual(first.value, { target: 'application-cache', cleared: true, counts: { files: 1, bytes: 15 }, errors: [] });
+  assert.deepEqual(second.value, first.value);
+  assert.equal(runtimeCalls, 0);
+  assert.equal(clearCalls, 1);
+  assert.deepEqual(await readdir(cache), []);
+  assert.equal(await readFile(history, 'utf8'), 'assistant history');
+  assert.equal((await host.execute(action)).value.cleared, false);
+  assert.equal(clearCalls, 2);
+});
+
+test('application cache requests coalesce within a scope and serialize across cookie scopes', async t => {
+  const root = await fixture(t);
+  const cacheStarted = Promise.withResolvers(), releaseCache = Promise.withResolvers();
+  const calls = [];
+  const host = new ElectronProductHostController({ ...controllerOptions(root),
+    storageInventoryRoot: { path: root, desktop: true },
+    async clearApplicationCaches(clearBrowserCookies) {
+      calls.push(clearBrowserCookies);
+      if (!clearBrowserCookies) {
+        cacheStarted.resolve();
+        await releaseCache.promise;
+      }
+      return { counts: { files: clearBrowserCookies ? 2 : 1 }, errors: [] };
+    },
+  });
+  t.after(() => host.stopMaintenance());
+  const action = { protocol: 'cardbush.product_host_ipc.v1', kind: 'maintenance.clear_cache' };
+  const invalid = await host.execute({ ...action, clearBrowserCookies: 'true' });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.error.code, 'invalid_product_host_command');
+  assert.deepEqual(calls, []);
+
+  const cacheOnly = host.execute(action);
+  const withCookies = host.execute({ ...action, clearBrowserCookies: true });
+  const duplicate = host.execute({ ...action, clearBrowserCookies: true });
+  const explicitDefault = host.execute({ ...action, clearBrowserCookies: false });
+  await cacheStarted.promise;
+  try { assert.deepEqual(calls, [false]); } finally { releaseCache.resolve(); }
+  const results = await Promise.all([cacheOnly, withCookies, duplicate, explicitDefault]);
+  assert.deepEqual(calls, [false, true]);
+  assert.deepEqual(results.map(result => result.value.counts.files), [1, 2, 2, 1]);
+});
+
+test('real Chromium cache clear removes login cookies only when selected and preserves other site data', { timeout: 30000 }, async t => {
   const root = await fixture(t), env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const electron = createRequire(import.meta.url)('electron');
   const result = await promisify(execFile)(electron, ['scripts/test-cache-maintenance-electron.cjs', root], { env, windowsHide: true, timeout: 25000 });
   assert.match(result.stdout, /CACHE_PROFILE_PRESERVED/);
+  assert.match(result.stdout, /CACHE_COOKIES_CLEARED/);
 });

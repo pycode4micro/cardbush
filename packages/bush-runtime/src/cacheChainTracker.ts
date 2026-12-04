@@ -130,7 +130,10 @@ function imageObservation(previous: ProviderInputProjection | undefined, current
   // Older persisted projections have no image metadata. Do not report their
   // entire history as newly added images on the first request after an upgrade.
   const priorImages = previous?.format === current.format ? previous.images : undefined;
-  const common = { count: images.digests.length, remoteCount: images.remoteCount, comparisonAvailable: Boolean(priorImages) };
+  const common = { count: images.digests.length, remoteCount: images.remoteCount, comparisonAvailable: Boolean(priorImages),
+    ...(images.sentCount !== undefined ? { sentCount: images.sentCount } : {}),
+    ...(images.anchoredCount !== undefined ? { anchoredCount: images.anchoredCount } : {}),
+  };
   if (!priorImages) return common;
   const remaining = new Map<string, number>();
   for (const digest of priorImages.digests) remaining.set(digest, (remaining.get(digest) ?? 0) + 1);

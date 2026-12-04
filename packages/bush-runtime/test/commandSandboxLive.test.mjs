@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { commandInvocation } from '@cardbush/platform';
 import { InMemoryRuntimeCapabilityStore, TerminalSessionManager, ToolExecutionCoordinator, ToolRegistry, registerWorkspaceTools } from '../dist/index.js';
 import { prepareExecutionSandbox, resolveLinuxSandboxExecutable, windowsInterpreterRoots } from '../dist/executionSandbox.js';
+import { WorkspacePathGuard } from '../dist/workspacePathGuard.js';
 
 const windows = process.platform === 'win32';
 const quote = value => windows ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
@@ -51,11 +53,14 @@ test('real sandbox execution and exact approvals preserve file boundaries and fu
     prompts.push(request); return { protocol: 'bush.runtime_permission_answer.v1', permissionId: `p-${prompts.length}`, answerId: 'answer', decision,
       grantedCapabilityIds: decision === 'deny' ? [] : request.capabilityIds };
   } } });
-  const run = async (command, additional, mode = 'ask_for_approval', shell = windows ? 'powershell' : 'posix') => {
+  const execute = (name, input, mode = 'ask_for_approval') => {
     const identity = { requestId: 'r', sessionId: 'owner', turnId: 't', round: 1, ordinal: ++serial };
     const turn = { contextMessages: [], request: { protocol: 'bush.model_request.v1', ...identity, model: 'fixture', messages: [], tools: registry.definitions(), permissionMode: mode, metadata: { workspaceDir: work } } };
-    const result = await coordinator.execute({ protocol: 'bush.tool_call.v1', id: `call-${serial}`, name: 'terminal_exec', argumentsText: JSON.stringify({ command, cwd: work,
-      shell, yield_time_ms: 30000, ...(additional ? { additional_permissions: additional } : {}) }) }, identity, undefined, turn);
+    return coordinator.execute({ protocol: 'bush.tool_call.v1', id: `call-${serial}`, name, argumentsText: JSON.stringify(input) }, identity, undefined, turn);
+  };
+  const run = async (command, additional, mode = 'ask_for_approval', shell = windows ? 'powershell' : 'posix') => {
+    const result = await execute('terminal_exec', { command, cwd: work, shell, yield_time_ms: 30000,
+      ...(additional ? { additional_permissions: additional } : {}) }, mode);
     if (result.kind === 'returned') assert.notEqual(result.result.state, 'running', 'short fixture commands must finish within the yield');
     return result;
   };
@@ -130,6 +135,42 @@ test('real sandbox execution and exact approvals preserve file boundaries and fu
   const full = await run(write(target, 'full'), undefined, 'all_free');
   assert.equal(full.result.exitCode, 0); assert.equal(full.result.sandbox, null);
   assert.equal((await readFile(target, 'utf8')).trim(), 'full'); assert.equal(prompts.length, before);
+
+  if (windows) {
+    const callScript = name => `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & './${name}'`;
+    const generated = join(work, 'generated.ps1');
+    const created = await execute('write_file', { path: generated, content: "Write-Output 'generated script'" });
+    assert.equal(created.kind, 'returned', JSON.stringify(created));
+    const script = await run(callScript('generated.ps1'), undefined, 'ask_for_approval', 'powershell5');
+    assert.equal(script.result.exitCode, 0, JSON.stringify(script));
+    assert.equal(script.result.stdout.trim(), 'generated script');
+    assert.equal(prompts.length, before, 'directory authorization suffices for a newly published script');
+
+    // Materialize the old file shape through the broker's private staging path.
+    const guard = new WorkspacePathGuard();
+    const protectedStage = join(work, `.cardbush-write-${randomUUID().replaceAll('-', '')}.tmp`);
+    await guard.pin(work);
+    try { await guard.windowsNamespace({ op: 'stage', stage: protectedStage }); }
+    finally { await guard.close(); }
+    const legacy = join(work, 'legacy.ps1');
+    await writeFile(protectedStage, "Write-Output 'old script'");
+    await rename(protectedStage, legacy);
+    assert.equal((await execute('read_file', { path: legacy })).kind, 'returned');
+    assert.equal((await execute('write_file', { path: legacy, content: "Write-Output 'preserved ACL'" })).kind, 'returned');
+    const restricted = await run(callScript('legacy.ps1'), undefined, 'ask_for_approval', 'powershell5');
+    assert.equal(restricted.resultError.code, 'terminal_permission_denied');
+    assert.equal(restricted.result.environmentDiagnostic.availability, 'access_denied');
+    assert.equal(restricted.result.environmentDiagnostic.phase, 'command');
+    assert.equal(restricted.result.environmentDiagnostic.command_started, true);
+    decision = 'allow_once';
+    const exact = await run(callScript('legacy.ps1'), { read_files: [legacy] }, 'ask_for_approval', 'powershell5');
+    assert.equal(exact.result.exitCode, 0, JSON.stringify(exact));
+    assert.equal(exact.result.stdout.trim(), 'preserved ACL');
+    assert.deepEqual(exact.result.sandbox.readableFiles, [legacy]);
+    assert.equal(prompts.length, before + 1, 'a precise file grant remains explicit inside an admitted directory');
+    assert.equal((await run(callScript('legacy.ps1'), undefined, 'ask_for_approval', 'powershell5')).resultError.code,
+      'terminal_permission_denied', 'the exact grant does not leak to another command');
+  }
 });
 
 test('Linux backend discovery follows a trusted host PATH or explicit override and rejects writable substitutes', { skip: process.platform !== 'linux' }, async t => {

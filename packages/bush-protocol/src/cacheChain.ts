@@ -14,7 +14,10 @@ export const providerInputProjectionSchema = z.object({
   parameterDigests: z.record(z.string(), z.string().min(1)),
   transport: z.enum(["full", "continuation"]),
   // Diagnostic only: no image bytes, URLs, session keys or prompt content.
-  images: z.object({ digests: z.array(z.string().min(1)), remoteCount: z.number().int().nonnegative() }).optional(),
+  images: z.object({
+    digests: z.array(z.string().min(1)), remoteCount: z.number().int().nonnegative(),
+    sentCount: z.number().int().nonnegative().optional(), anchoredCount: z.number().int().nonnegative().optional(),
+  }).optional(),
   cacheRouting: cacheRoutingSchema.optional(),
   // Local estimate of this full projection, never a provider usage fact.
   tokenEstimate: z.object({
@@ -97,6 +100,8 @@ export const providerInputObservationSchema = cacheChainObservationPayloadSchema
     previousCount: z.number().int().nonnegative().optional(),
     addedCount: z.number().int().nonnegative().optional(),
     removedCount: z.number().int().nonnegative().optional(),
+    sentCount: z.number().int().nonnegative().optional(),
+    anchoredCount: z.number().int().nonnegative().optional(),
   }).optional(),
 });
 export type ProviderInputObservation = z.infer<typeof providerInputObservationSchema>;

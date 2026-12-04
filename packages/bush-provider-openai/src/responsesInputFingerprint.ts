@@ -3,7 +3,7 @@ import type { ModelRequest, ProviderInputProjection } from "@cardbush/bush-proto
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses";
 import { estimateResponsesInputTokens } from "./responsesInputEstimate.js";
 import { cacheRoutingFingerprint } from './promptCache.js';
-import { imageInputFingerprint } from './imageInputFingerprint.js';
+import { imageInputBlocks, imageInputFingerprint } from './imageInputFingerprint.js';
 
 /** No prompt text, credentials, or tool results are written to diagnostics. */
 export function responsesInputFingerprint(
@@ -16,10 +16,12 @@ export function responsesInputFingerprint(
     tools: full.tools, reasoning: full.reasoning,
     temperature: full.temperature, top_p: full.top_p, max_output_tokens: full.max_output_tokens,
   };
+  const images = imageInputFingerprint(full.input);
+  const sentCount = sent.previous_response_id ? Array.from(imageInputBlocks(sent.input)).length : images.digests.length;
   return {
     format: "openai.responses.input.v1",
     transport: sent.previous_response_id ? "continuation" : "full",
-    images: imageInputFingerprint(full.input),
+    images: { ...images, sentCount, anchoredCount: Math.max(0, images.digests.length - sentCount) },
     cacheRouting: cacheRoutingFingerprint(sent.prompt_cache_key),
     parameterDigests: Object.fromEntries(Object.entries(parameters).map(([key, value]) => [key, hash(value)])),
     inputDigests: (Array.isArray(full.input) ? full.input : [full.input]).map(hash),

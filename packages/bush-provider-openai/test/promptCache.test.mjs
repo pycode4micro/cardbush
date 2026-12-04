@@ -136,7 +136,8 @@ test('shared Runtime loop preserves tool images and associates image additions w
   const dispatches = events.filter(event => event.kind === 'provider_input_observed');
   const usage = events.filter(event => event.kind === 'model_request_usage');
   assert.equal(dispatches[1].payload.frozenPrefixBreak, false);
-  assert.deepEqual(dispatches[1].payload.images, { count: 1, remoteCount: 0, comparisonAvailable: true, previousCount: 0, addedCount: 1, removedCount: 0 });
+  assert.deepEqual(dispatches[1].payload.images, { count: 1, remoteCount: 0, comparisonAvailable: true,
+    sentCount: 1, anchoredCount: 0, previousCount: 0, addedCount: 1, removedCount: 0 });
   assert.deepEqual(usage.map(event => event.payload.providerInputSequence), dispatches.map(event => event.sequence));
   assert.equal(usage[1].payload.cachedInputTokens, 40, 'diagnostics never replace provider cache facts');
   assert.equal(JSON.stringify(dispatches).includes(imageData), false);

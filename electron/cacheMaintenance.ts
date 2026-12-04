@@ -139,11 +139,17 @@ export async function removeTemporaryDirectory(root: string, directory: string, 
 }
 
 type BrowserCacheSession = Pick<Electron.Session, 'clearCache' | 'clearCodeCaches' | 'clearStorageData' | 'getCacheSize'>;
-export async function clearBrowserCaches(sessions: Iterable<BrowserCacheSession>): Promise<CleanupResult> {
+export async function clearBrowserCaches(sessions: Iterable<BrowserCacheSession>, clearBrowserCookies = false): Promise<CleanupResult> {
   const result = emptyCleanup();
   for (const session of new Set(sessions)) {
     const before = await session.getCacheSize().catch(() => 0);
-    for (const clear of [() => session.clearCache(), () => session.clearCodeCaches({}), () => session.clearStorageData({ storages: ['shadercache', 'cachestorage'] })]) {
+    const actions = [
+      () => session.clearCache(),
+      () => session.clearCodeCaches({}),
+      () => session.clearStorageData({ storages: ['shadercache', 'cachestorage'] }),
+    ];
+    if (clearBrowserCookies) actions.push(() => session.clearStorageData({ storages: ['cookies'] }));
+    for (const clear of actions) {
       try { await clear(); } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
     }
     result.counts.http_cache_bytes = (result.counts.http_cache_bytes ?? 0) + Math.max(0, before - await session.getCacheSize().catch(() => 0));

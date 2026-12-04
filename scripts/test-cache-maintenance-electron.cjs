@@ -35,10 +35,15 @@ app.whenReady().then(async () => {
     const result = await clearBrowserCaches([session]);
     assert.deepEqual(result.errors, []);
     assert.equal((await session.cookies.get({ url, name: 'login' }))[0].value, 'keep login');
-    assert.equal(await win.webContents.executeJavaScript("localStorage.getItem('draft')"), 'keep draft');
     assert.deepEqual(await win.webContents.executeJavaScript('caches.keys()'), []);
-    assert.equal(await win.webContents.executeJavaScript(`new Promise((resolve, reject) => { const request = indexedDB.open('fixture', 1); request.onerror = () => reject(request.error); request.onsuccess = () => { const db = request.result, value = db.transaction('drafts').objectStore('drafts').get('draft'); value.onsuccess = () => { resolve(value.result); db.close(); }; }; })`), 'keep record');
     console.log('CACHE_PROFILE_PRESERVED');
+
+    const withCookies = await clearBrowserCaches([session], true);
+    assert.deepEqual(withCookies.errors, []);
+    assert.deepEqual(await session.cookies.get({ url, name: 'login' }), []);
+    assert.equal(await win.webContents.executeJavaScript("localStorage.getItem('draft')"), 'keep draft');
+    assert.equal(await win.webContents.executeJavaScript(`new Promise((resolve, reject) => { const request = indexedDB.open('fixture', 1); request.onerror = () => reject(request.error); request.onsuccess = () => { const db = request.result, value = db.transaction('drafts').objectStore('drafts').get('draft'); value.onsuccess = () => { resolve(value.result); db.close(); }; }; })`), 'keep record');
+    console.log('CACHE_COOKIES_CLEARED');
   } finally { win.destroy(); await new Promise(resolve => server.close(resolve)); }
   app.exit(0);
 }).catch(error => { console.error(error); app.exit(1); });

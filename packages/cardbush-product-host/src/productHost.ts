@@ -31,7 +31,7 @@ export type ProductHostCommand =
   | { protocol: typeof PRODUCT_HOST_IPC_PROTOCOL; kind: "mcp.update"; config: Record<string, unknown> }
   | { protocol: typeof PRODUCT_HOST_IPC_PROTOCOL; kind: "maintenance.clear_conversations" }
   | { protocol: typeof PRODUCT_HOST_IPC_PROTOCOL; kind: "maintenance.clear_logs_cache" }
-  | { protocol: typeof PRODUCT_HOST_IPC_PROTOCOL; kind: "maintenance.clear_cache" }
+  | { protocol: typeof PRODUCT_HOST_IPC_PROTOCOL; kind: "maintenance.clear_cache"; clearBrowserCookies?: boolean }
   | { protocol: typeof PRODUCT_HOST_IPC_PROTOCOL; kind: "maintenance.storage_inventory" }
   | { protocol: typeof PRODUCT_HOST_IPC_PROTOCOL; kind: "maintenance.runtime_assets.plan" }
   | {
@@ -68,7 +68,7 @@ export interface ProductSandboxHost {
 export interface ProductMaintenanceHost {
   clearConversations(): Promise<Record<string, unknown>>;
   clearLogsCache(): Promise<Record<string, unknown>>;
-  clearCache?(): Promise<Record<string, unknown>>;
+  clearCache?(clearBrowserCookies: boolean): Promise<Record<string, unknown>>;
   storageInventory?(): Promise<Record<string, unknown>>;
   runtimeAssetPlan(): Promise<Record<string, unknown>>;
   resetRuntimeAssets(
@@ -165,7 +165,7 @@ export class ProductHost {
       case "maintenance.clear_cache": {
         const maintenance = this.#maintenance();
         if (!maintenance.clearCache) throw new ProductHostProtocolError('maintenance_unavailable', 'Cache cleanup is unavailable.');
-        return maintenance.clearCache();
+        return maintenance.clearCache(command.clearBrowserCookies === true);
       }
       case "maintenance.storage_inventory": {
         const maintenance = this.#maintenance();
@@ -247,11 +247,17 @@ export function decodeProductHostCommand(input: unknown): ProductHostCommand {
     case "subagents.get":
     case "maintenance.clear_conversations":
     case "maintenance.clear_logs_cache":
-    case "maintenance.clear_cache":
     case "maintenance.storage_inventory":
     case "maintenance.runtime_assets.plan":
     case "maintenance.diagnostics":
       return { protocol: PRODUCT_HOST_IPC_PROTOCOL, kind };
+    case "maintenance.clear_cache": {
+      const { clearBrowserCookies } = value;
+      if (clearBrowserCookies !== undefined && typeof clearBrowserCookies !== "boolean") {
+        throw new ProductHostProtocolError("invalid_product_host_command", "clearBrowserCookies must be a boolean.");
+      }
+      return { protocol: PRODUCT_HOST_IPC_PROTOCOL, kind, clearBrowserCookies };
+    }
     case 'model.reasoning.update':
       return { protocol: PRODUCT_HOST_IPC_PROTOCOL, kind, modelId: requiredString(value.modelId, 'modelId'),
         reasoningEffort: reasoningEffortSchema.nullable().parse(value.reasoningEffort) };

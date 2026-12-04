@@ -26,7 +26,7 @@ import { SettingsDropdown } from './settings/SettingsDropdown';
 import { NetworkProxySettings } from './settings/NetworkProxySettings';
 import { SettingsAppearancePanel } from './settings/SettingsAppearancePanel';
 import { UsageStatisticsPanel } from './settings/UsageStatisticsPanel';
-import { SettingsCard, SettingsDivider, SettingsRadio, SettingsInput, InfoRow } from './settings/SettingsControls';
+import { SettingsCard, SettingsDivider, SettingsRadio, SettingsSwitch, SettingsInput, InfoRow } from './settings/SettingsControls';
 import './settings/settingsLayout.css';
 import { SettingsFormDialog } from './settings/SettingsFormDialog';
 import type { SettingsPage, VisibleSettingsSection } from './settings/settingsNavigation';
@@ -562,6 +562,7 @@ export function CacheMaintenancePanel({
   onRuntimeAssetsReloaded?: (categories: RuntimeAssetCategory[]) => Promise<void>;
 }) {
   const [busyTarget, setBusyTarget] = useState<'conversation' | 'logs' | 'cache' | ''>('');
+  const [clearBrowserCookies, setClearBrowserCookies] = useState(false);
   const [result, setResult] = useState<MaintenanceClearResult | null>(null);
   const [error, setError] = useState('');
   const [inventoryRevision, setInventoryRevision] = useState(0);
@@ -581,11 +582,12 @@ export function CacheMaintenancePanel({
         );
         return;
       }
+      const clearCookies = target === 'cache' && !clear && clearBrowserCookies;
       const confirmed = window.confirm(
         scopeName ? (uiText(language)(`settings.clear.${target}`, { name: scopeName })) : target === 'conversation'
           ? uiText(language)('settingsView.clearLocalConversationHistoryAndUnreferencedAttachments')
           : target === 'cache'
-            ? uiText(language)('settingsView.clearApplicationCachesExpiredPreviewsAndUnreferenced')
+            ? uiText(language)(clearCookies ? 'settingsView.confirmClearApplicationCacheAndCookies' : 'settingsView.confirmClearApplicationCache')
             : uiText(language)('settingsView.clearLocalRuntimeLogsAndOldCrash'),
       );
       if (!confirmed) {
@@ -593,11 +595,12 @@ export function CacheMaintenancePanel({
       }
       setBusyTarget(target);
       setError('');
+      if (clearCookies) setClearBrowserCookies(false);
       try {
         const cleared =
           clear ? await clear(target) : target === 'conversation'
             ? await clearConversationHistory()
-            : target === 'cache' ? await clearApplicationCache() : await clearLogsCache();
+            : target === 'cache' ? await clearApplicationCache(clearCookies) : await clearLogsCache();
         setResult(cleared);
         setInventoryRevision(revision => revision + 1);
         if (cleared.errors?.length) setError(cleared.errors.join('\n'));
@@ -623,10 +626,11 @@ export function CacheMaintenancePanel({
         setBusyTarget('');
       }
     },
-    [clear, scopeName, busyTarget, capabilities, language, onConversationHistoryCleared, onNotify, runtimeBusy],
+    [clear, clearBrowserCookies, scopeName, busyTarget, capabilities, language, onConversationHistoryCleared, onNotify, runtimeBusy],
   );
   const conversationClearSupported = capabilities.maintenanceConversationHistoryClear;
   const logsClearSupported = capabilities.maintenanceLogsCacheClear;
+  const cacheClearDisabled = Boolean(busyTarget) || runtimeBusy || !logsClearSupported;
 
   return (
     <div className="settings-stack">
@@ -693,9 +697,16 @@ export function CacheMaintenancePanel({
             <Trash2 size={18} />
             <span>
               <strong>{uiText(language)('settingsView.clearApplicationCache')}</strong>
-              <small>{uiText(language)('settingsView.reclaimExpiredPreviewsUnreferencedAttachmentsAndDeleted')}</small>
+              <small>{uiText(language)('settingsView.clearApplicationCacheDescription')}</small>
+              {!clear && logsClearSupported && <SettingsSwitch
+                title={uiText(language)('settingsView.alsoClearBrowserCookies')}
+                subtitle={uiText(language)('settingsView.clearingBrowserCookiesMaySignOut')}
+                checked={clearBrowserCookies}
+                disabled={cacheClearDisabled}
+                onChange={setClearBrowserCookies}
+              />}
             </span>
-            <button className="secondary-button" type="button" disabled={Boolean(busyTarget) || runtimeBusy || !logsClearSupported} onClick={() => void runClear('cache')}>
+            <button className="secondary-button" type="button" disabled={cacheClearDisabled} onClick={() => void runClear('cache')}>
               {busyTarget === 'cache' ? <LoaderCircle size={14} /> : <Trash2 size={14} />}
               {uiText(language)('settingsView.clear')}
             </button>

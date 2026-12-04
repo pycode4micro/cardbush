@@ -31,13 +31,13 @@ import { siwcFailure, siwcFetch, siwcResponsesParams } from './siwc.js';
 import { SIWC } from '@cardbush/bush-protocol';
 import { namedMessageContent, resolveLocalImageInputs } from './modelInputs.js';
 import { assertRequestBodyBudget, DEFAULT_REQUEST_BODY_MAX_BYTES, requestBodyBudget } from "./requestBodyBudget.js";
-import { canProjectResponsesReasoningText, historicalCompatibilityMode, isClientToolSearchCall, portableResponsesReplay, replayResponsesOutput, responsesReplayData, type ResponsesToolSearchMode } from "./responsesReplay.js";
+import { canProjectResponsesReasoningText, historicalCompatibilityMode, historicalStoredImageRecovery, isClientToolSearchCall, portableResponsesReplay, replayResponsesOutput, responsesReplayData, type ResponsesToolSearchMode, type StoredImageRecovery } from "./responsesReplay.js";
 import { ResponseToolCalls } from "./responsesToolCalls.js";
 import { ResponseText, ResponseTextError } from "./responsesText.js";
 import { ResponseOutputIndex, ResponseOutputIdentityError } from "./responsesOutputIndex.js";
 import { discoveryInputProjection, hasMcpDiscovery, historicalToolSearchMode, responseTools, TOOL_SEARCH_CAPABILITY } from "./responsesToolSearch.js";
 import { compatibleToolImageProjection, responsesCompatibilityRejection, RESPONSES_COMPATIBILITY_CAPABILITY } from "./responsesCompatibility.js";
-import { responsesContinuationMissing } from "./responsesContinuation.js";
+import { imageContinuationScope, responseImageBlock, responsesContinuationMissing, responsesStoredImageRejected, storedInlineImageDigests } from "./responsesContinuation.js";
 import { providerToolAliases, providerToolName } from "./toolNames.js";
 import { uniqueToolDeclarations } from "./responsesToolDeclarations.js";
 import { responsesInputFingerprint } from "./responsesInputFingerprint.js";
@@ -75,6 +75,7 @@ export interface ResponseNormalizationState {
   terminal?: boolean;
   toolSearchMode?: ResponsesToolSearchMode;
   compatibilityMode?: boolean;
+  storedImageRecovery?: StoredImageRecovery;
   toolAliases?: Map<string, string>;
   toolCalls?: ResponseToolCalls;
   text?: ResponseText;
@@ -153,7 +154,7 @@ export function normalizeResponseStreamEvent(
           // Keep projection mode pinned, but never replay an incomplete item or
           // bind its original batch to the accepted subset of calls.
           providerReplay: responsesReplayData(truncated ? { ...event.response, output: [] } : event.response,
-            state.toolSearchMode, state.compatibilityMode, !truncated && text.hasReasoning) });
+            state.toolSearchMode, state.compatibilityMode, !truncated && text.hasReasoning, state.storedImageRecovery) });
         state.terminal = true;
         break;
       }
@@ -304,11 +305,7 @@ function toResponseInputItems(
       call_id: message.toolCallId,
       output: message.images?.length ? [
         { type: "input_text", text: message.content },
-        ...message.images.map((image) => ({
-          type: "input_image" as const,
-          image_url: image.url,
-          detail: image.detail ?? "auto",
-        })),
+        ...message.images.map(responseImageBlock),
       ] : message.content,
     }];
   }
@@ -347,11 +344,7 @@ function toResponseInputItems(
       role: "user",
       content: [
         { type: "input_text", text: content },
-        ...message.images.map((image) => ({
-          type: "input_image" as const,
-          image_url: image.url,
-          detail: image.detail ?? "auto",
-        })),
+        ...message.images.map(responseImageBlock),
       ],
     }];
   }
@@ -463,9 +456,10 @@ export class OpenAIResponsesProvider implements ModelProvider {
     const attempts = options.attempts ?? new ModelRequestAttempts();
     options = { ...options, attempts };
     try {
-      let projection = await this.#project(attempts.hasRecovery('restart_continuation')
-        ? { ...request, providerState: { strategy: 'response_chain' } } : request,
-        options, attempts.hasRecovery('negotiate_capability'));
+      const restartingImageContinuation = attempts.hasRecovery('restart_image_continuation');
+      let projection = await this.#project(request, options, attempts.hasRecovery('negotiate_capability'),
+        restartingImageContinuation || attempts.hasRecovery('restart_continuation'));
+      let storedImageRecovery = restartingImageContinuation ? this.#storedImageRecovery(projection.request) : undefined;
       // The shared round budget bounds replays even across outer transport retries.
       // Buffer only response_started: a header/created event is not usable output.
       for (;;) {
@@ -483,6 +477,7 @@ export class OpenAIResponsesProvider implements ModelProvider {
           requestId: request.requestId, sequence: 0, started: false,
           ...(hasMcpDiscovery(resolvedRequest) ? { toolSearchMode: projection.toolSearchMode } : {}),
           compatibilityMode: projection.compatibilityMode,
+          storedImageRecovery,
           toolAliases: providerToolAliases(resolvedRequest),
         };
         let pendingStart: ModelEvent | undefined;
@@ -543,14 +538,20 @@ export class OpenAIResponsesProvider implements ModelProvider {
           // protocol. Let Runtime retry the frozen request without persisting
           // a compatibility downgrade for this model and other conversations.
           if (failure.retryable) { yield failure; return; }
-          if (responsesContinuationMissing(failure, params, error instanceof OpenAI.APIError ? error.param : undefined)) {
-            const retry = attempts.recover('restart_continuation', { outputExposed, signal: options.signal });
+          const parameter = error instanceof OpenAI.APIError ? error.param : undefined;
+          const missingContinuation = responsesContinuationMissing(failure, params, parameter);
+          const rejectedStoredImage = !missingContinuation && !outputExposed && error instanceof OpenAI.APIError &&
+            responsesStoredImageRejected(failure, params, parameter) ? this.#storedImageRecovery(resolvedRequest) : undefined;
+          if (missingContinuation || rejectedStoredImage) {
+            const retry = attempts.recover(rejectedStoredImage ? 'restart_image_continuation' : 'restart_continuation',
+              { outputExposed, signal: options.signal });
             this.#compatibilityDiagnostic(request, options, "generation", retry ? "retry" : "failed", failure);
             if (!retry) { yield failure; return; }
             // Replay the already resolved local transcript, including completed
-            // tool results. Only the stale anchor is discarded: keep schemas,
-            // cache routing and storage so the new response can anchor the next round.
-            projection = await this.#project({ ...resolvedRequest, providerState: { strategy: "response_chain" } }, options);
+            // tool results, with the same schemas and cache routing. A positive
+            // replay result carries the image evidence in its response sidecar.
+            storedImageRecovery = rejectedStoredImage;
+            projection = await this.#project(resolvedRequest, options, false, true);
             continue;
           }
           if (isToolCallValidationFailure(failure)) {
@@ -603,15 +604,18 @@ export class OpenAIResponsesProvider implements ModelProvider {
       sessionId: request.sessionId, turnId: request.turnId, requestId: request.requestId, ...diagnostic }));
   }
 
-  async #project(request: ModelRequest, options: ModelStreamOptions, forceCompatibility = false): Promise<ResponsesProjection> {
+  async #project(request: ModelRequest, options: ModelStreamOptions, forceCompatibility = false, restartContinuation = false): Promise<ResponsesProjection> {
     const resolvedRequest = await resolveLocalImageInputs(request, options);
     const compatibilityMode = forceCompatibility || this.#compatibilityMode(resolvedRequest);
+    const restart = resolvedRequest.providerState?.previousResponseId && (restartContinuation ||
+      !compatibilityMode && historicalStoredImageRecovery(resolvedRequest, imageContinuationScope(resolvedRequest, this.#capabilityScope)));
+    const wireRequest: ModelRequest = restart ? { ...resolvedRequest, providerState: { strategy: 'response_chain' } } : resolvedRequest;
     const continuation = this.#readCapability(
       resolvedRequest.model,
       "response_continuation",
     );
     const hasPreviousResponse = Boolean(
-      resolvedRequest.providerState?.previousResponseId,
+      wireRequest.providerState?.previousResponseId,
     );
     const usesProviderState = Boolean(
       !this.#config.chatGpt && !compatibilityMode && resolvedRequest.providerState &&
@@ -623,7 +627,7 @@ export class OpenAIResponsesProvider implements ModelProvider {
       : "function");
     return {
       request: resolvedRequest,
-      params: toResponsesCreateParams(resolvedRequest, {
+      params: toResponsesCreateParams(wireRequest, {
         chatGpt: Boolean(this.#config.chatGpt),
         baseURL: this.#client.baseURL,
         disableProviderState: !usesProviderState,
@@ -634,6 +638,11 @@ export class OpenAIResponsesProvider implements ModelProvider {
       toolSearchMode,
       compatibilityMode,
     };
+  }
+
+  #storedImageRecovery(request: ModelRequest): StoredImageRecovery | undefined {
+    const digests = storedInlineImageDigests(request);
+    return digests.length ? { scope: imageContinuationScope(request, this.#capabilityScope), digests } : undefined;
   }
 
   #readCapability(model: string, capability: string): ProviderCapabilityStatus {

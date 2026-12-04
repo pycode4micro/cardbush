@@ -24,8 +24,9 @@ export function terminalEnvironmentDiagnostic(value: Record<string, unknown>, lo
   const shell = value.shellDiagnostic as Record<string, unknown> | undefined;
   const sandbox = value.sandbox as Record<string, unknown> | undefined;
   const isolated = sandbox && ['windows-appcontainer', 'linux-bubblewrap'].includes(String(sandbox.backend));
-  const missing = shell?.exceptionType === 'System.Management.Automation.CommandNotFoundException';
   const denied = shell?.permissionDenied === true;
+  // PowerShell can wrap a filesystem denial in CommandNotFoundException.
+  const missing = !denied && shell?.exceptionType === 'System.Management.Automation.CommandNotFoundException';
   const failed = value.state === 'failed' || typeof value.exitCode === 'number' && value.exitCode !== 0;
   const executable = typeof value.shellExecutable === 'string' ? value.shellExecutable : '';
   const executableName = win32.basename(executable);
@@ -41,7 +42,9 @@ export function terminalEnvironmentDiagnostic(value: Record<string, unknown>, lo
   if (!missing && !denied && !(isolated && failed)) return;
   return {
     execution_boundary: isolated ? 'sandbox' : 'host',
-    availability: missing ? 'not_resolved_by_shell' : denied ? 'access_denied' : 'unverified',
+    availability: denied ? 'access_denied' : missing ? 'not_resolved_by_shell' : 'unverified',
+    ...(shell?.phase === 'working_directory' || shell?.phase === 'command' ? { phase: shell.phase } : {}),
+    ...(typeof value.commandStarted === 'boolean' ? { command_started: value.commandStarted } : {}),
     host_command: lookup ?? { status: 'not_checked' },
     installation: lookup?.status === 'found' ? 'executable_found_on_host' : 'unknown',
     access_granted: false,

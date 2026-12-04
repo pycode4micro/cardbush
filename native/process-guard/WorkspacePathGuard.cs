@@ -27,7 +27,7 @@ internal static partial class CardBushProcessHost
             });
             watcher.IsBackground = true; watcher.Start();
             var json = new JavaScriptSerializer();
-            Console.WriteLine("{\"workspacePathGuardVersion\":2}");
+            Console.WriteLine("{\"workspacePathGuardVersion\":3}");
             string line;
             while ((line = Console.ReadLine()) != null)
             {

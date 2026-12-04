@@ -1,21 +1,40 @@
 import type { Response, ResponseInputItem } from "openai/resources/responses/responses";
 import type { ModelMessage, ModelReplayData, ModelRequest } from "@cardbush/bush-protocol";
 import { modelReplayMatches, providerToolCallId } from "@cardbush/bush-runtime";
+import { storedInlineImageDigests } from './responsesContinuation.js';
 import { providerToolName } from "./toolNames.js";
 
 const REPLAY_FORMAT = "openai.responses.output.v1";
 export type ResponsesToolSearchMode = "native" | "function";
+export interface StoredImageRecovery {
+  scope: string;
+  digests: string[];
+}
 
-/** Store output items and their projection mode, never transport or credentials. */
+/** Store output items and replay evidence without response anchors or credentials. */
 export function responsesReplayData(response: Response, toolSearchMode?: ResponsesToolSearchMode,
-  compatibilityMode = false, hasStreamedReasoning = false): ModelReplayData | undefined {
+  compatibilityMode = false, hasStreamedReasoning = false, storedImageRecovery?: StoredImageRecovery): ModelReplayData | undefined {
   const items = Array.isArray(response.output) && response.output.every(isReplayItem) ? response.output : [];
   // Retain provenance even when a compatible stream sends reasoning before an
   // empty or unsupported terminal snapshot. There are no items to replay then.
-  if (!items.length && !toolSearchMode && !compatibilityMode && !hasStreamedReasoning) return undefined;
+  if (!items.length && !toolSearchMode && !compatibilityMode && !hasStreamedReasoning && !storedImageRecovery) return undefined;
   return { format: REPLAY_FORMAT, data: { items: structuredClone(items),
     ...(compatibilityMode ? { compatibilityMode: true } : {}),
+    ...(storedImageRecovery ? { storedImageRecovery } : {}),
     ...(toolSearchMode ? { toolSearchMode } : {}) } };
+}
+
+/** Reuse corroborated recovery only while that conversation and provider
+ * binding still carry one of the implicated images in the stored prefix. */
+export function historicalStoredImageRecovery(request: ModelRequest, scope: string): boolean {
+  const blocked = new Set<string>();
+  for (const message of request.messages) {
+    if (message.role !== 'assistant' || message.providerReplay?.format !== REPLAY_FORMAT) continue;
+    const recovery = message.providerReplay.data.storedImageRecovery as Partial<StoredImageRecovery> | undefined;
+    if (recovery?.scope !== scope || !Array.isArray(recovery.digests) || !modelReplayMatches(message, request)) continue;
+    for (const digest of recovery.digests) if (typeof digest === 'string') blocked.add(digest);
+  }
+  return blocked.size > 0 && storedInlineImageDigests(request).some(digest => blocked.has(digest));
 }
 
 /** A successful compatible response pins subsequent projections after store expiry. */

@@ -35,7 +35,7 @@ export class WorkspacePathGuard {
         child.stderr.on('data', bytes => { this.#error = (this.#error + String(bytes)).slice(-4096); });
         this.#lines = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
         try {
-          if ((await this.#reply()).workspacePathGuardVersion !== 2) throw pathChanged();
+          if ((await this.#reply()).workspacePathGuardVersion !== 3) throw pathChanged();
         } catch {
           throw Object.assign(new Error('The native file-access guard is unavailable. Rebuild or reinstall the matching Runtime; no file operation was started.'), { code: 'workspace_path_guard_unavailable' });
         }

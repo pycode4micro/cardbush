@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { AgentExecutionRegistry, RuntimeEnvironment, InMemoryRuntimeHost, SessionStore, ToolRegistry } from '../dist/index.js';
-import { discoverCommandShells } from '@cardbush/platform';
+import { activePluginRuntime, discoverCommandShells, pluginRuntimeExecutable } from '@cardbush/platform';
 import { ConversationJournal } from '../dist/conversationJournal.js';
 import { AssistantConversation } from '../dist/assistantConversation.js';
+import { registerTerminalEnvironment } from '../dist/environmentResources.js';
 import { assistantProfileSchema, PERSONAL_ASSISTANT_SESSION, runtimeEnvironmentSnapshotSchema } from '@cardbush/bush-protocol';
 
 const request = (sessionId, metadata = {}) => ({ protocol: 'bush.session_turn_request.v1', sessionId,
@@ -95,12 +96,51 @@ test('local terminal choices are delivered in the first request only to a turn w
   const run = (sessionId, metadata, tools) => host.runSessionTurn({ ...request(sessionId, metadata), tools });
   await run('local-shells', { workspaceDir: root }, [terminal]);
   await run('terminal-disabled', { workspaceDir: root }, []);
-  assert.equal(requests.length, 2);
+  await run('local-child', { workspaceDir: root, agentRole: 'child', parentSessionId: 'local-shells' }, [terminal]);
+  assert.equal(requests.length, 3);
   const section = observed => JSON.parse(observed.messages.find(m => m.name === 'runtime_environment').content).sections.terminal;
-  assert.deepEqual(section(requests[0]), discoverCommandShells());
+  const { managedRuntimes, ...shells } = section(requests[0]);
+  assert.deepEqual(shells, discoverCommandShells());
+  for (const kind of ['node', 'python']) assert.equal(managedRuntimes[kind]?.executable, activePluginRuntime(kind)?.executable);
   assert.ok(section(requests[0]).availableShells.every(shell =>
     requests[0].tools.find(tool => tool.name === 'terminal_exec').inputSchema.properties.shell.enum.includes(shell)));
   assert.equal(section(requests[1]), null);
+  assert.deepEqual(section(requests[2]), section(requests[0]));
+});
+
+test('terminal observations resolve only selected managed interpreters and refresh their version without probing a shell', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cardbush-managed-terminal-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const install = async (kind, version) => {
+    const executable = pluginRuntimeExecutable(kind, version, root);
+    await mkdir(dirname(executable), { recursive: true });
+    await writeFile(executable, '');
+    await writeFile(join(root, kind, 'active'), version);
+    return { version, executable, readRoot: join(root, kind, version) };
+  };
+  const node = await install('node', '24.22.3');
+  const npmCli = join(node.readRoot, ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  await mkdir(dirname(npmCli), { recursive: true });
+  await writeFile(npmCli, '');
+  const expectedNode = { ...node, npmCli,
+    ...(process.platform === 'win32' ? { npmSandboxArgs: ['--preserve-symlinks', '--preserve-symlinks-main', npmCli] } : {}) };
+  const env = new RuntimeEnvironment();
+  registerTerminalEnvironment(env, root);
+  const local = { ...request('managed-terminal'), tools: [{ name: 'terminal_exec' }] };
+  const first = await env.message(local, []);
+  const observed = JSON.parse(first.content);
+  assert.deepEqual(observed.sections.terminal.managedRuntimes, { node: expectedNode });
+  assert.match(observed.observation, /terminal\.managedRuntimes/);
+  assert.equal(await env.message(local, [first]), undefined);
+  const python = await install('python', '3.12.16');
+  const next = JSON.parse((await env.message(local, [first])).content);
+  assert.equal(next.kind, 'update');
+  assert.deepEqual(Object.keys(next.sections), ['terminal']);
+  assert.deepEqual(next.sections.terminal.managedRuntimes, { node: expectedNode, python });
+  const disabled = await env.snapshot({ ...local, metadata: { ...local.metadata, toolExecutionPolicy: 'none' } });
+  assert.equal(disabled.sections.terminal, null);
+  const remote = await env.snapshot({ ...local, metadata: { ...local.metadata, workspaceDir: 'ssh://worker/work' } });
+  assert.equal(remote.sections.terminal, null);
 });
 
 test('model environment presents two modes while legacy user-root authority stays available to the host', async () => {

@@ -6,11 +6,14 @@ import { modelRequestSchema } from '@cardbush/bush-protocol';
 import { executeModelRound, InMemoryRuntimeHost, ToolRegistry, registerMcpDiscovery, modelReplayMessageHash } from '@cardbush/bush-runtime';
 import { InMemoryProviderCapabilityStore, OpenAIResponsesProvider } from '../dist/index.js';
 import { executeBufferedModelRound } from '../../bush-runtime/dist/bufferedModelRetry.js';
+import { imageFixture, png } from '../../bush-runtime/test/helpers/modelImages.mjs';
 
 const scope = 'continuation-fixture';
 const model = 'fixture-model';
 const missing = { code: 'InvalidParameter.PreviousResponseNotFound',
   message: 'Previous response with id resp_previous not found.' };
+const imageRejected = { code: 'InvalidParameter', param: '', message: 'image input format/parsing error' };
+const inlineImage = { url: `data:image/png;base64,${png.toString('base64')}`, detail: 'high' };
 const text = value => ({ type: 'message', id: 'msg', role: 'assistant', status: 'completed',
   content: [{ type: 'output_text', text: value, annotations: [] }] });
 const call = id => ({ type: 'function_call', id: `item_${id}`, call_id: id, name: 'inspect', arguments: '{}', status: 'completed' });
@@ -138,6 +141,71 @@ test('a failed full-history retry reports its error and cannot loop', async () =
   assert.deepEqual(diagnostics.map(value => value.action), ['retry', 'failed']);
 });
 
+test('a confirmed stored-image failure is replayed once and remains scoped to that session, binding and image', async () => {
+  const binding = { bindingId: 'test-binding', revision: 'one' };
+  const messages = [{ role: 'user', content: 'Inspect', images: [inlineImage] }, { role: 'user', content: 'Continue' }];
+  const req = request({ messages, providerBinding: binding,
+    providerState: { strategy: 'response_chain', previousResponseId: 'resp_image', inputMessageOffset: 1 } });
+  const f = fixture((body, n) => n === 1
+    ? rejected({ ...imageRejected, message: 'Localized API validation detail' }) : completed(body, 'resp_recovered'));
+  const projections = [], events = [];
+  const recovered = await executeModelRound(f.provider, req, { onInputProjection: v => projections.push(v), onEvent: v => events.push(v) });
+  assert.equal(recovered.status, 'completed');
+  assert.equal(recovered.providerResponseId, 'resp_recovered');
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[0].previous_response_id, 'resp_image');
+  assert.equal(f.calls[1].previous_response_id, undefined);
+  assert.equal(f.calls[1].store, true);
+  assert.deepEqual(f.calls[1].tools, f.calls[0].tools);
+  assert.equal(f.calls[1].prompt_cache_key, f.calls[0].prompt_cache_key);
+  assert.equal(projections[0].images.sentCount, 0);
+  assert.equal(projections[0].images.anchoredCount, 1);
+  assert.equal(projections[1].images.sentCount, 1);
+  assert.equal(projections[1].images.anchoredCount, 0);
+  assert.deepEqual(projections[0].inputDigests, projections[1].inputDigests);
+  assert.equal(events.filter(event => event.kind === 'response_started').length, 1);
+  const saved = JSON.parse(JSON.stringify({ role: 'assistant', content: recovered.text, toolCalls: [], providerReplay: recovered.providerReplay }));
+  const next = request({ ...req, messages: [...messages, saved, { role: 'user', content: 'Finish' }],
+    providerState: { strategy: 'response_chain', previousResponseId: 'resp_recovered', inputMessageOffset: 3 } });
+  const changedImage = structuredClone(next.messages);
+  changedImage[0].images[0].detail = 'low';
+  const removedImage = structuredClone(next.messages);
+  delete removedImage[0].images;
+  // The evidence is restored with the history even after provider reconstruction.
+  const fresh = fixture(body => completed(body, 'resp_next'));
+  const variants = [next, { ...next, sessionId: 'other-session' },
+    { ...next, providerBinding: { ...binding, revision: 'two' } },
+    { ...next, messages: changedImage }, { ...next, messages: removedImage }];
+  for (const variant of variants) assert.equal((await executeModelRound(fresh.provider, variant)).status, 'completed');
+  assert.deepEqual(fresh.calls.map(body => body.previous_response_id), [undefined, ...Array(4).fill('resp_recovered')]);
+  assert.equal(f.store.read({ scope, model, capability: 'responses_generation_compatibility' }).status, 'unknown');
+});
+
+test('a validation error outside a stored inline-image continuation cannot learn a recovery', async t => {
+  const anchor = { strategy: 'response_chain', previousResponseId: 'resp_image', inputMessageOffset: 1 };
+  const inline = { role: 'user', content: 'Inspect', images: [inlineImage] };
+  const remote = { ...inline, images: [{ url: 'https://fixture.invalid/image.png' }] };
+  const textOnly = { role: 'user', content: 'Continue' };
+  for (const [name, messages, providerState, error] of [
+    ['new image only', [textOnly, inline], anchor, imageRejected],
+    ['new image alongside stored image', [inline, inline], anchor, imageRejected],
+    ['remote image only', [remote, textOnly], anchor, imageRejected],
+    ['no anchor', [inline, textOnly], { strategy: 'response_chain' }, imageRejected],
+    ['unrelated parameter', [inline, textOnly], anchor, { ...imageRejected, param: 'tools[0].parameters' }],
+  ]) await t.test(name, async () => {
+    const f = fixture(() => rejected(error));
+    const result = await executeModelRound(f.provider, request({ messages, providerState }));
+    assert.equal(result.status, 'failed');
+    assert.equal(f.calls.length, 1);
+  });
+  const rejectedFull = fixture(() => rejected(imageRejected));
+  const req = request({ messages: [inline, textOnly], providerState: anchor });
+  const result = await executeModelRound(rejectedFull.provider, req);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.providerReplay, undefined);
+  assert.deepEqual(rejectedFull.calls.map(body => body.previous_response_id), ['resp_image', undefined]);
+});
+
 test('partial text, reasoning or tool output prevents a hidden replay', async t => {
   for (const frame of [
     { type: 'response.output_text.delta', delta: 'Visible text', item_id: 'msg', output_index: 0 },
@@ -230,4 +298,43 @@ test('Runtime reuses completed tool results and continues from the recovered res
   assert.deepEqual(events.filter(event => event.kind === 'provider_compatibility').map(event => event.payload.action), ['retry', 'recovered']);
   assert.deepEqual(events.filter(event => event.kind === 'provider_input_observed').map(event => event.payload.transport),
     ['full', 'continuation', 'full', 'continuation']);
+});
+
+test('Runtime recovers an accepted tool image without duplicate execution or reusing a rejected image anchor', async t => {
+  const { root } = await imageFixture(t);
+  const f = fixture((body, n) => {
+    if (n === 3) return rejected(imageRejected);
+    if (n === 4) return rejected({ code: 'server_error', message: 'Unavailable' }, 503);
+    const effects = { 1: 'call_1', 2: 'call_2', 5: 'call_3' };
+    return completed(body, `resp_${n}`, effects[n] ? [call(effects[n])] : [text('Done')]);
+  });
+  const tools = new ToolRegistry(), executed = [];
+  tools.register({ definition: { name: 'inspect', description: 'Record an authorized operation', inputSchema: { type: 'object' } },
+    manifest: { effect_kind: 'mutation', operation: 'fixture.inspect', risk: 'low', owner: 'fixture', dispatch_scope: 'turn', mutating: true },
+    decodeInput: value => value, execute: context => {
+      executed.push(context.toolCall.id);
+      return { saved: executed.length, ...(executed.length === 1 ? { artifacts: [{ artifact_id: 'fixture-image', type: 'image',
+        uri: inlineImage.url, metadata: { model_input: true, detail: inlineImage.detail } }] } : {}) };
+    } });
+  const host = new InMemoryRuntimeHost({ dataRoot: root, provider: f.provider, toolRegistry: tools, maxAttempts: 2,
+    registerDefaultWorkspaceTools: false, wait: async () => {} });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const result = await host.runModelTurn(request({ tools: legacySearchCatalog(tools), metadata: {}, permissionMode: 'all_free',
+    requestCapabilities: { vision: true }, messages: [{ role: 'user', content: 'Perform three operations' }], providerState: undefined }));
+  assert.equal(result.payload.status, 'completed');
+  assert.deepEqual(executed, ['call_1', 'call_2', 'call_3']);
+  assert.deepEqual(f.calls.map(body => body.previous_response_id), [undefined, 'resp_1', 'resp_2', undefined, undefined, undefined]);
+  assert.deepEqual(f.calls[3], f.calls[4], 'outer transport retry keeps the recovery projection');
+  const imageResult = body => body.input.find(item => item.type === 'function_call_output' && item.call_id === 'call_1');
+  assert.equal(imageResult(f.calls[1]).output.find(part => part.type === 'input_image').image_url, inlineImage.url);
+  assert.deepEqual(imageResult(f.calls[4]), imageResult(f.calls[1]));
+  assert.deepEqual(imageResult(f.calls[5]), imageResult(f.calls[1]));
+  assert.deepEqual(f.calls[5].input.filter(item => item.type === 'function_call_output').map(item => item.call_id), executed);
+  const events = host.events('s', 't');
+  assert.equal(events.filter(event => event.kind === 'tool_returned').length, 3);
+  assert.deepEqual(events.filter(event => event.kind === 'provider_compatibility').map(event => event.payload.action), ['retry', 'recovered']);
+  const wire = events.filter(event => event.kind === 'provider_input_observed').map(({payload}) =>
+    [payload.transport, payload.images.sentCount, payload.images.anchoredCount]);
+  assert.deepEqual(wire, [['full', 0, 0], ['continuation', 1, 0], ['continuation', 0, 1],
+    ['full', 1, 0], ['full', 1, 0], ['full', 1, 0]]);
 });

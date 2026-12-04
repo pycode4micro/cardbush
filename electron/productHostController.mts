@@ -10,7 +10,7 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { uiText } from '@cardbush/platform/i18n';
-import { clearDiagnosticFiles, mergeCleanup, scheduleDiagnosticRetention, type CleanupResult } from './cacheMaintenance.js';
+import { clearDiagnosticFiles, emptyCleanup, mergeCleanup, scheduleDiagnosticRetention, type CleanupResult } from './cacheMaintenance.js';
 import { storageInventory, type StorageInventoryRoot } from './storageInventory.mjs';
 
 import {
@@ -40,7 +40,6 @@ import {
 } from './productMcpManagement.mjs';
 import {
   CLEAR_RUNTIME_SESSIONS_COMMAND,
-  COLLECT_RUNTIME_CACHE_COMMAND,
   UPSERT_RUNTIME_PROVIDER_BINDING_COMMAND,
   SHUTDOWN_RUNTIME_COMMAND,
   runtimeProviderBindingResultSchema,
@@ -66,7 +65,7 @@ export interface ElectronProductHostControllerOptions {
   credentials?: McpCredentialStore;
   requestClientCredentials?: (input: ClientCredentialsPrompt, signal: AbortSignal) => Promise<ClientCredentialsAnswer>;
   logRoots?: string[];
-  clearApplicationCaches?: () => Promise<CleanupResult>;
+  clearApplicationCaches?: (clearBrowserCookies: boolean) => Promise<CleanupResult>;
   clearCrashReports?: () => Promise<CleanupResult>;
   prepareBundledMcp?: () => Promise<unknown>;
 }
@@ -88,6 +87,7 @@ export class ElectronProductHostController {
   #legacyCredentialMigration?: Promise<void>;
   readonly #logRoots: string[];
   readonly #clearApplicationCaches?: ElectronProductHostControllerOptions['clearApplicationCaches'];
+  readonly #applicationCacheClears = new Map<boolean, Promise<CleanupResult>>();
   readonly #clearCrashReports?: ElectronProductHostControllerOptions['clearCrashReports'];
   readonly #prepareBundledMcp?: ElectronProductHostControllerOptions['prepareBundledMcp'];
   readonly #stopDiagnosticRetention: () => Promise<void>;
@@ -140,7 +140,12 @@ export class ElectronProductHostController {
     }, {
       clearConversations: () => this.#clearConversations(),
       clearLogsCache: () => this.#clearLogsCache(),
-      clearCache: () => this.#clearCache(),
+      clearCache: (clearBrowserCookies) => {
+        if (clearBrowserCookies && !options.storageInventoryRoot?.desktop) {
+          throw new ProductHostProtocolError('maintenance_unavailable', 'Browser cookie cleanup is only available on the desktop.');
+        }
+        return this.#clearCache(clearBrowserCookies);
+      },
       storageInventory: () => storageInventory(this.#runtimeStateRoot,
         options.storageInventoryRoot ?? { path: dirname(dataRoot), desktop: false }, this.#logRoots),
       runtimeAssetPlan: () => Promise.resolve(this.#runtimeAssetPlan()),
@@ -447,13 +452,18 @@ export class ElectronProductHostController {
     return { serverId: id, runtime: mcpSnapshotResultSchema.parse(snapshot) };
   }
 
-  async #clearCache(): Promise<Record<string, unknown>> {
-    // The runtime performs the busy check before any host cache is changed.
-    const runtime = await this.#runtime.sendCommand({ kind: COLLECT_RUNTIME_CACHE_COMMAND, payload: {} }) as CleanupResult;
-    let application: CleanupResult = { counts: {}, errors: [] };
-    try { application = await this.#clearApplicationCaches?.() ?? application; }
-    catch (error) { application.errors.push(error instanceof Error ? error.message : String(error)); }
-    const result = mergeCleanup(runtime, application);
+  async #clearCache(clearBrowserCookies: boolean): Promise<Record<string, unknown>> {
+    // Host-owned caches have their own cleanup and leases. Runtime history
+    // reference collection has a separate lifetime and is not a prerequisite.
+    let clear = this.#applicationCacheClears.get(clearBrowserCookies);
+    if (!clear) {
+      clear = Promise.all(this.#applicationCacheClears.values())
+        .then(() => this.#clearApplicationCaches?.(clearBrowserCookies) ?? emptyCleanup())
+        .catch(error => ({ counts: {}, errors: [error instanceof Error ? error.message : String(error)] }))
+        .finally(() => { this.#applicationCacheClears.delete(clearBrowserCookies); });
+      this.#applicationCacheClears.set(clearBrowserCookies, clear);
+    }
+    const result = mergeCleanup(await clear);
     return { target: 'application-cache', cleared: Object.values(result.counts).some(count => count > 0), ...result };
   }
 
