@@ -2,16 +2,14 @@ const { app, nativeImage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!process.argv[2]) throw new Error('An MSIX asset output directory is required.');
   const output = path.resolve(process.argv[2]);
   const source = nativeImage.createFromPath(path.join(__dirname, '../assets/cardbush-app-icon.png'));
   if (source.isEmpty()) throw new Error('CardBush icon could not be loaded.');
   fs.mkdirSync(output, { recursive: true });
-  for (const [name, width, height] of [
-    ['StoreLogo.png', 50, 50], ['Square150x150Logo.png', 150, 150],
-    ['Square44x44Logo.png', 44, 44], ['Wide310x150Logo.png', 310, 150],
-  ]) {
+  const { msixImageAssets } = await import('./msix-assets.mjs');
+  for (const [name, width, height] of msixImageAssets) {
     const side = Math.min(width, height);
     const image = source.resize({ width: side, height: side, quality: 'best' });
     const pixels = image.toBitmap({ scaleFactor: 1 });

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { ensureMsixSdk } from './msix-sdk.mjs';
+import { msixImageAssets } from './msix-assets.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const testIdentity = {
@@ -125,9 +126,17 @@ export async function verifyMsix(file, expectedManifest) {
     'app/resources/browser-extension/connector-transport.js',
     'app/resources/connector-maintenance/cleanup-legacy.ps1',
     'app/resources/runtime-tools/ripgrep/win32-x64/rg.exe',
-    'assets/StoreLogo.png', 'assets/Square150x150Logo.png',
-    'assets/Square44x44Logo.png', 'assets/Wide310x150Logo.png'];
+    'resources.pri'];
   for (const name of required) if (!archive.file(name)) throw new Error(`MSIX is missing ${name}`);
+  const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
+  for (const [name, width, height] of msixImageAssets) {
+    const image = await archive.file(`assets/${name}`)?.async('nodebuffer');
+    if (!image || image.length < 33 || !image.subarray(0, 8).equals(pngSignature)
+      || image.toString('ascii', 12, 16) !== 'IHDR' || image.readUInt32BE(16) !== width
+      || image.readUInt32BE(20) !== height) {
+      throw new Error(`MSIX is missing a valid ${width}×${height} image at assets/${name}`);
+    }
+  }
   const hostManifest = JSON.parse(await archive.file('app/resources/process-guard/current.json').async('string'));
   if (!/^CardBushProcessHost-[a-f0-9]+\.exe$/.test(hostManifest.fileName)
     || !archive.file(`app/resources/process-guard/${hostManifest.fileName}`)) {
