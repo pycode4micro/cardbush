@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { remoteControlSchema, supportsRemoteInteraction, subagentInteractionCapabilitiesSchema, SUBAGENT_INTERACTION_OPERATIONS, type SessionSnapshot, type RemoteSubagentRequest } from '@cardbush/bush-protocol';
+import { remoteControlSchema, supportsRemoteInteraction, subagentInteractionCapabilitiesSchema, SUBAGENT_INTERACTION_OPERATIONS, type SessionSnapshot, type RemoteSubagentAccepted, type RemoteSubagentRequest } from '@cardbush/bush-protocol';
 import type { AgentConnectionManager } from './agentConnections.mjs';
 import { runRemoteSubagent } from './remoteSubagent.mjs';
 import { workerConnectionStatus } from './workerConnectionStatus.mjs';
@@ -14,7 +14,7 @@ function connectionManagementFailure() {
 const identity = z.object({ connectionId: z.string().min(1), agentId: z.string().min(1).optional(), parentSessionId: z.string().min(1) });
 /** CardBush host adapter. Protocol operations do not expose Runtime commands or tool names. */
 export async function callRemoteWorker(manager: AgentConnectionManager, operation: string, payload: unknown, signal?: AbortSignal,
-  onAccepted?: () => void, roomRuntime?: RoomRuntimeCommand): Promise<unknown> {
+  onAccepted?: RemoteSubagentAccepted, roomRuntime?: RoomRuntimeCommand): Promise<unknown> {
   if (operation === 'agents.verify' || operation === 'agents.reconnect') {
     const input = z.object({ connectionId: z.string().min(1).max(200) }).strict().parse(payload);
     signal?.throwIfAborted();

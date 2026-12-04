@@ -17,6 +17,7 @@ import {
   SUBAGENT_NAME_MAX_LENGTH,
   type ModelRequest, type SessionSnapshot,
   type RemoteSubagentRequest,
+  type RemoteSubagentAccepted,
   type RemoteSubagentResult,
   type RuntimeGuidanceRequest,
   type RegisteredAgent,
@@ -63,7 +64,7 @@ export interface RemoteSubagentBridge {
   connection?(input: { action: import('@cardbush/bush-protocol').WorkerConnectionAction; connectionId: string }, signal?: AbortSignal): Promise<import('@cardbush/bush-protocol').WorkerConnectionSnapshot>;
   list(signal?: AbortSignal): Promise<Array<{ id: string; name: string; agentId?: string; interactionCapabilities?: SubagentInteractionCapabilities }>>;
   /** Acknowledge only after the remote service durably accepts this task. */
-  run(input: RemoteSubagentRequest, signal?: AbortSignal, onAccepted?: () => void): Promise<RemoteSubagentResult>;
+  run(input: RemoteSubagentRequest, signal?: AbortSignal, onAccepted?: RemoteSubagentAccepted): Promise<RemoteSubagentResult>;
   read?(input: { connectionId: string; agentId?: string; parentSessionId: string; sessionId: string }, signal?: AbortSignal): Promise<SessionSnapshot | undefined>;
   readReceipt?(input: { connectionId: string; agentId?: string; parentSessionId: string; sessionId: string; locator: string }, signal?: AbortSignal): Promise<{ text: string }>;
   guide?(input: { connectionId: string; agentId?: string; parentSessionId: string; sessionId: string; turnId: string; messageId: string; content: string }, signal?: AbortSignal): Promise<unknown>;
@@ -410,9 +411,9 @@ export function registerSubagentTool(
             ...(context.input.delivery === 'queue' ? { queue: true } : {}),
             ...(Array.isArray(context.input.files) && context.input.files.length ? { files: z.array(z.string().min(1).max(4000)).max(32).parse(context.input.files) } : {}),
             permissionMode: permissionCeiling, permissionRouting, language: resolveUiLanguage(parent.metadata.uiLanguage),
-          }, context.signal, () => {
+          }, context.signal, acceptance => {
             if (tasks.get(context.sessionId, taskId)?.remoteAcceptedAt) return;
-            tasks.acceptRemote(context.sessionId, taskId);
+            tasks.acceptRemote(context.sessionId, taskId, acceptance?.roomRelayIssue);
             accept();
             if (options.remoteAgents!.control) void watchChild(context, taskId, observationSignal);
           });
@@ -635,7 +636,7 @@ export function asyncResultMessage(
   return {
     role: "user",
     name: "subagent_result",
-    content: `<subagent_result task_id="${task.taskId}"${task.agentName ? ` agent_name="${task.agentName.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}"` : ''} status="${task.status}">\n${body}${task.diagnostics?.receipt ? `\n${JSON.stringify(childTaskReceipt(task))}` : ''}\n${childConversationReadHint(task.taskId)}\n</subagent_result>`,
+    content: `<subagent_result task_id="${task.taskId}"${task.agentName ? ` agent_name="${task.agentName.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}"` : ''} status="${task.status}">\n${body}${task.diagnostics?.receipt || task.roomRelayIssue ? `\n${JSON.stringify(childTaskReceipt(task))}` : ''}\n${childConversationReadHint(task.taskId)}\n</subagent_result>`,
   };
 }
 
@@ -682,6 +683,7 @@ function submittedResult(task: ReturnType<SubagentTaskStore["start"]>): Record<s
     childTurnId: task.childTurnId,
     mode: task.inheritContext ? 'fork' : 'clean',
     inheritedMessageCount: task.inheritedMessageCount,
+    ...(task.roomRelayIssue ? { roomRelayIssue: task.roomRelayIssue } : {}),
     ...(task.remote ? { remote: task.remote } : {}),
   };
 }

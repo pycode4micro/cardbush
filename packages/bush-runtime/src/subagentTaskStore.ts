@@ -130,11 +130,11 @@ export class SubagentTaskStore {
     return structuredClone(task);
   }
 
-  acceptRemote(parentSessionId: string, taskId: string): void {
+  acceptRemote(parentSessionId: string, taskId: string, roomRelayIssue?: SubagentTask['roomRelayIssue']): void {
     const task = this.get(parentSessionId, taskId);
     if (!task?.remote || task.status !== 'running' || task.remoteAcceptedAt) return;
     const now = this.#now();
-    this.#append(parentSessionId, subagentTaskSchema.parse({ ...task, remoteAcceptedAt: now, updatedAt: now, revision: task.revision + 1 }));
+    this.#append(parentSessionId, subagentTaskSchema.parse({ ...task, roomRelayIssue, remoteAcceptedAt: now, updatedAt: now, revision: task.revision + 1 }));
   }
 
   beginExecution(parentSessionId: string, taskId: string): void {
@@ -153,10 +153,11 @@ export class SubagentTaskStore {
     finalResponse: string;
     errorMessage: string;
     usage: SubagentTask["usage"];
-    submission?: SubagentTask['submission']; diagnostics?: SubagentTask['diagnostics'];
+    submission?: SubagentTask['submission']; diagnostics?: SubagentTask['diagnostics']; roomRelayIssue?: SubagentTask['roomRelayIssue'];
   }): SubagentTask {
     const before = this.get(input.parentSessionId, input.taskId);
     if (!before) throw new Error(`Subagent task ${input.taskId} does not exist.`);
+    const roomRelayIssue = input.roomRelayIssue ?? before.roomRelayIssue;
     if (before.status !== "running") {
       const expected = { ...before };
       if (
@@ -164,7 +165,8 @@ export class SubagentTaskStore {
         before.finalResponse === input.finalResponse &&
         before.errorMessage === input.errorMessage &&
         JSON.stringify(before.usage) === JSON.stringify(input.usage) &&
-        JSON.stringify(before.submission) === JSON.stringify(input.submission) && JSON.stringify(before.diagnostics) === JSON.stringify(input.diagnostics)
+        JSON.stringify(before.submission) === JSON.stringify(input.submission) && JSON.stringify(before.diagnostics) === JSON.stringify(input.diagnostics) &&
+        before.roomRelayIssue === roomRelayIssue
       ) {
         return expected;
       }
@@ -177,7 +179,7 @@ export class SubagentTaskStore {
       finalResponse: input.finalResponse,
       errorMessage: input.errorMessage,
       usage: input.usage,
-      submission: input.submission, diagnostics: input.diagnostics,
+      submission: input.submission, diagnostics: input.diagnostics, roomRelayIssue,
       revision: before.revision + 1,
       updatedAt: now,
       completedAt: now,

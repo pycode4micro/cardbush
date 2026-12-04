@@ -82,11 +82,15 @@ worker 默认 `CARDBUSH_REMOTE_PERMISSION_MODE=ask_for_approval`，与父请求�
 
 | 路由 | 用途 |
 | --- | --- |
-| `GET /api/agent/v1/info` | `cardbush.agent.v1`、API 版本、实例与 capabilities。 |
+| `GET /health` | 服务存活和身份。 |
+| `GET /api/agent/v1/info` | `cardbush.agent.v1`、API 版本、实例与 capabilities。仅在当前 Runtime 的聊天室中继可用时声明 `capabilities.roomRelay`。 |
+| `GET /api/agent/v1/readiness` | `cardbush.agent_readiness.v1`，分别返回聊天室中继状态与默认模型的本地配置状态。 |
 | `POST /api/agent/v1/call` | `{operation,input}`；成功 `{result}`，失败非 2xx `{error:{code,message}}`。 |
 | `GET /api/agent/v1/events?sessionId=...&turnId=...` | `Accept: text/event-stream` 或 `application/x-ndjson`。 |
 
 `X-CardBush-Agent-ID` 固定目标身份，失配返回 409。`afterSequence` 属于指定 session/turn，优先于 SSE `Last-Event-ID`。帧为 `ready`、`event`、`end`、`error`；SSE id 为事件序号，心跳为注释；NDJSON 心跳为 `{"type":"heartbeat"}`。这是当前 CardBush HTTP 绑定，尚未实现 MCP Streamable HTTP 的线上兼容。
+
+就绪检查沿用委派的模型配置和凭据读取规则，不发起模型请求。返回 200 时也应读取各项状态。`defaultModel.status` 为 `blocked` 时附带原因码，例如 `credential_key_file_required`。`configured` 表示通过本地检查。提交委派时，聊天室中继无法建立会以 `room_relay_issue` 返回，任务仍按自身的准入和执行状态处理。
 
 | 类别 | 操作 |
 | --- | --- |

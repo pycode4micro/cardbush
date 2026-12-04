@@ -253,12 +253,14 @@ export class AgentConnectionManager implements Omit<AgentDesktopApi, 'watchEvent
   #verifyLive(id: string, entry: Entry): Promise<AgentInfo> {
     if (entry.verification) return entry.verification;
     const verification = (async () => {
+      const live = await entry.promise;
       const info = await entry.client!.info(entry.abort.signal);
       if (this.#clients.get(id) !== entry || this.#closing) throw Error('worker_connection_superseded');
       const saved = (await this.#read()).find(item => item.id === id);
       if (!saved || connectionFingerprint(saved) !== entry.fingerprint) throw Error('worker_registration_changed');
       if (this.#clients.get(id) !== entry || this.#closing) throw Error('worker_connection_superseded');
-      this.#live.set(id, { client: entry.client!, info }); this.#verified(id);
+      live.info = info;
+      this.#verified(id);
       return info;
     })().catch(error => { this.#failed(id, entry, error); throw error; }).finally(() => {
       if (entry.verification === verification) entry.verification = undefined;

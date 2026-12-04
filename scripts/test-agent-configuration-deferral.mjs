@@ -34,6 +34,7 @@ async function fixture(t, options = {}) {
     capabilities: { durableQueue: true, sharedConfiguration: true, sharedConfigurationVersion: 2 } };
   const service = {
     info: () => info,
+    connectionInfo: async () => info,
     async call(operation, input) {
       state.calls.push({ operation, input });
       if (operation === 'chat.jobs') {

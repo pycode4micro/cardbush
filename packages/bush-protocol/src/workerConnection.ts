@@ -1,3 +1,5 @@
+import type { RoomRelayAvailability } from './delegation.js';
+
 export type WorkerConnectionAction = 'verify' | 'reconnect';
 export type WorkerConnectionErrorCode = 'identity_changed' | 'authentication_failed' | 'network_unavailable' | 'verification_failed';
 export interface WorkerConnectionSnapshot {
@@ -10,4 +12,5 @@ export interface WorkerConnectionSnapshot {
   verifiedAt?: string;
   connectionErrorCode?: WorkerConnectionErrorCode;
   connectionError?: string;
+  roomRelay?: RoomRelayAvailability;
 }

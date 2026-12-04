@@ -4,7 +4,7 @@ import { normalizeHostEnvironment } from '@cardbush/bush-runtime/processes';
 import { randomUUID } from 'node:crypto';
 import { BUSH_RUNTIME_IPC_PROTOCOL, decodeRuntimeIpcOutboundMessage, type RuntimeIpcOutboundMessage } from '@cardbush/bush-protocol';
 import { ElectronRuntimeTransport, type ElectronRuntimeBridge } from '@cardbush/bush-runtime-electron';
-import { handleMcpHostRequest, isMcpHostMessage, type McpHostOperation } from './mcpHostBridge.js';
+import { handleMcpHostRequest, isMcpHostMessage, type McpHostHandler } from './mcpHostBridge.js';
 
 export type AgentRuntimeDiagnosticSink = (stream: 'stdout' | 'stderr', text: string) => void;
 
@@ -46,7 +46,7 @@ export class AgentRuntimeHost implements ElectronRuntimeBridge {
   #failure?: Error;
   #closePromise?: Promise<void>;
 
-  constructor(env: NodeJS.ProcessEnv, handle: (operation: McpHostOperation, payload: unknown, signal: AbortSignal, onAccepted: () => void) => Promise<unknown>,
+  constructor(env: NodeJS.ProcessEnv, handle: McpHostHandler,
     diagnostic: AgentRuntimeDiagnosticSink = (_stream, text) => { process.stderr.write(text); }) {
     this.failure = new Promise(resolve => { this.#resolveFailure = resolve; });
     this.#worker = startRuntime(env);

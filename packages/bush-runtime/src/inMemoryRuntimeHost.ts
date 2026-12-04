@@ -900,6 +900,7 @@ export class InMemoryRuntimeHost {
         return { result: { session_id: task.childSessionId, turn_id: task.childTurnId,
           ...(observation ? { observation } : {}), ...(observationError ? { observation_error: observationError } : {}),
           ...(task.status === 'unavailable' ? { note: 'Local observation ended; reconcile the owning host before replacement work.' } : {}),
+          ...(task.status === 'running' ? childTaskReceipt(task) : {}),
           ...(task.status !== 'running' ? { output: task.finalResponse, error: task.errorMessage,
             ...childTaskReceipt(task, task.remote ? undefined : this.#workspaceTerminals.runningForTurn(task.childSessionId, task.childTurnId)) } : {}) } };
       },

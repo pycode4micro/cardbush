@@ -8,7 +8,7 @@ import { inspectLocalApplication, launchLocalApplication, localApplicationDialog
 import { pickWindowsApplication, readWindowsApplicationIcon, readWindowsApplicationIcons } from './windowsApplicationShortcuts';
 import type { SandboxSetupHost } from './sandboxTypes';
 import type { RuntimeHostIpcRegistration } from './runtimeHostController.mjs' with { 'resolution-mode': 'import' };
-import type { SshConnectionInput } from '@cardbush/bush-protocol' with { 'resolution-mode': 'import' };
+import type { RemoteSubagentAccepted, SshConnectionInput } from '@cardbush/bush-protocol' with { 'resolution-mode': 'import' };
 import { mainWindowFrameOptions, resolveWindowAppearance, WindowAppearanceController, type WallpaperAccent, type WindowAppearanceOptions, type WindowAppearanceState, type WindowMaterialPreference } from './windowAppearance';
 import { GlobalInstructionsStore, readAgentInstructionDocuments } from './globalInstructions';
 import { VisualThemeContextStore } from './visualThemeContext';
@@ -4163,7 +4163,7 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
         runtimeWorkerReadySeen = true;
       },
       onStderr: (text: string) => console.error('[bush-runtime]', text.trimEnd()),
-      onMcpHostRequest: async (operation: Parameters<McpDesktopHost['handle']>[0], payload: unknown, signal: AbortSignal, onAccepted: () => void) => {
+      onMcpHostRequest: async (operation: Parameters<McpDesktopHost['handle']>[0], payload: unknown, signal: AbortSignal, onAccepted: RemoteSubagentAccepted) => {
         if (operation === 'mcp.ensure-directory') {
           if (!productHostController) throw new Error('Product Host is not ready.');
           await productHostController.refreshMcp(undefined, undefined, signal);

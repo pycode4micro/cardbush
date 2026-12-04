@@ -3,7 +3,7 @@ import { conversationTitleLimit, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile, symlink } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer, request as httpRequest } from 'node:http';
@@ -165,6 +165,102 @@ const workerInput = (taskId, extra = {}) => ({ taskId, sessionId: `delegated-${t
 const workerControl = (service, request, control, parentSessionId = request.parentSessionId) => service.call('delegation.control', {
   parentSessionId, control: { profile: 'subagent-remote-proton', version: '0.1', contextId: request.sessionId, taskId: request.taskId, ...control } });
 
+test('a missing room extension is reported without blocking ordinary delegation', async t => {
+  const { root, model, service } = await openService(t, 'worker-without-relay');
+  const token = 'worker-without-relay-'.repeat(3);
+  const server = await serveAgentHttp(service, { token, port: 0 });
+  fixtureCleanup(t, () => server.close());
+  const url = `http://127.0.0.1:${server.port}`;
+  const manager = new AgentConnectionManager(join(root, 'worker-connections.json'), { encrypt: value => value, decrypt: value => value });
+  fixtureCleanup(t, () => manager.close());
+  const [connection] = await manager.save({ name: 'Worker without relay', transport: 'http', url, token });
+  const info = await manager.connect(connection.id);
+  const roomRelay = { status: 'unavailable', code: 'plugin_unavailable' };
+  assert.deepEqual(info.roomRelay, roomRelay);
+  assert.equal(info.capabilities.roomRelay, undefined);
+  assert.deepEqual((await callRemoteWorker(manager, 'agents.verify', { connectionId: connection.id })).roomRelay, roomRelay);
+  const readiness = await fetch(`${url}/api/agent/v1/readiness`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(readiness.status, 200);
+  assert.deepEqual(await readiness.json(), { protocol: 'cardbush.agent_readiness.v1', roomRelay, defaultModel: { status: 'configured' } });
+  assert.equal(model.calls.length + model.titleCalls.length, 0);
+
+  // Simulate a parent holding an older capability snapshot when submitting.
+  const cachedInfo = { ...info, capabilities: { ...info.capabilities, roomRelay: 1 } };
+  let admission;
+  const result = await runRemoteSubagent({ connect: async () => cachedInfo,
+    call: (id, operation, input, signal) => manager.call(id, operation, input, signal),
+    events: (id, input, signal) => manager.events(id, input, signal),
+  }, { ...workerInput('no-relay'), connectionId: connection.id, agentId: info.id }, AbortSignal.timeout(15000), {
+    onAccepted: receipt => { admission = receipt; },
+    roomRuntime: async (_kind, { action }) => {
+      assert.equal(action, 'identity');
+      return { runtime_id: randomUUID() };
+    },
+  });
+  assert.deepEqual(admission, { roomRelayIssue: 'plugin_unavailable' });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.roomRelayIssue, 'plugin_unavailable');
+  assert.equal(result.finalResponse, 'answer-1');
+});
+
+test('Worker liveness and model configuration readiness are independent', async t => {
+  const service = await openFixtureAgent(t, { dataRoot: await directory(t) });
+  const token = 'worker-model-readiness-'.repeat(3);
+  const server = await serveAgentHttp(service, { token, port: 0 });
+  fixtureCleanup(t, () => server.close());
+  const url = `http://127.0.0.1:${server.port}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  const readinessUrl = `${url}/api/agent/v1/readiness`;
+  const client = new AgentHttpClient(url, token);
+  fixtureCleanup(t, () => client.close());
+  const unauthenticated = await fetch(readinessUrl);
+  assert.equal(unauthenticated.status, 401);
+  await unauthenticated.body.cancel();
+  const liveness = await fetch(`${url}/health`, { headers });
+  assert.equal(liveness.status, 200);
+  await liveness.body.cancel();
+  const read = async () => {
+    const response = await fetch(readinessUrl, { headers });
+    assert.equal(response.status, 200);
+    return (await response.json()).defaultModel;
+  };
+  const sessions = await service.call('sessions.list');
+  assert.deepEqual(await read(), { status: 'blocked', code: 'product_model_not_configured' });
+  await assert.rejects(client.call('delegation.submit', workerInput('missing-model')), { code: 'product_model_not_configured' });
+
+  await service.call('product.command', { kind: 'models.update', config: { defaultModelId: 'fixture',
+    models: [{ id: 'fixture', provider: 'openai', model: 'fixture', apiKey: '' }] } });
+  assert.deepEqual(await read(), { status: 'blocked', code: 'product_model_credential_missing' });
+  await assert.rejects(client.call('delegation.submit', workerInput('missing-credential')), { code: 'product_model_credential_missing' });
+  assert.deepEqual(await service.call('chat.jobs'), []);
+  assert.deepEqual(await service.call('sessions.list'), sessions);
+});
+
+test('missing external credential key retains its cause when loading a sealed model configuration', async t => {
+  const root = await directory(t);
+  const service = await openFixtureAgent(t, { dataRoot: root });
+  const token = 'external-key-readiness-'.repeat(3);
+  const server = await serveAgentHttp(service, { token, port: 0 });
+  fixtureCleanup(t, () => server.close());
+  const client = new AgentHttpClient(`http://127.0.0.1:${server.port}`, token);
+  fixtureCleanup(t, () => client.close());
+  const key = randomBytes(32), iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update('fixture-credential', 'utf8'), cipher.final()]);
+  const sealed = `cardbush-secret:v1:external:${Buffer.concat([iv, encrypted, cipher.getAuthTag()]).toString('base64')}`;
+  key.fill(0);
+  await mkdir(join(root, 'config'), { recursive: true });
+  await writeFile(join(root, 'config', 'models.json'), JSON.stringify({ version: 1, defaultModelId: 'fixture',
+    models: [{ id: 'fixture', provider: 'openai', model: 'fixture', apiKey: sealed }] }), { mode: 0o600 });
+  const keyEnvironment = ['CARDBUSH_CREDENTIAL_KEY', 'CARDBUSH_CREDENTIAL_KEY_FILE'].map(name => [name, process.env[name]]);
+  for (const [name] of keyEnvironment) delete process.env[name];
+  try {
+    assert.deepEqual((await service.readiness()).defaultModel, { status: 'blocked', code: 'credential_key_file_required' });
+    await assert.rejects(client.call('delegation.submit', workerInput('missing-external-key')), { code: 'credential_key_file_required' });
+  } finally {
+    for (const [name, value] of keyEnvironment) if (value !== undefined) process.env[name] = value;
+  }
+});
+
 test('new clients and configuration archives keep the strict Agent v1 permission spelling on the wire', async t => {
   const seen = [];
   const legacyEvent = { kind: 'permission_requested', payload: { scope: { mode: 'task_free', roots: ['fixture-root'] } } };
@@ -276,6 +372,8 @@ test('a delegated Agent exchanges files and messages in either creator Runtime t
     desktop = { ...roomIdentity, agent_id: 'parent' };
     parentRoom = (await call('create')).room_id;
     const info = await client.info();
+    assert.deepEqual(info.roomRelay, { status: 'ready' });
+    assert.equal(info.capabilities.roomRelay, 1);
     const input = { ...workerInput('room-binary'), agentId: info.id, connectionId: 'room-worker', permissionMode: 'all_free' };
     let cloudSends = 0, link_id;
     run = runRemoteSubagent({ connect: async () => info, call: async (_id, operation, value, signal) => {
@@ -316,10 +414,27 @@ test('a delegated Agent exchanges files and messages in either creator Runtime t
     const received = await call('receive_file', { room_id: parentRoom, file_id: returned.attachment.file_id });
     assert.deepEqual(await readFile(received.path), source);
     done.resolve();
-    assert.equal((await run).status, 'completed');
+    const result = await run;
+    assert.equal(result.status, 'completed');
+    assert.equal(result.roomRelayIssue, undefined);
     assert.equal(f.model.calls.length, 8);
     await assert.rejects(client.call('delegation.room_relay', { ...Object.fromEntries(['taskId', 'sessionId', 'turnId', 'parentSessionId'].map(key => [key, input[key]])),
       packet: { action: 'poll', link_id } }), /no longer active/);
+
+    const manager = new AgentConnectionManager(join(f.root, 'verified-worker.json'), { encrypt: value => value, decrypt: value => value });
+    fixtureCleanup(t, () => manager.close());
+    const [connection] = await manager.save({ name: 'Worker with relay', transport: 'http', url: `http://127.0.0.1:${server.port}`, token });
+    assert.equal((await manager.connect(connection.id)).capabilities.roomRelay, 1);
+    const setRoomEnabled = async enabled => {
+      const apps = await f.service.call('product.command', { kind: 'apps.get' });
+      await f.service.call('product.command', { kind: 'apps.update', config: { ...apps, expectedRevision: apps.revision,
+        plugins: apps.plugins.map(plugin => plugin.id === 'agentchatroom' ? { ...plugin, enabled } : plugin) } });
+      return callRemoteWorker(manager, 'agents.verify', { connectionId: connection.id });
+    };
+    assert.deepEqual((await setRoomEnabled(false)).roomRelay, { status: 'unavailable', code: 'plugin_unavailable' });
+    assert.equal((await manager.connect(connection.id)).capabilities.roomRelay, undefined);
+    assert.deepEqual((await setRoomEnabled(true)).roomRelay, { status: 'ready' });
+    assert.equal((await manager.connect(connection.id)).capabilities.roomRelay, 1);
   } finally {
     plan.resolve(); fileReady.resolve(); done.resolve(); finish.resolve();
     await run?.catch(() => {});

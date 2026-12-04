@@ -198,6 +198,16 @@ export class ElectronProductHostController {
     return this.#resolveModel(modelId, 'The selected clean Agent model is not configured. Use list_subagent_options section=settings to select an available model.');
   }
 
+  /** Validate the Worker default using the same store and credential rules as a turn. */
+  async checkDefaultModel(): Promise<string> {
+    await this.#ensureLegacyModelCredentials();
+    const snapshot = await this.#models.read();
+    const selected = snapshot.models.find(item => item.id === snapshot.defaultModelId);
+    if (!selected) throw new ProductHostProtocolError('product_model_not_configured', 'Configure a default model on the target Agent before delegating.');
+    this.#requireModelCredential(selected);
+    return selected.id;
+  }
+
   async refreshMcp(uninstallPluginId?: string, updatePluginId?: string, signal?: AbortSignal): Promise<unknown> {
     signal?.throwIfAborted();
     await this.#prepareBundledMcp?.();
@@ -541,12 +551,7 @@ export class ElectronProductHostController {
         'No Product model is configured.',
       );
     }
-    if (!selected.apiKey && selected.authentication?.kind !== 'chatgpt') {
-      throw new ProductHostProtocolError(
-        'product_model_credential_missing',
-        `Model ${selected.id} has no provider credential.`,
-      );
-    }
+    this.#requireModelCredential(selected);
     const configured = runtimeProviderBindingResultSchema.parse(
       await this.#runtime.sendCommand({
         kind: UPSERT_RUNTIME_PROVIDER_BINDING_COMMAND,
@@ -578,6 +583,12 @@ export class ElectronProductHostController {
       maxContextTokens: selected.maxContextTokens,
       maxOutputTokens: selected.maxOutputTokens,
     };
+  }
+
+  #requireModelCredential(selected: { id: string; apiKey: string; authentication?: { kind: string } }) {
+    if (!selected.apiKey && selected.authentication?.kind !== 'chatgpt') {
+      throw new ProductHostProtocolError('product_model_credential_missing', `Model ${selected.id} has no provider credential.`);
+    }
   }
 }
 

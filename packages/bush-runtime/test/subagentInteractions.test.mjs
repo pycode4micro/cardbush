@@ -19,7 +19,12 @@ test('remote queued admission stays queued until worker execution is observed', 
   let submitted;
   const dispatcher = registerSubagentTool(registry, tasks, async () => assert.fail('local execution'), { asyncDispatch: true, remoteAgents: {
     list: async () => [{ id: 'remote', name: 'Remote', agentId: 'instance' }],
-    run: async (request, signal, accepted) => { submitted = request; accepted(); await completion.promise; return { status: 'completed', finalResponse: 'done', errorMessage: '', usage: {} }; },
+    run: async (request, signal, accepted) => {
+      submitted = request;
+      accepted({ roomRelayIssue: 'plugin_unavailable' });
+      await completion.promise;
+      return { status: 'completed', finalResponse: 'done', errorMessage: '', usage: {} };
+    },
     control: async ({ control }) => ({ contextId: control.contextId, taskId: control.taskId, cursor: 1, state: 'queued',
       progress: { phase: 'queued', text: '', completedActions: 0, failedActions: 0 }, interactions: [] }),
   } });
@@ -28,6 +33,7 @@ test('remote queued admission stays queued until worker execution is observed', 
       input: { taskId: 'active', mode: 'fork', prompt: 'Follow-up', delivery: 'queue' } });
     assert.equal(submitted.queue, true); assert.equal(result.status, 'queued');
     assert.equal(result.delivery, 'queue'); assert.equal(result.executionStarted, false);
+    assert.equal(result.roomRelayIssue, 'plugin_unavailable');
     let task = tasks.get('parent', result.taskId);
     assert.equal(task.queuedAfterTaskId, 'active'); assert.ok(task.remoteAcceptedAt); assert.equal(task.executionStartedAt, undefined);
     tasks.observe('parent', task.taskId, { ...task.observation, contextId: task.childSessionId, taskId: task.taskId, cursor: 2, state: 'working',
@@ -37,6 +43,9 @@ test('remote queued admission stays queued until worker execution is observed', 
     const startedAt = task.executionStartedAt;
     tasks.observe('parent', task.taskId, task.observation, 'connection interrupted');
     assert.equal(tasks.get('parent', task.taskId).executionStartedAt, startedAt);
+    completion.resolve();
+    await tasks.waitForCompletion('parent', task.taskId, AbortSignal.timeout(1000));
+    assert.equal(tasks.get('parent', task.taskId).roomRelayIssue, 'plugin_unavailable');
   } finally { completion.resolve(); }
 });
 

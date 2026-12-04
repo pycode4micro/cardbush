@@ -73,21 +73,21 @@ export function unprotectSecret(value: string): string {
   if (!value.startsWith(prefix)) return value;
   const cached = decoded.get(value); if (cached !== undefined) return cached;
   const payload = value.slice(prefix.length);
+  const key = payload.startsWith('external:') ? externalKey() : undefined;
   let plain: string;
   try {
     if (payload.startsWith('dpapi:') && process.platform === 'win32') {
       plain = Buffer.from(execFileSync(credentialNativeHost(), ['--unprotect-secret'], {
         input: payload.slice(6), encoding: 'utf8', windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 * 1024,
       }).trim(), 'base64').toString('utf8');
-    } else if (payload.startsWith('external:')) {
-      const key = externalKey(), bytes = Buffer.from(payload.slice(9), 'base64');
-      try {
-        if (bytes.length < 28) return failure('credential_decryption_failed');
-        const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12)); cipher.setAuthTag(bytes.subarray(-16));
-        plain = Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()]).toString('utf8');
-      } finally { key.fill(0); }
+    } else if (key) {
+      const bytes = Buffer.from(payload.slice(9), 'base64');
+      if (bytes.length < 28) return failure('credential_decryption_failed');
+      const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12)); cipher.setAuthTag(bytes.subarray(-16));
+      plain = Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()]).toString('utf8');
     } else return failure('credential_protection_backend_mismatch');
   } catch { return failure('credential_decryption_failed'); }
+  finally { key?.fill(0); }
   remember(plain, value); return plain;
 }
 

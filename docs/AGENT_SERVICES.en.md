@@ -90,11 +90,15 @@ Use Authorization: Bearer TOKEN. Call JSON is limited to 2 MiB.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/agent/v1/info` | Protocol `cardbush.agent.v1`, API version, identity and capabilities. |
+| `GET /health` | Service liveness and identity. |
+| `GET /api/agent/v1/info` | Protocol `cardbush.agent.v1`, API version, identity and capabilities. `capabilities.roomRelay` is present when the current Runtime exposes a working room relay. |
+| `GET /api/agent/v1/readiness` | Protocol `cardbush.agent_readiness.v1`, with separate checks for room relay availability and local default model configuration. |
 | `POST /api/agent/v1/call` | `{operation,input}`; success `{result}`, non-2xx errors `{error:{code,message}}`. |
 | `GET /api/agent/v1/events?sessionId=...&turnId=...` | SSE or NDJSON selected by Accept. |
 
 X-CardBush-Agent-ID pins identity (409 on mismatch). `afterSequence` belongs to the session/turn and takes precedence over SSE Last-Event-ID. Frames are ready/event/end/error; SSE event IDs are sequence numbers and heartbeats are comments, NDJSON heartbeats are `{"type":"heartbeat"}`. This is the current CardBush HTTP binding, not MCP Streamable HTTP wire compatibility.
+
+Readiness uses the same model configuration and credential readers as delegation and makes no model requests. Read the individual statuses even when HTTP returns 200. `defaultModel.status: blocked` includes a reason code such as `credential_key_file_required`. A status of `configured` confirms the local checks. If delegation cannot establish an optional room relay, the submission receipt includes `room_relay_issue`, while the task follows its own admission and execution lifecycle.
 
 | Category | Operations |
 | --- | --- |

@@ -3,7 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { z } from 'zod';
 import { AgentService } from './agentService.mjs';
-import { AgentBusyError, AgentWebFileUnavailableError } from './agentErrors.mjs';
+import { AgentBusyError, AgentWebFileUnavailableError, modelReadinessCodes } from './agentErrors.mjs';
 import { agentApiPath, agentOperations, type AgentEventFrame } from './agentTypes.js';
 import { encodeAgentPermissionEvent, encodeAgentPermissionReply } from './agentPermissionWire.mjs';
 
@@ -65,10 +65,15 @@ export async function serveAgentHttp(service: AgentService, options: { host?: st
         await options.localRequest(url.pathname.slice(`${agentApiPath}/local/`.length), request, response, abort.signal); return;
       }
       const method = url.pathname === `${agentApiPath}/call` ? 'POST'
-        : ['/health', `${agentApiPath}/info`, `${agentApiPath}/events`].includes(url.pathname) ? 'GET' : null;
+        : ['/health', `${agentApiPath}/info`, `${agentApiPath}/readiness`, `${agentApiPath}/events`].includes(url.pathname) ? 'GET' : null;
       if (!method) throw new HttpError(404, 'not_found', 'Unknown Agent HTTP endpoint.');
       if (request.method !== method) { response.setHeader('Allow', method); throw new HttpError(405, 'method_not_allowed', `Use ${method}.`); }
-      if (url.pathname === '/health' || url.pathname === `${agentApiPath}/info`) { json(response, 200, info); return; }
+      if (url.pathname === '/health') { json(response, 200, info); return; }
+      if (url.pathname === `${agentApiPath}/info` || url.pathname === `${agentApiPath}/readiness`) {
+        const result = url.pathname.endsWith('/readiness') ? await service.readiness(abort.signal) : await service.connectionInfo(abort.signal);
+        if (!abort.signal.aborted) json(response, 200, result);
+        return;
+      }
       if (url.pathname === `${agentApiPath}/call`) {
         const input = z.object({ operation: z.enum(agentOperations), input: z.record(z.string(), z.unknown()).default({}) }).strict().parse(await body(request));
         // Losing this HTTP request never cancels a submitted task or replays it.
@@ -109,7 +114,8 @@ export async function serveAgentHttp(service: AgentService, options: { host?: st
         const status = error instanceof HttpError ? error.status : fileUnavailable ? 404 : error instanceof z.ZodError ? 400 : 409;
         const code = (error as { code?: string })?.code;
         json(response, status, { error: { code: error instanceof HttpError || error instanceof AgentBusyError || fileUnavailable ? error.code
-          : code === 'permission_not_pending' || code === 'solution_not_pending' || code === 'invalid_model_configuration' || code === 'room_link_unavailable' ? code
+          : code && (modelReadinessCodes.has(code) || code === 'permission_not_pending' || code === 'solution_not_pending'
+            || code === 'room_link_unavailable' || code === 'room_link_task_finished') ? code
           : status === 400 ? 'invalid_request' : 'operation_failed', message: error instanceof Error ? error.message : 'Agent request failed.' } });
       } else if (!response.writableEnded) response.destroy();
       request.resume();

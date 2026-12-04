@@ -5,7 +5,7 @@ import {
   type WebContents,
   type WebFrameMain,
 } from 'electron';
-import { isMcpHostMessage, handleMcpHostRequest, type McpHostOperation } from './mcpHostBridge.js';
+import { isMcpHostMessage, handleMcpHostRequest, type McpHostHandler } from './mcpHostBridge.js';
 import { HostProcessResourceOwner } from './hostProcesses.js';
 
 import {
@@ -28,7 +28,7 @@ import {
 export interface RuntimeHostControllerOptions {
   onReady?: () => void;
   onStartupProgress?: (stage: 'spawned' | 'modules-loaded', elapsedMs: number) => void;
-  onMcpHostRequest?: (operation: McpHostOperation, payload: unknown, signal: AbortSignal, onAccepted: () => void) => Promise<unknown>;
+  onMcpHostRequest?: McpHostHandler;
   modulePath: string;
   env?: NodeJS.ProcessEnv;
   startupTimeoutMs?: number;

@@ -12,7 +12,7 @@ import { workerObservation } from './remoteWorkerObservation.mjs';
 import { openHeadlessWorkers } from './headlessWorkerStore.mjs';
 import { openLocalWorkers } from './localWorkerStore.mjs';
 import { callRemoteWorker } from './remoteWorkers.mjs';
-import { roomRelayCommand, roomRelayOfferSchema } from './delegatedRoomRelay.mjs';
+import { roomRelayCommand, roomRelayIdentitySchema, roomRelayOfferSchema } from './delegatedRoomRelay.mjs';
 import { workerConnectionStatus } from './workerConnectionStatus.mjs';
 import { compactConversationTitle, readUserPrompt, remoteWorkerSchema, promptContextMetadata, collectTurnAttachments, MESSAGE_ATTACHMENT_LIMIT, RESOLVE_RUNTIME_FILE_RECEIPT_COMMAND, type RuntimeFileReceipt } from '@cardbush/bush-protocol';
 import { ModelImageStore } from '@cardbush/bush-runtime';
@@ -25,7 +25,7 @@ import { AgentWebLayers } from './agentWebLayers.mjs';
 import { sourcePreferenceText } from '@cardbush/bush-product-agent';
 import { individuationSettingsSchema, normalizeIndividuation, type IndividuationSettings } from '@cardbush/bush-protocol';
 import { AgentSharedConfiguration, recoverSharedConfiguration } from './agentSharedConfiguration.mjs';
-import { AgentBusyError } from './agentErrors.mjs';
+import { AgentBusyError, modelReadinessCodes } from './agentErrors.mjs';
 import { normalizeHostEnvironment, verifyProcessResourceHost } from '@cardbush/bush-runtime/processes';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -57,7 +57,8 @@ import { listProductSkills, readProductSkill } from './productSkills.js';
 import { agentFileRead, agentFileUpload } from './agentFiles.mjs';
 import { PastedTextAttachments } from './pastedTextAttachments.mjs';
 import { readWorkspaceDirectory } from './workspaceFiles.js';
-import type { AgentEventRequest, AgentInfo, AgentJob, AgentOperation, AgentProject, AgentSendInput } from './agentTypes.js';
+import { GET_RUNTIME_CAPABILITIES_COMMAND, runtimeCapabilitiesSchema, type RoomRelayIssue } from '@cardbush/bush-protocol';
+import type { AgentEventRequest, AgentInfo, AgentJob, AgentOperation, AgentProject, AgentReadiness, AgentSendInput } from './agentTypes.js';
 import type { LocalModelAccess } from './localModelAccess.mjs';
 
 const id = z.string().min(1).max(160);
@@ -406,7 +407,50 @@ export class AgentService {
   }
   info(): AgentInfo { return { protocol: 'cardbush.agent.v1', apiVersion: 1, eventStreams: ['sse', 'ndjson'], id: this.#state.id, name: this.#state.name, platform: process.platform,
     ...(this.#desktopSetup ? { desktopSetup: this.#desktopSetup } : {}),
-    capabilities: { ...(this.#toolsEnabled && !this.#webRestricted ? { roomRelay: 1 as const, workerInteraction: { profile: 'subagent-remote-proton' as const, version: '0.1' as const, binding: 'cardbush-http' as const, operations: [...SUBAGENT_INTERACTION_OPERATIONS], permissions: this.#remotePermissionAuthority, permissionRouting: true as const } } : {}), sessionHistoryPaging: true, webRemoteAgents: this.#webRestricted, webRestricted: this.#webRestricted, fileTransfer: 1, desktop: this.#desktop?.status().available === true, computerUse: this.#desktop?.status().available === true, browserUi: this.#desktop?.status().available === true, durableQueue: true, eventReplay: true, projects: true, models: true, plugins: this.#toolsEnabled, tools: this.#toolsEnabled, delegation: this.#toolsEnabled, conversationUi: true, conversationManagement: true, sharedConversation: true, sharedSettings: true, sharedConfiguration: this.#toolsEnabled, sharedConfigurationVersion: 2, sandboxSettings: this.#toolsEnabled, pluginMarketplace: this.#toolsEnabled } }; }
+    capabilities: { ...(this.#toolsEnabled && !this.#webRestricted ? { workerInteraction: { profile: 'subagent-remote-proton' as const, version: '0.1' as const, binding: 'cardbush-http' as const, operations: [...SUBAGENT_INTERACTION_OPERATIONS], permissions: this.#remotePermissionAuthority, permissionRouting: true as const } } : {}), sessionHistoryPaging: true, webRemoteAgents: this.#webRestricted, webRestricted: this.#webRestricted, fileTransfer: 1, desktop: this.#desktop?.status().available === true, computerUse: this.#desktop?.status().available === true, browserUi: this.#desktop?.status().available === true, durableQueue: true, eventReplay: true, projects: true, models: true, plugins: this.#toolsEnabled, tools: this.#toolsEnabled, delegation: this.#toolsEnabled, conversationUi: true, conversationManagement: true, sharedConversation: true, sharedSettings: true, sharedConfiguration: this.#toolsEnabled, sharedConfigurationVersion: 2, sandboxSettings: this.#toolsEnabled, pluginMarketplace: this.#toolsEnabled } }; }
+
+  async connectionInfo(signal?: AbortSignal): Promise<AgentInfo> {
+    const info = this.info();
+    const { runtimeId, ...roomRelay } = await this.#probeRoomRelay(signal);
+    return { ...info, roomRelay, capabilities: { ...info.capabilities, ...(runtimeId ? { roomRelay: 1 } : {}) } };
+  }
+
+  async readiness(signal?: AbortSignal): Promise<AgentReadiness> {
+    const [{ runtimeId: _runtimeId, ...roomRelay }, defaultModel] = await Promise.all([
+      this.#probeRoomRelay(signal),
+      this.product.checkDefaultModel().then(() => ({ status: 'configured' as const }), error => {
+        const code = (error as { code?: string })?.code;
+        return { status: 'blocked' as const, code: code && modelReadinessCodes.has(code) ? code : 'model_configuration_unavailable' };
+      }),
+    ]);
+    return { protocol: 'cardbush.agent_readiness.v1', roomRelay, defaultModel };
+  }
+
+  async #probeRoomRelay(signal?: AbortSignal): Promise<
+    { status: 'ready'; runtimeId: string } | { status: 'unavailable'; code: RoomRelayIssue; runtimeId?: never }
+  > {
+    if (!this.#toolsEnabled || this.#webRestricted) return { status: 'unavailable', code: 'service_disabled' };
+    const timeout = AbortSignal.timeout(3000);
+    const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const send = (kind: string, payload: unknown = {}) => this.runtime.transport.sendCommand({ kind, payload }, scope);
+    let abort!: () => void;
+    const deadline = new Promise<never>((_, reject) => {
+      abort = () => reject(scope.reason);
+      if (scope.aborted) abort();
+      else scope.addEventListener('abort', abort, { once: true });
+    });
+    try {
+      const capabilities = runtimeCapabilitiesSchema.parse(await Promise.race([send(GET_RUNTIME_CAPABILITIES_COMMAND), deadline]));
+      if (!capabilities.supportedCommands.includes(roomRelayCommand)) return { status: 'unavailable', code: 'plugin_unavailable' };
+      const identity = roomRelayIdentitySchema.parse(await Promise.race([send(roomRelayCommand, { action: 'identity' }), deadline]));
+      return { status: 'ready', runtimeId: identity.runtime_id };
+    } catch {
+      signal?.throwIfAborted();
+      return { status: 'unavailable', code: 'runtime_unavailable' };
+    } finally {
+      scope.removeEventListener('abort', abort);
+    }
+  }
   #present<T extends { sessionId: string; metadata?: Record<string, unknown>; firstUserText?: string; turns?: Array<{ messages: Array<{ message: { role: string; content?: string; visibility?: string; name?: string } }> }> }>(session: T): T {
     const presentation = this.#state.sessions?.[session.sessionId];
     const saved = String(presentation?.title ?? session.metadata?.title ?? '').trim();
@@ -443,7 +487,7 @@ export class AgentService {
     if (binding && (binding.taskId !== job.id || binding.runtimeId !== localRuntimeId ||
         binding.peer.agent_id !== peer.agent_id || binding.peer.runtime_id !== peer.runtime_id))
       throw new Error('The delegated room link identity changed.');
-    if (!binding && this.#roomRelayJobs.size >= 64) throw new Error('This Agent service has too many room links.');
+    if (!binding && this.#roomRelayJobs.size >= 64) throw Object.assign(new Error('This Agent service has too many room links.'), { code: 'link_capacity' });
     this.#roomRelayJobs.set(linkId, { taskId: job.id, runtimeId: localRuntimeId, peer });
     try { return await this.#command(roomRelayCommand, { action: 'attach', link_id: linkId, local_runtime_id: localRuntimeId,
       local_agent_id: job.sessionId, local_turn_id: job.turnId, peer }); }
@@ -451,11 +495,16 @@ export class AgentService {
   }
   async #offerRoomRelay(job: Pick<AgentJob, 'id' | 'sessionId' | 'turnId'>, parentSessionId: string, offer?: z.infer<typeof roomRelayOfferSchema>) {
     if (!offer) return {};
+    const probe = await this.#probeRoomRelay();
+    if (probe.status === 'unavailable') return { room_relay_issue: probe.code };
     try {
-      const host = await this.#command(roomRelayCommand, { action: 'identity' }) as { runtime_id: string };
-      await this.#bindRoomRelay(job, offer.link_id, host.runtime_id, { runtime_id: offer.peer_runtime_id, agent_id: parentSessionId });
-      return { room_runtime_id: host.runtime_id };
-    } catch { return {}; } // Tool availability never changes delegation admission.
+      await this.#bindRoomRelay(job, offer.link_id, probe.runtimeId, { runtime_id: offer.peer_runtime_id, agent_id: parentSessionId });
+      return { room_runtime_id: probe.runtimeId };
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      const issue: RoomRelayIssue = code === 'link_capacity' ? 'link_capacity' : 'link_rejected';
+      return { room_relay_issue: issue };
+    }
   }
   #closeRoomRelays(taskId: string) {
     for (const [linkId, owner] of this.#roomRelayJobs) if (owner.taskId === taskId) {
@@ -603,7 +652,7 @@ export class AgentService {
           readImageSnapshot: path => this.#modelImages.readSnapshot(path, readSignal),
         }) : agentFileUpload(workspace.workspaceDir, data);
       }
-      case 'info': return this.info();
+      case 'info': return this.connectionInfo(readSignal);
       case 'plugins.marketplace': {
         const result = await this.#marketplaces.call(data);
         if (data.action === 'install') await this.product.refreshMcp();
@@ -728,8 +777,7 @@ export class AgentService {
           const relay = ['queued', 'running'].includes(existing.status) ? await this.#offerRoomRelay(existing, value.parentSessionId, value.room_relay) : {};
           return { ...publicJob(existing), ...relay };
         }
-        const models = await this.#product({ kind: 'models.get' }) as { defaultModelId: string };
-        if (!models.defaultModelId) throw new Error('Configure a default model on the target Agent before delegating.');
+        const modelId = await this.product.checkDefaultModel();
         const snapshot = await this.#prepareDelegation(value);
         const workspace = snapshot.metadata?.runtimeWorkspace as { workspaceDir: string };
         for (const file of value.files ?? []) {
@@ -741,7 +789,7 @@ export class AgentService {
         const job = { id: value.taskId, sessionId: value.sessionId, turnId: value.turnId };
         const relay = await this.#offerRoomRelay(job, value.parentSessionId, value.room_relay);
         try { await this.#write(state => state.jobs.push({ ...job,
-          input: { requestId: value.taskId, sessionId: value.sessionId, text: value.prompt, modelId: models.defaultModelId, permissionMode: value.permissionMode, language: value.language, ...(value.files?.length ? { files: value.files, images: value.files.filter(path => /\.(png|jpe?g|webp)$/i.test(path)), visionEnabled: true } : {}) },
+          input: { requestId: value.taskId, sessionId: value.sessionId, text: value.prompt, modelId, permissionMode: value.permissionMode, language: value.language, ...(value.files?.length ? { files: value.files, images: value.files.filter(path => /\.(png|jpe?g|webp)$/i.test(path)), visionEnabled: true } : {}) },
           delegation: { parentSessionId: value.parentSessionId, parentTurnId: value.parentTurnId, permissionRouting, queue: value.queue === true, ...(value.worker ? { worker: value.worker } : {}) }, createdAt: new Date().toISOString(), status: 'queued' })); }
         catch (error) { this.#closeRoomRelays(job.id); throw error; }
         this.#pump(); return { ...publicJob(this.#state.jobs.find(item => item.id === job.id)!), ...relay };
@@ -758,7 +806,8 @@ export class AgentService {
           job.turnId === value.turnId && job.delegation?.parentSessionId === value.parentSessionId);
         if (!job) throw new Error('The delegated room link does not match an owned task.');
         const action = z.enum(['attach', 'detach', 'poll', 'dispatch', 'resolve']).parse(value.packet.action);
-        if (action !== 'detach' && !['queued', 'running'].includes(job.status)) throw new Error('The linked task is no longer active.');
+        if (action !== 'detach' && !['queued', 'running'].includes(job.status))
+          throw Object.assign(new Error('The linked task is no longer active.'), { code: 'room_link_task_finished' });
         const linkId = z.string().uuid().parse(value.packet.link_id);
         const binding = this.#roomRelayJobs.get(linkId);
         if (action === 'detach' && !binding) return { detached: true };

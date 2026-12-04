@@ -1,12 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { supportsRemoteInteraction, subagentInteractionCapabilitiesSchema, SUBAGENT_INTERACTION_OPERATIONS } from '@cardbush/bush-protocol';
-import type { RemoteSubagentRequest, RemoteSubagentResult, SessionSnapshot } from '@cardbush/bush-protocol';
+import { roomRelayIssueSchema, supportsRemoteInteraction, subagentInteractionCapabilitiesSchema, SUBAGENT_INTERACTION_OPERATIONS } from '@cardbush/bush-protocol';
+import type { RemoteSubagentAccepted, RemoteSubagentRequest, RemoteSubagentResult, RoomRelayIssue, SessionSnapshot } from '@cardbush/bush-protocol';
 import type { AgentJob, AgentInfo, AgentOperation, AgentEventRequest, AgentEventFrame } from './agentTypes.js';
 import { AgentNetworkError, AgentHttpError } from './agentHttpClient.mjs';
 import { uiText } from '@cardbush/platform/i18n';
 import { childSubmission, childExecutionFacts } from '@cardbush/bush-runtime';
 import { ownedRemoteChildHistory } from './remoteChildHistory.mjs';
-import { prepareDelegatedRoomRelay, runDelegatedRoomRelay, type RoomRuntimeCommand } from './delegatedRoomRelay.mjs';
+import { prepareDelegatedRoomRelay, roomRelayIdentitySchema, runDelegatedRoomRelay, type RoomRuntimeCommand } from './delegatedRoomRelay.mjs';
 
 export interface RemoteSubagentConnection {
   connect(id: string): Promise<AgentInfo>;
@@ -21,7 +21,7 @@ function transient(error: unknown): boolean {
 
 /** Credentials remain in the main process. A detached HTTP reader never owns the remote job. */
 export async function runRemoteSubagent(manager: RemoteSubagentConnection, request: RemoteSubagentRequest, signal?: AbortSignal,
-  recovery: { attempts?: number; delayMs?: number; onAccepted?: () => void; roomRuntime?: RoomRuntimeCommand } = {}): Promise<RemoteSubagentResult> {
+  recovery: { attempts?: number; delayMs?: number; onAccepted?: RemoteSubagentAccepted; roomRuntime?: RoomRuntimeCommand } = {}): Promise<RemoteSubagentResult> {
   signal?.throwIfAborted();
   const { connectionId, agentId, ...input } = request;
   const info = await manager.connect(connectionId);
@@ -39,8 +39,15 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
   if (input.worker && !supportsRemoteInteraction(info.capabilities.workerInteraction)) throw new Error('Update this worker service before using a registered role and interactive delegation.');
   if (input.queue && (!supportsRemoteInteraction(info.capabilities.workerInteraction) ||
       !subagentInteractionCapabilitiesSchema.parse({ operations: info.capabilities.workerInteraction!.operations ?? [...SUBAGENT_INTERACTION_OPERATIONS] }).operations.includes('queue'))) throw new Error('Worker queue capability is unavailable.');
-  const roomRuntime = info.capabilities.roomRelay === 1 ? recovery.roomRuntime : undefined;
-  const roomOffer = roomRuntime ? await prepareDelegatedRoomRelay(roomRuntime) : undefined;
+  const roomRuntime = recovery.roomRuntime;
+  const localOffer = roomRuntime ? await prepareDelegatedRoomRelay(roomRuntime) : undefined;
+  const roomOffer = info.capabilities.roomRelay === 1 ? localOffer : undefined;
+  let roomRelayIssue: RoomRelayIssue | undefined;
+  if (localOffer && !roomOffer) {
+    const advertised = roomRelayIssueSchema.safeParse(info.roomRelay?.status === 'unavailable' ? info.roomRelay.code : undefined);
+    roomRelayIssue = advertised.success ? advertised.data : 'protocol_unavailable';
+  }
+  const relayFacts = () => roomRelayIssue ? { roomRelayIssue } : {};
   let submitted = false, remoteRoomRuntime: string | undefined;
   let cursor: number | undefined;
   let failures = 0;
@@ -56,7 +63,7 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
         && !item.message.toolCalls?.length && item.metadata?.runtimeMaintenance !== 'context_compaction'
         && typeof item.message.content === 'string')?.message.content as string ?? '',
       errorMessage: job.error ?? '', usage: turn?.usage ?? {},
-      submission: childSubmission(turn, input.sessionId), diagnostics: childExecutionFacts(turn) };
+      submission: childSubmission(turn, input.sessionId), diagnostics: childExecutionFacts(turn), ...relayFacts() };
   };
   try {
     while (true) {
@@ -64,11 +71,16 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
       try {
         // This endpoint is idempotent by taskId, including uncertain acknowledgements.
         if (!submitted) {
-          const receipt = await manager.call(connectionId, 'delegation.submit', { ...input, ...(roomOffer ? { room_relay: roomOffer } : {}) }, signal);
-          const runtimeId = (receipt as { room_runtime_id?: unknown } | null)?.room_runtime_id;
-          if (typeof runtimeId === 'string') remoteRoomRuntime = runtimeId;
+          const receipt = await manager.call(connectionId, 'delegation.submit', { ...input, ...(roomOffer ? { room_relay: roomOffer } : {}) }, signal) as { room_runtime_id?: unknown; room_relay_issue?: unknown; status?: string } | null;
+          if (roomOffer) {
+            const identity = roomRelayIdentitySchema.safeParse({ runtime_id: receipt?.room_runtime_id });
+            const issue = roomRelayIssueSchema.safeParse(receipt?.room_relay_issue);
+            if (identity.success) remoteRoomRuntime = identity.data.runtime_id;
+            else if (issue.success) roomRelayIssue = issue.data;
+            else if (receipt && ['queued', 'running'].includes(receipt.status ?? '')) roomRelayIssue = 'reply_missing';
+          }
           submitted = true;
-          recovery.onAccepted?.();
+          recovery.onAccepted?.(relayFacts());
         }
         const jobs = await manager.call(connectionId, 'chat.jobs', { sessionId: input.sessionId }, signal) as AgentJob[];
         const job = jobs.find(item => item.id === input.taskId);
@@ -79,7 +91,9 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
         }
         if (!roomRelayStarted && roomRuntime && roomOffer && remoteRoomRuntime) {
           roomRelayStarted = true;
-          void runDelegatedRoomRelay(manager, request, roomRuntime, roomSignal, roomOffer, remoteRoomRuntime).catch(() => undefined);
+          void runDelegatedRoomRelay(manager, request, roomRuntime, roomSignal, roomOffer, remoteRoomRuntime, () => {
+            roomRelayIssue = 'transport_failed';
+          });
         }
         for await (const frame of manager.events(connectionId, { sessionId: input.sessionId, turnId: input.turnId, ...(cursor === undefined ? {} : { afterSequence: cursor }) }, signal ?? new AbortController().signal)) {
           if (frame.type === 'event') { cursor = frame.event.sequence; failures = 0; }
@@ -87,7 +101,7 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
         }
       } catch (error) {
         if (signal?.aborted || !transient(error)) throw error;
-        if (++failures > (recovery.attempts ?? 5)) return { status: 'unavailable', finalResponse: '', usage: {},
+        if (++failures > (recovery.attempts ?? 5)) return { status: 'unavailable', finalResponse: '', usage: {}, ...relayFacts(),
           errorMessage: `Remote observation unavailable. Task ${input.taskId} may still be running; inspect the original task before starting replacement work.` };
         await delay(Math.min(15_000, (recovery.delayMs ?? 750) * 2 ** (failures - 1)), undefined, { signal });
       }
@@ -108,10 +122,10 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
         }
         throw new Error('The remote task has not stopped yet.');
       } catch {
-        return { status: 'unavailable', finalResponse: '', usage: {}, errorMessage: 'Remote cancellation could not be confirmed. Inspect this task on the target Agent before retrying.' };
+        return { status: 'unavailable', finalResponse: '', usage: {}, ...relayFacts(), errorMessage: 'Remote cancellation could not be confirmed. Inspect this task on the target Agent before retrying.' };
       }
     }
-    if (submitted) return { status: 'unavailable', finalResponse: '', usage: {},
+    if (submitted) return { status: 'unavailable', finalResponse: '', usage: {}, ...relayFacts(),
       errorMessage: `Remote observation stopped after task acceptance. Task ${input.taskId} may still be running; verify its original service and inspect it before retrying. ${error instanceof Error ? error.message : String(error)}` };
     throw error;
   } finally {

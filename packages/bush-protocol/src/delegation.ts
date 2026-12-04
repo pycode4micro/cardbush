@@ -13,6 +13,17 @@ export const remoteWorkerSchema = z.object({
 export const GET_RUNTIME_SUBAGENT_TASK_COMMAND = "runtime.get_subagent_task" as const;
 export const LIST_RUNTIME_SUBAGENT_TASKS_COMMAND = "runtime.list_subagent_tasks" as const;
 
+export const roomRelayIssueSchema = z.enum([
+  'service_disabled', 'plugin_unavailable', 'runtime_unavailable', 'protocol_unavailable',
+  'link_capacity', 'link_rejected', 'reply_missing', 'transport_failed',
+]);
+export type RoomRelayIssue = z.infer<typeof roomRelayIssueSchema>;
+export const roomRelayAvailabilitySchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ready') }),
+  z.object({ status: z.literal('unavailable'), code: roomRelayIssueSchema }),
+]);
+export type RoomRelayAvailability = z.infer<typeof roomRelayAvailabilitySchema>;
+
 export const subagentTaskStatusSchema = z.enum([
   "running",
   "completed",
@@ -42,6 +53,7 @@ export const subagentTaskSchema = z.object({
   queuedAfterTaskId: z.string().min(1).optional(),
   executionStartedAt: z.string().min(1).optional(),
   remoteAcceptedAt: z.string().datetime().optional(),
+  roomRelayIssue: roomRelayIssueSchema.optional(),
   // Host-owned subscription intent. Consumption remains owned by committed parent context.
   resultWatched: z.boolean().optional(),
   remote: z.object({ connectionId: z.string().min(1), agentId: z.string().optional(), worker: remoteWorkerSchema.optional() }).optional(),
@@ -79,7 +91,10 @@ export interface RemoteSubagentRequest {
   queue?: boolean;
   files?: string[];
 }
-export interface RemoteSubagentResult {
+export type RemoteSubagentAcceptance = { roomRelayIssue?: RoomRelayIssue };
+export type RemoteSubagentAccepted = (acceptance?: RemoteSubagentAcceptance) => void;
+
+export interface RemoteSubagentResult extends RemoteSubagentAcceptance {
   status: 'completed' | 'failed' | 'stopped' | 'unavailable'; finalResponse: string; errorMessage: string; usage: SubagentTask['usage'];
   submission?: SubagentTask['submission']; diagnostics?: SubagentTask['diagnostics'];
 }

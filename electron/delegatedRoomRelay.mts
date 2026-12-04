@@ -7,7 +7,7 @@ import { AgentNetworkError, AgentHttpError } from './agentHttpClient.mjs';
 
 export const roomRelayCommand = 'plugin.agentchatroom.relay';
 export type RoomRuntimeCommand = (kind: string, payload: Record<string, unknown>) => Promise<unknown>;
-const identity = z.object({ runtime_id: z.string().uuid() }).strict().nullable();
+export const roomRelayIdentitySchema = z.object({ runtime_id: z.string().uuid() }).strict();
 const packets = z.array(z.object({ id: z.string().uuid(), input: z.unknown() }).strict()).max(16);
 const transient = (error: unknown) => error instanceof AgentNetworkError ||
   error instanceof AgentHttpError && [408, 429, 502, 503, 504].includes(error.status);
@@ -15,14 +15,14 @@ export const roomRelayOfferSchema = z.object({ link_id: z.string().uuid(), peer_
 type Offer = z.infer<typeof roomRelayOfferSchema>;
 
 export async function prepareDelegatedRoomRelay(local: RoomRuntimeCommand): Promise<Offer | undefined> {
-  const value = identity.safeParse(await local(roomRelayCommand, { action: 'identity' }).catch(() => null));
-  return value.success && value.data ? { link_id: randomUUID(), peer_runtime_id: value.data.runtime_id } : undefined;
+  const value = roomRelayIdentitySchema.safeParse(await local(roomRelayCommand, { action: 'identity' }).catch(() => null));
+  return value.success ? { link_id: randomUUID(), peer_runtime_id: value.data.runtime_id } : undefined;
 }
 
 /** Both directions use the already authenticated delegation connection. The
  * desktop remains an outgoing HTTP client even when it owns the room. */
 export async function runDelegatedRoomRelay(manager: RemoteSubagentConnection, request: RemoteSubagentRequest,
-  local: RoomRuntimeCommand, signal: AbortSignal, offer: Offer, remoteRuntimeId: string) {
+  local: RoomRuntimeCommand, signal: AbortSignal, offer: Offer, remoteRuntimeId: string, onFailure: () => void) {
   const owned = { taskId: request.taskId, sessionId: request.sessionId, parentSessionId: request.parentSessionId, turnId: request.turnId };
   const linkId = offer.link_id;
   const here = (packet: Record<string, unknown>) => local(roomRelayCommand, packet);
@@ -71,6 +71,8 @@ export async function runDelegatedRoomRelay(manager: RemoteSubagentConnection, r
     await here(localAttach);
     workers = [drive(localCall, remoteCall), drive(remoteCall, localCall)];
     await Promise.race(workers);
+  } catch (error) {
+    if (!signal.aborted && (error as { code?: string })?.code !== 'room_link_task_finished') onFailure();
   } finally {
     stop.abort();
     await Promise.allSettled([here(closed), there(closed, AbortSignal.timeout(3000))]);

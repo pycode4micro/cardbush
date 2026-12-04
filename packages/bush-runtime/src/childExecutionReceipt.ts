@@ -24,7 +24,11 @@ export function childExecutionReceipt(payload: TurnTerminalPayload, terminals: C
 
 export function childTaskReceipt(task: SubagentTask, terminals = task.diagnostics?.receipt?.terminals) {
   const receipt = task.diagnostics?.receipt;
-  if (!receipt && !terminals?.length) return {};
-  return { receipt: { toolReceipts: [], ...receipt, terminals: terminals ?? [] },
-    ...(task.remote ? { receiptHost: { connectionId: task.remote.connectionId, agentId: task.remote.agentId } } : {}) };
+  return {
+    ...(task.roomRelayIssue ? { roomRelayIssue: task.roomRelayIssue } : {}),
+    ...(receipt || terminals?.length ? {
+      receipt: { toolReceipts: [], ...receipt, terminals: terminals ?? [] },
+      ...(task.remote ? { receiptHost: { connectionId: task.remote.connectionId, agentId: task.remote.agentId } } : {}),
+    } : {}),
+  };
 }
