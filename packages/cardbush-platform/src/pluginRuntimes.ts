@@ -40,6 +40,16 @@ export function pluginRuntimeCommand(command: string, args: string[], selectedNo
   return {command, args};
 }
 
+export function managedRuntimeInvocation(kind: PluginRuntime, runtime: { version: string; executable: string }) {
+  const bin = dirname(runtime.executable);
+  const readRoot = process.platform === 'win32' ? bin : dirname(bin);
+  const npmCli = kind === 'node' ? pluginRuntimeCommand('npm', [], runtime).args[0] : undefined;
+  // Windows sandbox access starts at the version root. Avoid resolving its ancestors.
+  const npmSandboxArgs = npmCli && process.platform === 'win32'
+    ? ['--preserve-symlinks', '--preserve-symlinks-main', npmCli] : undefined;
+  return { ...runtime, readRoot, ...(npmCli ? { npmCli } : {}), ...(npmSandboxArgs ? { npmSandboxArgs } : {}) };
+}
+
 /** Extend only the child environment already admitted by its caller. */
 export function pluginRuntimeEnvironment<T extends NodeJS.ProcessEnv>(env: T): T {
   const bins = (['node', 'python'] as const).flatMap(kind => {

@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { activePluginRuntime, pluginRuntimeExecutable } from '@cardbush/platform';
-import { managePluginRuntime } from '../dist-electron/pluginRuntimeManager.mjs';
+import { ensurePluginRuntime, managePluginRuntime } from '../dist-electron/pluginRuntimeManager.mjs';
 import { resolveRuntimeBuild } from '../dist-electron/pluginRuntimeCatalog.mjs';
 import { installedPluginDependencyRuntime, pluginDependencyDirectory, preparePluginDependencies } from '../dist-electron/pluginDependencies.mjs';
 
@@ -108,4 +108,53 @@ test('updating selects a numeric version in the active series and leaves the cur
   await assert.rejects(managePluginRuntime('update','node',undefined,root,request), /checksum mismatch/);
   assert.equal(await readFile(join(root,'node','active'),'utf8'),'24.2.0\n');
   assert.deepEqual((await readdir(join(root,'node'))).sort(), ['24.2.0','active']);
+});
+
+test('ensuring a managed version reuses a verified interpreter offline and preserves an existing selection', async t => {
+  const root = await fixture(t);
+  const version = process.versions.node;
+  const executable = pluginRuntimeExecutable('node', version, root);
+  await mkdir(dirname(executable), { recursive: true });
+  await copyFile(process.execPath, executable);
+  const selector = version.split('.').slice(0, 2).join('.');
+  const receipts = await Promise.all([
+    ensurePluginRuntime('node', selector, root, offline),
+    ensurePluginRuntime('node', version, root, offline),
+  ]);
+  assert.deepEqual(receipts[0], receipts[1]);
+  assert.deepEqual(receipts[0], { status: 'ready', action: 'reused', kind: 'node', version, executable,
+    active: true, readRoot: platform === 'win32' ? dirname(executable) : dirname(dirname(executable)) });
+  assert.equal(activePluginRuntime('node', root).version, version);
+  assert.equal(await readFile(join(root, 'node', 'active'), 'utf8'), version + '\n');
+
+  const preferred = '1.2.3';
+  await seed('node', preferred, root);
+  await managePluginRuntime('use', 'node', preferred, root, offline);
+  const sideBySide = await ensurePluginRuntime('node', version, root, offline);
+  assert.deepEqual(sideBySide, { ...receipts[0], active: false });
+  assert.equal(activePluginRuntime('node', root).version, preferred);
+  await assert.rejects(ensurePluginRuntime('node', preferred, root, offline));
+});
+
+test('a cancelled or unverified runtime download leaves no selection or staging directory', async t => {
+  const root = await fixture(t);
+  const version = '24.12.0';
+  const cancelled = new AbortController();
+  const request = async (url, { signal }) => {
+    if (url.endsWith('/index.json')) return Response.json([{ version: 'v' + version, files: [nodeFile] }]);
+    if (url.endsWith('/SHASUMS256.txt')) return new Response(badChecksum + '  ' + nodeArchive(version));
+    assert.ok(url.endsWith('/v24.12.0/' + nodeArchive(version)));
+    cancelled.abort();
+    assert.equal(signal.aborted, true);
+    signal.throwIfAborted();
+  };
+  await assert.rejects(ensurePluginRuntime('node', version, root, request, cancelled.signal), { name: 'AbortError' });
+  assert.equal(activePluginRuntime('node', root), undefined);
+  assert.deepEqual(await readdir(join(root, 'node')), []);
+  await assert.rejects(ensurePluginRuntime('node', version, root, async (url, options) => {
+    if (url.endsWith(nodeArchive(version))) return new Response('corrupt archive');
+    return request(url, options);
+  }), /checksum mismatch/);
+  assert.equal(activePluginRuntime('node', root), undefined);
+  assert.deepEqual(await readdir(join(root, 'node')), []);
 });

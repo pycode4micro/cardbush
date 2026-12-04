@@ -99,6 +99,11 @@ test('built-in files/terminals route via SSH, permissions name remote paths, and
   assert.match(JSON.stringify(await execute('terminal_exec',{cwd:'.',command:'pwd',shell:'posix',yield_time_ms:1,exclusive_resources:['host:gpu']})),/terminal_resource_coordination_unavailable/);
   assert.equal(permissions.length,permissionCount,'unsupported coordination must fail before asking permission');
   assert.equal(requests.filter(item=>item.action==='execute').length,before,'never silently drop the resource declaration on SSH');
+  const deadline = await execute('terminal_exec',{cwd:'.',command:'pwd',shell:'posix',yield_time_ms:1,timeout_ms:2000});
+  assert.equal(deadline.error?.code,'terminal_remote_deadline_unavailable');
+  assert.equal(deadline.execution.dispatch,'not_started');
+  assert.equal(permissions.length,permissionCount,'unsupported deadlines must fail before asking permission');
+  assert.equal(requests.filter(item=>item.action==='execute').length,before);
   assert.match(JSON.stringify(await execute('terminal_exec',{cwd:'.',command:'rm -rf .',shell:'posix',yield_time_ms:1})),/protected_path_delete_denied/);
   assert.equal(requests.filter(item=>item.action==='execute').length,before);
   const unavailable=await setup(undefined)('read_file',{path:'package.json'});assert.notEqual(unavailable.kind,'returned');assert.match(JSON.stringify(unavailable),/SSH/);

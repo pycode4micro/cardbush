@@ -112,7 +112,7 @@ import {
 } from './browserConnectorRegistration';
 import { BrowserConnectorLifecycle } from './browserConnectorLifecycle';
 import { installApplicationInstance } from './applicationInstance';
-import { previewHomeComponent } from './homeComponentPreview';
+import { previewHomeComponent, previewStandaloneHtml } from './homeComponentPreview';
 import type { HomeItem } from './homeComponentTools.mjs' with { 'resolution-mode': 'import' };
 import { registerDesktopHomeComponents } from './desktopHomeComponents';
 import { connectorDataRoot } from './browserConnectorFiles';
@@ -4069,7 +4069,17 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
   };
   const management = await runtimeStartupStep<NonNullable<typeof productMcpManagement>>('management-bridge', () =>
     managementModule.startProductMcpManagement(managementHost, desktopHomeLibrary,
-      (item: HomeItem, abort: AbortSignal) => previewHomeComponent(item,abort,devServerUrl), { host: managementHost, marketplace: pluginMarkets }));
+      (item: HomeItem, abort: AbortSignal) => previewHomeComponent(item,abort,devServerUrl), { host: managementHost, marketplace: pluginMarkets },
+      (input: Parameters<typeof previewStandaloneHtml>[0], abort: AbortSignal) => previewStandaloneHtml(input, abort, devServerUrl), {
+        async list() {
+          const { managePluginRuntime } = await import('./pluginRuntimeManager.mjs');
+          return managePluginRuntime('list');
+        },
+        async ensure(kind: 'node' | 'python', version: string | undefined, abort: AbortSignal) {
+          const { ensurePluginRuntime } = await import('./pluginRuntimeManager.mjs');
+          return ensurePluginRuntime(kind, version, undefined, pluginFetch, abort);
+        },
+      }));
   if (signal.aborted) { await management.close(); signal.throwIfAborted(); }
   productMcpManagement = management;
   const browserModule = await runtimeStartupStep('browser-module', () => import(pathToFileURL(path.join(__dirname, 'browserUseHost.mjs')).href));

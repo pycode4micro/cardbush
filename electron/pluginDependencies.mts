@@ -37,7 +37,7 @@ export async function preparePluginDependencies(root: string, servers: Record<st
   for (const kind of kinds) {
     signal?.throwIfAborted();
     const selected = runtime(kind);
-    if (!selected) throw Error(`Select a CardBush-managed ${kind} runtime before installing this plugin's dependencies.`);
+    if (!selected) throw Error(`A CardBush-managed ${kind} runtime is required to install this plugin's dependencies. Use ensure_managed_runtime when available or select a managed runtime in Settings, then retry the plugin installation.`);
     const env = pluginRuntimeEnvironment(getDefaultEnvironment());
     let invocation: { command: string; args: string[] };
     if (kind === 'python') {
@@ -73,7 +73,7 @@ export function installedPluginDependencyRuntime(root: string, command: string, 
   if (version === undefined) return;
   if (typeof version !== 'string' || !runtimeVersionPattern.test(version)) throw Error('Invalid plugin dependency runtime receipt. Reinstall this package.');
   const executable = pluginRuntimeExecutable(kind, version, runtimeRoot);
-  if (!existsSync(executable)) throw Object.assign(new Error(`This plugin requires CardBush ${kind} ${version}. Restore that runtime or reinstall the package.`),
+  if (!existsSync(executable)) throw Object.assign(new Error(`This plugin requires CardBush ${kind} ${version}. Use ensure_managed_runtime with that exact version when available, or reinstall the plugin with an available managed runtime.`),
     { code: 'plugin_dependency_runtime_unavailable' });
   return { executable, env: kind === 'python' ? { PYTHONUSERBASE: join(directory, 'python'), PYTHONPATH: '', PYTHONNOUSERSITE: '' } : {} };
 }

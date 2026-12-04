@@ -92,6 +92,47 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
   } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
 });
 
+test('a local terminal execution deadline survives yield and delivers one failed receipt', { timeout: 20000 }, async t => {
+  const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
+  let rounds = 0, sessionId;
+  const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, toolExecutionStore: store, provider: { async *stream(request) {
+    rounds++;
+    const observations = request.messages.filter(message => message.name === 'background_tool_result');
+    if (rounds === 1) {
+      yield* response(request, { name: 'terminal_exec', args: {
+        command: command(`console.log('deadline-fixture-started');setInterval(()=>{},1000)`), cwd: root, shell, yield_time_ms: 1, timeout_ms: 2500,
+      } });
+    } else if (observations.length === 0) {
+      const initial = JSON.parse(request.messages.filter(message => message.role === 'tool').at(-1).content.split('\n\n')[0]);
+      assert.equal(initial.state, 'running');
+      assert.equal(initial.completion_notification, true);
+      sessionId = initial.terminalSessionId;
+      yield* response(request, undefined, '');
+    } else {
+      assert.equal(observations.length, 1);
+      assert.match(observations[0].content, /deadline-fixture-started/);
+      assert.match(observations[0].content, /"state":"failed"/);
+      assert.match(observations[0].content, /"errorCode":"process_timeout"/);
+      if (sessionId) assert.ok(observations[0].content.includes(sessionId));
+      yield* response(request);
+    }
+  } } });
+  try {
+    const result = await host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: 'deadline-r', sessionId: 'deadline-s', turnId: 'deadline-t',
+      model: 'fixture', permissionMode: 'all_free', prefixMessages: [], inputMessages: [{messageId: 'user', message: {role: 'user', content: 'Run a bounded local command.'}}],
+      tools: registry.definitions(), metadata: {workspaceDir: root, individuation: {habits: false, predictions: false}} });
+    assert.equal(result.payload.status, 'completed', JSON.stringify(result));
+    assert.equal(rounds, sessionId ? 3 : 2);
+    const [completion, duplicate] = store.listByTool('deadline-s', 'terminal_completion');
+    assert.equal(duplicate, undefined);
+    assert.equal(completion.result.state, 'failed');
+    assert.equal(completion.result.errorCode, 'process_timeout');
+    assert.equal(completion.resultError.code, 'process_timeout');
+    assert.equal(store.listByTool('deadline-s', 'terminal_exec').length, 1);
+    assert.equal(store.listByTool('deadline-s', 'terminal_poll').length, 0);
+  } finally { await host.sendCommand({kind: 'runtime.shutdown', payload: {}}); }
+});
+
 test('observer cancellation does not stop the process, drain logs or leak results into another turn', { timeout: 15000 }, async t => {
   const terminals = new TerminalSessionManager(), store = new ToolExecutionStore(), controller = new AbortController(), deliveries = [];
   t.after(() => terminals.close());

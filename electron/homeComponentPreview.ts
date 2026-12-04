@@ -4,15 +4,29 @@ import type { HomeItem } from './homeComponentTools.mjs' with { 'resolution-mode
 
 let busy = false;
 export async function previewHomeComponent(item:HomeItem, signal:AbortSignal, devUrl?:string) {
+  const png = await previewHtmlSurface(item, Math.round(900 * item.width / 12), item.height, signal, devUrl);
+  return png.toString('base64');
+}
+
+export async function previewStandaloneHtml(input: { html: string; width: number; height: number }, signal: AbortSignal, devUrl?: string) {
+  const { html, width, height } = input;
+  const png = await previewHtmlSurface({ id: 'standalone-preview', title: '', html, width: 12, height, order: 0,
+    allowActions: false, resourceDomains: [] }, width, height, signal, devUrl, 'cardbush-standalone-preview');
+  return { data: png.toString('base64'), width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+}
+
+async function previewHtmlSurface(item: HomeItem, width: number, height: number, signal: AbortSignal, devUrl?: string,
+  partition = 'cardbush-home-preview') {
   const { componentOrigins } = await import('../assets/skills/cardbush-docs/scripts/component-origins.mjs');
   signal.throwIfAborted();
   if (busy) throw Error('COMPONENT_PREVIEW_BUSY');
-  const ses = session.fromPartition('cardbush-home-preview');
+  const ses = session.fromPartition(partition);
   const resourceDomains = componentOrigins(item.resourceDomains);
   const blockDownload = (event:Electron.Event) => event.preventDefault();
   ses.setPermissionRequestHandler((_web,_permission,callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
-  const win = new BrowserWindow({show:false,width: Math.round(900 * item.width / 12),height:item.height,useContentSize:true,
+  // Reserve the requested content size even when the Windows work area is smaller.
+  const win = new BrowserWindow({show:false,frame:false,width,height,minWidth:width,minHeight:height,useContentSize:true,
     skipTaskbar:true,webPreferences:{session:ses,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false,
       preload:path.join(__dirname,'homeComponentPreviewPreload.js')}});
   busy = true;
@@ -49,7 +63,7 @@ export async function previewHomeComponent(item:HomeItem, signal:AbortSignal, de
     signal.throwIfAborted();
     const image = await Promise.race([interrupted, contents.capturePage(undefined,{stayHidden:true,stayAwake:true})]);
     if(image.isEmpty()) throw Error('COMPONENT_PREVIEW_EMPTY');
-    return image.toPNG().toString('base64');
+    return image.toPNG();
   } finally {
     clearTimeout(timer);signal.removeEventListener('abort',abort);
     if(!win.isDestroyed()) win.destroy();

@@ -6,13 +6,14 @@ import { basename, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
-import { activePluginRuntime, pluginRuntimeExecutable, pluginRuntimeRoot, runtimeVersionPattern, type PluginRuntime, type PluginRuntimeAction, type PluginRuntimeStatus } from '@cardbush/platform';
+import { activePluginRuntime, managedRuntimeInvocation, pluginRuntimeExecutable, pluginRuntimeRoot, runtimeVersionPattern, type PluginRuntime, type PluginRuntimeAction, type PluginRuntimeStatus } from '@cardbush/platform';
 import { withFileLock } from './fileLock.mjs';
-import { resolveRuntimeBuild, type RuntimeBuild } from './pluginRuntimeCatalog.mjs';
+import { matchesRuntimeVersion, resolveRuntimeBuild, runtimeSelectorPattern, type RuntimeBuild } from './pluginRuntimeCatalog.mjs';
 import { collectTemporaryDirectories, leaseTemporaryDirectory, mergeCleanup } from './cacheMaintenance.js';
 
 const run = promisify(execFile);
 const kinds = ['node', 'python'] as const;
+const defaultSeries: Record<PluginRuntime, string> = { node: '24', python: '3.12' };
 export async function collectPluginRuntimeStaging(root = pluginRuntimeRoot()) {
   return mergeCleanup(...await Promise.all(kinds.map(kind =>
     collectTemporaryDirectories(join(root, kind), '.install-', 24 * 60 * 60_000))));
@@ -35,8 +36,9 @@ async function status(kind: PluginRuntime, root: string): Promise<PluginRuntimeS
   return {kind, active: activePluginRuntime(kind, root)?.version, versions: versions.sort((a,b) => b.localeCompare(a, 'en', {numeric:true}))};
 }
 
-async function download(build: RuntimeBuild, path: string, request: typeof fetch) {
-  const signal = AbortSignal.timeout(600_000);
+async function download(build: RuntimeBuild, path: string, request: typeof fetch, cancellation?: AbortSignal) {
+  const timeout = AbortSignal.timeout(600_000);
+  const signal = cancellation ? AbortSignal.any([timeout, cancellation]) : timeout;
   const response = await request(build.url, {signal});
   if (!response.ok || !response.body) throw Error(`Runtime download failed (HTTP ${response.status}).`);
   let bytes = 0;
@@ -52,7 +54,24 @@ async function download(build: RuntimeBuild, path: string, request: typeof fetch
   await pipeline(response.body, verify, createWriteStream(path, {flags:'wx', mode:0o600}), {signal});
 }
 
-async function installBuild(kind: PluginRuntime, build: RuntimeBuild, root: string, request: typeof fetch) {
+function interpreterEnvironment() {
+  const env = {...process.env};
+  delete env.TAR_OPTIONS;
+  delete env.NODE_OPTIONS;
+  delete env.PYTHONHOME;
+  delete env.PYTHONPATH;
+  return env;
+}
+
+async function verifyInterpreter(kind: PluginRuntime, version: string, executable: string, cwd: string, signal?: AbortSignal) {
+  const { stdout } = await run(executable, kind === 'python' ? ['-I', '--version'] : ['--version'],
+    { cwd, env: interpreterEnvironment(), windowsHide: true, timeout: 15_000, signal });
+  if (stdout.trim() !== (kind === 'python' ? 'Python ' : 'v') + version) {
+    throw Error('Installed interpreter reported an unexpected version.');
+  }
+}
+
+async function installBuild(kind: PluginRuntime, build: RuntimeBuild, root: string, request: typeof fetch, signal?: AbortSignal) {
   if (await installed(kind, build.version, root)) return;
   const directory = join(root, kind);
   const stage = await mkdtemp(join(directory, '.install-'));
@@ -60,16 +79,14 @@ async function installBuild(kind: PluginRuntime, build: RuntimeBuild, root: stri
   try {
     release = await leaseTemporaryDirectory(stage);
     const archive = join(stage, 'download');
-    await download(build, archive, request);
+    await download(build, archive, request, signal);
     // Only upstream archives verified against their release digest reach the platform extractor.
     const tar = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar';
-    const env = {...process.env};
-    delete env.TAR_OPTIONS; delete env.NODE_OPTIONS; delete env.PYTHONHOME; delete env.PYTHONPATH;
-    await run(tar, ['--no-same-owner', '-xf', archive], {cwd: stage, env, windowsHide:true, timeout:180_000});
+    await run(tar, ['--no-same-owner', '-xf', archive], {cwd: stage, env: interpreterEnvironment(), windowsHide:true, timeout:180_000, signal});
     const staged = join(stage, build.directory);
     const executable = join(staged, process.platform === 'win32' ? '' : 'bin', basename(pluginRuntimeExecutable(kind, build.version, root)));
-    const {stdout} = await run(executable, kind === 'python' ? ['-I', '--version'] : ['--version'], {cwd: stage, env, windowsHide:true, timeout:15_000});
-    if (stdout.trim() !== (kind === 'python' ? 'Python ' : 'v') + build.version) throw Error('Installed interpreter reported an unexpected version.');
+    await verifyInterpreter(kind, build.version, executable, stage, signal);
+    signal?.throwIfAborted();
     await rename(staged, join(directory, build.version));
   } finally {
     try { await rm(stage, {recursive:true, force:true, maxRetries:3}); }
@@ -77,33 +94,72 @@ async function installBuild(kind: PluginRuntime, build: RuntimeBuild, root: stri
   }
 }
 
+async function activateVersion(directory: string, version: string, signal?: AbortSignal) {
+  const temporary = join(directory, '.active-' + randomUUID());
+  try {
+    await writeFile(temporary, version + '\n', {flag:'wx', mode:0o600, signal});
+    signal?.throwIfAborted();
+    await rename(temporary, join(directory, 'active'));
+  } finally { await rm(temporary, {force:true}); }
+}
+
+function validateSelector(selector: string | undefined) {
+  if (selector !== undefined && (typeof selector !== 'string' || !runtimeSelectorPattern.test(selector))) {
+    throw Error('Expected a numeric runtime version.');
+  }
+}
+
+export async function ensurePluginRuntime(kind: PluginRuntime, selector?: string,
+  root = pluginRuntimeRoot(), request: typeof fetch = fetch, signal?: AbortSignal) {
+  if (!kinds.includes(kind)) throw Error('Select Node.js or Python.');
+  validateSelector(selector);
+  signal?.throwIfAborted();
+  const directory = join(root, kind);
+  await mkdir(directory, {recursive:true, mode:0o700});
+  return withFileLock(join(directory, 'active'), async () => {
+    signal?.throwIfAborted();
+    const current = await status(kind, root);
+    const series = selector ?? defaultSeries[kind];
+    let version = current.active && (!selector || matchesRuntimeVersion(current.active, selector))
+      ? current.active
+      : current.versions.find(candidate => matchesRuntimeVersion(candidate, series));
+    const reused = !!version;
+    if (version) {
+      await verifyInterpreter(kind, version, pluginRuntimeExecutable(kind, version, root), directory, signal);
+    } else {
+      const build = await resolveRuntimeBuild(kind, series, request, signal);
+      await installBuild(kind, build, root, request, signal);
+      version = build.version;
+    }
+    if (!current.active) await activateVersion(directory, version, signal);
+    return { status: 'ready', action: reused ? 'reused' : 'installed', kind, active: !current.active || current.active === version,
+      ...managedRuntimeInvocation(kind, { version, executable: pluginRuntimeExecutable(kind, version, root) }) };
+  });
+}
+
 export async function managePluginRuntime(action: PluginRuntimeAction, kind?: PluginRuntime, selector?: string,
   root = pluginRuntimeRoot(), request: typeof fetch = fetch): Promise<PluginRuntimeStatus[]> {
   if (action === 'list' && kind === undefined && selector === undefined) return Promise.all(kinds.map(item => status(item, root)));
   if (!kind || !kinds.includes(kind) || !['install','update','use'].includes(action)) throw Error('Use cardbush runtime --help.');
-  if (selector !== undefined && (typeof selector !== 'string' || !/^\d{1,3}(?:\.\d{1,3}){0,2}$/.test(selector))) throw Error('Expected a numeric runtime version.');
+  validateSelector(selector);
   if (action === 'use' && (!selector || !runtimeVersionPattern.test(selector))) throw Error('Select an exact installed version.');
   if (action === 'update' && selector !== undefined) throw Error('Update follows the active series. Use install to change series.');
-  const directory = join(root, kind), activeFile = join(directory, 'active');
+  const directory = join(root, kind);
   await mkdir(directory, {recursive:true, mode:0o700});
-  await withFileLock(activeFile, async () => {
+  await withFileLock(join(directory, 'active'), async () => {
     const active = activePluginRuntime(kind, root)?.version;
     if (action === 'update' && !active) throw Error('Install the runtime before updating it.');
     let version = selector;
     if (!version || !runtimeVersionPattern.test(version) || !await installed(kind, version, root)) {
       if (action === 'use') throw Error('This version is not installed.');
-      const series = action === 'update' ? active!.split('.').slice(0, kind === 'node' ? 1 : 2).join('.') : kind === 'node' ? '24' : '3.12';
+      const series = action === 'update' ? active!.split('.').slice(0, kind === 'node' ? 1 : 2).join('.') : defaultSeries[kind];
       const build = await resolveRuntimeBuild(kind, selector ?? series, request);
       if (action === 'update' && active!.localeCompare(build.version, 'en', {numeric:true}) > 0) return;
       await installBuild(kind, build, root, request);
       version = build.version;
     }
     if (version === active) return;
-    const temporary = join(directory, '.active-' + randomUUID());
-    try {
-      await writeFile(temporary, version + '\n', {flag:'wx', mode:0o600});
-      await rename(temporary, activeFile);
-    } finally { await rm(temporary, {force:true}); }
+    await activateVersion(directory, version);
   });
   return Promise.all(kinds.map(item => status(item, root)));
 }

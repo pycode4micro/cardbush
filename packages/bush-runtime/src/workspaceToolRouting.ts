@@ -103,6 +103,10 @@ export function routeWorkspaceTool<T>(registration: ToolRegistration<T>, remote?
     if (uri && name === 'terminal_exec' && (input.exclusiveResources as unknown[] | undefined)?.length) {
       throw Object.assign(new Error('Direct SSH does not support exclusive_resources. No command was sent. Use a CardBush Agent on that host for coordinated execution.'), { code: 'terminal_resource_coordination_unavailable' });
     }
+    if (uri && name === 'terminal_exec' && input.timeoutMs !== undefined) {
+      throw withToolFailureFacts(Object.assign(Error('Direct SSH cannot enforce timeout_ms. Use a CardBush Agent with a managed process tree. No command was sent.'),
+        { code: 'terminal_remote_deadline_unavailable' }), { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'correct_input' });
+    }
     const path = input.path ?? input.cwd;
     if (!uri && typeof path === 'string' && path.startsWith('ssh:')) throw Error(uiText()('workspace.executionEnvironmentMismatch'));
     return uri;

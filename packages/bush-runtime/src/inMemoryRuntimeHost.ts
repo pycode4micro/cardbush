@@ -248,6 +248,8 @@ import { RuntimeCacheMaintenance } from './runtimeCacheMaintenance.js';
 import { RuntimeEnvironment, type EnvironmentSource } from './runtimeEnvironment.js';
 import { OBSERVE_RUNTIME_AGENT_COMMAND, runtimeAgentObservationSchema, GET_RUNTIME_ENVIRONMENT_COMMAND, runtimeEnvironmentReadSchema } from '@cardbush/bush-protocol';
 import { registerWorkspaceTools, WorkspaceObservationStore, TerminalSessionManager } from "./workspaceTools.js";
+import { registerWorkspacePythonDependencies } from "./workspacePythonDependencies.js";
+import { pythonWheelCacheFilename } from "./pythonWheelCache.js";
 import { parseSshWorkspace } from '@cardbush/bush-protocol';
 import type { RemoteWorkspaceBridge } from './workspaceToolRouting.js';
 import { RUNTIME_TERMINAL_CONTROL_COMMAND, runtimeTerminalControlSchema } from '@cardbush/bush-protocol';
@@ -304,6 +306,8 @@ export interface InMemoryRuntimeHostOptions {
   preferPreparedToolHandoffs?: boolean;
   commandSandbox?: import('./commandSandboxPolicy.js').CommandSandboxConfiguration;
   loadCommandSandbox?: () => Promise<import('./commandSandboxPolicy.js').CommandSandboxConfiguration>;
+  /** Desktop-owned access to the existing network route for PyPI artifacts. */
+  pythonDependencyFetch?: typeof fetch;
   remoteWorkspace?: RemoteWorkspaceBridge;
   /** Previous built-in capture location, supplied only by the product host. Never a user output path. */
   legacyCaptureCacheRoot?: string;
@@ -455,6 +459,7 @@ export class InMemoryRuntimeHost {
   readonly #modelImages: ModelImageStore;
   readonly #attachments: AttachmentStore;
   readonly #captureCacheRoot: string;
+  readonly #pythonWheelCacheRoot?: string;
   readonly #legacyCaptureCacheRoot?: string;
   readonly #guidanceQueues = new Map<string, Array<{
     messageId: string;
@@ -758,6 +763,11 @@ export class InMemoryRuntimeHost {
         activeWorkspaces: sessionId => this.#agentExecutions.activeWritableWorkspaces(sessionId).filter(path => !path.startsWith('ssh:')),
         onTerminalStarted: (context, result) => this.#terminalNotifications.watch(context, result),
         ownsFileVersion: (sessionId, path) => this.#taskWorkspaces?.ownsFileVersion(sessionId, path) ?? Promise.resolve(false) });
+      if (options.pythonDependencyFetch && options.loadCommandSandbox) {
+        this.#pythonWheelCacheRoot = join(runtimeDataRoot, 'python-wheels');
+        registerWorkspacePythonDependencies(this.#toolRegistry, { cacheDirectory: this.#pythonWheelCacheRoot,
+          fetch: options.pythonDependencyFetch, loadSandbox: options.loadCommandSandbox });
+      }
     }
     this.#subagentResume = new SubagentResumeStore(options.dataRoot ? join(runtimeDataRoot, 'subagent-context') : undefined);
     this.#registeredAgents = new RegisteredAgentStore(options.dataRoot ? join(runtimeDataRoot, 'registered-agents') : undefined);
@@ -5178,6 +5188,7 @@ export class InMemoryRuntimeHost {
       this.#workspaceRedo.cacheEntries(), this.#pluginHookScopes.cacheEntries(), this.#pluginBackground.cacheEntries(),
       this.#teams.cacheEntries(), this.#registeredAgents.temporaryEntries(), this.#subagentResume.cacheEntries(),
       this.#assistant.journal.cacheEntries(), this.#attachments.cacheEntries(),
+      this.#pythonWheelCacheRoot ? blobCacheEntries(this.#pythonWheelCacheRoot, 'python_wheels', name => pythonWheelCacheFilename.test(name), 24 * 60 * 60_000) : [],
       // Only the built-in capture directory is owned by CardBush. Custom output paths are user files.
       blobCacheEntries(this.#captureCacheRoot, 'captures', name => /^(capture|window)-[\w-]+\.png$/.test(name), 24 * 60 * 60_000),
       this.#legacyCaptureCacheRoot ? blobCacheEntries(this.#legacyCaptureCacheRoot, 'legacy_captures', name => /^(capture|window)-[\w-]+\.png$/.test(name), 24 * 60 * 60_000) : [],

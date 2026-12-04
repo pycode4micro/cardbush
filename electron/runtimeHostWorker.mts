@@ -552,8 +552,10 @@ function withBundledAppsServer(input: unknown, appsConfig: ReturnType<typeof rea
       defaultToolPolicy: { permission: 'ask', parallelSafe: false, visibleToChild: true },
       toolPolicies: {
         list_mcp_servers: { permission: 'allow', parallelSafe: true, visibleToChild: true },
+        list_managed_runtimes: { permission: 'allow', parallelSafe: true, visibleToChild: true },
         read_home_component: { permission: 'allow', parallelSafe: true, visibleToChild: true },
         preview_home_component: { permission: 'allow', parallelSafe: false, visibleToChild: true },
+        preview_html: { permission: 'allow', parallelSafe: false, visibleToChild: true },
         list_plugin_connections: { permission: 'allow', parallelSafe: true, visibleToChild: true },
         list_plugin_marketplaces: { permission: 'allow', parallelSafe: true, visibleToChild: true },
         inspect_plugin: { permission: 'allow', parallelSafe: true, visibleToChild: true },
@@ -966,6 +968,8 @@ host = new InMemoryRuntimeHost({
   // must not acquire an unavailable SSH source from this shared worker.
   ...(!process.env.CARDBUSH_SERVICE_ID && process.env.CARDBUSH_MCP_DESKTOP_BRIDGE === '1' ? {
     remoteWorkspace: { request: (action, payload, signal) => mcpHost.request('ssh.workspace', { action, ...payload }, signal) },
+    ...(process.platform === 'win32' ? { pythonDependencyFetch: async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+      (await pluginNetwork({}, init?.signal ?? undefined)).fetch(input, init) } : {}),
   } : {}),
   ...((process.env.CARDBUSH_SERVICE_ID ? process.env.CARDBUSH_WEBHOOK_HOST === '1' : process.env.CARDBUSH_MCP_DESKTOP_BRIDGE === '1') ? {
     botMessaging: {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -8,13 +8,22 @@ import { ProductMcpConfigStore } from '@cardbush/product-host';
 import { InMemoryRuntimeHost, SubagentTaskStore, ToolRegistry } from '@cardbush/bush-runtime';
 import { PERSONAL_ASSISTANT_SESSION, assistantProfileSchema } from '@cardbush/bush-protocol';
 import { McpClientManager } from '@cardbush/bush-mcp-client';
+import { pluginRuntimeExecutable } from '@cardbush/platform';
 import { ElectronProductHostController } from '../dist-electron/productHostController.mjs';
 import { startProductMcpManagement, mergeMcpServer } from '../dist-electron/productMcpManagement.mjs';
+import { ensurePluginRuntime, managePluginRuntime } from '../dist-electron/pluginRuntimeManager.mjs';
 import { mcpManagementView } from '../dist-electron/productMcpManagementView.mjs';
 import { loadPluginSearchPackages } from '../dist-electron/pluginSearchPackages.mjs';
 import homeLibrary from '../assets/skills/cardbush-docs/scripts/home-library.cjs';
 
-test('desktop Assistant delegates plugin observations and retains the real plugin lifecycle tools', async () => {
+async function seedManagedNode(root) {
+  const executable = pluginRuntimeExecutable('node', process.versions.node, root);
+  await mkdir(dirname(executable), { recursive: true });
+  await copyFile(process.execPath, executable);
+  return executable;
+}
+
+test('desktop Assistant delegates plugin observations and retains the real plugin lifecycle tools', async t => {
   const parent = resolve('tmp'); await mkdir(parent, { recursive: true });
   const root = await mkdtemp(join(parent, 'assistant-product-plugins-'));
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore();
@@ -22,7 +31,7 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
   const productRoot = join(root, 'product-host'), runtimeRoot = join(root, 'runtime'), installed = join(root, 'installed');
   const loadPluginPackages = () => loadPluginSearchPackages([{ path: installed, source: 'user' }], join(productRoot, 'config', 'apps.json'));
   const id = PERSONAL_ASSISTANT_SESSION, name = 'fixture-package';
-  const tools = Object.fromEntries(['list_plugin_marketplaces', 'inspect_plugin', 'install_plugin', 'uninstall_plugin']
+  const tools = Object.fromEntries(['list_plugin_marketplaces', 'inspect_plugin', 'install_plugin', 'uninstall_plugin', 'ensure_managed_runtime']
     .map(tool => [tool, `mcp__cardbush_management__${tool}`]));
   const source = version => ({ kind: 'local', path: join(root, 'candidate-' + version) });
   const packageArgs = version => ({ plugin_id: name, source: source(version) });
@@ -38,7 +47,7 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
         return { protocol: 'bush.runtime_ipc.v1', type: 'command_response', operationId, ok: true, result: manager.snapshot() };
       }, cancelOperation: async () => {},
     } });
-  let endpoint, runtime, mode, childVersion;
+  let endpoint, runtime, mode, childVersion, runtimeTaskId;
   const stages = [], queries = [], calls = [];
   const round = (request, name, args = {}) => ({ name, args, id: `call-${request.requestId}` });
   const toolResults = request => request.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
@@ -60,7 +69,13 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
       await mkdir(dirname(manifest), { recursive: true });
       await writeFile(manifest, JSON.stringify({ name, version }));
     }
-    endpoint = await startProductMcpManagement(() => product, undefined, undefined, { host: () => product, marketplace: () => assert.fail('Uses the local package source') });
+    const managedRoot = join(root, 'managed-runtimes');
+    const executable = await seedManagedNode(managedRoot);
+    endpoint = await startProductMcpManagement(() => product, undefined, undefined,
+      { host: () => product, marketplace: () => assert.fail('Uses the local package source') }, undefined, {
+        list: () => managePluginRuntime('list', undefined, undefined, managedRoot),
+        ensure: (kind, version, signal) => ensurePluginRuntime(kind, version, managedRoot, () => assert.fail('Uses the local interpreter'), signal),
+      });
     await manager.apply({ protocol: 'bush.mcp_snapshot.v2', snapshotId: 'desktop-assistant-plugins', revision: 1, servers: [{
       id: 'cardbush_management', transport: { kind: 'streamable_http', url: endpoint.url, headers: { Authorization: `Bearer ${endpoint.token}` } },
       defaultToolPolicy: { permission: 'ask', visibleToChild: true }, toolPolicies: { inspect_plugin: { permission: 'allow', visibleToChild: true } },
@@ -101,6 +116,33 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
           if (n === 0) output = round(request, 'subagent', { prompt: 'Read the installed fixture-package version.' });
           else if (n === 1 && !request.messages.some(message => message.name === 'background_task_result')) output = 'Dispatched.';
           else output = 'Installed fixture-package 0.8.0.';
+        } else if (mode === 'runtime') {
+          const tool = tools.ensure_managed_runtime;
+          if (!child && n === 0) output = round(request, 'subagent', { prompt: 'Find a managed Node interpreter for this task and verify it.' });
+          else if (!child) {
+            if (n === 1) {
+              assert.ok(last.taskId);
+              runtimeTaskId = last.taskId;
+            }
+            const completion = request.messages.find(message => message.name === 'background_task_result' &&
+              JSON.parse(message.content).taskId === runtimeTaskId);
+            if (completion) {
+              const result = JSON.parse(completion.content);
+              assert.equal(result.status, 'completed');
+              assert.equal(JSON.parse(result.result).executable, executable);
+            }
+            output = completion ? 'Managed Node is ready.' : 'Dispatched.';
+          }
+          else if (n === 0) output = round(request, 'get_tool_schema', { name: tool });
+          else if (n === 1) {
+            assert.equal(last.matches[0].name, tool);
+            output = round(request, 'call_tool', { name: tool, arguments: { kind: 'node', version: process.versions.node } });
+          } else {
+            const receipt = mcpResult(last);
+            assert.deepEqual([receipt.status, receipt.executable, receipt.version, receipt.active],
+              ['ready', executable, process.versions.node, true]);
+            output = JSON.stringify(receipt);
+          }
         } else {
           const target = mode === 'remove' ? tools.uninstall_plugin : tools.install_plugin;
           if (mode === 'update' && n === 0) output = round(request, 'subagent', { prompt: 'Compare the installed and candidate versions with inspect_plugin.' });
@@ -148,6 +190,16 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
     assert.equal((await product.pluginInstallation(name)).version, '0.9.0');
     await run('remove', 'Uninstall the fixture package.', 'uninstalled');
     assert.equal(await product.pluginInstallation(name), undefined);
+    const provided = await run('runtime', 'Prepare a managed Node interpreter for the task.', 'Managed Node is ready.');
+    assert.equal(calls[0], 'subagent');
+    assert.equal(calls.filter(call => call === 'call_tool').length, 1);
+    assert.equal(queries.length, 3);
+    assert.equal(provided.entries.filter(entry => entry.role === 'assistant' && entry.content === 'Managed Node is ready.').length, 1);
+    assert.equal(stages.at(-1).messages.filter(message => message.name === 'background_task_result' &&
+      JSON.parse(message.content).taskId === runtimeTaskId).length, 1);
+  } catch (error) {
+    t.diagnostic(JSON.stringify({ mode, calls }));
+    throw error;
   } finally {
     await runtime?.sendCommand({ kind: 'runtime.shutdown', payload: {} });
     await manager.close();
@@ -243,10 +295,16 @@ test('MCP management uses the Product Host store and real Runtime MCP discovery'
   const manager = new McpClientManager({ registry, canApply: () => idle });
   let host;
   const home = homeLibrary.openLibrary(root);
-  const endpoint = await startProductMcpManagement(() => host, () => home);
+  const runtimes = join(root, 'runtimes');
+  const endpoint = await startProductMcpManagement(() => host, () => home, undefined, undefined, undefined, {
+    list: () => managePluginRuntime('list', undefined, undefined, runtimes),
+    ensure: (kind, version, signal) => ensurePluginRuntime(kind, version, runtimes, () => assert.fail('Expected offline reuse'), signal),
+  });
   const managementServer = {
     id: 'cardbush_management',
     transport: { kind: 'streamable_http', url: endpoint.url, headers: { Authorization: `Bearer ${endpoint.token}` } },
+    toolPolicies: { list_managed_runtimes: { permission: 'allow', visibleToChild: true } },
+    defaultToolPolicy: { permission: 'ask', visibleToChild: true },
   };
   const bridge = {
     async command(request) {
@@ -309,11 +367,30 @@ test('MCP management uses the Product Host store and real Runtime MCP discovery'
     await client.connect(transport);
     await t.test('management is discovered through the ordinary Runtime MCP registry', async () => {
       const tools = await client.listTools();
-      assert.deepEqual(tools.tools.map(t => t.name).sort(), ['configure_mcp_server', 'configure_plugin_connection', 'edit_home_component', 'list_mcp_servers', 'list_plugin_connections', 'read_home_component', 'reconnect_mcp_server', 'remove_mcp_server', 'request_plugin_credentials']);
+      assert.deepEqual(tools.tools.map(t => t.name).sort(), ['configure_mcp_server', 'configure_plugin_connection', 'edit_home_component',
+        'ensure_managed_runtime', 'list_managed_runtimes', 'list_mcp_servers', 'list_plugin_connections', 'read_home_component',
+        'reconnect_mcp_server', 'remove_mcp_server', 'request_plugin_credentials']);
       for (const tool of tools.tools) assert.ok(registry.resolve(`mcp__cardbush_management__${tool.name}`));
       const status = await invoke('list_mcp_servers');
       assert.equal(status.runtime.applicationState, 'applied');
       assert.deepEqual(status.configuration.servers, []);
+    });
+    await t.test('managed runtime observation and provisioning follow the existing MCP admission rules', async () => {
+      const listing = registry.resolve('mcp__cardbush_management__list_managed_runtimes');
+      const ensure = registry.resolve('mcp__cardbush_management__ensure_managed_runtime');
+      assert.equal(listing.visibleToChild, true);
+      assert.equal(ensure.visibleToChild, true);
+      assert.equal((await listing.authorize({})).kind, 'allow');
+      assert.equal((await ensure.authorize({})).kind, 'ask');
+      assert.deepEqual(await invoke('list_managed_runtimes'), [{ kind: 'node', versions: [] }, { kind: 'python', versions: [] }]);
+      for (const args of [{ kind: 'ffmpeg' }, { kind: 'node', version: '../other' }, { kind: 'node', url: 'https://example.invalid' }]) {
+        await assert.rejects(invoke('ensure_managed_runtime', args), /Input validation|isError/i);
+      }
+      const version = process.versions.node;
+      const executable = await seedManagedNode(runtimes);
+      const receipt = await invoke('ensure_managed_runtime', { kind: 'node', version });
+      assert.deepEqual([receipt.status, receipt.action, receipt.executable, receipt.active], ['ready', 'reused', executable, true]);
+      assert.deepEqual(await invoke('list_managed_runtimes'), [{ kind: 'node', versions: [version], active: version }, { kind: 'python', versions: [] }]);
     });
     await t.test('installed widget edits activate website declarations while keeping JSON and action grants separate', async () => {
       const origin = 'https://scores.example.org';

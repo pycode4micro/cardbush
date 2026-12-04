@@ -3,7 +3,7 @@ import childProcess, { spawn, spawnSync } from 'node:child_process';
 import { linkSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,11 @@ import { commandInvocation } from '@cardbush/platform';
 import { windowsInterpreterRoots } from '../dist/executionSandbox.js';
 
 const windows = process.platform === 'win32';
+// libuv 1.53 added the Windows AppContainer namespace for child pipes. An
+// explicit binary also allows exercising a downstream backport of that change.
+const [libuvMajor, libuvMinor] = process.versions.uv.split('.').map(Number);
+const supportsAppContainerPipes = libuvMajor > 1 || (libuvMajor === 1 && libuvMinor >= 53);
+const appContainerNode = process.env.CARDBUSH_TEST_APPCONTAINER_NODE ?? (supportsAppContainerPipes ? process.execPath : undefined);
 const quote = value => `'${value.replaceAll("'", "''")}'`;
 async function fixture(t) {
   const temporary = await realpath(tmpdir());
@@ -81,6 +86,63 @@ test('npm cache paths above MAX_PATH work with fresh and reused native directory
     assert.equal(result.exitCode, 0, result.stderr);
     assert.match(result.stdout, /peerPrivateRead=allowed/);
   }
+});
+
+const childPipeFixture = fileURLToPath(new URL('./fixtures/nodeChildProcessPipes.cjs', import.meta.url));
+const childPipeModes = ['spawn', 'sync', 'fork', 'extra-descriptors'];
+
+test('the native managed job preserves Node stdio, synchronous commands, extra descriptors and IPC', { skip: !windows, timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await copyFile(childPipeFixture, join(f.work, 'nodeChildProcessPipes.cjs'));
+  for (const mode of childPipeModes) {
+    const result = await runResourceManagedCommand({ executable: process.execPath, args: ['nodeChildProcessPipes.cjs', mode],
+      cwd: f.work, timeoutMs: 5000 }).catch(cause => { throw Error(`Managed Node ${mode} failed`, { cause }); });
+    assert.equal(result.exitCode, 0, `${mode}: ${result.stderr}`);
+    assert.match(result.stdout, new RegExp(`passed ${mode}`));
+  }
+});
+
+test('a candidate AppContainer Node passes the same pipe suite and keeps child file access restricted', {
+  skip: !windows || !appContainerNode, timeout: 60_000,
+}, async t => {
+  const f = await fixture(t);
+  const executable = join(f.tools, 'node.exe'), outside = join(f.outside, 'ungranted.txt');
+  await copyFile(await realpath(appContainerNode), executable);
+  await copyFile(childPipeFixture, join(f.work, 'nodeChildProcessPipes.cjs'));
+  await writeFile(outside, 'original');
+  for (const mode of [...childPipeModes, 'exec']) {
+    const result = await runResourceManagedCommand({ executable, args: ['--preserve-symlinks-main', 'nodeChildProcessPipes.cjs', mode, outside],
+      cwd: f.work, sandbox: { readableRoots: [f.tools], writableRoots: [f.work], network: 'disabled' },
+      sandboxScopePool: f.pool, timeoutMs: 5000 }).catch(cause => { throw Error(`AppContainer Node ${mode} failed`, { cause }); });
+    assert.equal(result.exitCode, 0, `${mode}: ${result.stderr}`);
+    assert.match(result.stdout, new RegExp(`passed ${mode}`));
+  }
+  assert.equal(await readFile(outside, 'utf8'), 'original');
+});
+
+test('a timed-out AppContainer command releases its lease and a user stop remains distinct', { skip: !windows, timeout: 20_000 }, async t => {
+  const terminals = new TerminalSessionManager();
+  t.after(() => terminals.close());
+  const f = await fixture(t);
+  const output = join(f.work, 'after-input.txt');
+  const input = { ownerSessionId: 'deadline', cwd: f.work, shell: 'cmd', yieldTimeMs: 1,
+    command: `"${f.executable}" wait-write "${output}"`, exclusiveResources: ['deadline-fixture'],
+    sandbox: { readableRoots: [f.tools], writableRoots: [f.work], network: 'disabled' } };
+  const timed = await terminals.start({ ...input, timeoutMs: 1000 });
+  assert.equal(timed.state, 'running');
+  const failed = await terminals.waitForCompletion('deadline', timed.terminalSessionId);
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.errorCode, 'process_timeout');
+  assert.equal(failed.exitCode, null);
+  assert.match(failed.stdout, /ready/);
+  assert.equal(terminals.hasActiveProcesses(), false);
+  await assert.rejects(readFile(output), { code: 'ENOENT' });
+
+  const again = await terminals.start({ ...input, timeoutMs: 10_000 });
+  const stopped = await terminals.stop('deadline', again.terminalSessionId);
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(stopped.errorCode, undefined);
+  await assert.rejects(readFile(output), { code: 'ENOENT' });
 });
 
 test('a reused directory capability rejects a new hard-link alias at native startup', { skip: !windows }, async t => {

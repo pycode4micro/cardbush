@@ -6,6 +6,7 @@ import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 import type { ExecutionSandboxPolicy } from './executionSandbox.js';
 import { decodeExclusiveResources, runtimeExclusiveResources } from './exclusiveResources.js';
 import { WindowsSandboxScopePool } from './windowsSandboxScope.js';
+import { processExecutionDeadline } from './processExecutionDeadline.js';
 import { TerminalDiagnosticStream, type TerminalShellDiagnostic } from './terminalDiagnostics.js';
 import { inspectHostCommand, terminalEnvironmentDiagnostic, type HostCommandLookup } from './terminalEnvironmentDiagnostic.js';
 
@@ -32,6 +33,7 @@ interface ManagedTerminalSession {
   signal: NodeJS.Signals | null;
   error: string;
   errorCode?: string;
+  deadlineError?: Error & { code: string };
   commandStarted?: boolean;
   nativeErrorCode?: number;
   sandboxPath?: string;
@@ -105,6 +107,7 @@ export class TerminalSessionManager {
     command: string;
     cwd: string;
     yieldTimeMs: number;
+    timeoutMs?: number;
     foregroundOnly?: boolean;
     signal?: AbortSignal;
     shell: TerminalShell;
@@ -214,6 +217,11 @@ export class TerminalSessionManager {
       exclusiveResources,
     };
     this.#sessions.set(terminal.sessionId, terminal);
+    const cancelDeadline = input.timeoutMs === undefined ? undefined : processExecutionDeadline(guarded, input.timeoutMs, error => {
+      if (terminal.stopRequested || terminal.closed) return;
+      terminal.deadlineError = error;
+      guarded.stop();
+    });
     child.stdout?.on("data", (chunk: Buffer) => {
       appendTerminalOutput(terminal, "stdout", chunk);
       this.#notify(terminal);
@@ -241,6 +249,10 @@ export class TerminalSessionManager {
         terminal.error = report.message;
         terminal.errorCode = report.code;
       }
+      if (terminal.deadlineError && terminal.errorCode !== 'sandbox_cleanup_failed' && terminal.errorCode !== 'terminal_cleanup_failed') {
+        terminal.error = terminal.deadlineError.message;
+        terminal.errorCode = terminal.deadlineError.code;
+      }
       terminal.commandStarted = report?.commandStarted;
       terminal.nativeErrorCode = report?.nativeErrorCode || undefined;
       terminal.sandboxPath = report?.sandboxPath;
@@ -262,6 +274,7 @@ export class TerminalSessionManager {
       // Node emits close after a failed spawn as well; drain diagnostics first.
     });
     child.on("close", (exitCode, signal) => {
+      cancelDeadline?.();
       diagnostics?.flush();
       terminal.closed = true;
       void finish(exitCode, signal);
@@ -354,8 +367,10 @@ export class TerminalSessionManager {
 
   async #stopProcess(terminal: ManagedTerminalSession): Promise<void> {
     if (terminal.state !== 'running') return;
-    terminal.stopRequested = true;
-    await terminateProcessTree(terminal);
+    if (!terminal.deadlineError) {
+      terminal.stopRequested = true;
+      await terminateProcessTree(terminal);
+    }
     // `taskkill` completion and ChildProcess `exit` do not guarantee that the
     // inherited stdio handles have closed. Wait for the bounded `close` fact so
     // callers can safely reuse or delete the terminal working directory.

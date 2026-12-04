@@ -7,6 +7,9 @@ import { mcpManagementView } from './productMcpManagementView.mjs';
 import { registerHomeComponentTools, type HomeToolHost, type HomePreview } from './homeComponentTools.mjs';
 import { registerProductPluginTools, type ProductPluginToolHost } from './productPluginTools.mjs';
 import type { PluginMarketplaceService } from './pluginMarketplaces.js';
+import { createHash } from 'node:crypto';
+import type { PluginRuntime } from '@cardbush/platform';
+import { runtimeSelectorPattern } from './pluginRuntimeCatalog.mjs';
 
 export const PRODUCT_MCP_MANAGEMENT_ID = 'cardbush_management';
 const reservedIds = new Set([PRODUCT_MCP_MANAGEMENT_ID, 'cardbush_apps', 'browser_use', 'chrome_devtools']);
@@ -107,11 +110,33 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 type PluginTools = { host: () => ProductPluginToolHost; marketplace: () => PluginMarketplaceService };
+type HtmlPreview = (input: { html: string; width: number; height: number }, signal: AbortSignal) => Promise<{ data: string; width: number; height: number }>;
+type RuntimeTools = {
+  list(): Promise<unknown>;
+  ensure(kind: PluginRuntime, version: string | undefined, signal: AbortSignal): Promise<unknown>;
+};
 
-export function createProductMcpManagementServer(getHost: () => ProductMcpManagementHost, home?:()=>HomeToolHost, preview?:HomePreview, plugins?: PluginTools) {
+export function createProductMcpManagementServer(getHost: () => ProductMcpManagementHost, home?:()=>HomeToolHost, preview?:HomePreview,
+  plugins?: PluginTools, htmlPreview?: HtmlPreview, runtimes?: RuntimeTools) {
   const server = new McpServer({ name: PRODUCT_MCP_MANAGEMENT_ID, version: '1.0.0' });
   if (home) registerHomeComponentTools(server,home,preview);
   if (plugins) registerProductPluginTools(server, plugins.host, plugins.marketplace);
+  if (htmlPreview) server.registerTool('preview_html', {
+    description: 'Render a self-contained local HTML draft to a PNG using CardBush’s isolated Chromium preview. Bundle CSS, JavaScript and assets into the HTML first. Supports scripts and Canvas; filesystem paths, external requests, installed profiles and device access are unavailable. Use for a visual checkpoint, including a single deterministic animation frame. The receipt covers capture only.',
+    inputSchema: { html: z.string().min(1).max(250_000), width: z.number().int().min(320).max(1920).default(1280),
+      height: z.number().int().min(180).max(1080).default(720) },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  }, async (input, context) => {
+    try {
+      if (Buffer.byteLength(input.html) > 600_000) throw Error('HTML preview source is too large. Pass a smaller self-contained draft.');
+      const { data, width, height } = await htmlPreview(input, context.mcpReq.signal);
+      return { content: [{ type: 'text' as const, text: JSON.stringify({ status: 'captured', mode: 'isolated-preview',
+        sourceSha256: createHash('sha256').update(input.html).digest('hex'), width, height }) },
+        { type: 'image' as const, mimeType: 'image/png', data }] };
+    } catch (error) {
+      return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
+    }
+  });
   const result = async (operation: () => Promise<unknown>) => {
     try {
       return { content: [{ type: 'text' as const, text: JSON.stringify(await operation()) }] };
@@ -122,6 +147,21 @@ export function createProductMcpManagementServer(getHost: () => ProductMcpManage
       };
     }
   };
+  if (runtimes) {
+    server.registerTool('list_managed_runtimes', {
+      description: 'List installed CardBush-managed Node.js and Python versions and the active version on this desktop host. An empty list means no managed version is installed. This is an offline check and does not scan system installations or remote workers.',
+      inputSchema: z.strictObject({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async () => result(() => runtimes.list()));
+    server.registerTool('ensure_managed_runtime', {
+      description: 'Provide a verified Node.js or Python interpreter on this desktop when a local task needs one. Reuses a matching installed version or installs from the CardBush runtime catalog with checksum verification. Omit version unless the task specifies a version or series. Existing active versions are preserved and a first runtime becomes active. The receipt includes the absolute executable and readRoot for subsequent commands, plus npm arguments when available. Install project packages separately inside the task workspace using this interpreter.',
+      inputSchema: z.strictObject({
+        kind: z.enum(['node', 'python']),
+        version: z.string().regex(runtimeSelectorPattern).optional().describe('Numeric version or series, for example 24, 3.12, or 3.12.11.'),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    }, async ({ kind, version }, context) => result(() => runtimes.ensure(kind, version, context.mcpReq.signal)));
+  }
   server.registerTool('list_mcp_servers', {
     description: 'Read configured MCP services and actual connection state, including disabled and unavailable services. Defaults to compact identities, health, errors and tool counts. Filter by serverId; detail=true includes discovered tool names. Missing search results alone do not establish that a service is unconfigured. Configuration and Runtime revisions remain distinct; pending is not ready. Stored credentials are omitted.',
     inputSchema: observationSchema,
@@ -161,6 +201,7 @@ export function createProductMcpManagementServer(getHost: () => ProductMcpManage
 }
 
 /** Standard MCP over an authenticated loopback endpoint; Product Host remains the owner. */
-export function startProductMcpManagement(getHost: () => ProductMcpManagementHost, home?:()=>HomeToolHost, preview?:HomePreview, plugins?: PluginTools) {
-  return startDesktopMcpServer(() => createProductMcpManagementServer(getHost, home, preview, plugins));
+export function startProductMcpManagement(getHost: () => ProductMcpManagementHost, home?:()=>HomeToolHost, preview?:HomePreview,
+  plugins?: PluginTools, htmlPreview?: HtmlPreview, runtimes?: RuntimeTools) {
+  return startDesktopMcpServer(() => createProductMcpManagementServer(getHost, home, preview, plugins, htmlPreview, runtimes));
 }

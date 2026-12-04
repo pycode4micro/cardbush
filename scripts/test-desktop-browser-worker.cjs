@@ -98,7 +98,9 @@ async function run() {
     const response = await controller.command({ protocol: 'bush.runtime_ipc.v1', type: 'command', operationId: randomUUID(), command: { kind, payload } });
     assert.equal(response.ok, true, JSON.stringify(response)); return response.result;
   };
-  const tools = (await command('runtime.get_tool_catalog')).filter(tool => ['open_external_url', 'terminal_exec'].includes(tool.name));
+  const catalog = await command('runtime.get_tool_catalog');
+  assert.ok(catalog.some(tool => tool.name === 'prepare_python_dependencies'), 'the Windows desktop worker must register task dependency preparation');
+  const tools = catalog.filter(tool => ['open_external_url', 'terminal_exec'].includes(tool.name));
   assert.equal(tools.length, 2, 'opening webpages must remain available without the Browser Use plugin');
   const binding = await command('runtime.upsert_provider_binding', { protocol: 'bush.provider_binding_config.v1', bindingId: 'fixture-model',
     adapter: 'openai_responses', apiKey: 'local-fixture', baseURL: `http://127.0.0.1:${server.address().port}/v1`, timeoutMs: 10000 });
@@ -146,7 +148,9 @@ async function run() {
   assert.equal(chrome.exitCode, null);
   for (const extra of [{ CARDBUSH_MCP_DESKTOP_BRIDGE: '' }, { CARDBUSH_SERVICE_ID: 'fixture-service' }]) {
     controller = new RuntimeUtilityProcessController({ ...options, env: { ...options.env, ...extra } });
-    assert.equal((await command('runtime.get_tool_catalog')).some(tool => tool.name === 'open_external_url'), false, 'non-desktop hosts cannot open the local browser');
+    const serviceCatalog = await command('runtime.get_tool_catalog');
+    assert.equal(serviceCatalog.some(tool => tool.name === 'open_external_url'), false, 'non-desktop hosts cannot open the local browser');
+    assert.equal(serviceCatalog.some(tool => tool.name === 'prepare_python_dependencies'), false, 'non-desktop hosts must not use the desktop wheel route');
     controller.stop();
   }
   console.log('Passed: live Runtime tool discovery and model turn, desktop RPC, real isolated Chrome page survival, terminal child cleanup, worker shutdown, and remote/service exclusion. OS default-browser selection was replaced with an isolated Chrome launcher.');

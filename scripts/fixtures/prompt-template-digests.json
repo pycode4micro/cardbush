@@ -237,7 +237,7 @@
   {
     "name": "runtime-environment-observation",
     "slots": [],
-    "sha256": "68bf0b701ea4d9333ec71d41d4c9e0e676cfb601b00a9b183867482a2cc6f6ba"
+    "sha256": "7ff055e5414e18e7255c95b6645eb6b23c83f569d55fcb56195b8ecf385b64cb"
   },
   {
     "name": "assistant-tool-disclosure",

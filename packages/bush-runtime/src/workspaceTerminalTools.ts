@@ -25,6 +25,7 @@ interface TerminalInput {
   command: string;
   cwd: string;
   yieldTimeMs: number;
+  timeoutMs?: number;
   shell: TerminalShell;
   additionalPermissions?: AdditionalCommandPermissions;
   justification?: string;
@@ -36,6 +37,7 @@ interface TerminalPollInput extends TerminalSessionInput { yieldTimeMs: number }
 interface TerminalWriteInput extends TerminalPollInput { chars: string }
 
 const MAX_TERMINAL_YIELD_MS = 30_000;
+const MAX_TERMINAL_TIMEOUT_MS = 86_400_000;
 const terminalOutputResources = ({ sessionId, input }: ToolAdmissionContext<TerminalSessionInput>) =>
   [{ key: `terminal-output:${sessionId}:${input.sessionId}`, mode: 'write' as const }];
 
@@ -141,6 +143,10 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
           maximum: MAX_TERMINAL_YIELD_MS,
           description: `Required maximum wait for this call, not a command timeout. A still-running command returns a terminal session handle and continues running. Maximum ${MAX_TERMINAL_YIELD_MS} ms.`,
         },
+        timeout_ms: {
+          type: 'integer', minimum: 1, maximum: MAX_TERMINAL_TIMEOUT_MS,
+          description: 'Optional execution deadline on a local or Agent host. Ends the owned process tree even after this call yields. Set a deadline for bounded commands, especially startup probes. Omit for persistent processes. Direct SSH does not support this deadline.',
+        },
         shell: {
           type: "string",
           enum: localShells,
@@ -213,6 +219,7 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
         command: context.input.command,
         cwd,
         yieldTimeMs: context.input.yieldTimeMs,
+        timeoutMs: context.input.timeoutMs,
         foregroundOnly: context.turn?.request.metadata.eventCollector === true,
         signal: context.signal,
         shell: context.input.shell,
@@ -365,6 +372,10 @@ function decodeTerminal(input: unknown, shells: readonly TerminalShell[]): Termi
   if (Number(yieldTime) > MAX_TERMINAL_YIELD_MS) {
     throw new Error(`yield_time_ms must not exceed ${MAX_TERMINAL_YIELD_MS}.`);
   }
+  const timeoutMs = object.timeout_ms;
+  if (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TERMINAL_TIMEOUT_MS)) {
+    throw Error(`timeout_ms must be an integer from 1 to ${MAX_TERMINAL_TIMEOUT_MS}.`);
+  }
   const shell = object.shell === undefined ? defaultCommandShell() : String(object.shell);
   if (!shells.includes(shell as TerminalShell)) {
     throw new Error(
@@ -379,6 +390,7 @@ function decodeTerminal(input: unknown, shells: readonly TerminalShell[]): Termi
     notifyOnExit: booleanValue(object.notify_on_exit, true),
     cwd: typeof object.cwd === "string" ? object.cwd.trim() : "",
     yieldTimeMs: Number(yieldTime),
+    timeoutMs,
     shell: shell as TerminalShell,
     ...(paths === undefined ? {} : { writePaths: (paths as unknown[]).map(item => {
       const file = objectInput(item), path = requiredString(file.path, 'write_paths.path');
