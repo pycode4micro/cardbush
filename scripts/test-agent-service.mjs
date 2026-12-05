@@ -861,7 +861,7 @@ for (const [admin, routing, delegateApproval] of [
       await assert.rejects(workerControl(service, request, response), /human_authority/);
       if (escalated) await service.call('runtime.command', { kind: 'runtime.answer_permission', payload: {
         protocol: 'bush.runtime_permission_answer.v1', permissionId: permission.interactionId, answerId: 'human-answer',
-        decision: 'allow_once', grantedCapabilityIds: pending.payload.requestedCapabilityIds,
+        decision: 'allow_once', grantedCapabilityIds: pending.payload.requestedCapabilityIds, answeredBy: 'parent', // The human endpoint owns attribution.
       } });
       else await workerControl(service, request, { ...response, response: { ...response.response, decision: 'deny' } });
     }
@@ -874,7 +874,13 @@ for (const [admin, routing, delegateApproval] of [
     if (delegateApproval || escalated) assert.match(JSON.stringify(model.calls[1]), /protected contents/);
     else assert.doesNotMatch(JSON.stringify(model.calls[1]), /protected contents/);
     const resolved = await service.call('runtime.command', { kind: 'runtime.list_turn_events', payload: { sessionId: request.sessionId, turnId: request.turnId } });
-    assert.equal(resolved.filter(event => ['permission_answered', 'permission_rejected'].includes(event.kind)).length, 1);
+    const answers = resolved.filter(event => ['permission_answered', 'permission_rejected'].includes(event.kind));
+    assert.equal(answers.length, 1);
+    assert.equal(answers[0].payload.answeredBy, escalated ? 'user' : 'parent');
+    if (!delegateApproval && !escalated) {
+      assert.equal(answers[0].payload.reason, 'parent_rejected');
+      assert.match(JSON.stringify(model.calls[1]), /parent Agent rejected/);
+    }
     assert.equal((await workerControl(service, request, { operation: 'observe' })).interactions.length, 0);
     if (routing) {
       await workerControl(service, request, { operation: 'message', delivery: 'queue', messageId: 'continue', text: 'Continue the same task' });

@@ -11,6 +11,7 @@ import { HostProcessResourceOwner } from './hostProcesses.js';
 import {
   BUSH_RUNTIME_ERROR_PROTOCOL,
   BUSH_RUNTIME_IPC_PROTOCOL,
+  ANSWER_RUNTIME_PERMISSION_COMMAND,
   RUNTIME_IPC_CANCEL_OPERATION_CHANNEL,
   RUNTIME_IPC_COMMAND_CHANNEL,
   RUNTIME_IPC_START_STREAM_CHANNEL,
@@ -451,6 +452,9 @@ export function registerRuntimeHostIpc(
     if (message.type !== 'command') {
       return commandFailure(operationId, runtimeError('protocol', 'invalid_runtime_command',
         'Runtime command channel received a non-command message.', operationId));
+    }
+    if (message.command.kind === ANSWER_RUNTIME_PERMISSION_COMMAND && message.command.payload && typeof message.command.payload === 'object') {
+      message.command.payload = { ...message.command.payload, answeredBy: 'user' };
     }
     if (operations.has(operationId)) {
       return commandFailure(operationId, runtimeError('protocol', 'duplicate_operation_id',

@@ -20,6 +20,8 @@ import { withSearchEnvironment } from './workspaceSearchFixture.mjs';
 
 import {
   ToolExecutionCoordinator,
+  RuntimeToolLoop,
+  InMemoryRuntimeEventLog,
   ToolRegistry,
   WorkspaceObservationStore,
   protectedTerminalDeletion,
@@ -54,6 +56,57 @@ test('search retains accessible matches when another file is locked', { timeout:
       }
     }
   } finally { locker.stdin.end('\n'); await closed; }
+});
+
+test('one provider batch applies four edits to the same file in order with no retries', async t => {
+  const root = temporaryRoot(t), path = join(root, 'pixel.html'), setup = tools(root);
+  writeFileSync(path, 'cape back front belt');
+  await setup.execute('session', 'read_file', { path });
+  const log = new InMemoryRuntimeEventLog();
+  const loop = new RuntimeToolLoop({ registry: setup.registry, eventLog: log, identity: identity('session') });
+  const edits = [['cape', 'cloak'], ['back', 'rear'], ['front', 'fore'], ['cloak rear fore belt', 'finished']];
+  const calls = edits.map(([old_text, new_text], i) => call('edit_file', { path: i % 2 ? 'pixel.html' : path, old_text, new_text }));
+  const result = await loop.execute(calls, { round: 1, assistantMessageId: 'four-edits', ...turn(setup.registry, root, {}) });
+  assert.equal(readFileSync(path, 'utf8'), 'finished');
+  assert.deepEqual(result.messages.filter(m => m.role === 'tool').map(m => m.toolCallId), calls.map(c => c.id));
+  const events = log.eventStream('session', 'turn');
+  assert.deepEqual(events.filter(e => e.kind === 'tool_returned').map(e => e.payload.toolCallId), calls.map(c => c.id));
+  assert.equal(events.filter(e => e.kind === 'tool_failed').length, 0);
+});
+
+test('queued edits leave independent files available during approval and preserve external changes', async t => {
+  const root = temporaryRoot(t), otherRoot = temporaryRoot(t);
+  const protectedFile = join(otherRoot, 'protected.txt'), independent = join(root, 'other.txt');
+  writeFileSync(protectedFile, 'original');
+  const setup = tools(root);
+  await setup.execute('session', 'read_file', { path: protectedFile });
+  const requested = Promise.withResolvers(), reply = Promise.withResolvers();
+  t.after(() => reply.resolve());
+  const coordinator = new ToolExecutionCoordinator({ registry: setup.registry, permissions: {
+    async request(input) {
+      requested.resolve();
+      await reply.promise;
+      return { protocol: 'bush.runtime_permission_answer.v1', answerId: 'answer', permissionId: input.toolCallId,
+        decision: 'allow_once', grantedCapabilityIds: input.capabilityIds };
+    },
+  } });
+  let ordinal = 0;
+  const run = (name, args) => coordinator.execute(call(name, args), { ...identity('session'), ordinal: ordinal++ },
+    t.signal, turn(setup.registry, root, {}));
+  const first = run('edit_file', { path: protectedFile, old_text: 'original', new_text: 'updated' });
+  await requested.promise;
+  const queued = run('edit_file', { path: protectedFile, old_text: 'original', new_text: 'second' });
+  try {
+    assert.equal((await run('write_file', { path: independent, content: 'independent' })).kind, 'returned');
+    assert.equal(readFileSync(independent, 'utf8'), 'independent');
+    writeFileSync(protectedFile, 'external revision of original');
+  } finally { reply.resolve(); }
+  for (const outcome of await Promise.all([first, queued])) {
+    assert.equal(outcome.kind, 'failed');
+    assert.equal(outcome.error.code, 'workspace_revision_conflict');
+    assert.equal(outcome.execution.effects, 'none');
+  }
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'external revision of original');
 });
 
 test("ranged reads preserve exact endings, Unicode, empty files and whole-file revisions", async (t) => {

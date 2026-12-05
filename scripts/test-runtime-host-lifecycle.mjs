@@ -212,6 +212,16 @@ assert.match((await failedRequest).error.message, /fixture worker refused to sta
 ready = deferred();
 const retried = dispatch('after-retry'); ready.resolve(secondHost);
 assert.equal((await retried).ok, true); assert.deepEqual(secondHost.commands, ['after-retry']);
+const desktopAnswer = { protocol: 'bush.runtime_permission_answer.v1', answerId: 'answer', permissionId: 'request', decision: 'deny', grantedCapabilityIds: [] };
+const originalCommand = secondHost.command;
+secondHost.command = async message => {
+  assert.deepEqual(message.command.payload, { ...desktopAnswer, answeredBy: 'user' });
+  return originalCommand.call(secondHost, message);
+};
+assert.equal((await bootHandlers.get(protocolExports.RUNTIME_IPC_COMMAND_CHANNEL)(caller, {
+  protocol, type: 'command', operationId: 'desktop-answer', command: { kind: 'runtime.answer_permission', payload: { ...desktopAnswer, answeredBy: 'parent' } },
+})).ok, true);
+secondHost.command = originalCommand;
 await subscribe('quiet');
 const beforeOldFrame = caller.senderFrame.sent.length;
 oldDeliver({ protocol, type: 'stream_frame', subscriptionId: 'quiet', frame: { kind: 'end' } });

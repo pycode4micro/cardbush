@@ -67,7 +67,7 @@ const reminder = { action: 'create', text: 'Remind me to review the report.', at
 
 for (const { routing = 'parent', mode = 'text', ordinary = false, report = false, count = 1, decision = 'allow_once', hostConfirmation = false } of [
   { count: 3 }, { routing: 'user' }, { mode: 'voice' }, { report: true }, { decision: 'deny' },
-  { ordinary: true, count: 4 }, { ordinary: true, report: true }, { ordinary: true, routing: 'user' },
+  { ordinary: true, count: 4 }, { ordinary: true, report: true }, { ordinary: true, routing: 'user' }, { ordinary: true, decision: 'deny' },
   { hostConfirmation: true },
 ]) {
   test(`${ordinary ? 'Ordinary conversation' : 'Assistant'} background child ${routing} approval (${mode}, ${hostConfirmation ? 'host requires user' : report ? 'report requested' : `${count} ${decision} requests`})`, { timeout: 12000 }, async t => {
@@ -105,8 +105,11 @@ for (const { routing = 'parent', mode = 'text', ordinary = false, report = false
           assert.equal(request.metadata.pluginBackground, true);
           assert.equal(request.metadata.permissionRouting, routing);
           if (++childRounds === 1) await startChild.promise;
-          else assert.match(request.messages.filter(message => message.role === 'tool').at(-1).content,
-            allowed ? /"edited":true/ : /permission_rejected/);
+          else {
+            const receipt = request.messages.filter(message => message.role === 'tool').at(-1).content;
+            assert.match(receipt, allowed ? /"edited":true/ : /permission_rejected/);
+            if (!allowed) assert.equal(JSON.parse(receipt).runtimeError.details.answeredBy, routing === 'user' || hostConfirmation ? 'user' : 'parent');
+          }
           if (childRounds <= count) yield* response(request, { name: 'edit_home_component', args: {} });
           else {
             await finishChild.promise;
@@ -191,7 +194,9 @@ for (const { routing = 'parent', mode = 'text', ordinary = false, report = false
     assert.equal(manualRequests, routing === 'user' ? 1 : 0);
     assert.equal(executions, allowed ? count : 0);
     assert.equal(events.filter(event => event.kind === 'permission_requested').length, approvalIds.size + Number(hostConfirmation));
-    assert.equal(events.filter(event => event.kind === (allowed ? 'permission_answered' : 'permission_rejected')).length, approvalIds.size + Number(hostConfirmation));
+    const answers = events.filter(event => event.kind === (allowed ? 'permission_answered' : 'permission_rejected'));
+    assert.equal(answers.length, approvalIds.size + Number(hostConfirmation));
+    for (const answer of answers) assert.equal(answer.payload.answeredBy, hostConfirmation ? 'user' : 'parent');
     assert.equal(attention.filter(notice => notice.interaction).length, Number(hostConfirmation), 'only explicit host confirmations should ask the desktop user');
     const visible = async () => ordinary ? sessions.snapshot(sessionId).turns.flatMap(turn => turn.messages.map(fact => fact.message))
       .filter(message => message.role === 'assistant' && message.content).map(message => message.content)

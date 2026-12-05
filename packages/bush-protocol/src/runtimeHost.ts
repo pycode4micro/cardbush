@@ -22,10 +22,12 @@ export const LIST_RUNTIME_TURN_EVENTS_COMMAND = "runtime.list_turn_events" as co
 export const BUSH_RUNTIME_PERMISSION_ANSWER_PROTOCOL =
   "bush.runtime_permission_answer.v1" as const;
 
+const permissionAnswerActor = z.enum(['user', 'parent']);
 const runtimePermissionAnswerBaseSchema = z.object({
   protocol: z.literal(BUSH_RUNTIME_PERMISSION_ANSWER_PROTOCOL),
   permissionId: z.string().min(1),
   answerId: z.string().min(1),
+  answeredBy: permissionAnswerActor.optional(),
 });
 
 export const runtimePermissionAnswerSchema = z.discriminatedUnion("decision", [
@@ -321,12 +323,13 @@ export const runtimeEventSchema = z.discriminatedUnion("kind", [
     kind: z.literal("permission_answered"),
     payload: permissionIdentitySchema.extend({
       answerId: z.string().min(1),
+      answeredBy: permissionAnswerActor.optional(),
       grantedCapabilityIds: z.array(z.string().min(1)),
     }),
   }),
   runtimeEventEnvelopeSchema.extend({
     kind: z.literal("permission_rejected"),
-    payload: permissionIdentitySchema.extend({ reason: z.string().min(1) }),
+    payload: permissionIdentitySchema.extend({ reason: z.string().min(1), answeredBy: permissionAnswerActor.optional() }),
   }),
   runtimeEventEnvelopeSchema.extend({
     kind: z.literal("permission_expired"),
@@ -334,7 +337,7 @@ export const runtimeEventSchema = z.discriminatedUnion("kind", [
   }),
   runtimeEventEnvelopeSchema.extend({
     kind: z.literal("permission_cancelled"),
-    payload: permissionIdentitySchema.extend({ reason: z.string().min(1) }),
+    payload: permissionIdentitySchema.extend({ reason: z.string().min(1), answeredBy: permissionAnswerActor.optional() }),
   }),
   runtimeEventEnvelopeSchema.extend({
     kind: z.literal("cache_chain_observed"),

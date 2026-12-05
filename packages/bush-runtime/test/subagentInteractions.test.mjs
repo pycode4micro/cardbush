@@ -278,23 +278,38 @@ const parentRequest = registry => ({ protocol: 'bush.session_turn_request.v1', r
   prefixMessages: [], inputMessages: [{ messageId: 'user', message: { role: 'user', content: 'Work' } }], tools: registry.definitions(), permissionMode: 'ask_for_approval',
   metadata: { individuation: { habits: false, predictions: false } } });
 
-for (const [routing, requiresHuman] of [['parent', false], ['user', false], ['parent', true]]) test(`local ${routing} permission authority (requires human: ${requiresHuman}) is enforced through the real broker`, { timeout: 15000 }, async t => {
+for (const [routing, requiresHuman, responder, decision] of [
+  ['parent', false, 'parent', 'allow_once'],
+  ['parent', false, 'parent', 'deny'],
+  ['user', false, 'parent', 'deny'],
+  ['parent', true, 'parent', 'deny'],
+  ['parent', true, 'user', 'deny'],
+  ['parent', false, 'user', 'deny'],
+]) test(`local ${routing} permission authority (requires human: ${requiresHuman}, ${responder} ${decision}) is enforced through the real broker`, { timeout: 15000 }, async t => {
   const delegated = routing === 'parent' && !requiresHuman;
-  const tasks = new SubagentTaskStore(), registry = new ToolRegistry(); let parentRound = 0, childRound = 0, effects = 0, deniedHuman = false;
+  const tasks = new SubagentTaskStore(), registry = new ToolRegistry(); let parentRound = 0, childRound = 0, effects = 0, deniedHuman = false, childReceipt;
   registry.register({ definition: { name: 'protected_action', inputSchema: { type: 'object' } }, decodeInput: input => input, visibleToChild: true,
     manifest: { effect_kind: 'observation', operation: 'fixture.read', risk: 'low', owner: 'fixture', dispatch_scope: 'turn', mutating: false },
     authorize: () => ({ kind: 'ask', request: { reason: 'Read one protected item', actions: ['read'], targets: [{ kind: 'opaque', value: 'fixture://item' }], capabilityIds: ['fixture:item'], requiresHuman } }),
     execute: () => { effects++; return { read: true }; } });
   const provider = { async *stream(request) {
-    if (request.metadata.agentRole === 'child') { yield* respond(request, ++childRound === 1 ? 'protected_action' : undefined, {}); return; }
+    if (request.metadata.agentRole === 'child') {
+      if (++childRound > 1) childReceipt = request.messages.filter(m => m.role === 'tool').at(-1)?.content;
+      yield* respond(request, childRound === 1 ? 'protected_action' : undefined, {}); return;
+    }
     if (++parentRound === 1) { yield* respond(request, 'subagent', { prompt: 'Read the item' }); return; }
     if (parentRound === 2) { yield* respond(request, 'await', { mode: 'all' }); return; }
     const task = tasks.list('parent')[0], permission = task.observation?.interactions.find(item => item.kind === 'permission');
     if (parentRound === 3) {
       assert.equal(permission.authority, delegated ? 'parent_delegate' : 'human_required');
-      yield* respond(request, 'subagent', { task_id: task.taskId, response: { kind: 'permission', interactionId: permission.interactionId, actionDigest: permission.actionDigest, decision: 'allow_once' } }); return;
+      if (responder === 'user') {
+        await host.sendCommand({ kind: 'runtime.answer_permission', payload: { protocol: 'bush.runtime_permission_answer.v1',
+          permissionId: permission.interactionId, answerId: 'human-answer', decision } });
+        yield* respond(request, 'await', { mode: 'all' }); return;
+      }
+      yield* respond(request, 'subagent', { task_id: task.taskId, response: { kind: 'permission', interactionId: permission.interactionId, actionDigest: permission.actionDigest, decision: delegated ? decision : 'allow_once' } }); return;
     }
-    if (!delegated && parentRound === 4) {
+    if (!delegated && responder === 'parent' && parentRound === 4) {
       assert.equal(effects, 0); assert.match(request.messages.filter(m => m.role === 'tool').at(-1).content, /human_authority_required/); deniedHuman = true;
       yield* respond(request, 'subagent', { task_id: task.taskId, response: { kind: 'permission', interactionId: permission.interactionId, actionDigest: permission.actionDigest, decision: 'deny' } }); return;
     }
@@ -307,13 +322,21 @@ for (const [routing, requiresHuman] of [['parent', false], ['user', false], ['pa
   request.metadata.subagentPermissionRouting = routing;
   const terminal = await host.runSessionTurn(request, { signal: AbortSignal.timeout(12000) });
   assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
-  assert.equal(effects, delegated ? 1 : 0);
-  assert.equal(deniedHuman, !delegated);
+  assert.equal(effects, decision === 'allow_once' ? 1 : 0);
+  assert.equal(deniedHuman, !delegated && responder === 'parent');
   const task = tasks.list('parent')[0];
-  const answered = [...host.events('parent', 'parent-turn'), ...host.events(task.childSessionId, task.childTurnId)].filter(event => event.kind === (delegated ? 'permission_answered' : 'permission_rejected'));
+  const answered = [...host.events('parent', 'parent-turn'), ...host.events(task.childSessionId, task.childTurnId)].filter(event => event.kind === (decision === 'allow_once' ? 'permission_answered' : 'permission_rejected'));
   assert.equal(answered.length, 1);
-  if (delegated) assert.deepEqual(answered[0].payload.grantedCapabilityIds, ['fixture:item']);
-  else assert.equal(answered[0].payload.reason, 'user_rejected');
+  assert.equal(answered[0].payload.answeredBy, responder);
+  assert.equal(answered[0].payload.permissionRouting, delegated ? 'parent' : 'user');
+  if (decision === 'allow_once') assert.deepEqual(answered[0].payload.grantedCapabilityIds, ['fixture:item']);
+  else {
+    assert.equal(answered[0].payload.reason, responder + '_rejected');
+    const { runtimeError } = JSON.parse(childReceipt);
+    assert.match(runtimeError.message, responder === 'parent' ? /parent Agent rejected/ : /user rejected/);
+    assert.equal(runtimeError.details.answeredBy, responder);
+    assert.equal(runtimeError.details.execution.recovery, 'do_not_retry');
+  }
 });
 
 test('reopening local task journals settles interrupted queue entries without replaying work', async t => {

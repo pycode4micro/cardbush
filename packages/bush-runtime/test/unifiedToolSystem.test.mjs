@@ -103,6 +103,20 @@ test('abort reports uncertain effects and retains the resource lease until an ig
   gate.resolve(); assert.equal((await second).kind, 'returned'); assert.equal(count, 2);
 });
 
+test('cancelling a file admission while an earlier path is unresolved preserves order for later edits', async () => {
+  const scheduler = new ToolResourceScheduler(), first = scheduler.reserveOrder(), second = scheduler.reserveOrder(), third = scheduler.reserveOrder();
+  const controller = new AbortController(), file = [{ key: 'same-file', mode: 'write' }];
+  const cancelled = second.acquire(file, controller.signal);
+  let thirdStarted = false;
+  const last = third.acquire(file).then(release => { thirdStarted = true; return release; });
+  controller.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  const release = await first.acquire(file);
+  assert.equal(thirdStarted, false);
+  release();
+  (await last)();
+});
+
 test('retired parallel_tools fails without launching children', async t => {
   const f = fixture(t); let count = 0;
   f.add('mutator', () => { count++; return {}; }, { parallelSafe: true, manifest: { ...manifest, mutating: true } });

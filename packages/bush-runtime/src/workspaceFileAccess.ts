@@ -49,6 +49,7 @@ export function bindWorkspaceFileAuthorization<T>(registration: ToolRegistration
       : { ...input, path: path(input.path) };
   };
   return { ...registration,
+    orderAdmissionByResource: writing,
     authorize: async context => {
       const targets = await Promise.all(candidates(context.input).map(path => capture(context, path, writing)));
       const decision = await registration.authorize!({ ...context, input: boundInput(context.input, targets) });

@@ -1,4 +1,5 @@
 import type { ToolRegistry, ToolResource } from './toolRegistry.js';
+import { settleAtAbort } from './abortSettlement.js';
 
 type Request = { resources: ToolResource[]; grant: () => void };
 const schedulers = new WeakMap<ToolRegistry, ToolResourceScheduler>();
@@ -14,6 +15,27 @@ function conflicts(a: ToolResource[], b: ToolResource[]) {
 export class ToolResourceScheduler {
   private active = new Set<Request>();
   private pending: Request[] = [];
+  private enqueued = Promise.resolve();
+
+  /** Reserve invocation order before hooks and canonical path lookup. Only
+   * enqueueing is ordered here; an unrelated path can start while a writer waits. */
+  reserveOrder() {
+    const previous = this.enqueued;
+    let advance!: () => void;
+    const enqueued = new Promise<void>(resolve => { advance = resolve; });
+    this.enqueued = previous.then(() => enqueued);
+    return {
+      acquire: async (resources: ToolResource[], signal?: AbortSignal) => {
+        try {
+          await settleAtAbort(previous, signal, 'Tool admission was cancelled.');
+          return this.acquire(resources, signal);
+        }
+        finally { advance(); }
+      },
+      skip: advance,
+    };
+  }
+
   acquire(resources: ToolResource[], signal?: AbortSignal): Promise<() => void> {
     signal?.throwIfAborted();
     const normalized = new Map<string, ToolResource>();

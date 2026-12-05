@@ -26,7 +26,7 @@ import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
 import { webToolDenial } from './webToolPolicy.js';
-import { toolResourceScheduler } from './toolResourceScheduler.js';
+import { ToolResourceScheduler, toolResourceScheduler } from './toolResourceScheduler.js';
 import { toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
 import { resolveToolReferenceName } from './toolReferenceNames.js';
 import { annotateToolRouteRecovery } from './toolRouteRecovery.js';
@@ -41,6 +41,7 @@ interface ExecutionTrace {
   nestedUncertain: boolean;
   denied: boolean;
   failureFacts?: ReturnType<typeof toolFailureFacts>;
+  releaseAdmission?: () => void;
 }
 
 export interface ToolExecutionHooks {
@@ -112,6 +113,7 @@ export class ToolExecutionCoordinator {
   readonly #isTurnAttachment?: ToolHandlerContext['isTurnAttachment'];
   readonly #parentWorkspaceAuthority?: ToolHandlerContext['parentWorkspaceAuthority'];
   readonly #turnGrants = new Set<string>();
+  readonly #admissions = new ToolResourceScheduler();
 
   constructor(options: ToolExecutionCoordinatorOptions) {
     this.#registry = options.registry;
@@ -131,7 +133,9 @@ export class ToolExecutionCoordinator {
     onPermissionWait?: ToolPermissionWaitObserver,
   ): Promise<ToolExecutionOutcome> {
     const trace: ExecutionTrace = { dispatched: false, nestedDispatched: false, nestedEffects: 'none', nestedUncertain: false, denied: false };
-    const outcome = await this.executeAttempt(toolCall, identity, signal, turn, parentLifecycle, trace, dispatchStop, onPermissionWait);
+    let outcome: ToolExecutionOutcome;
+    try { outcome = await this.executeAttempt(toolCall, identity, signal, turn, parentLifecycle, trace, dispatchStop, onPermissionWait); }
+    finally { trace.releaseAdmission?.(); }
     const error = outcome.kind === 'returned' ? outcome.resultError : outcome.error;
     const mutating = outcome.actionManifest?.mutating ?? this.#registry.resolve(toolCall.name)?.manifest.mutating ?? true;
     const effects = outcome.workspaceChanges.length ? 'recorded' : trace.nestedEffects !== 'none' ? trace.nestedEffects
@@ -242,6 +246,12 @@ export class ToolExecutionCoordinator {
 
     let input: unknown;
     let hookResult: PluginHookResult = { messages: [] };
+    const actionManifest: ActionManifest = {
+      protocol: BUSH_ACTION_MANIFEST_PROTOCOL,
+      manifest_id: manifestId(identity, toolCall.id),
+      ...registration.manifest,
+    };
+    const position = registration.orderAdmissionByResource && registration.resources ? this.#admissions.reserveOrder() : undefined;
     try {
       input = registration.decodeInput(parsedArguments);
       if (registration.forwardToolCall) {
@@ -264,6 +274,21 @@ export class ToolExecutionCoordinator {
       }
       const webDenial = await webToolDenial(turn?.request, toolCall.name, parsedArguments);
       if (webDenial) return failedResult('web_tool_denied', webDenial, undefined, {}, 'permission');
+      if (position && registration.resources) {
+        // Only siblings wait for an approval here. The shared workspace lease
+        // is still acquired after approval and its identity check stays in force.
+        try {
+          const resources = await registration.resources({ ...identity, toolCall, input, actionManifest, signal, turn });
+          trace.releaseAdmission = await position.acquire(resources.map(resource => ({
+            ...resource, key: JSON.stringify([identity.sessionId, identity.turnId, resource.key]),
+          })), signal);
+        } catch (error) {
+          if (signal?.aborted || isAbortError(error)) return cancelledResult('tool_queue_cancelled', actionManifest);
+          return failedResult(errorCode(error, 'tool_admission_exception'), errorMessage(error), actionManifest, errorDetails(error));
+        }
+        const stopped = dispatchStop?.();
+        if (stopped) return failedResult('plugin_hook_stopped', stopped, actionManifest, {}, 'permission');
+      }
     } catch (error) {
       if (signal?.aborted || isAbortError(error)) return cancelledResult('plugin_hook_cancelled');
       return failedResult(
@@ -273,13 +298,7 @@ export class ToolExecutionCoordinator {
         errorDetails(error),
         "protocol",
       );
-    }
-
-    const actionManifest: ActionManifest = {
-      protocol: BUSH_ACTION_MANIFEST_PROTOCOL,
-      manifest_id: manifestId(identity, toolCall.id),
-      ...registration.manifest,
-    };
+    } finally { position?.skip(); }
     if (pluginCommandDeniesTool(turn?.request, toolCall.name)) return failedResult('plugin_command_tool_disallowed', `Tool ${toolCall.name} is disabled by the active plugin Command.`, actionManifest, {}, 'permission');
     let capabilityIds: string[] = [];
     if (hookResult.ask) {
@@ -358,7 +377,7 @@ export class ToolExecutionCoordinator {
           capabilityIds = [...admission.request.capabilityIds];
         } else {
           if (turn?.request.metadata.pluginAgentDontAsk === true) return failedResult('plugin_agent_permission_denied', 'This Agent is configured to deny requests that need additional permission.', actionManifest, {}, 'permission');
-          let answer: Pick<RuntimePermissionAnswer, 'decision' | 'grantedCapabilityIds'>;
+          let answer: Pick<RuntimePermissionAnswer, 'decision' | 'grantedCapabilityIds' | 'answeredBy'>;
           let approvedByHook = false;
           try {
             const hookPermission = await hooks?.permission?.({ toolCall, input: parsedArguments, reason: admission.request.reason, signal });
@@ -384,11 +403,12 @@ export class ToolExecutionCoordinator {
             );
           }
           if (answer.decision === "deny") {
+            const answeredBy = answer.answeredBy ?? 'user';
             return failedResult(
               "permission_rejected",
-              "The user rejected this action. Do not retry it through another tool, indirect execution, or a broader permission request. Continue with a materially safer alternative, or report what remains blocked.",
+              `The ${answeredBy === 'parent' ? 'parent Agent' : 'user'} rejected this action. Do not retry it through another tool, indirect execution, or a broader permission request. Continue with a materially safer alternative, or report what remains blocked.`,
               actionManifest,
-              {},
+              { answeredBy },
               "permission",
             );
           }
@@ -528,12 +548,15 @@ export class ToolExecutionCoordinator {
       // Cancelling the observer cannot prove that an executor stopped. Keep its
       // resource lease until the actual handler settles, even if it ignores abort.
       const release = releaseResources;
+      const releaseAdmission = trace.releaseAdmission;
       releaseResources = undefined;
+      trace.releaseAdmission = undefined;
       void execution.then(value => {
         release?.();
+        releaseAdmission?.();
         for (const delivery of nestedDeliveries) if (delivery !== resultDelivery(value)) delivery.release();
         if (signal?.aborted) resultDelivery(value)?.release();
-      }, () => { release?.(); for (const delivery of nestedDeliveries) delivery.release(); });
+      }, () => { release?.(); releaseAdmission?.(); for (const delivery of nestedDeliveries) delivery.release(); });
       nativeResult = await settleAtAbort(
         execution,
         signal,

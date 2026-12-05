@@ -509,13 +509,15 @@ export class RuntimeToolLoop {
     answer: RuntimePermissionAnswer & { toolCallId: string },
   ): RuntimeEvent {
     const source = this.#permissionEventSource(answer.permissionId);
+    const answeredBy = answer.answeredBy ?? 'user';
     if (answer.decision === "deny") {
       return this.#eventLog.append(this.#permissionEventIdentity, {
         kind: "permission_rejected",
         payload: {
           permissionId: answer.permissionId,
           toolCallId: answer.toolCallId,
-          reason: "user_rejected",
+          reason: `${answeredBy}_rejected`,
+          answeredBy,
           ...source,
         },
       });
@@ -526,7 +528,8 @@ export class RuntimeToolLoop {
         payload: {
           permissionId: answer.permissionId,
           toolCallId: answer.toolCallId,
-          reason: "user_cancelled",
+          reason: `${answeredBy}_cancelled`,
+          answeredBy,
           ...source,
         },
       });
@@ -537,6 +540,7 @@ export class RuntimeToolLoop {
         permissionId: answer.permissionId,
         toolCallId: answer.toolCallId,
         answerId: answer.answerId,
+        answeredBy,
         grantedCapabilityIds: answer.grantedCapabilityIds,
         ...source,
       },

@@ -89,7 +89,7 @@ export class LocalSubagentInteractions {
     const request = child.find(matches) ?? parent.find(event => permissionForChild(event, task) && matches(event));
     if (!request || request.kind !== 'permission_requested' || !this.host.hasPermission(task.childSessionId, task.childTurnId, request.payload.permissionId)) throw new Error('interaction_not_pending');
     return this.host.answerPermission({ protocol: 'bush.runtime_permission_answer.v1', permissionId: request.payload.permissionId,
-      answerId: control.messageId, decision: control.response.decision,
+      answerId: control.messageId, decision: control.response.decision, answeredBy: 'parent',
       grantedCapabilityIds: control.response.decision === 'allow_once' ? request.payload.requestedCapabilityIds : [] });
   }
 }

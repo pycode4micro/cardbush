@@ -7,7 +7,7 @@ import { prepareWebhookParentModels } from './contextWebhookRuntime.mjs';
 import { applyWebhookTurnPolicy, assistantProfileSchema, PERSONAL_ASSISTANT_SESSION, runtimeSessionTurnRequestSchema, withoutReportDeliveryPreface, type ChildAgentConfiguration } from '@cardbush/bush-protocol';
 import type { WebhookBinding } from './contextWebhookTypes.js';
 import { EmbodiedHost, createHeadlessRealtimeVoice } from './embodiedHost.mjs';
-import { remoteControlSchema, runtimeGuidanceReceiptSchema, validateRemoteResponse, SUBAGENT_INTERACTION_OPERATIONS, type RemoteControl } from '@cardbush/bush-protocol';
+import { remoteControlSchema, runtimeGuidanceReceiptSchema, runtimePermissionAnswerSchema, validateRemoteResponse, SUBAGENT_INTERACTION_OPERATIONS, type RemoteControl } from '@cardbush/bush-protocol';
 import { workerObservation } from './remoteWorkerObservation.mjs';
 import { openHeadlessWorkers } from './headlessWorkerStore.mjs';
 import { openLocalWorkers } from './localWorkerStore.mjs';
@@ -938,6 +938,7 @@ export class AgentService {
       case 'runtime.command': {
         const kind = z.string().regex(/^(runtime|plugin)\./).parse(data.kind);
         if (kind === roomRelayCommand) throw new Error('Use the scoped delegation room relay operation.');
+        if (kind === 'runtime.answer_permission') return this.#command(kind, { ...runtimePermissionAnswerSchema.parse(data.payload), answeredBy: 'user' });
         // Execution always enters the service queue, not a transport-owned promise.
         if (/^runtime\.(run_|resume_|shutdown|observe_agent|upsert_provider|remove_provider|apply_mcp|prepare_plugin)/.test(kind)) throw new Error('Use the Agent service operation for this command.');
         if (kind === 'runtime.delete_session') this.#idle(id.parse((data.payload as Record<string, unknown>)?.sessionId));
@@ -1271,7 +1272,7 @@ export class AgentService {
         const request = before.find(event => event.kind === 'permission_requested' && event.payload.permissionId === control.response.interactionId);
         if (!request || request.kind !== 'permission_requested') throw new Error('interaction_not_pending');
         result = await this.#command('runtime.answer_permission', { protocol: 'bush.runtime_permission_answer.v1',
-          permissionId: request.payload.permissionId, answerId: control.messageId, decision: control.response.decision,
+          permissionId: request.payload.permissionId, answerId: control.messageId, decision: control.response.decision, answeredBy: 'parent',
           grantedCapabilityIds: control.response.decision === 'allow_once' ? request.payload.requestedCapabilityIds : [] });
       }
       await this.#write(state => { state.workerReceipts![key] = { input: encoded, state: 'applied', result }; });

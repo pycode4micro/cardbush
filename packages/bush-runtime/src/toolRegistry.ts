@@ -90,6 +90,8 @@ export interface ToolRegistration<TInput = unknown> {
   nestedCallable?: boolean;
   /** Canonical resources touched by this invocation. Admission still runs before locking. */
   resources?: (context: ToolAdmissionContext<TInput>) => ToolResource[] | Promise<ToolResource[]>;
+  /** Order sibling calls before admission when approval binds a particular file revision. */
+  orderAdmissionByResource?: boolean;
   /** Private registrations are absent from host catalogs and usable only by this session. */
   sessionScope?: string;
   /** A dispatcher leaves lifecycle Hooks to the selected tool. */
@@ -313,5 +315,6 @@ function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): Any
     forwardToolCall: candidate.forwardToolCall as AnyToolRegistration['forwardToolCall'],
     nestedCallable: candidate.nestedCallable ?? true,
     resources: candidate.resources as AnyToolRegistration['resources'],
+    orderAdmissionByResource: candidate.orderAdmissionByResource,
   };
 }
