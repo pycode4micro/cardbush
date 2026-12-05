@@ -153,7 +153,13 @@ const desktopApi = {
   onOpenAiAccountChanged: (callback: () => void) => { const listener = () => callback(); ipcRenderer.on('openai:account-changed', listener); return () => ipcRenderer.removeListener('openai:account-changed', listener); },
   savePluginConnections: (input: unknown) => ipcRenderer.invoke('plugins:save-connections', input),
   pluginTroubleshootingContext: (pluginId: string, componentId: string) => ipcRenderer.invoke('plugins:troubleshooting-context', pluginId, componentId),
-  automationCommand: (input: unknown) => ipcRenderer.invoke('automation:command', input),
+  automationCommand: async (input: unknown): Promise<unknown> => {
+    const response = await ipcRenderer.invoke('automation:command', input) as
+      | { ok: true; result: unknown }
+      | { ok: false; error: { code: string; message: string } };
+    if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });
+    return response.result;
+  },
   calendarCommand: (input: unknown) => ipcRenderer.invoke('calendar:command', input),
   conversationExtracts: {
     preview: (selection: unknown) => ipcRenderer.invoke('conversation-extracts:command', { action: 'preview', selection }),

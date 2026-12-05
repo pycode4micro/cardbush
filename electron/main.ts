@@ -2232,16 +2232,22 @@ ipcMain.handle('cardbush-product-host:command', async (event, command: unknown) 
     assertRuntimeServicesRunning();
     return controller.execute(command);
   } catch (error) {
-    if (!(error instanceof RuntimeShutdownError)) throw error;
     return {
-      protocol: 'cardbush.product_host_ipc.v1', ok: false,
-      error: { code: 'runtime_shutting_down', message: nativeText()('main.runtimeShuttingDown') },
+      protocol: 'cardbush.product_host_ipc.v1', ...runtimeShutdownFailure(error),
     };
   }
 });
 
 class RuntimeShutdownError extends Error {
   constructor() { super('CardBush Runtime is shutting down.'); }
+}
+
+function runtimeShutdownFailure(error: unknown) {
+  if (!(error instanceof RuntimeShutdownError)) throw error;
+  return {
+    ok: false as const,
+    error: { code: 'runtime_shutting_down', message: nativeText()('main.runtimeShuttingDown') },
+  };
 }
 
 function assertRuntimeServicesRunning() {
@@ -2862,11 +2868,16 @@ ipcMain.handle('mcp:connection-action', async (event, serverId: string, action: 
 });
 ipcMain.handle('automation:command', async (event, input: unknown) => {
   assertMainWindowSender(event.sender.id);
-  const controller = await ensureRuntimeHostReady();
-  const response = await controller.command({ protocol: bushRuntimeIpcProtocol, type: 'command', operationId: randomUUID(),
-    command: { kind: 'runtime.automation', payload: input } }) as { ok?: boolean; result?: unknown; error?: { message: string } };
-  if (!response.ok) throw new Error(response.error?.message ?? 'Automation action failed.');
-  return response.result;
+  try {
+    const controller = await ensureRuntimeHostReady();
+    assertRuntimeServicesRunning();
+    const response = await controller.command({ protocol: bushRuntimeIpcProtocol, type: 'command', operationId: randomUUID(),
+      command: { kind: 'runtime.automation', payload: input } }) as { ok?: boolean; result?: unknown; error?: { message: string } };
+    if (!response.ok) throw new Error(response.error?.message ?? 'Automation action failed.');
+    return { ok: true as const, result: response.result };
+  } catch (error) {
+    return runtimeShutdownFailure(error);
+  }
 });
 let calendarStore: Promise<import('./calendarStore.mjs', { with: { 'resolution-mode': 'import' } }).CalendarStore> | undefined;
 let conversationExtractStore: Promise<import('./conversationExtracts.mjs', { with: { 'resolution-mode': 'import' } }).ConversationExtractStore> | undefined;

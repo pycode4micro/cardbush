@@ -9,7 +9,7 @@ import ts from 'typescript';
 // Execute the desktop's real initialization and IPC handlers with controlled
 // service boundaries. No user profile, network, model, or sandbox is touched.
 const source = ts.createSourceFile('main.ts', readFileSync('electron/main.ts', 'utf8'), ts.ScriptTarget.Latest, true);
-const names = ['assertRuntimeServicesRunning', 'ensureRuntimeServicesReady', 'ensureRuntimeHostReady', 'startRuntimeServices',
+const names = ['runtimeShutdownFailure', 'assertRuntimeServicesRunning', 'ensureRuntimeServicesReady', 'ensureRuntimeHostReady', 'startRuntimeServices',
   'disposeRuntimeServices', 'settleRuntimeCleanup', 'closeRuntimeBridges', 'shutdownDesktopHosts', 'initializeRuntimeHost', 'prepareRuntimeHost',
   'withRuntimeStartupTimeout', 'initializeProductHost', 'startRuntimeAutomations', 'runtimeStartupStep', 'contextWebhookHost', 'requestAppQuit'];
 const functions = names.map(name => {
@@ -37,6 +37,9 @@ const code = ts.transpileModule([shutdownError.getText(source), ...functions, ..
     }
     return ts.visitEachChild(node, visit, context);
   })] },
+}).outputText;
+const preload = ts.transpileModule(readFileSync('electron/preload.ts', 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -132,7 +135,12 @@ function fixture(timeout = 2000) {
   };
   vm.runInNewContext(code, context);
   const invoke = (channel, ...args) => ipc.get(channel)({ sender: { id: 1 } }, ...args);
-  return { context, gates, controllers, managers, browserEndpoints, products, calls, statuses, warnings, errors, invoke, catalogSubscriptions, windowEvents, quitEvents };
+  const renderer = {};
+  vm.runInNewContext(preload, { exports: {}, Error, process: context.process, require(name) {
+    assert.equal(name, 'electron');
+    return { ipcRenderer: { invoke }, contextBridge: { exposeInMainWorld(name, api) { renderer[name] = api; } } };
+  } });
+  return { context, gates, controllers, managers, browserEndpoints, products, calls, statuses, warnings, errors, invoke, renderer, catalogSubscriptions, windowEvents, quitEvents };
 }
 
 test('early desktop requests wait for one boot and each dispatches once', async () => {
@@ -289,6 +297,46 @@ test('quit cancels Product Host requests waiting for the initial Runtime boot', 
   assert.ok(f.statuses.every(status => status.phase === 'initializing'));
   assert.deepEqual(f.errors, []);
   assert.deepEqual(f.warnings, []);
+  assert.deepEqual(f.quitEvents, ['waiting', 'exited']);
+});
+
+test('automation returns a shutdown receipt for late reads and refuses late writes', async () => {
+  const f = fixture();
+  const desktop = f.renderer.cardbushDesktop;
+  const result = await desktop.automationCommand({ action: 'list' });
+  const [command] = f.calls.filter(item => item.command.kind === 'runtime.automation');
+  assert.equal(result, command.operationId);
+
+  const drain = deferred();
+  f.products[0].shutdown = () => drain.promise;
+  f.context.app.quit();
+  try {
+    const receipt = await f.invoke('automation:command', { action: 'list' });
+    assert.equal(receipt.ok, false);
+    assert.equal(receipt.error.code, 'runtime_shutting_down');
+    await assert.rejects(desktop.automationCommand({ action: 'mark_read', id: 'fixture', runIds: ['run'] }), {
+      code: 'runtime_shutting_down', message: 'CardBush Runtime is shutting down.',
+    });
+    assert.equal(f.calls.filter(item => item.command.kind === 'runtime.automation').length, 1);
+    assert.deepEqual(f.quitEvents, ['waiting']);
+  } finally { drain.resolve(); await f.context.hostShutdownPromise; }
+  assert.deepEqual(f.quitEvents, ['waiting', 'exited']);
+});
+
+test('quit cancels an automation read waiting for initial boot without dispatching it', async () => {
+  const f = fixture(); f.gates.worker = deferred();
+  const pending = f.invoke('automation:command', { action: 'list' });
+  // Observe the outcome before releasing the worker so a rejection fails the test.
+  const outcome = pending.then(value => value, error => error);
+  await flush();
+  assert.equal(f.controllers.length, 1);
+  f.context.app.quit();
+  const receipt = await outcome;
+  await f.context.hostShutdownPromise;
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.error.code, 'runtime_shutting_down');
+  assert.equal(f.controllers[0].disposed, true);
+  assert.equal(f.calls.length, 0);
   assert.deepEqual(f.quitEvents, ['waiting', 'exited']);
 });
 
