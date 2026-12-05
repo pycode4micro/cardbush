@@ -31,7 +31,7 @@ internal static partial class CardBushProcessHost
     {
         if (args.Length == 1 && args[0] == "--capabilities")
         {
-            Console.WriteLine("{\"protocol\":\"cardbush.process-host.v1\",\"sandboxVersion\":1,\"sandboxScopeVersion\":4,\"sandboxFileVersion\":3}");
+            Console.WriteLine("{\"protocol\":\"cardbush.process-host.v1\",\"sandboxVersion\":1,\"sandboxScopeVersion\":4,\"sandboxFileVersion\":3,\"sandboxTerminalVersion\":1}");
             return 0;
         }
         if (args.Length == 2 && args[0] == "--observe") return Observe(args[1]);
@@ -49,6 +49,7 @@ internal static partial class CardBushProcessHost
             return 0;
         }
         if (args.Length == 2 && args[0] == "--sandbox-cleanup") return CleanupSandbox(args[1]);
+        if (args.Length == 3 && args[0] == "--sandbox-terminal-cache") return ProtectTerminalCache(args[1], args[2]);
         if (args.Length == 2 && args[0] == "--sandbox-scope") return RunSandboxScope(args[1]);
         if (args.Length == 2 && args[0] == "--sandbox-scope-cleanup") return CleanupSandboxScope(args[1]);
         string reportPath = args.Length > 9 ? args[9] : null;

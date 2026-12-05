@@ -2227,7 +2227,7 @@
     "settingsView.alsoClearBrowserCookies": "Also clear browser cookies",
     "settingsView.clearingBrowserCookiesMaySignOut": "Applies to the built-in browser. You may need to sign in to websites again.",
     "settingsView.clear": "Clear",
-    "settingsView.historyAndApplicationCachesCanBeCleared": "History and application caches can be cleared after active tasks finish.",
+    "settingsView.clearConversationHistoryAfterTasksFinish": "Conversation history can be cleared after active tasks finish.",
     "settingsView.someCacheMaintenanceCapabilitiesAreNotExposed": "Some cache maintenance capabilities are not exposed by Product Host yet, so the matching buttons are disabled.",
     "settingsView.lastResult": "Last result",
     "settingsView.noCountsReturned": "No counts returned",

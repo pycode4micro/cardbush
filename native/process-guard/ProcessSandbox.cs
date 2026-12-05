@@ -18,6 +18,7 @@ internal static partial class CardBushProcessHost
         public int version { get; set; }
         public string identity { get; set; }
         public string privateRoot { get; set; }
+        public string terminalSupportRoot { get; set; }
         public string[] readableRoots { get; set; }
         public string[] writableRoots { get; set; }
         public string[] readableFiles { get; set; }
@@ -40,6 +41,12 @@ internal static partial class CardBushProcessHost
             policy.readableRoots.Length + policy.writableRoots.Length > 64)
             throw new ArgumentException("Invalid sandbox policy.");
         ValidateSandboxDirectory(policy.privateRoot, cleanup);
+        if (policy.terminalSupportRoot != null)
+        {
+            if (!String.Equals(policy.terminalSupportRoot, Path.Combine(Path.GetDirectoryName(policy.privateRoot), "terminal-support"), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("The terminal support directory must be a sibling of the private sandbox directory.");
+            ValidateSandboxDirectory(policy.terminalSupportRoot, cleanup);
+        }
         foreach (string path in policy.readableRoots) ValidateSandboxDirectory(path, cleanup);
         foreach (string path in policy.writableRoots) ValidateSandboxDirectory(path, cleanup);
         policy.readableFiles = policy.readableFiles ?? new string[0];
@@ -129,7 +136,9 @@ internal static partial class CardBushProcessHost
                     }
                     directoryCapability = ScopeCapability(scope.capability);
                 }
-                GrantSandboxDirectory(policy.privateRoot, identity, FileSystemRights.Modify);
+                GrantPrivateSandboxDirectory(policy.privateRoot, identity, FileSystemRights.Modify);
+                if (policy.terminalSupportRoot != null)
+                    GrantPrivateSandboxDirectory(policy.terminalSupportRoot, identity, FileSystemRights.ReadAndExecute);
                 foreach (string path in policy.readableFiles) GrantPinnedSandboxFile(path, identity, false, pinned, pinnedFileParents, pinnedFiles, policy.expectedIdentities, false);
                 foreach (string path in policy.writableFiles) {
                     bool deleting = Array.IndexOf(policy.deletableFiles, path) >= 0;
@@ -319,6 +328,7 @@ internal static partial class CardBushProcessHost
         foreach (string path in policy.readableRoots) roots.Add(path);
         foreach (string path in policy.writableRoots) roots.Add(path);
         roots.Add(policy.privateRoot);
+        if (policy.terminalSupportRoot != null) roots.Add(policy.terminalSupportRoot);
         return roots;
     }
 
@@ -336,6 +346,61 @@ internal static partial class CardBushProcessHost
             }
         });
     }
+
+    private static void GrantPrivateSandboxDirectory(string path, SecurityIdentifier identity, FileSystemRights rights)
+    {
+        WithSandboxAclLock(delegate {
+            using (new SandboxTreeGuard(path)) {
+                // The per-command scratch tree supplies its own access policy even
+                // when the OS temporary directory has broader inherited grants.
+                var security = new DirectorySecurity();
+                security.SetAccessRuleProtection(true, false);
+                var inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+                using (var host = WindowsIdentity.GetCurrent())
+                    security.AddAccessRule(new FileSystemAccessRule(host.User, FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
+                foreach (var known in new [] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
+                    security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(known, null), FileSystemRights.FullControl,
+                        inheritance, PropagationFlags.None, AccessControlType.Allow));
+                if (identity != null)
+                {
+                    security.AddAccessRule(new FileSystemAccessRule(identity, rights & ~FileSystemRights.Delete, AccessControlType.Allow));
+                    security.AddAccessRule(new FileSystemAccessRule(identity, rights, inheritance, PropagationFlags.InheritOnly, AccessControlType.Allow));
+                }
+                WriteSandboxDirectorySecurity(SandboxAclHandle(path), security, path);
+            }
+        });
+    }
+
+    private static int ProtectTerminalCache(string path, string packageDirectory)
+    {
+        var handles = new List<IntPtr>();
+        try
+        {
+            ValidateSandboxDirectory(path, false);
+            if (!Path.GetFileName(path).StartsWith("cardbush-store-shell-", StringComparison.Ordinal) ||
+                Directory.GetFileSystemEntries(path).Length != 0)
+                throw new ArgumentException("Expected an empty, host-created terminal cache directory.");
+            string fullName = Path.GetFileName(packageDirectory);
+            if (!System.Text.RegularExpressions.Regex.IsMatch(fullName, @"\AMicrosoft\.PowerShell_\d+\.\d+\.\d+\.\d+_(x64|x86|arm64)__8wekyb3d8bbwe\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                throw new ArgumentException("Expected an official Microsoft Store PowerShell package.");
+            uint length = 0;
+            int result = GetPackagePathByFullName(fullName, ref length, null);
+            if (result != 122 || length == 0 || length > 32768) throw new Win32Exception(result, "Find registered PowerShell package");
+            var installed = new StringBuilder((int)length);
+            result = GetPackagePathByFullName(fullName, ref length, installed);
+            if (result != 0) throw new Win32Exception(result, "Read registered PowerShell package path");
+            if (!String.Equals(installed.ToString(), packageDirectory, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Selected PowerShell is outside its registered package directory.");
+            PinScopePath(path, new HashSet<string>(StringComparer.OrdinalIgnoreCase), handles);
+            GrantPrivateSandboxDirectory(path, null, 0);
+            return 0;
+        }
+        catch (Exception error) { Console.Error.WriteLine("Terminal cache setup failed: " + error.Message); return 1; }
+        finally { CloseSandboxAclHandles(); foreach (IntPtr handle in handles) CloseHandle(handle); }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetPackagePathByFullName(string fullName, ref uint pathLength, StringBuilder path);
 
     private static void RevokeSandboxDirectory(string path, SecurityIdentifier identity)
     {

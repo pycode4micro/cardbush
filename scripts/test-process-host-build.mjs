@@ -52,7 +52,7 @@ function fixture(t) {
     },
   };
   const build = (allowUnavailable = false) => buildProcessResourceHost({ ...options, allowUnavailable });
-  const ready = () => { state.probe = { status: 0, stdout: JSON.stringify({ protocol: 'cardbush.process-host.v1', sandboxVersion: 1, sandboxFileVersion: 3, sandboxScopeVersion: 4 }) }; };
+  const ready = () => { state.probe = { status: 0, stdout: JSON.stringify({ protocol: 'cardbush.process-host.v1', sandboxVersion: 1, sandboxFileVersion: 3, sandboxScopeVersion: 4, sandboxTerminalVersion: 1 }) }; };
   return { root, write, manifest, receipt, state, options, build, ready, compiler };
 }
 
@@ -107,6 +107,7 @@ test('successful retry verifies the existing executable and publishes it atomica
   assert.equal(manifest.sandboxVersion, 1);
   assert.equal(manifest.sandboxFileVersion, 3);
   assert.equal(manifest.sandboxScopeVersion, 4);
+  assert.equal(manifest.sandboxTerminalVersion, 1);
   assert.match(manifest.fileName, /^CardBushProcessHost-[a-f0-9]{16}\.exe$/);
   assert.equal(fs.existsSync(f.receipt), false);
   assert.equal(guiBuildState(f.root, 'win32').current, true);

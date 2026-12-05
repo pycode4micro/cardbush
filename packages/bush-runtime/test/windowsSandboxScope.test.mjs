@@ -3,7 +3,7 @@ import childProcess, { spawn, spawnSync } from 'node:child_process';
 import { linkSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -170,7 +170,9 @@ test('a reused directory capability rejects a new hard-link alias at native star
 });
 
 test('PowerShell 7 uses the admitted cwd for relative IO and native child commands without parent grants', { skip: !windows, timeout: 30_000 }, async t => {
-  const { work, root } = await fixture(t);
+  const { work: parent, root } = await fixture(t);
+  const work = join(parent, 'project [1]');
+  await mkdir(work);
   const executable = commandInvocation('powershell', '').executable;
   const source = `"cwd="+(Get-Location).ProviderPath; Set-Content -LiteralPath './relative.txt' -Value 'inside' -ErrorAction Stop; Get-Content './relative.txt'; & "$env:SystemRoot\\System32\\cmd.exe" /d /c echo CHILD_OK; try { [IO.File]::GetAttributes(${quote(root)}); throw 'parent unexpectedly accessible' } catch [UnauthorizedAccessException] { 'PARENT_DENIED' }`;
   const result = await runResourceManagedCommand({ executable, args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', source], cwd: work,
@@ -211,6 +213,39 @@ $ProgressPreference = 'Continue'
   assert.equal((await readFile(join(f.work, 'bootstrapped.txt'), 'utf8')).trim(), 'ok');
 });
 
+test('PowerShell 5.1 deletes relative workspace items without enlarging the admitted directory', { skip: !windows, timeout: 30_000 }, async t => {
+  const { work: parent, outside } = await fixture(t);
+  const work = join(parent, 'project [1]');
+  await mkdir(work);
+  const terminals = new TerminalSessionManager();
+  const sentinel = join(outside, 'keep.txt');
+  await writeFile(sentinel, 'outside');
+  await writeFile(join(work, 'keep.txt'), 'inside');
+  const command = [
+    "New-Item -ItemType Directory -Path './frames[1]' -ErrorAction Stop | Out-Null",
+    "Set-Content -LiteralPath './frames[1]/frame.png' -Value 'fixture' -ErrorAction Stop",
+    "Remove-Item -LiteralPath './frames[1]' -Recurse -Force -WhatIf -ErrorAction Stop",
+    "if (!(Test-Path -LiteralPath './frames[1]/frame.png')) { throw 'WhatIf removed a file' }",
+    "Remove-Item -LiteralPath './frames[1]' -Recurse -Force -ErrorAction Stop",
+    "New-Item -ItemType Directory -Path './frames-a', './frames-b' -ErrorAction Stop | Out-Null",
+    "Get-ChildItem -Directory -Filter 'frames-*' | Remove-Item -Recurse -ErrorAction Stop",
+    "Set-Content -LiteralPath './prune-delete.tmp' -Value 'fixture' -ErrorAction Stop",
+    "Set-Content -LiteralPath './prune-keep.tmp' -Value 'fixture' -ErrorAction Stop",
+    "Remove-Item -Path './prune-*.tmp' -Exclude 'prune-keep.tmp' -ErrorAction Stop",
+    `$blocked = $false; try { Remove-Item -LiteralPath ${quote(sentinel)} -ErrorAction Stop } catch { $blocked = $true }`,
+    "if (!$blocked) { throw 'Outside cleanup was accepted' }",
+    "Write-Output 'WORKSPACE_CLEANUP_OK'",
+  ].join('\n');
+  try {
+    const result = await terminals.start({ ownerSessionId: 'cleanup', cwd: work, shell: 'powershell5', command, yieldTimeMs: 15000,
+      sandbox: { writableRoots: [work], network: 'disabled' } });
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+    assert.match(result.stdout, /WORKSPACE_CLEANUP_OK/);
+    assert.deepEqual((await readdir(work)).sort(), ['keep.txt', 'prune-keep.tmp']);
+    assert.equal(await readFile(sentinel, 'utf8'), 'outside');
+  } finally { await terminals.close(); }
+});
+
 test('pooled directory capabilities preserve exact rights, network isolation, descendants and ACL restoration', { skip: !windows, timeout: 60_000 }, async t => {
   const f = await fixture(t);
   await writeFile(join(f.outside, 'secret.txt'), 'outside'); await writeFile(join(f.reference, 'reference.txt'), 'read only');
@@ -248,12 +283,15 @@ test('commands sharing a directory capability retain separate private identities
   const first = await start(['private-wait']); f.tasks.push(first);
   t.after(async () => { first.stop(); await first.complete(); });
   const [privateLine] = await once(first.child.stdout, 'data', { signal: AbortSignal.timeout(10_000) });
-  const result = await runResourceManagedCommand({ executable: f.executable, args: ['read-private', String(privateLine).trim()], cwd: f.work, sandbox: policy, sandboxScopePool: f.pool });
+  const privateFile = String(privateLine).trim();
+  assert.match(f.acl(dirname(privateFile)), /^D:P/);
+  const result = await runResourceManagedCommand({ executable: f.executable, args: ['read-private', privateFile], cwd: f.work, sandbox: policy, sandboxScopePool: f.pool });
   assert.match(result.stdout, /peerPrivateRead=UnauthorizedAccessException/);
   const second = await start(['wait-write', join(f.work, 'continued.txt')]); f.tasks.push(second);
   t.after(async () => { second.stop(); await second.complete(); });
   const [ready] = await once(second.child.stdout, 'data', { signal: AbortSignal.timeout(10_000) }); assert.match(String(ready), /ready/);
   first.stop(); await first.complete();
+  await assert.rejects(readFile(privateFile), { code: 'ENOENT' });
   second.child.stdin.end('\n'); assert.equal((await second.complete()).code, '');
   assert.equal(await readFile(join(f.work, 'continued.txt'), 'utf8'), 'after peer exit');
 });

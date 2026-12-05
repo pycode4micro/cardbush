@@ -59,7 +59,20 @@ module.exports = async ({ run, until, window: win, root, click }) => {
   assert.match(await run('document.body.innerText'), /清理应用缓存/);
   await run("Array.from(document.querySelectorAll('summary')).find(node => node.textContent === '存储清单').click()");
   await until("document.querySelector('.storage-inventory-list')?.textContent.includes('子 Agent 注册')");
-  await run("window.cacheRow = () => Array.from(document.querySelectorAll('.maintenance-action-row')).find(row => row.innerText.includes('清理应用缓存')); true");
+  await run(`
+    const maintenanceRow = title => Array.from(document.querySelectorAll('.maintenance-action-row'))
+      .find(row => row.querySelector('strong')?.textContent === title);
+    window.cacheRow = () => maintenanceRow('清理应用缓存');
+    window.historyRow = () => maintenanceRow('清空对话历史');
+    settingsProps.runtimeBusy = true;
+    renderSettings();
+  `);
+  await until("historyRow().querySelector('button').disabled");
+  assert.match(await run('document.body.innerText'), /当前任务结束后可清空对话历史/);
+  assert.equal(await run("cacheRow().querySelector('button').disabled"), false);
+  assert.equal(await run("cacheRow().querySelector('input').disabled"), false);
+  await run("historyRow().querySelector('button').click()");
+  assert.equal(await run("maintenanceCommands.filter(command => command.kind === 'maintenance.clear_conversations').length"), 0);
   assert.equal(await run("cacheRow().querySelector('input').checked"), false);
   await run("cacheRow().querySelector('button').click()");
   await until("document.body.innerText.includes('fixture: one locked cache file')");
@@ -75,9 +88,9 @@ module.exports = async ({ run, until, window: win, root, click }) => {
   await until("maintenanceCommands.filter(command => command.kind === 'maintenance.clear_cache').length === 2 && !cacheRow().querySelector('button').disabled");
   assert.equal(await run("maintenanceCommands.filter(command => command.kind === 'maintenance.clear_cache').at(-1).clearBrowserCookies"), true);
   assert.equal(await run("cacheRow().querySelector('input').checked"), false);
-  await run("settingsProps.runtimeBusy = true; renderSettings()");
-  await until("Array.from(document.querySelectorAll('.maintenance-action-row')).find(row => row.innerText.includes('清理应用缓存')).querySelector('button').disabled");
+  assert.equal(await run("historyRow().querySelector('button').disabled"), true);
   await run("settingsProps.runtimeBusy = false; renderSettings()");
+  await until("!historyRow().querySelector('button').disabled");
   fs.writeFileSync(path.join(root, 'tmp/settings-maintenance-dark.png'), (await win.webContents.capturePage()).toPNG());
 
   await run("document.querySelector('.runtime-asset-category-grid input').click()");

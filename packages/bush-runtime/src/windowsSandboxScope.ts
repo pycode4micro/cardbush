@@ -160,6 +160,51 @@ function within(root: string, path: string): boolean {
   return !value || (value !== '..' && !value.startsWith('..\\') && !isAbsolute(value));
 }
 
+// Windows PowerShell 5.1's Remove-Item normalizes relative names by inspecting
+// parents of the current drive. Those parents stay outside the sandbox grant.
+// Pass absolute provider paths to the same cmdlet and keep its normal binding.
+const windowsPowerShellRemoveItem = String.raw`
+      $cardbushRemove = Get-Command 'Microsoft.PowerShell.Management\Remove-Item' -CommandType Cmdlet
+      $cardbushRemoveMetadata = [System.Management.Automation.CommandMetadata]::new($cardbushRemove)
+      $cardbushProxy = [System.Management.Automation.ProxyCommand]
+      $cardbushRemoveBody = @'
+dynamicparam {
+    $cmd = $ExecutionContext.InvokeCommand.GetCommand('Microsoft.PowerShell.Management\Remove-Item', [System.Management.Automation.CommandTypes]::Cmdlet, $PSBoundParameters)
+    $parameters = [Management.Automation.RuntimeDefinedParameterDictionary]::new()
+    foreach ($param in $cmd.Parameters.Values) {
+        if ($param.IsDynamic -and !$MyInvocation.MyCommand.Parameters.ContainsKey($param.Name)) {
+            $parameters.Add($param.Name, [Management.Automation.RuntimeDefinedParameter]::new($param.Name, $param.ParameterType, $param.Attributes))
+        }
+    }
+    return $parameters
+}
+process {
+    $location = $ExecutionContext.SessionState.Path.CurrentLocation
+    if ($location.Provider.Name -eq 'FileSystem') {
+        foreach ($key in @('Path', 'LiteralPath')) {
+            if (!$PSBoundParameters.ContainsKey($key)) { continue }
+            $PSBoundParameters[$key] = @(
+                foreach ($value in $PSBoundParameters[$key]) {
+                    if (!$value -or $value.Contains(':') -or [IO.Path]::IsPathRooted($value)) { $value; continue }
+                    if ($key -eq 'Path') {
+                        [IO.Path]::Combine([Management.Automation.WildcardPattern]::Escape($location.ProviderPath), $value)
+                    } else {
+                        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value)
+                    }
+                }
+            )
+        }
+    }
+    Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
+}
+'@
+      $cardbushRemoveScript = @(
+        $cardbushProxy::GetCmdletBindingAttribute($cardbushRemoveMetadata)
+        ('param(' + $cardbushProxy::GetParamBlock($cardbushRemoveMetadata) + ')')
+        $cardbushRemoveBody
+      ) -join [Environment]::NewLine
+      Set-Item -LiteralPath 'Function:\global:Remove-Item' -Value ([ScriptBlock]::Create($cardbushRemoveScript)) -ErrorAction Stop`;
+
 /** PowerShell may omit a volume drive when its root is not authorized. Use
  * the public session-state API before cmdlet/module discovery: Get-Location
  * itself can require an uninitialized module on PowerShell Core. No parent
@@ -177,7 +222,8 @@ export function sandboxPowerShellArgs(executable: string, args: string[]): strin
     '  $cardbushPaths = $ExecutionContext.SessionState.Path',
     '  if ($cardbushPaths.CurrentLocation.ProviderPath.TrimEnd([char]92) -ine $cardbushWorkingDirectory.TrimEnd([char]92)) {',
     "    $cardbushProvider = $ExecutionContext.SessionState.Provider.GetOne('FileSystem')",
-    "    $cardbushDrive = [System.Management.Automation.PSDriveInfo]::new('CardBushWorkspace', $cardbushProvider, ('Microsoft.PowerShell.Core\\FileSystem::' + $cardbushWorkingDirectory), 'Sandbox working directory', $null)",
+    '    $cardbushDriveRoot = [System.Management.Automation.WildcardPattern]::Escape($cardbushWorkingDirectory)',
+    "    $cardbushDrive = [System.Management.Automation.PSDriveInfo]::new('CardBushWorkspace', $cardbushProvider, ('Microsoft.PowerShell.Core\\FileSystem::' + $cardbushDriveRoot), 'Sandbox working directory', $null)",
     "    $null = $ExecutionContext.SessionState.Drive.New($cardbushDrive, 'Global')",
     "    $null = $cardbushPaths.SetLocation('CardBushWorkspace:\\')",
     '  }',
@@ -195,6 +241,9 @@ export function sandboxPowerShellArgs(executable: string, args: string[]): strin
     "          Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules', $cardbushModuleName, ($cardbushModuleName + '.psd1'))) -ErrorAction Stop",
     '        }',
     '      }',
+    '    }',
+    "    if ($PSVersionTable.PSEdition -eq 'Desktop') {",
+    windowsPowerShellRemoveItem,
     '    }',
     '} catch { [Console]::Error.WriteLine("Sandbox working directory initialization failed: " + $_.Exception.Message); exit 1 }',
     'finally { $ProgressPreference = $cardbushProgressPreference }',

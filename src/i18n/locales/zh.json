@@ -2226,7 +2226,7 @@
     "settingsView.alsoClearBrowserCookies": "同时清除浏览器 Cookie",
     "settingsView.clearingBrowserCookiesMaySignOut": "适用于内置浏览器，清除后可能需要重新登录网站。",
     "settingsView.clear": "清理",
-    "settingsView.historyAndApplicationCachesCanBeCleared": "当前任务结束后可清理历史与应用缓存。",
+    "settingsView.clearConversationHistoryAfterTasksFinish": "当前任务结束后可清空对话历史。",
     "settingsView.someCacheMaintenanceCapabilitiesAreNotExposed": "部分缓存维护能力尚未由 Product Host 暴露，已暂时禁用对应按钮。",
     "settingsView.lastResult": "上次执行结果",
     "settingsView.noCountsReturned": "无计数返回",

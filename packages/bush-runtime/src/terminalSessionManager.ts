@@ -6,6 +6,7 @@ import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 import type { ExecutionSandboxPolicy } from './executionSandbox.js';
 import { decodeExclusiveResources, runtimeExclusiveResources } from './exclusiveResources.js';
 import { WindowsSandboxScopePool } from './windowsSandboxScope.js';
+import { WindowsTerminalSupport } from './windowsTerminalSupport.js';
 import { processExecutionDeadline } from './processExecutionDeadline.js';
 import { TerminalDiagnosticStream, type TerminalShellDiagnostic } from './terminalDiagnostics.js';
 import { inspectHostCommand, terminalEnvironmentDiagnostic, type HostCommandLookup } from './terminalEnvironmentDiagnostic.js';
@@ -36,6 +37,7 @@ interface ManagedTerminalSession {
   deadlineError?: Error & { code: string };
   commandStarted?: boolean;
   nativeErrorCode?: number;
+  peakMemoryBytes?: number;
   sandboxPath?: string;
   sandboxOperation?: string;
   supervisorExitCode?: number;
@@ -68,6 +70,7 @@ export class TerminalSessionManager {
   readonly #runningCommands = new Map<string, string>();
   readonly #resourceGovernor?: ProcessResourceGovernor;
   readonly #sandboxScopes = new WindowsSandboxScopePool();
+  readonly #windowsTerminalSupport = new WindowsTerminalSupport();
   readonly #starting = new Map<Promise<void>, { ownerSessionId: string; ownership?: TerminalTurnOwnership }>();
   #closing = false;
 
@@ -98,7 +101,8 @@ export class TerminalSessionManager {
     for (const terminal of [...this.#sessions.values()]) {
       if (terminal.state === 'running') await this.stop(terminal.ownerSessionId, terminal.sessionId);
     }
-    await this.#sandboxScopes.close();
+    try { await this.#sandboxScopes.close(); }
+    finally { await this.#windowsTerminalSupport.close(); }
   }
 
   async start(input: {
@@ -178,6 +182,7 @@ export class TerminalSessionManager {
         resourceLease,
         sandbox: input.sandbox,
         sandboxScopePool: this.#sandboxScopes,
+        terminalSupport: this.#windowsTerminalSupport,
       });
     } catch (error) {
       this.#runningCommands.delete(commandKey); releaseResources();
@@ -254,6 +259,7 @@ export class TerminalSessionManager {
         terminal.errorCode = terminal.deadlineError.code;
       }
       terminal.commandStarted = report?.commandStarted;
+      if (report && Number.isSafeInteger(report.peakMemoryBytes) && report.peakMemoryBytes > 0) terminal.peakMemoryBytes = report.peakMemoryBytes;
       terminal.nativeErrorCode = report?.nativeErrorCode || undefined;
       terminal.sandboxPath = report?.sandboxPath;
       terminal.sandboxOperation = report?.sandboxOperation;
@@ -444,6 +450,8 @@ export class TerminalSessionManager {
       shellExecutable: terminal.shellExecutable,
       ...(terminal.exclusiveResources.length ? { exclusiveResources: terminal.exclusiveResources } : {}),
       sandbox: terminal.guarded.sandbox ?? null,
+      ...terminal.guarded.memoryLimits,
+      ...(terminal.peakMemoryBytes === undefined ? {} : { peakMemoryBytes: terminal.peakMemoryBytes }),
       ...terminalTiming(terminal),
       exitCode: terminal.exitCode,
       signal: terminal.signal,

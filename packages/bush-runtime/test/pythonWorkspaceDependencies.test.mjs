@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import JSZip from 'jszip';
+import { activePluginRuntime } from '@cardbush/platform';
 import { ToolRegistry } from '../dist/toolRegistry.js';
 import { registerWorkspacePythonDependencies } from '../dist/workspacePythonDependencies.js';
 import { registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
 import { modelToolDefinitions } from '../dist/mcpToolDiscovery.js';
+import { runResourceManagedCommand } from '../dist/managedProcessCommand.js';
 
 const tool = 'prepare_python_dependencies';
 const index = 'https://pypi.org';
@@ -121,6 +124,61 @@ test('a pinned batch uses one approval, verifies actual wheel hashes, and surviv
   assert.deepEqual(retry.packages.map(p => p.cached), [true, true]);
   assert.equal(f.requests.length, 4, 'the cache works without a metadata request');
 });
+
+const managedPython = process.platform === 'win32' ? activePluginRuntime('python') : undefined;
+test('real Windows pip installs a verified offline wheel and cleans its private temporary directories',
+  { skip: !managedPython, timeout: 120_000 }, async t => {
+    const base = await realpath(tmpdir());
+    const root = await realpath(await mkdtemp(join(base, 'cardbush-python-dependencies-')));
+    t.after(async () => {
+      assert.equal(dirname(root).toLowerCase(), base.toLowerCase());
+      assert.ok(basename(root).startsWith('cardbush-python-dependencies-'));
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    });
+    const workspace = join(root, 'workspace');
+    await mkdir(workspace);
+    const name = 'cardbushfixture', version = '0.0.1', metadata = `${name}-${version}.dist-info`;
+    const zip = new JSZip();
+    const files = {
+      [`${name}/__init__.py`]: 'VALUE = 42\n',
+      [`${metadata}/METADATA`]: `Metadata-Version: 2.1\nName: ${name}\nVersion: ${version}\n\n`,
+      [`${metadata}/WHEEL`]: 'Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n\n',
+    };
+    const records = Object.entries(files).map(([path, contents]) => {
+      zip.file(path, contents);
+      return `${path},sha256=${createHash('sha256').update(contents).digest('base64url')},${Buffer.byteLength(contents)}`;
+    });
+    zip.file(`${metadata}/RECORD`, [...records, `${metadata}/RECORD,,`, ''].join('\n'));
+    const body = await zip.generateAsync({ type: 'nodebuffer' });
+    const filename = `${name}-${version}-py3-none-any.whl`;
+    const wheel = { filename, url: distribution + filename, size: body.length,
+      digests: { sha256: createHash('sha256').update(body).digest('hex') } };
+
+    const registry = new ToolRegistry();
+    registerWorkspacePythonDependencies(registry, {
+      cacheDirectory: join(root, 'cache'), runtime: () => managedPython,
+      loadSandbox: async () => ({ mode: 'auto', network: 'disabled', readableRoots: [], writableRoots: [] }),
+      fetch: async url => {
+        if (String(url) === `${index}/pypi/${name}/${version}/json`) return Response.json({ urls: [wheel] });
+        assert.equal(String(url), wheel.url);
+        return new Response(body);
+      },
+      run: async command => {
+        assert.equal(command.sandbox.network, 'disabled');
+        const result = await runResourceManagedCommand(command);
+        assert.doesNotMatch(result.stderr, /Failed to remove contents in a temporary directory/);
+        return result;
+      },
+    });
+    const registration = registry.resolve(tool);
+    const context = { input: registration.decodeInput({ packages: [{ name, version, imports: [name] }] }), sessionId: 'child', turnId: 'turn',
+      turn: { request: { metadata: { workspaceDir: workspace }, permissionMode: 'ask_for_approval' } } };
+    const admission = await registration.authorize(context);
+    assert.equal(admission.kind, 'ask');
+    const result = await registration.execute({ ...context, capabilityIds: admission.request.capabilityIds });
+    assert.equal(result.status, 'ready', JSON.stringify(result));
+    assert.equal(await readFile(join(result.importRoot, name, '__init__.py'), 'utf8'), files[`${name}/__init__.py`]);
+  });
 
 test('bad wheel tags, metadata URLs and corrupt bytes fail before starting pip', async t => {
   for (const kind of ['compatibility', 'origin', 'integrity']) {

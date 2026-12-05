@@ -6,6 +6,7 @@ function terminalNotice(value: Record<string, unknown>): string | undefined {
   if (failure && value.commandStarted === false) return 'The protected command was not started. Inspect errorCode/nativeErrorCode and sandbox scope; do not treat the supervisor exit code as a command exit.';
   if (failure?.kind === 'permission') return 'The shell reported a permission denial. Check sandbox scope and OS permissions; inspect partial effects before requesting additional_permissions. Changing shells does not grant access.';
   if (failure?.code === 'terminal_working_directory_failed') return failure.message;
+  if (failure?.code === 'resource_memory_limit' || failure?.code === 'resource_memory_pressure') return undefined;
   if (failure) return value.sandbox
     ? 'The command failed inside an active sandbox. Its cause is not established by the exit code or empty output. Inspect diagnostics, cwd and access scope; verify partial effects before retrying.'
     : 'The terminal tool returned, but the command failed. Inspect exitCode, error and output; verify partial effects before retrying.';
@@ -43,7 +44,8 @@ export function projectTerminalResult(result: unknown, maxChars: number): string
   const full = renderTerminalResult(result);
   if (full === undefined || full.length <= maxChars) return full;
   const value = result as Record<string, unknown>;
-  const essentials: Record<string, unknown> = Object.fromEntries(['terminalSessionId', 'state', 'exitCode', 'signal', 'errorCode', 'nativeErrorCode', 'commandStarted', 'supervisorExitCode', 'sandboxPath', 'sandboxOperation', 'cwd', 'resolvedShell'].flatMap(key => {
+  const essentials: Record<string, unknown> = Object.fromEntries(['terminalSessionId', 'state', 'exitCode', 'signal', 'errorCode', 'nativeErrorCode', 'commandStarted', 'supervisorExitCode', 'sandboxPath', 'sandboxOperation', 'cwd', 'resolvedShell',
+    'taskMemoryBytes', 'totalMemoryBytes', 'peakMemoryBytes'].flatMap(key => {
     const item = value[key];
     return item === null || typeof item === 'number' || typeof item === 'string' || typeof item === 'boolean'
       ? [[key, typeof item === 'string' ? item.slice(0, key === 'sandboxPath' ? 1024 : 160) : item]] : [];

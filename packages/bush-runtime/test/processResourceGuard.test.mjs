@@ -314,9 +314,11 @@ test('terminal managers share admission and expose resource failures to the agen
   const budget = governor({ maxConcurrentTasks: 1, taskMemoryBytes: 192 * MiB });
   const first = new TerminalSessionManager({ resourceGovernor: budget });
   const second = new TerminalSessionManager({ resourceGovernor: budget });
+  t.after(async () => { await Promise.all([first.close(), second.close()]); });
   const input = { ownerSessionId: 'one', command: `& '${fixture}' hold`, cwd: fixtureRoot, yieldTimeMs: 100, shell: 'powershell' };
   const running = await first.start(input);
-  t.after(async () => { if (first.list('one').length) await first.stop('one', running.terminalSessionId); });
+  assert.equal(running.taskMemoryBytes, 192 * MiB);
+  assert.equal(running.totalMemoryBytes, budget.limits.totalMemoryBytes);
   await assert.rejects(second.start({ ...input, ownerSessionId: 'two' }), { code: 'resource_capacity_busy' });
   const stopped = await first.stop('one', running.terminalSessionId);
   assert.equal(stopped.state, 'stopped');
@@ -324,6 +326,9 @@ test('terminal managers share admission and expose resource failures to the agen
   while (allocation.state === 'running') allocation = await second.poll('two', { sessionId: allocation.terminalSessionId, yieldTimeMs: 1000 });
   assert.equal(allocation.state, 'failed', JSON.stringify(allocation));
   assert.equal(allocation.errorCode, 'resource_memory_limit');
+  assert.equal(allocation.taskMemoryBytes, 192 * MiB);
+  assert.equal(allocation.totalMemoryBytes, budget.limits.totalMemoryBytes);
+  assert.ok(allocation.peakMemoryBytes > 0, JSON.stringify(allocation));
 });
 
 test('missing native host refuses execution and releases admission', native, async () => {

@@ -137,8 +137,24 @@ module.exports = async ({ run, until, pause, window, root }) => {
         'background completion never restores obsolete response padding');
       await run('cancelAnimationFrame(submissionFrame); updateChat({ sending: false, activeTurnId: "" });');
     }
+    await run(`window.submissionAnimatedSend=chatProps.onSend;
+      updateChat({activeConversationId:'guidance-before-original',messages:submissionHistory,sending:false,activeTurnId:'',draft:'Start a new task',
+      queuedMessages:[],queuedMessageCount:0,
+      onSend:async()=>{updateChat({sending:true,activeTurnId:'submission-turn'});return true;}});`);
+    await until('document.querySelector("textarea[data-composer-input]")?.value === "Start a new task"', 'initial draft before early guidance');
+    await run('submitFromComposer()');
+    await until('chatProps.sending && !chatProps.draft', 'turn starts before its original user bubble arrives');
+    await run('updateChat({draft:"Use the same data"});');
+    await until('document.querySelector("textarea[data-composer-input]")?.value === "Use the same data"', 'early guidance draft');
+    await run('submitFromComposer()');
+    await until('!!document.querySelector(".message-list [data-message-id=submit-guide] .user-bubble")', 'early guidance is visible in the transcript');
+    assert.equal(await run('!!document.querySelector("[data-message-id=submit-guide].user-message-entering, .composer-runtime-rail .runtime-queue-item")'), false,
+      'immediate guidance neither uses normal-send motion nor appears in the queue');
+    await run(`updateChat({messages:[...submissionHistory,
+      {id:'delayed-original',role:'user',content:'Start a new task',turnId:'submission-turn'},chatProps.messages.at(-1)]});`);
+    await until('!!document.querySelector("[data-message-id=delayed-original].user-message-entering")', 'the original message still uses normal-send motion');
     await run(`submissionHistory=[]; submissionFast=false;
-      updateChat({activeConversationId:'submission-empty',messages:[],sending:false,activeTurnId:'',draft:'Start a new task'});`);
+      updateChat({activeConversationId:'submission-empty',messages:[],sending:false,activeTurnId:'',draft:'Start a new task',onSend:submissionAnimatedSend});`);
     await until('!!document.querySelector("textarea[data-composer-input]")', 'empty conversation composer');
     await pause(120);
     await run('submitFromComposer()');

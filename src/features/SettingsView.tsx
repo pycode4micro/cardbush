@@ -569,7 +569,7 @@ export function CacheMaintenancePanel({
 
   const runClear = useCallback(
     async (target: 'conversation' | 'logs' | 'cache') => {
-      if (busyTarget || (runtimeBusy && target !== 'logs')) {
+      if (busyTarget || (runtimeBusy && target === 'conversation')) {
         return;
       }
       const supported =
@@ -630,7 +630,7 @@ export function CacheMaintenancePanel({
   );
   const conversationClearSupported = capabilities.maintenanceConversationHistoryClear;
   const logsClearSupported = capabilities.maintenanceLogsCacheClear;
-  const cacheClearDisabled = Boolean(busyTarget) || runtimeBusy || !logsClearSupported;
+  const cacheClearDisabled = Boolean(busyTarget) || !logsClearSupported;
 
   return (
     <div className="settings-stack">
@@ -712,7 +712,7 @@ export function CacheMaintenancePanel({
             </button>
           </div>
         </div>
-        {runtimeBusy && <small>{uiText(language)('settingsView.historyAndApplicationCachesCanBeCleared')}</small>}
+        {runtimeBusy && <small>{uiText(language)('settingsView.clearConversationHistoryAfterTasksFinish')}</small>}
         {(!conversationClearSupported || !logsClearSupported) && (
           <p className="settings-inline-error">
             {uiText(language)('settingsView.someCacheMaintenanceCapabilitiesAreNotExposed')}

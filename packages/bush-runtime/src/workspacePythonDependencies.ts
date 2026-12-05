@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { copyFile, mkdtemp, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, parse } from 'node:path';
 import { runResourceManagedCommand } from './managedProcessCommand.js';
+import { windowsPythonScratch } from './windowsPythonScratch.js';
 import { commandSandboxPolicyForRequest, type CommandSandboxConfiguration } from './commandSandboxPolicy.js';
 import { getPythonWheel, PythonDependencyError, pythonDigestPattern, pythonPackageIndex, pythonPackageName, type LockedPythonPackage } from './pythonWheelCache.js';
 import { verifyPreparedPythonPackages } from './pythonDependencyVerification.js';
@@ -17,6 +18,14 @@ const namePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const versionPattern = /^[0-9][a-zA-Z0-9.!+_]{0,63}$/;
 const importPattern = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const tagProbe = 'import json; from pip._vendor.packaging.tags import sys_tags; print(json.dumps(list(map(str, sys_tags()))))';
+
+// Isolated Python ignores PYTHONPATH, so invoke the same scratch adapter here.
+const offlinePip = windowsPythonScratch + `
+import os, runpy, sys
+_cardbush_install_scratch(os.environ['TMPDIR'])
+sys.argv.pop(0)
+runpy.run_module('pip', run_name='__main__')
+`;
 
 type Runtime = NonNullable<ReturnType<typeof activePluginRuntime>>;
 interface DependencyToolOptions {
@@ -172,7 +181,8 @@ export function registerWorkspacePythonDependencies(registry: ToolRegistry, opti
         }
         phase = 'install';
         await writeFile(requirements, packageReceipts.map(item => `${item.name}==${item.version} --hash=sha256:${item.sha256}`).join('\n') + '\n', { signal });
-        await run(['-I', '-m', 'pip', '--isolated', 'install', '--prefix', prefix, '--no-index', '--find-links', wheels,
+        const pip = process.platform === 'win32' ? ['-c', offlinePip, 'pip'] : ['-m', 'pip'];
+        await run(['-I', ...pip, '--isolated', 'install', '--prefix', prefix, '--no-index', '--find-links', wheels,
           '--require-hashes', '--only-binary=:all:', '--no-deps', '--no-input', '--no-cache-dir', '--disable-pip-version-check', '-r', requirements], 120_000);
         phase = 'verify';
         await writeFile(verification, JSON.stringify(context.input), { signal });

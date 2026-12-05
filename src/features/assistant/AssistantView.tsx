@@ -83,14 +83,18 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   }, [active, composerPortalTarget]);
   const submittedRef = useRef(submitted); submittedRef.current = submitted;
   const sendingRequest = useRef<string | undefined>(undefined);
-  const queuedMessages = useMemo(() => [...pendingInputs, ...submitted.filter(item => item.entry.delivery && item.state !== 'failed'
-    && !pendingInputs.some(pending => pending.id === item.entry.id)).map(item => ({ id: item.entry.id, text: item.entry.content,
-      createdAt: item.entry.createdAt, delivery: item.entry.delivery! }))]
-    .map(item => ({ ...item, readOnly: true, waitFor: item.delivery === 'queue' ? 'turn' as const : 'step' as const })), [pendingInputs, submitted]);
+  const queuedMessages = useMemo(() => {
+    const pendingIds = new Set(pendingInputs.map(item => item.id));
+    return [
+      ...pendingInputs.filter(item => item.delivery === 'queue'),
+      ...submitted.filter(({ entry, state }) => entry.delivery === 'queue' && state !== 'failed' && !pendingIds.has(entry.id))
+        .map(({ entry }) => ({ id: entry.id, text: entry.content, createdAt: entry.createdAt })),
+    ].map(item => ({ ...item, readOnly: true, waitFor: 'turn' as const }));
+  }, [pendingInputs, submitted]);
   const pageEntries = useMemo(() => {
-    const pendingIds = new Set(queuedMessages.map(item => item.id));
-    return [...entries.filter(entry => isAssistantPageMessage(entry) && !pendingIds.has(entry.id)), ...submitted
-      .filter(item => !pendingIds.has(item.entry.id) && !entries.some(entry => entry.id === item.entry.id)).map(item => item.entry)];
+    const queuedIds = new Set(queuedMessages.map(item => item.id));
+    return [...entries.filter(entry => isAssistantPageMessage(entry) && !queuedIds.has(entry.id)), ...submitted
+      .filter(item => !queuedIds.has(item.entry.id) && !entries.some(entry => entry.id === item.entry.id)).map(item => item.entry)];
   }, [entries, submitted, queuedMessages]);
   const allTasks = useLoopSubagentTasks(sessionId, active && !floating && ready, active && !floating);
   // Reset removes the journal; do not resurrect old tasks in a fresh conversation.
@@ -180,7 +184,8 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       if (!reactionPending.current) setReactions(current => JSON.stringify(current) === JSON.stringify(result.reactions ?? {}) ? current : result.reactions ?? {});
       if (reset && historyLoaded.current) { quoteRevision.current++; quoteRef.current = undefined; setQuote(undefined); setReactions(result.reactions ?? {}); setHighlighted(undefined); closeMessageMenu(); }
       if (historyLoaded.current && !reset && activeRef.current && result.entries.length) {
-        const ids = result.entries.filter(entry => isAssistantPageMessage(entry) && !submittedRef.current.some(item => item.entry.id === entry.id)).map(entry => entry.id);
+        const ids = result.entries.filter(entry => entry.delivery !== 'insert' && isAssistantPageMessage(entry)
+          && !submittedRef.current.some(item => item.entry.id === entry.id)).map(entry => entry.id);
         animateEntries(ids);
       }
       historyLoaded.current = true;
@@ -272,7 +277,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       if (contextVersion !== assistantBackend.contextVersion()) return true;
       const message: SubmittedMessage = { entry, prompt: text, state: 'preparing' };
       setSubmitted(current => [...current.filter(item => item.entry.id !== entry!.id), message]);
-      animateEntries([entry.id]);
+      if (entry.delivery !== 'insert') animateEntries([entry.id]);
       await submit(text, false, entry, contextVersion);
       setSubmitted(current => current.map(item => item.entry.id === entry!.id ? { ...item, state: 'accepted' } : item));
       return true;

@@ -11,6 +11,7 @@ import { ProcessResourceObserver, type ResourceSample } from './processResourceO
 import { LinuxProcessMemory } from './linuxProcessMemory.js';
 import { windowsProcessFailure } from './windowsProcessFailure.js';
 import { prepareExecutionSandbox, type ExecutionSandboxPolicy, type ExecutionSandboxStatus, type PreparedExecutionSandbox } from './executionSandbox.js';
+import type { WindowsTerminalSupport } from './windowsTerminalSupport.js';
 import type { WindowsSandboxScopePool } from './windowsSandboxScope.js';
 
 const MiB = 1024 ** 2;
@@ -273,12 +274,14 @@ export interface GuardedProcess {
   child: ChildProcessWithoutNullStreams;
   protected: boolean;
   sandbox?: ExecutionSandboxStatus;
+  memoryLimits?: Pick<ProcessResourceReport, 'taskMemoryBytes' | 'totalMemoryBytes'>;
   stop: () => void;
   complete: () => Promise<ProcessResourceReport | undefined>;
 }
 
 export interface ManagedProcessOptions {
   sandboxScopePool?: WindowsSandboxScopePool;
+  terminalSupport?: WindowsTerminalSupport;
   executable: string;
   args: string[];
   cwd: string;
@@ -349,7 +352,8 @@ export async function verifyProcessResourceHost(env: NodeJS.ProcessEnv = process
       env, windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024, encoding: 'utf8',
     });
     const capabilities = JSON.parse(stdout);
-    if (capabilities.protocol !== 'cardbush.process-host.v1' || capabilities.sandboxVersion !== 1 || capabilities.sandboxFileVersion !== 3 || capabilities.sandboxScopeVersion !== 4) {
+    if (capabilities.protocol !== 'cardbush.process-host.v1' || capabilities.sandboxVersion !== 1 || capabilities.sandboxFileVersion !== 3 ||
+      capabilities.sandboxScopeVersion !== 4 || capabilities.sandboxTerminalVersion !== 1) {
       throw Error('Incompatible process host capabilities.');
     }
     return hostPath;
@@ -430,7 +434,7 @@ export async function spawnResourceManagedProcess(input: ManagedProcessOptions):
           ? windowsProcessFailure(report.nativeErrorCode, input.executable) : undefined;
         const result = policyFailure ? { ...report, ...policyFailure,
           message: [policyFailure.message, report.message].filter(Boolean).join(' ') } : report;
-        return cleanupFailure ? { ...result, ...cleanupFailure, message: [result.message, cleanupFailure.message].filter(Boolean).join(' ') } : result;
+        return cleanupFailure ? { ...result, code: cleanupFailure.code, message: [result.message, cleanupFailure.message].filter(Boolean).join(' ') } : result;
       } catch {
         const cleanupFailure = await cleanupSandbox(sandbox, lease, !child.pid);
         if (cleanupFailure) return cleanupFailure;
@@ -457,7 +461,8 @@ export async function spawnResourceManagedProcess(input: ManagedProcessOptions):
       } catch { /* Supervisor has not published a phase, or already finished. */ }
       return observedPhase;
     };
-    return { child, resourceId: lease.id, protected: true, markReady: lease.markReady, sandbox: sandbox?.status, stop: lifecycle.stop, complete, phase };
+    return { child, resourceId: lease.id, protected: true, markReady: lease.markReady, sandbox: sandbox?.status, stop: lifecycle.stop, complete, phase,
+      memoryLimits: { taskMemoryBytes: lease.taskMemoryBytes, totalMemoryBytes: lease.totalMemoryBytes } };
   } catch (error) {
     lease.release();
     await sandbox?.dispose(!nativeStarted);

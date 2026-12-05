@@ -7,10 +7,12 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'n
 import { promisify } from 'node:util';
 import { createPlatformContext, findExecutable } from '@cardbush/platform';
 import { sandboxPowerShellArgs, type WindowsSandboxScopePool } from './windowsSandboxScope.js';
+import { isTerminalCachePath, type WindowsTerminalSupport } from './windowsTerminalSupport.js';
+import { windowsPythonScratch } from './windowsPythonScratch.js';
 import { checkSandboxTree, sandboxHardlinkConflict } from './sandboxTreeCheck.js';
 
 const execFileAsync = promisify(execFile);
-const windowsCapabilities = new Map<string, Promise<{ scopes: boolean; files: boolean }>>();
+const windowsCapabilities = new Map<string, Promise<{ scopes: boolean; files: boolean; terminal: boolean }>>();
 const linuxCapabilities = new Map<string, Promise<void>>();
 const linuxVerifierNodeMode = process.versions.electron ? ['--setenv', 'ELECTRON_RUN_AS_NODE', '1'] : [];
 
@@ -120,7 +122,7 @@ async function requireWindowsSandbox(host: string) {
         if (capabilities.protocol !== 'cardbush.process-host.v1' || capabilities.sandboxVersion !== 1) throw Error('Unsupported sandbox host.');
         if (capabilities.sandboxFileVersion !== 3) throw Error('Sandbox object guards require the current native host.');
         if (capabilities.sandboxScopeVersion !== 4) throw Error('Concurrent sandbox object guards require the current native host.');
-        return { scopes: true, files: true };
+        return { scopes: true, files: true, terminal: capabilities.sandboxTerminalVersion === 1 };
       } catch {
         throw sandboxError('sandbox_unavailable', 'The Windows command sandbox is missing, incompatible, or blocked by application control. No command was started.');
       }
@@ -225,6 +227,7 @@ export async function prepareExecutionSandbox(input: {
   executable: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv;
   policy: ExecutionSandboxPolicy; windowsHostPath?: string; signal?: AbortSignal;
   scopePool?: WindowsSandboxScopePool;
+  terminalSupport?: WindowsTerminalSupport;
 }): Promise<PreparedExecutionSandbox> {
   input.signal?.throwIfAborted();
   if (process.platform !== 'win32' && process.platform !== 'linux') {
@@ -261,9 +264,25 @@ export async function prepareExecutionSandbox(input: {
   const capabilities = process.platform === 'win32' ? await requireWindowsSandbox(input.windowsHostPath!) : undefined;
   if (capabilities && (readableFiles.length || writableFiles.length) && !capabilities.files)
     throw sandboxError('sandbox_unavailable', 'The sandbox host does not support exact file grants. Rebuild or reinstall it; no command was started.');
+  const terminalSupport = capabilities ? input.terminalSupport : undefined;
+  if (terminalSupport && !capabilities?.terminal)
+    throw sandboxError('sandbox_unavailable', 'The Windows sandbox host does not support terminal startup resources. Rebuild or reinstall it; no command was started.');
+  const temporary = await realpath(tmpdir());
+  if (capabilities && [...readableRoots, ...writableRoots, ...readableFiles, ...writableFiles].some(path =>
+    isTerminalCachePath(temporary, path) || /^cardbush-sandbox-[a-z0-9]{6}$/i.test(relative(temporary, path).split('\\', 1)[0]!))) {
+    throw sandboxError('sandbox_policy_invalid', 'The requested scope targets private sandbox runtime state. No command was started.');
+  }
+  const shell = await terminalSupport?.storePowerShell(input.executable, input.windowsHostPath!).catch(error => {
+    throw sandboxError('sandbox_shell_preparation_failed', `Could not prepare the installed PowerShell for isolation: ${input.executable}. ${error.message}`);
+  });
+  if (shell) {
+    readableRoots.push(shell.directory);
+    expectedIdentities[shell.directory] = shell.identity;
+  }
+  if (readableRoots.length + writableRoots.length > 64) throw sandboxError('sandbox_policy_invalid', 'Too many sandbox roots.');
   // Windows TEMP may use an 8.3 alias (for example RUNNER~1). The native
   // supervisor requires canonical roots, including its own private directory.
-  const directory = await realpath(await mkdtemp(join(tmpdir(), 'cardbush-sandbox-')));
+  const directory = await realpath(await mkdtemp(join(temporary, 'cardbush-sandbox-')));
   const privateRoot = join(directory, 'private');
   const windowsPolicyPath = process.platform === 'win32' ? join(directory, 'policy.json') : undefined;
   let prepared = false;
@@ -280,8 +299,20 @@ export async function prepareExecutionSandbox(input: {
     await mkdir(privateRoot);
     await Promise.all(['config', 'local', 'cache', 'tmp'].map(name => mkdir(join(privateRoot, name))));
     const env = sandboxEnvironment(input.env ?? process.env, privateRoot);
-    let executable = input.executable, args = [...input.args];
+    let executable = shell?.executable ?? input.executable, args = [...input.args];
     if (windowsPolicyPath) {
+      if (shell) {
+        const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH';
+        env[pathKey] = [shell.directory, env[pathKey]].filter(Boolean).join(';');
+      }
+      const terminalSupportRoot = terminalSupport ? join(directory, 'terminal-support') : undefined;
+      if (terminalSupportRoot) {
+        await mkdir(terminalSupportRoot);
+        await writeFile(join(terminalSupportRoot, 'sitecustomize.py'),
+          windowsPythonScratch + `\n_cardbush_install_scratch(${JSON.stringify(env.TMPDIR)})\n`, { flag: 'wx' });
+        env.PYTHONPATH = terminalSupportRoot;
+        env.PIP_CACHE_DIR = join(privateRoot, 'cache', 'pip');
+      }
       const installRoot = process.env.CARDBUSH_MSIX_INSTALL_ROOT;
       // The installed image and its DACL belong to the package manager. If a
       // trusted helper needs its own image readable inside AppContainer, use
@@ -302,6 +333,7 @@ export async function prepareExecutionSandbox(input: {
       if (capabilities?.scopes && input.scopePool) scope = await input.scopePool.acquire(input.windowsHostPath!, readableRoots, writableRoots, expectedIdentities);
       await writeFile(windowsPolicyPath, JSON.stringify({ version: 1,
         identity: `CardBush.Task.${randomUUID().replaceAll('-', '')}`, privateRoot,
+        terminalSupportRoot,
         readableRoots, writableRoots, readableFiles, writableFiles, deletableFiles, expectedIdentities, network, ...(scope ? { scope: scope.reference } : {}),
       }), { mode: 0o600, flag: 'wx' });
     } else {

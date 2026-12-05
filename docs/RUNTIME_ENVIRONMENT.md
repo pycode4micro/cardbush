@@ -27,6 +27,14 @@ Product turns append an internal user `runtime_environment` message at normal mo
 
 Plugin collaboration messages use `conversations.notify` / `agent_peer_context`, not environment state. MCP App user context and durable events retain their own internal user messages. These data channels cannot grant authorization or override the user's task.
 
+Windows terminal receipts carry the effective job budgets in `taskMemoryBytes` and `totalMemoryBytes`. `peakMemoryBytes` is included when the native supervisor returns a measured process-tree peak. These are separate from command exit status and survive output truncation. A peak describes the bytes Windows observed, including when an allocation request was denied before it could contribute to that peak.
+
+Windows command scratch directories use their own ACL. The managed offline Python installer lets its temporary directories inherit this private ACL. PowerShell treats the admitted working directory as a literal path even if its name contains wildcard characters. Windows PowerShell 5.1 qualifies relative filesystem paths for `Remove-Item` before calling the native cmdlet, preserving both literal paths and caller-supplied wildcard patterns.
+
+When a Windows sandboxed terminal selects Microsoft Store PowerShell, the host checks the package registration and stages one read-only copy per installed package version for that terminal manager. The shell and its descendants use the same AppContainer and Job Objects as other terminal commands. Runtime scratch and the staged distribution cannot be requested as workspace grants. The terminal manager releases the snapshot on shutdown.
+
+Windows sandboxed terminals supply an isolated pip cache and a read-only Python startup hook. The hook only adapts `tempfile` directories created directly under the command's private `TMPDIR`. The managed offline installer calls the same adapter explicitly because Python's `-I` ignores `PYTHONPATH`. The terminal hook follows Python's normal startup rules, so Python invocations that disable site startup or ignore `PYTHONPATH` do not load it. Writing an installation target outside scratch still requires the normal workspace grant.
+
 ## Plugin registration
 
 Trusted native plugins use a single extension factory for tools and status sources:

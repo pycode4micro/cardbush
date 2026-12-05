@@ -76,3 +76,13 @@ test('a verified PowerShell launch rejection is distinct from discovery and comm
   const text = projectTerminalResult({ ...result, environmentDiagnostic: diagnostic, stdout: 'large\n'.repeat(10000) }, 0);
   assert.match(text, /shell_launch_failed/); assert.match(text, /executable_found_on_host/);
 });
+
+test('a compact terminal failure retains native memory measurements and limits', () => {
+  const receipt = { state: 'failed', commandStarted: true, exitCode: 1, errorCode: 'resource_memory_limit',
+    taskMemoryBytes: 192 * 1024 ** 2, totalMemoryBytes: 512 * 1024 ** 2, peakMemoryBytes: 180 * 1024 ** 2, sandbox,
+    stdout: 'rendering\n'.repeat(10_000), stderr: '' };
+  const projected = JSON.parse(projectTerminalResult(receipt, 0));
+  assert.equal(projected.errorCode, receipt.errorCode);
+  for (const key of ['taskMemoryBytes', 'totalMemoryBytes', 'peakMemoryBytes']) assert.equal(projected[key], receipt[key]);
+  assert.equal(projected.runtime_notice, undefined);
+});

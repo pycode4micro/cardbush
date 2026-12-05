@@ -565,7 +565,7 @@ export function ChatPanel({
       : new Set<string>();
     for (let index = renderMessages.length - 1; index >= 0; index -= 1) {
       const message = renderMessages[index];
-      if (message?.role === 'user' && !previousIds.has(message.id)) {
+      if (message?.role === 'user' && !isTurnGuidanceMessage(message) && !previousIds.has(message.id)) {
         return message.id;
       }
     }
@@ -1507,12 +1507,8 @@ export function ChatPanel({
         break;
       }
     }
-    if (
-      submittedUserIndex >= 0 &&
-      previous.conversationId === activeConversationId &&
-      Date.now() <= pendingSubmittedUserEntryUntilRef.current
-    ) {
-      const messageId = renderMessages[submittedUserIndex].id;
+    if (pendingSubmittedUserEntryMessageId && previous.conversationId === activeConversationId) {
+      const messageId = pendingSubmittedUserEntryMessageId;
       pendingSubmittedUserEntryUntilRef.current = 0;
       setEnteringUserMessageIds((current) => {
         if (current.has(messageId)) return current;
@@ -1568,6 +1564,7 @@ export function ChatPanel({
     reconcileTranscriptLayout,
     focusSubmittedUserMessage,
     loading,
+    pendingSubmittedUserEntryMessageId,
     renderMessages,
     sending,
     setScrollBottomVisible,
