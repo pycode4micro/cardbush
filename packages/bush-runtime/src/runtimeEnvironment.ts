@@ -98,24 +98,30 @@ export class RuntimeEnvironment {
   async message(request: EnvironmentRequest, history: ModelMessage[], signal?: AbortSignal): Promise<ModelMessage | undefined> {
     const snapshot = await this.snapshot(request, signal, true);
     const previous: Record<string, unknown> = Object.create(null);
-    let found = false;
+    const observation = renderPromptTemplate('runtime-environment-observation');
+    let hasSnapshot = false;
+    let hasObservation = false;
     for (let index = history.length - 1; index >= 0; index--) {
       const message = history[index]!;
       if (message.role !== 'user' || message.name !== 'runtime_environment' || message.visibility !== 'internal') continue;
       try {
         const fact = JSON.parse(message.content);
-        if (fact.protocol !== snapshot.protocol || fact.sessionId !== request.sessionId) continue;
-        if (!fact.sections || !['snapshot', 'update'].includes(fact.kind)) continue;
-        for (const [name, value] of Object.entries(fact.sections)) if (!Object.hasOwn(previous, name)) previous[name] = value;
-        if (fact.kind === 'snapshot') { found = true; break; }
+        if (fact.protocol !== snapshot.protocol || !fact.sections || !['snapshot', 'update'].includes(fact.kind)) continue;
+        // Forks can retain the shared instructions, but only this session's facts form its baseline.
+        if (fact.observation === observation) hasObservation = true;
+        if (!hasSnapshot && fact.sessionId === request.sessionId) {
+          for (const [name, value] of Object.entries(fact.sections)) if (!Object.hasOwn(previous, name)) previous[name] = value;
+          hasSnapshot = fact.kind === 'snapshot';
+        }
+        if (hasSnapshot && hasObservation) break;
       } catch { /* Old or summarized facts are not a current snapshot. */ }
     }
-    const changes = Object.fromEntries(Object.entries(snapshot.sections).filter(([name, value]) => !found || canonical(value) !== canonical(previous[name])));
-    if (found) for (const name of Object.keys(previous)) if (!(name in snapshot.sections) && previous[name] !== null) changes[name] = null;
-    if (!Object.keys(changes).length) return;
+    const changes = Object.fromEntries(Object.entries(snapshot.sections).filter(([name, value]) => !hasSnapshot || canonical(value) !== canonical(previous[name])));
+    if (hasSnapshot) for (const name of Object.keys(previous)) if (!(name in snapshot.sections) && previous[name] !== null) changes[name] = null;
+    if (hasObservation && !Object.keys(changes).length) return;
     return { role: 'user', name: 'runtime_environment', visibility: 'internal', content: canonical({
-      ...snapshot, kind: found ? 'update' : 'snapshot', sections: changes,
-      observation: renderPromptTemplate('runtime-environment-observation'),
+      ...snapshot, kind: hasSnapshot ? 'update' : 'snapshot', sections: changes,
+      ...(!hasObservation && { observation }),
     }) };
   }
   close() { this.sources.clear(); this.owners.clear(); }

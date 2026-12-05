@@ -7,6 +7,7 @@ import { join, dirname, resolve } from 'node:path';
 import { assistantProfileSchema, PERSONAL_ASSISTANT_SESSION as id } from '@cardbush/bush-protocol';
 import { AssistantConversation } from '../dist/assistantConversation.js';
 import { InMemoryRuntimeEventLog } from '../dist/runtimeEventLog.js';
+import { RuntimeEnvironment } from '../dist/runtimeEnvironment.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
 import { modelReplayMatches } from '../dist/modelReplay.js';
 import { validateConversation } from '../dist/sessionStore.js';
@@ -222,15 +223,18 @@ test('large configured assistant context is not compacted at the old 20k-charact
 
 test('pressure checkpoints complete tool exchanges, retains source, and restores the compact prefix after restart', async t => {
   const requests = [], registry = new ToolRegistry();
+  const environment = new RuntimeEnvironment();
   registerContextCompactionTool(registry, () => assert.fail('only the maintenance transaction accepts a checkpoint'));
   const f = fixture(t, { async *stream(request) {
     requests.push(structuredClone(request));
     yield* reply(request, request.tools[0]?.name === 'checkpoint_context'
       ? { calls: [{ id: `checkpoint-${requests.length}`, name: 'checkpoint_context', args: { updates: [{ source: 0, summary: 'The report was inspected. Keep its constraints and wait for the user.' }] } }] }
       : { text: 'Ready.' });
-  } }, undefined, () => registry.definitions().find(tool => tool.name === 'checkpoint_context'));
+  } }, undefined, () => registry.definitions().find(tool => tool.name === 'checkpoint_context'), environment);
   const app = f.create(); app.journal.append(id, entry('old'));
+  const originalEnvironment = await environment.message(parent, []);
   app.journal.modelHistory(id).append([{ role: 'user', content: 'old' },
+    originalEnvironment,
     { role: 'assistant', content: '', toolCalls: [{ id: 'old-call', name: 'subagent', argumentsText: '{"prompt":"Inspect"}' }] },
     { role: 'tool', toolCallId: 'old-call', content: 'receipt-marker: Important report constraints. '.repeat(4000) },
     { role: 'assistant', content: 'Report received.', toolCalls: [] }], ['old']);
@@ -241,11 +245,19 @@ test('pressure checkpoints complete tool exchanges, retains source, and restores
   const before = requests.at(-1); validateConversation(before.messages);
   assert.ok(before.messages.some(m => m.name === 'conversation_memory'));
   assert.ok(!before.messages.some(m => m.role === 'tool'));
+  const observations = request => request.messages.filter(m => m.name === 'runtime_environment').map(m => JSON.parse(m.content));
+  const guide = JSON.parse(originalEnvironment.content).observation;
+  assert.ok(guide);
+  assert.deepEqual(observations(before).map(fact => [fact.kind, fact.observation]),
+    [['update', undefined], ['snapshot', guide]], 'the surviving delta is followed by a complete baseline');
   const source = readFileSync(join(f.root, readdirSync(f.root).find(n => n.endsWith('.model.jsonl'))), 'utf8');
   assert.ok(source.includes('receipt-marker') && source.includes('old-call'), 'original exchanges remain available in the append-only log');
   app.assistant.close(); const restarted = f.create(); restarted.send('follow-up'); await until(() => !restarted.read().busy);
   assert.equal(restarted.read().error, '');
   assert.deepEqual(requests.at(-1).messages.slice(0, before.messages.length), before.messages);
+  assert.deepEqual(observations(requests.at(-1)).filter(fact => fact.observation).map(fact => fact.observation), [guide]);
+  const beforeWire = toResponsesCreateParams(before).input;
+  assert.deepEqual(toResponsesCreateParams(requests.at(-1)).input.slice(0, beforeWire.length), beforeWire);
 });
 
 test('foreground pressure retains exact correction and compact receipts without waiting for a summary', async t => {

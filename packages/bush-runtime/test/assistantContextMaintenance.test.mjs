@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AssistantContextMaintenance, assistantCheckpointPlan } from '../dist/assistantContextMaintenance.js';
 import { AssistantModelHistory } from '../dist/assistantModelHistory.js';
+import { RuntimeEnvironment } from '../dist/runtimeEnvironment.js';
 import { registerContextCompactionTool } from '../dist/contextCompaction.js';
 import { ToolRegistry } from '../dist/toolRegistry.js';
 import { validateConversation } from '../dist/sessionStore.js';
@@ -26,6 +27,23 @@ async function* checkpoint(request,summary='User constraints and identifiers ret
   yield {...base,sequence:0,kind:'tool_call_delta',index:0,toolCallId:'checkpoint',nameDelta:'checkpoint_context',argumentsDelta:JSON.stringify({updates:[{source:0,summary}]})};
   yield {...base,sequence:1,kind:'response_completed',finishReason:'tool_calls'};
 }
+test('approval updates do not trigger an idle checkpoint just by repeating environment instructions', async () => {
+  const env = new RuntimeEnvironment();
+  let pending;
+  env.register('approval', () => ({ pending }));
+  const request = { ...parent, metadata: { contextWindowTokens: 24000 } };
+  const state = { through: 0, summary: '', memory: '', messages: [] };
+  for (pending = 0; pending < 20; pending++) {
+    state.messages.push({ role: 'user', content: 'Review request ' + pending });
+    state.messages.push(await env.message(request, state.messages));
+    state.messages.push({ role: 'assistant', content: 'Approved.', toolCalls: [] });
+  }
+  assert.equal(assistantCheckpointPlan(state, request), undefined);
+  const guide = JSON.parse(state.messages[1].content).observation;
+  const repeated = state.messages.map(m => m.name === 'runtime_environment'
+    ? { ...m, content: JSON.stringify({ ...JSON.parse(m.content), observation: guide }) } : m);
+  assert.ok(assistantCheckpointPlan({ ...state, messages: repeated }, request), 'the same workload with the old repeated guide crosses the threshold');
+});
 test('idle checkpoint bounds the working set, preserves complete exchanges, IDs and original source across restart',async t=>{
   const f=fixture(t), before=f.history.read(), requests=[];
   const plan=assistantCheckpointPlan(before,parent);assert.ok(plan);validateConversation(plan.messages);

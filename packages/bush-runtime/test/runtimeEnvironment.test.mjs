@@ -78,12 +78,66 @@ test('environment scopes agents to the project or family and emits only changed 
   const second = await env.message(root, [first]);
   assert.deepEqual(JSON.parse(second.content).sections, { bridge: { online: false } });
   assert.equal(JSON.parse(second.content).kind, 'update');
+  assert.ok(snapshot.observation);
+  assert.equal(Object.hasOwn(JSON.parse(second.content), 'observation'), false);
   assert.equal(await env.message(root, [first, second]), undefined);
   assert.equal(JSON.parse((await env.message(root, [])).content).kind, 'snapshot', 'compaction without facts gets a fresh snapshot');
   assert.equal(JSON.parse((await env.message(root, [second])).content).kind, 'snapshot', 'an orphaned update is not a full baseline');
   remove();
   assert.deepEqual(JSON.parse((await env.message(root, [first, second])).content).sections, { bridge: null }, 'removed sources invalidate old observations');
   env.close(); assert.equal(registry.get('root').status, 'running', 'closing observation does not own agent lifetime');
+});
+
+test('a child reuses visible environment instructions but keeps its own facts and restores only what compaction removed', async () => {
+  const env = new RuntimeEnvironment();
+  const parent = request('parent');
+  const child = request('child', { agentRole: 'child', parentSessionId: parent.sessionId });
+  const inherited = await env.message(parent, []);
+  const guide = JSON.parse(inherited.content).observation;
+  env.register('local', ({ request }) => request.sessionId);
+  const own = await env.message(child, [inherited]);
+  const snapshot = JSON.parse(own.content);
+  assert.equal(snapshot.kind, 'snapshot');
+  assert.equal(snapshot.sections.local, child.sessionId);
+  assert.equal(snapshot.observation, undefined);
+  assert.equal(await env.message(child, [inherited, own]), undefined);
+
+  // The parent's guide was compacted; the child's facts are still visible.
+  const restored = await env.message(child, [own]);
+  const restoredFact = JSON.parse(restored.content);
+  assert.equal(restoredFact.kind, 'update');
+  assert.equal(restoredFact.observation, guide);
+  assert.deepEqual(restoredFact.sections, {});
+  assert.equal(await env.message(child, [own, restored]), undefined);
+
+  // Conversely, a surviving update with the guide is not a complete snapshot.
+  const rebuilt = await env.message(child, [restored]);
+  assert.equal(JSON.parse(rebuilt.content).kind, 'snapshot');
+  assert.deepEqual(JSON.parse(rebuilt.content).sections, snapshot.sections);
+  assert.equal(JSON.parse(rebuilt.content).observation, undefined);
+  assert.equal(await env.message(child, [restored, rebuilt]), undefined);
+});
+
+test('successive child turns append changed facts after the same cached prefix', async t => {
+  const seen = [];
+  let revision = 1;
+  const host = new InMemoryRuntimeHost({ registerDefaultWorkspaceTools: false,
+    environmentSources: { document: () => ({ revision }) },
+    provider: { async *stream(req) { seen.push(structuredClone(req)); yield* answer(req); } } });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const child = request('worker', { agentRole: 'child', parentSessionId: 'parent' });
+  const run = () => host.runSessionTurn({ ...child, turnId: 'turn-' + revision, requestId: 'request-' + revision,
+    inputMessages: [{ messageId: 'input-' + revision, message: { role: 'user', content: 'Read revision ' + revision } }] });
+  assert.equal((await run()).payload.status, 'completed');
+  revision++;
+  assert.equal((await run()).payload.status, 'completed');
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[1].messages.slice(0, seen[0].messages.length), seen[0].messages);
+  const observations = seen[1].messages.filter(m => m.name === 'runtime_environment');
+  assert.ok(observations.every(m => m.role === 'user' && m.visibility === 'internal'));
+  const facts = observations.map(m => JSON.parse(m.content));
+  assert.deepEqual(facts.map(f => [f.kind, Boolean(f.observation), f.sections.document.revision]),
+    [['snapshot', true, 1], ['update', false, 2]]);
 });
 
 test('local terminal choices are delivered in the first request only to a turn with terminal execution', async t => {
