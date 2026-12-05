@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { ToolRegistry } from '@cardbush/bush-runtime';
-import { McpClientManager } from '../dist/index.js';
+import { ToolRegistry, ToolExecutionCoordinator, registerMcpDiscovery } from '@cardbush/bush-runtime';
+import { McpClientManager, mcpDiscoveryIssue } from '../dist/index.js';
 import { ManagedStdioClientTransport, stdioEnvironment } from '../dist/managedStdio.js';
 
 const windows = { skip: process.platform !== 'win32', timeout: 15_000 };
@@ -87,6 +87,62 @@ test('a missing command reports its launch error rather than only a closed conne
   assert.equal(result.servers[0].health, 'unavailable');
   assert.match(result.servers[0].lastError, /ENOENT/);
   assert.equal(result.servers[0].restartAttempts, 0);
+});
+
+test('discovery keeps healthy tools, reuses the failed handshake and recovers after a dependency repair', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cardbush-discovery-'));
+  const registry = new ToolRegistry(), manager = new McpClientManager({ registry });
+  t.after(async () => { await manager.close(); await rm(dir, { recursive: true, force: true }); });
+  const ids = ['assets', 'clips', 'audio'];
+  const script = `
+    import { appendFileSync } from 'node:fs';
+    import { pathToFileURL } from 'node:url';
+    import { McpServer } from '@modelcontextprotocol/server';
+    import { serveStdio } from '@modelcontextprotocol/server/stdio';
+    appendFileSync(process.env.STARTS, 'start\\n');
+    if (process.env.MODULE_PATH) await import(pathToFileURL(process.env.MODULE_PATH).href);
+    await serveStdio(() => {
+      const server = new McpServer({ name:'fixture', version:'1' });
+      server.registerTool('lookup', {}, async () => { throw Error('Discovery must not call business tools'); });
+      return server;
+    });`;
+  const modulePath = join(dir, 'dependency.mjs');
+  const config = { protocol: 'bush.mcp_snapshot.v2', snapshotId: 'sources', revision: 1, servers: ids.map(id => ({
+    id, transport: { kind: 'stdio', command: process.execPath, args: ['--input-type=module', '-e', script],
+      env: { STARTS: join(dir, id), ...(id === 'assets' ? { MODULE_PATH: modulePath } : {}) } },
+  })) };
+  registerMcpDiscovery(registry, undefined, async (id, signal) => {
+    if (id) await manager.waitForServer(id, signal);
+    return manager.snapshot().servers.map(server => ({ server: server.id, description: server.id, failure: mcpDiscoveryIssue(server) }));
+  });
+  await manager.apply(config);
+  const coordinator = new ToolExecutionCoordinator({ registry });
+  const request = { sessionId: 's', turnId: 't', tools: registry.definitions(), metadata: {
+    mcpCatalogUpdates: 'additions', mcpToolDiscovery: true, agentRole: 'child', inheritedPluginDiscovery: true,
+  } };
+  let ordinal = 0;
+  const search = input => coordinator.execute({ protocol: 'bush.tool_call.v1', id: 'search-' + ++ordinal, name: 'search_plugins', argumentsText: JSON.stringify(input) },
+    { requestId: 'r', sessionId: 's', turnId: 't', round: 1, ordinal }, undefined, { request, contextMessages: [] });
+  for (let i = 0; i < 2; i++) {
+    const failed = await search({ query: '*', server: 'assets' });
+    assert.equal(failed.error.code, 'mcp_discovery_unavailable');
+    assert.match(failed.error.message, /dependency\.mjs/);
+    assert.deepEqual(failed.execution, { dispatch: 'started', effects: 'none', result: 'known', recovery: 'inspect_existing' });
+    assert.equal(failed.error.details.targetDispatched, false);
+    assert.equal(failed.error.details.nextAction, 'inspect_service_then_reconnect');
+    const all = await search({ query: '*', mode: 'mcp' });
+    assert.deepEqual(all.result.matches.map(item => item.server).sort(), ['audio', 'clips']);
+    assert.deepEqual(all.result.unavailable_servers, [{ server: 'assets', code: 'MCP_PROCESS_EXITED', phase: 'handshake',
+      exitCode: 1, nextAction: 'inspect_service_then_reconnect' }]);
+    assert.equal(all.result.available_servers, undefined);
+  }
+  assert.equal((await search({ query: '', server: 'assets' })).execution.recovery, 'correct_input');
+  assert.equal(await readFile(join(dir, 'assets'), 'utf8'), 'start\n');
+  await writeFile(modulePath, 'export {};');
+  await manager.refresh('assets', config);
+  assert.deepEqual((await search({ query: '*', server: 'assets' })).result.matches.map(item => item.name), ['mcp__assets__lookup']);
+  assert.equal((await search({ query: '*', mode: 'mcp' })).result.unavailable_servers, undefined);
+  for (const id of ids) assert.equal(await readFile(join(dir, id), 'utf8'), id === 'assets' ? 'start\nstart\n' : 'start\n');
 });
 
 test('native exit receipts retain the exit code and resource limits', { timeout: 15_000 }, async t => {

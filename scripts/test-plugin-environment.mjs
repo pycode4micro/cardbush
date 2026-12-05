@@ -10,6 +10,8 @@ import { loadEnabledProductPluginMcpServers, loadProductPluginCatalog } from '..
 import { PluginConnectionManager } from '../dist-electron/pluginConnectionManagement.mjs';
 import { pluginMcpServer } from '../dist-electron/pluginMcpConfiguration.mjs';
 import { MissingPluginEnvironmentError, pluginDataDirectory, pluginHostEnvironment } from '../dist-electron/pluginEnvironment.js';
+import { pluginDependencyDirectory } from '../dist-electron/pluginDependencies.mjs';
+import { pluginRuntimeExecutable } from '@cardbush/platform';
 
 const execute = promisify(execFile);
 const absent = 'CARDBUSH_TEST_PLUGIN_UNCONFIGURED_37CB';
@@ -79,6 +81,16 @@ test('missing user configuration warns but permits installation and cannot launc
   assert.deepEqual(preview.warnings, [{ code: 'variables', detail: absent }]);
   await f.service.install(preview.token);
   assert.deepEqual((await f.load()).map(server => server.id), ['plugin_demo_ready'], 'an optional incomplete connection does not block healthy ones');
+  const directory = [];
+  await loadEnabledProductPluginMcpServers([{ path: f.installedRoot, source: 'user' }], f.config, [], f.dataRoot,
+    entry => { directory.push(entry); return false; });
+  const blocked = directory.find(item => item.id === 'plugin_demo_needsConfig');
+  assert.equal(blocked.environmentError.code, 'plugin_environment_missing');
+  assert.equal(directory.find(item => item.id === 'plugin_demo_ready').environmentError, undefined);
+  await assert.rejects(blocked.load(), error => error.code === 'plugin_environment_missing');
+  process.env[absent] = 'repaired-in-fixture';
+  try { assert.equal((await blocked.load()).transport.env.TOKEN, 'repaired-in-fixture'); }
+  finally { delete process.env[absent]; }
   const plugins = (await loadProductPluginCatalog([{ path: f.installedRoot, source: 'user' }])).map(plugin => ({ ...plugin, installed: true, enabled: true, config: {} }));
   const manager = new PluginConnectionManager({ apps: { read: async () => ({ revision: 1, plugins }) }, mcp: { read: async () => ({ servers: [] }) },
     pluginDataRoot: f.dataRoot, refresh: async () => assert.fail('diagnostics must not start services'), runtime: async () => ({ runtime: null }) });
@@ -95,6 +107,26 @@ test('fallbacks do not require configuration and explicit connection settings re
   const declaration = { command: 'node', args: ['${' + absent + ':-default-value}', '${' + absent + ':-}'] };
   assert.deepEqual(pluginMcpServer('demo', 'echo', '/fixture', declaration, {}).transport.args, ['default-value', '']);
   assert.throws(() => pluginMcpServer('demo', 'echo', '/fixture', { command: 'node', args: ['${' + absent + '}'] }, {}), MissingPluginEnvironmentError);
+});
+
+test('a missing receipt-bound interpreter remains discoverable and can be resolved after package repair', async t => {
+  const f = await fixture(t, { assets: { command: 'python', args: ['server.py'] } });
+  await f.service.install((await f.preview()).token);
+  const receipts = join(f.installedRoot, 'demo', pluginDependencyDirectory);
+  const receipt = join(receipts, 'runtime.json'), version = '999.123.456';
+  await assert.rejects(stat(pluginRuntimeExecutable('python', version)), { code: 'ENOENT' });
+  await mkdir(receipts); await writeFile(receipt, JSON.stringify({ python: version }));
+  const entries = [];
+  assert.deepEqual(await loadEnabledProductPluginMcpServers([{ path: f.installedRoot, source: 'user' }], f.config, [], f.dataRoot,
+    entry => { entries.push(entry); return true; }), []);
+  const [assets] = entries;
+  assert.equal(assets.id, 'plugin_demo_assets');
+  assert.equal(assets.environmentError.code, 'plugin_dependency_runtime_unavailable');
+  await assert.rejects(assets.load(), { code: 'plugin_dependency_runtime_unavailable' });
+  await rm(receipt);
+  const repaired = await assets.load();
+  assert.equal(repaired.id, assets.id);
+  assert.deepEqual(repaired.transport.args, ['server.py']);
 });
 
 test('URL variables warn without turning configuration into an installation blocker', async t => {

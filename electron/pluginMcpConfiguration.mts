@@ -6,6 +6,7 @@ type Json = Record<string, unknown>;
 const record = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
 const text = (value: unknown) => typeof value === 'string' ? value : '';
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined;
+export const pluginMcpServerId = (pluginId: string, name: string) => `plugin_${pluginId.replaceAll('.', '_')}_${name}`;
 
 /** One resolver for runtime loading and configuration/credential validation. */
 export function resolvePluginMcpConnection(pluginId: string, name: string, root: string,
@@ -67,10 +68,10 @@ export function pluginMcpServer(pluginId: string, name: string, root: string, de
   try { runtime = command ? installedPluginDependencyRuntime(root, command) : undefined; }
   catch (error) {
     if ((error as { code?: string }).code !== 'plugin_dependency_runtime_unavailable') throw error;
-    throw new MissingPluginEnvironmentError(pluginId, name, new Set(), (policy.required ?? server.required) === true, (error as Error).message);
+    throw new MissingPluginEnvironmentError(pluginId, name, new Set(), (policy.required ?? server.required) === true, (error as Error).message, 'plugin_dependency_runtime_unavailable');
   }
   const result = {
-    id: `plugin_${pluginId.replaceAll('.', '_')}_${name}`,
+    id: pluginMcpServerId(pluginId, name),
     ...(['auto', 'legacy', 'modern'].includes(String(server.versionMode)) ? { versionMode: server.versionMode } : {}),
     pluginId,
     transport: kind === 'stdio' ? { kind, command: runtime?.executable ?? command, args: (strings(server.args) ?? []).map(expand), cwd: server.cwd ? resolve(root, expand(server.cwd)) : root, env: { ...env, ...runtime?.env } }

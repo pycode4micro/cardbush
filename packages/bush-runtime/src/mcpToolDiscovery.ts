@@ -3,7 +3,7 @@ import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.j
 import { createHash } from 'node:crypto';
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { projectBuiltinDefinitions, synchronizeBuiltinSchemas } from './builtinToolDisclosure.js';
-import { searchLimitParameter, searchResultLimitSchema, toolDefinitionSchema, type ModelMessage, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
+import { searchLimitParameter, searchResultLimitSchema, toolDefinitionSchema, type McpDiscoveryIssue, type ModelMessage, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
 import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
 import { MCP_HOST_CAPABILITIES } from './mcpHostCapabilities.js';
 import { resolveToolReferenceName, unknownToolReferenceError, wrongToolRouteError } from './toolReferenceNames.js';
@@ -15,7 +15,7 @@ import { resolveSearchResultLimit, type SearchResultLimitProvider } from './sear
 import { MCP_SEARCH_CURSOR_LIMIT, MCP_SEARCH_QUERY_LIMIT, mcpSearchFingerprint, rankMcpTools, readMcpSearchCursor, writeMcpSearchCursor, type McpSearchCursor } from './mcpToolSearch.js';
 
 export const MCP_DISCOVERY_PROTOCOL = 'bush.mcp_discovery.v1';
-export type PreparePluginSearch = (server?: string, signal?: AbortSignal) => Promise<Array<{ server: string; description: string }>>;
+export type PreparePluginSearch = (server?: string, signal?: AbortSignal) => Promise<Array<{ server: string; description: string; failure?: McpDiscoveryIssue }>>;
 function canOpenPluginServer(request: ModelRequest) {
   return request.metadata.mcpCatalogUpdates === 'additions' && request.metadata.mcpPluginDiscovery !== false &&
     request.metadata.toolExecutionPolicy !== 'none' && !request.metadata.pluginAgentId && !request.metadata.automationRunId &&
@@ -299,16 +299,20 @@ export function registerMcpDiscovery(registry: ToolRegistry, loadSearchResultLim
       }
       synchronizeMcpCatalog(registry, request);
       const visibleServers = new Set(request.tools.map(tool => registry.resolve(tool.name)?.mcpHook?.server));
-      standby = standby.filter(item => !visibleServers.has(item.server));
+      standby = standby.filter(item => item.failure || !visibleServers.has(item.server));
     }
+    const unavailable = standby.flatMap(item => item.failure ? [item.failure] : []);
+    const unavailableIds = new Set(unavailable.map(item => item.server));
     const visible = new Set(request.tools.map(tool => tool.name));
     const catalog = request.tools.flatMap(tool => {
       const definition = available(registry, request, tool.name, visible);
       if (!definition || childAgentToolDenial(request, registry.resolve(tool.name)!)) return [];
       const mcp = registry.resolve(tool.name)!.mcpHook!;
-      return server && mcp.server !== server ? [] : [{ definition, server: mcp.server, tool: mcp.tool }];
+      return unavailableIds.has(mcp.server) || server && mcp.server !== server ? [] : [{ definition, server: mcp.server, tool: mcp.tool }];
     });
-    return { candidates: rankMcpTools(catalog, query), standby };
+    return { candidates: rankMcpTools(catalog, query),
+      standby: standby.filter(item => !item.failure),
+      unavailable: server ? [] : unavailable };
   }
   function mcpCard(candidate: ReturnType<typeof rankMcpTools>[number], loaded: LoadedTools) {
     const description = discoveryDescription(candidate.definition.description);
@@ -316,9 +320,9 @@ export function registerMcpDiscovery(registry: ToolRegistry, loadSearchResultLim
       server: candidate.server, tool: candidate.tool, loaded: loaded.has(candidate.definition.name) && loaded.get(candidate.definition.name) === revision(registry, candidate.definition) };
   }
   configurePluginSearch(registry, { loadSearchResultLimit, packages, mcp: async (request, query, server, signal) => {
-    const { candidates, standby } = await searchMcp(request, query, server, signal);
+    const { candidates, standby, unavailable } = await searchMcp(request, query, server, signal);
     const loaded = loadedTools(registry, request);
-    return { standby, matches: candidates.map(candidate => ({ score: query === '*' ? 1 : candidate.score, card: { kind: 'mcp', ...mcpCard(candidate, loaded) } })) };
+    return { standby, unavailable, matches: candidates.map(candidate => ({ score: query === '*' ? 1 : candidate.score, card: { kind: 'mcp', ...mcpCard(candidate, loaded) } })) };
   } });
   const manifest = { effect_kind: 'observation' as const, operation: 'mcp.search', risk: 'low' as const, owner: 'runtime', dispatch_scope: 'parent_session' as const, mutating: false };
   registry.register<{ query: string; server?: string; limit?: number; cursor?: McpSearchCursor }>({
@@ -344,7 +348,7 @@ export function registerMcpDiscovery(registry: ToolRegistry, loadSearchResultLim
     execute: async context => {
       if (!context.turn) throw new Error('MCP discovery requires a task.');
       const request = context.turn.request, limit = await resolveSearchResultLimit(context.input.limit, loadSearchResultLimit);
-      const { candidates, standby } = await searchMcp(request, context.input.query, context.input.server, context.signal);
+      const { candidates, standby, unavailable } = await searchMcp(request, context.input.query, context.input.server, context.signal);
       const fingerprint = mcpSearchFingerprint(request.sessionId, context.input.query, context.input.server, candidates);
       if (context.input.cursor && context.input.cursor.fingerprint !== fingerprint) throw Object.assign(new Error('This MCP search cursor belongs to another conversation or its results changed. Start a new search; no page was skipped.'), { code: 'mcp_search_cursor_stale' });
       const loaded = loadedTools(registry, request), offset = context.input.cursor?.offset ?? 0;
@@ -353,6 +357,7 @@ export function registerMcpDiscovery(registry: ToolRegistry, loadSearchResultLim
       remember(registry, request, loaded);
       const next = offset + matches.length;
       return { protocol: MCP_DISCOVERY_PROTOCOL, sessionId: request.sessionId, action: 'search', matches, total: candidates.length,
+        ...(unavailable.length ? { unavailable_servers: unavailable } : {}),
         ...(standby.length && !context.input.server ? { available_servers: standby, instruction: 'Search again with the exact server ID to load its tools on demand.' } : {}),
         more: candidates.length > next, query: context.input.query,
         _searchPage: { query: context.input.query, ...(context.input.server ? { server: context.input.server } : {}), offset, fingerprint },

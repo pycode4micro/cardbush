@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { searchLimitParameter, searchResultLimitSchema, type ModelRequest } from '@cardbush/bush-protocol';
+import { searchLimitParameter, searchResultLimitSchema, type McpDiscoveryIssue, type ModelRequest } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 import { discoveryDescription } from './catalogPage.js';
 import { MCP_SEARCH_CURSOR_LIMIT, MCP_SEARCH_QUERY_LIMIT } from './mcpToolSearch.js';
@@ -45,14 +45,14 @@ export type PluginPackageSource = () => Promise<{ packages: PluginPackage[] }>;
 type Server = { server: string; description: string };
 export interface PluginSearchSources {
   skills?: (context: Pick<ToolAdmissionContext, 'turn'>, query: string) => Promise<Ranked<SkillCard>[]>;
-  mcp?: (request: ModelRequest, query: string, server?: string, signal?: AbortSignal) => Promise<{ matches: Ranked<McpCard>[]; standby: Server[] }>;
+  mcp?: (request: ModelRequest, query: string, server?: string, signal?: AbortSignal) => Promise<{ matches: Ranked<McpCard>[]; standby: Server[]; unavailable?: McpDiscoveryIssue[] }>;
   packages?: PluginPackageSource;
   loadSearchResultLimit?: SearchResultLimitProvider;
 }
 
 const sourcesByRegistry = new WeakMap<ToolRegistry, PluginSearchSources>();
 type Result = { query: string; mode: Page['mode']; total: number; matches: Card[]; available_servers?: Server[];
-  unavailable_modes?: string[]; _page: Page };
+  unavailable_modes?: string[]; unavailable_servers?: McpDiscoveryIssue[]; _page: Page };
 function present({ _page, ...result }: Result, count: number) {
   const next = _page.offset + count, more = next < result.total;
   return { ...result, ...(_page.server ? { server: _page.server } : {}), matches: result.matches.slice(0, count), more,
@@ -98,6 +98,7 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
       const selected = (kind: 'mcp' | 'skill' | 'plugins') => (mode === 'all' || mode === kind) && scopeAllows(request, kind);
       const ranked: Ranked<Card>[] = [], unavailable: string[] = [];
       let standby: Server[] = [];
+      let unavailableServers: McpDiscoveryIssue[] | undefined;
       const jobs: { mode: string; run: () => Promise<void> }[] = [];
       if (selected('skill') && sources.skills) jobs.push({ mode: 'skill', run: async () => {
         ranked.push(...await sources.skills!(context, query));
@@ -113,6 +114,7 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
       if (selected('mcp') && sources.mcp) jobs.push({ mode: 'mcp', run: async () => {
         const result = await sources.mcp!(request, query, server, context.signal);
         standby = result.standby;
+        unavailableServers = result.unavailable;
         ranked.push(...result.matches);
       } });
       const outcomes = await Promise.allSettled(jobs.map(job => job.run()));
@@ -133,6 +135,7 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
       const offset = page?.offset ?? 0;
       const result: Result = { query, mode, matches: ranked.slice(offset, offset + limit).map(item => item.card), total: ranked.length,
         ...(standby.length && !server ? { available_servers: standby } : {}), ...(unavailable.length ? { unavailable_modes: unavailable } : {}),
+        ...(unavailableServers?.length ? { unavailable_servers: unavailableServers } : {}),
         _page: { query, mode, ...(server ? { server } : {}), offset, fingerprint } };
       return { ...present(result, result.matches.length), _page: result._page };
     },

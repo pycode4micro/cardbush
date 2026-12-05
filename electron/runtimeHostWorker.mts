@@ -23,7 +23,7 @@ import {
   runtimeProviderBindingIdentitySchema,
   runtimeIpcOutboundMessageSchema,
   mcpSnapshotSchema, mcpServerSnapshotSchema,
-  pluginProxyEnvironment, type McpServerSnapshot, type NetworkProxySettings,
+  pluginProxyEnvironment, type McpDiscoveryIssue, type McpServerSnapshot, type NetworkProxySettings,
   type RuntimeIpcOutboundMessage,
   type RuntimePermissionAnswer,
   type RuntimeProtocolError,
@@ -50,7 +50,8 @@ import {
   type SubagentPermissionPolicy,
   AutomationScheduler,
 } from '@cardbush/bush-runtime';
-import { McpClientManager, McpOAuthCoordinator, type CredentialState } from '@cardbush/bush-mcp-client';
+import { McpClientManager, McpOAuthCoordinator, mcpDiscoveryError, mcpDiscoveryIssue, type CredentialState } from '@cardbush/bush-mcp-client';
+import { MissingPluginEnvironmentError } from './pluginEnvironment.js';
 import { RuntimePluginState } from './runtimePluginState.mjs';
 import { ProxyFetchPool } from './proxyFetch.mjs';
 import { openPluginAgentMcp } from './pluginAgentMcp.mjs';
@@ -164,8 +165,9 @@ function publishedMcpCatalog() {
   const current = mcp.snapshot();
   if (!current) return null;
   const visible = new Set(current.servers.map(server => server.id));
-  for (const id of pluginServerDirectory.keys()) if (!visible.has(id)) {
-    current.servers.push({ id, health: 'idle', restartAttempts: 0, tools: [] });
+  for (const [id, entry] of pluginServerDirectory) if (!visible.has(id)) {
+    current.servers.push({ id, health: entry.environmentError ? 'configuration_required' : 'idle',
+      ...(entry.environmentError ? { lastError: entry.environmentError.message } : {}), restartAttempts: 0, tools: [] });
   }
   return { ...current, configurationRevision: sourceMcpRevision, pluginConfigurationRevision: sourcePluginRevision };
 }
@@ -180,17 +182,35 @@ async function ensureMcpDirectory(signal?: AbortSignal) {
   }
 }
 
-async function preparePluginSearch(id?: string, signal?: AbortSignal) {
+function environmentIssue(server: string, error: MissingPluginEnvironmentError): McpDiscoveryIssue {
+  return { server, phase: 'configuration', code: error.code, nextAction: error.code === 'plugin_dependency_runtime_unavailable'
+    ? 'repair_environment_then_reconnect' : 'configure_then_reconnect' };
+}
+
+async function preparePluginSearch(id?: string, signal?: AbortSignal, reconnect = false) {
   await ensureMcpDirectory(signal);
   if (id && pluginServerDirectory.has(id)) {
-    if (!requestedPluginServers.has(id)) {
+    if (!effectiveMcp?.servers.some(server => server.id === id)) {
       const start = mcpUpdate.then(async () => {
         const entry = pluginServerDirectory.get(id);
-        if (!entry || !effectiveMcp || requestedPluginServers.has(id)) return;
-        const server = withMcpNetwork(mcpServerSnapshotSchema.parse(await entry.load()), mcpNetwork);
+        if (!entry || !effectiveMcp || effectiveMcp.servers.some(server => server.id === id)) return;
+        signal?.throwIfAborted();
+        if (entry.environmentError && !reconnect) throw mcpDiscoveryError(environmentIssue(id, entry.environmentError), entry.environmentError.message);
+        let server: McpServerSnapshot;
+        try { server = withMcpNetwork(mcpServerSnapshotSchema.parse(await entry.load()), mcpNetwork); }
+        catch (error) {
+          if (error instanceof MissingPluginEnvironmentError) {
+            entry.environmentError = error;
+            throw mcpDiscoveryError(environmentIssue(id, error), error.message);
+          }
+          const code = (error as NodeJS.ErrnoException)?.code ?? 'mcp_configuration_failed';
+          throw mcpDiscoveryError({ server: id, phase: 'configuration', code, nextAction: 'inspect_service_then_reconnect' },
+            error instanceof Error ? error.message : String(error));
+        }
         const next = { ...effectiveMcp, revision: effectiveMcp.revision + 1, servers: [...effectiveMcp.servers, server] };
         mcp.submit(next);
         effectiveMcp = next;
+        delete entry.environmentError;
         requestedPluginServers.add(id);
       });
       mcpUpdate = start.catch(() => undefined);
@@ -200,7 +220,13 @@ async function preparePluginSearch(id?: string, signal?: AbortSignal) {
   } else if (id && effectiveMcp?.servers.some(server => server.id === id)) {
     await mcp.waitForServer(id, signal);
   }
-  return Array.from(pluginServerDirectory.values(), ({ id: server, description }) => ({ server, description }));
+  if (id || !pluginServerDirectory.size) return [];
+  const statuses = new Map(mcp.snapshot()?.servers.map(server => [server.id, server]));
+  return Array.from(pluginServerDirectory.values(), entry => {
+    const status = statuses.get(entry.id);
+    const failure = entry.environmentError ? environmentIssue(entry.id, entry.environmentError) : status && mcpDiscoveryIssue(status);
+    return { server: entry.id, description: entry.description, ...(failure ? { failure } : {}) };
+  });
 }
 
 async function handleMessage(input: unknown) {
@@ -487,7 +513,7 @@ async function executeRuntimeCommand(
     if (command.kind === 'runtime.mcp_cancel_login') { mcpOAuth.cancel(id); return { cancelled: true }; }
     if (!effectiveMcp?.servers.some(item => item.id === id) && pluginServerDirectory.has(id) &&
         (command.kind === 'runtime.mcp_reconnect' || command.kind === 'runtime.mcp_login')) {
-      try { await preparePluginSearch(id, signal); }
+      try { await preparePluginSearch(id, signal, command.kind === 'runtime.mcp_reconnect'); }
       catch (error) { if (command.kind !== 'runtime.mcp_login' || !effectiveMcp?.servers.some(item => item.id === id)) throw error; }
       if (command.kind === 'runtime.mcp_reconnect') return publishedMcpCatalog();
     }

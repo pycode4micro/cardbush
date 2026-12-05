@@ -36,8 +36,11 @@ export function missingPluginVariables(value: unknown): string[] {
 }
 
 export class MissingPluginEnvironmentError extends Error {
-  constructor(pluginId: string, name: string, variables: Set<string>, readonly required: boolean, detail?: string) {
+  readonly code: 'plugin_environment_missing' | 'plugin_dependency_runtime_unavailable';
+  constructor(pluginId: string, name: string, variables: Set<string>, readonly required: boolean, detail?: string,
+    code: MissingPluginEnvironmentError['code'] = 'plugin_environment_missing') {
     super(`Plugin ${pluginId} / ${name}: ${detail ?? `configure environment variables before connecting: ${[...variables].join(', ')}`}`);
     this.name = 'MissingPluginEnvironmentError';
+    this.code = code;
   }
 }

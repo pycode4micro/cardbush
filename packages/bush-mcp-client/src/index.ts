@@ -1,5 +1,7 @@
 import { attachMcpResultFallback, McpResultValidationError } from "./resultFallback.js";
 import { projectMcpResult } from './modelResult.js';
+import { mcpDiscoveryError, mcpDiscoveryIssue, startupFailure } from './discoveryFailure.js';
+export { mcpDiscoveryError, mcpDiscoveryIssue } from './discoveryFailure.js';
 import { mcpInputDecoder } from './inputValidation.js';
 import { fileOperationPermission } from './fileOperationPermissions.js';
 export { attachMcpResultFallback, McpResultValidationError } from "./resultFallback.js";
@@ -84,6 +86,7 @@ interface ConnectionUpdate {
   retryAt?: number;
   connection?: ConnectedServer;
   error?: string;
+  failure?: ConnectedServer['lastFailure'];
 }
 
 export interface McpClientManagerOptions {
@@ -267,6 +270,7 @@ export class McpClientManager {
         const current = this.#connections.find(c => c.config.id === id);
         const update = this.#updates.get(id);
         const lastError = update?.error ?? update?.connection?.lastError ?? (!update ? current?.lastError : undefined);
+        const lastFailure = update ? update.failure ?? update.connection?.lastFailure : current?.lastFailure;
         return {
           id,
           negotiatedProtocolVersion: current?.client.getNegotiatedProtocolVersion() ?? undefined,
@@ -275,7 +279,7 @@ export class McpClientManager {
           ...(update ? { updateState: update.state === 'queued' && this.#replacement(update)?.activeUses ? 'waiting_for_calls' : update.state } : current?.waitingForResources ? { updateState: 'waiting_for_resources' }
             : removed.some(c => c.config.id === id) ? { updateState: 'waiting_for_catalog' } : {}),
           ...(lastError ? { lastError } : {}),
-          ...(current?.lastFailure ? { lastFailure: current.lastFailure } : {}),
+          ...(lastFailure ? { lastFailure } : {}),
           // Only published tools belong to the active catalog, including while a replacement connects.
           tools: current?.tools.map(tool => ({ remoteName: tool.remote.name, runtimeName: tool.runtimeName })) ?? [],
         };
@@ -372,6 +376,8 @@ export class McpClientManager {
       } finally { this.#observers.delete(wake); signal?.removeEventListener('abort', wake); }
     }
     const server = this.snapshot()?.servers.find(item => item.id === id);
+    const issue = server && mcpDiscoveryIssue(server);
+    if (issue) throw mcpDiscoveryError(issue, server.lastError ?? server.health);
     if (server?.health !== 'ready') throw Error(server?.lastError || `MCP server ${id} is ${server?.health ?? 'unavailable'}.`);
   }
 
@@ -409,8 +415,11 @@ export class McpClientManager {
             update.error = undefined;
           } else if ((error as { code?: string })?.code === 'mcp_waiting_for_idle') {
             update.state = 'queued'; update.retryAt = Date.now() + 250;
-          } else if (update.config.required) this.#failUpdate(error);
-          else { update.state = 'failed'; update.error = errorMessage(error); }
+          } else {
+            update.failure ??= startupFailure(error, 'transport');
+            if (update.config.required) this.#failUpdate(error);
+            else { update.state = 'failed'; update.error = errorMessage(error); }
+          }
         }).finally(() => { this.#running.delete(work); this.#pump(); });
         this.#running.add(work);
       }
@@ -443,7 +452,7 @@ export class McpClientManager {
         if (old && !this.#canApply()) throw Object.assign(new Error('MCP catalog publication is paused.'), { code: 'mcp_waiting_for_idle' });
         if (old) { old.health = 'restarting'; await this.#retireConnections([old]); }
         update.controller.signal.throwIfAborted();
-        return await this.#connect(update.config, update.controller.signal, transport);
+        return await this.#connect(update, transport);
       } catch (error) {
         await settleWithin(Promise.resolve().then(() => transport.close?.()), this.#closeTimeoutMs);
         throw error;
@@ -508,7 +517,7 @@ export class McpClientManager {
     }
     for (const [id, update] of [...this.#updates]) {
       this.#discardUpdate(id, update);
-      this.#updates.set(id, { config: update.config, controller: new AbortController(), state: 'failed', error: this.#applicationError });
+      this.#updates.set(id, { config: update.config, controller: new AbortController(), state: 'failed', error: this.#applicationError, failure: update.failure });
     }
   }
 
@@ -602,14 +611,14 @@ export class McpClientManager {
     if (this.#parent) { this.#parent.#forks.delete(this); this.#parent.#notifyObservers(); }
   }
 
-  async #connect(config: McpServerSnapshot, signal?: AbortSignal, preparedTransport?: Transport): Promise<ConnectedServer> {
-    const transport = preparedTransport ?? await withConnectionDeadline(config, 'transport setup', signal,
-      stepSignal => Promise.resolve(this.#createTransport(config, stepSignal)));
-    signal?.throwIfAborted();
+  async #connect(update: ConnectionUpdate, transport: Transport): Promise<ConnectedServer> {
+    const { config, controller: { signal } } = update;
+    signal.throwIfAborted();
     const client = this.#createClient(config);
     this.#interactive.prepare(client);
     drainTransportStderr(transport, config.id, this.#onServerStderr);
     let closedDuringStartup = false;
+    let phase: 'handshake' | 'tool_discovery' = 'handshake';
     try {
       await withConnectionDeadline(config, 'handshake', signal, stepSignal => {
         const connecting = connectClient(client, transport, { timeout: config.startupTimeoutMs ?? 15_000, signal: stepSignal });
@@ -621,6 +630,7 @@ export class McpClientManager {
       });
       if (config.transport.kind !== 'stdio' && config.transport.auth === 'openai') attachOpenAiCatalogAdapter(transport, config.transport.openaiAppId!);
       attachMcpResultFallback(client, transport);
+      phase = 'tool_discovery';
       const listed = await withConnectionDeadline(config, 'tool discovery', signal,
         stepSignal => listToolCatalog(client, config.startupTimeoutMs, stepSignal));
       signal?.throwIfAborted();
@@ -644,9 +654,10 @@ export class McpClientManager {
       await closeConnection(client, transport, this.#closeTimeoutMs);
       signal?.throwIfAborted();
       const authentication = authenticationFailure(error);
+      update.failure = startupFailure(authentication?.error ?? error, phase);
       // Keep sign-in/configuration failures visible and recoverable even for required services.
       if (!config.required || authentication) return { config, client, transport, tools: [], health: authentication?.health ?? 'unavailable',
-        restartAttempts: 0, retired: false, lastError: authentication?.error.message ?? errorMessage(error) };
+        restartAttempts: 0, retired: false, lastError: authentication?.error.message ?? errorMessage(error), lastFailure: update.failure };
       throw error;
     }
   }
@@ -1404,7 +1415,7 @@ function abortErrorFromSignal(
       ? reason.message
       : typeof reason === "string" && reason.trim()
         ? reason
-        : errorMessage(fallback),
+        : errorMessage(fallback), { cause: reason },
   );
   error.name = "AbortError";
   return error;
@@ -1477,9 +1488,9 @@ async function withConnectionDeadline<T>(
   const cancel = () => controller.abort(parent?.reason);
   if (parent?.aborted) cancel(); else parent?.addEventListener('abort', cancel, { once: true });
   const timeoutMs = config.startupTimeoutMs ?? (phase === 'tool discovery' ? 60_000 : 15_000);
-  const timer = setTimeout(() => controller.abort(new Error(
+  const timer = setTimeout(() => controller.abort(Object.assign(new Error(
     `MCP service ${config.id}: ${phase} timed out after ${timeoutMs}ms. Check the server startup command and retry the connection.`,
-  )), timeoutMs);
+  ), { code: 'mcp_connection_timeout' })), timeoutMs);
   timer.unref?.();
   try {
     controller.signal.throwIfAborted();

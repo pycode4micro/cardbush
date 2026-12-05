@@ -187,3 +187,12 @@ export const mcpSnapshotResultSchema = z.object({
 });
 
 export type McpSnapshotResult = z.infer<typeof mcpSnapshotResultSchema>;
+
+/** Model-facing summary of an unavailable service. Raw diagnostics stay on the selected server. */
+export interface McpDiscoveryIssue {
+  server: string;
+  phase: 'configuration' | 'transport' | 'handshake' | 'tool_discovery' | 'connection';
+  code: string;
+  nextAction: 'configure_then_reconnect' | 'repair_environment_then_reconnect' | 'inspect_service_then_reconnect' | 'wait_for_recovery' | 'reconnect';
+  exitCode?: number;
+}

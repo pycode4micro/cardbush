@@ -349,6 +349,8 @@ test('a handshake that ignores SDK timeout releases its slot and cannot publish 
   const failed = manager.snapshot().servers[0];
   assert.equal(failed.health, 'unavailable');
   assert.match(failed.lastError, /stalled: handshake timed out after 25ms/);
+  await assert.rejects(manager.waitForServer('stalled'), error => error.code === 'mcp_discovery_unavailable' &&
+    error.details.phase === 'handshake' && error.details.causeCode === 'mcp_connection_timeout' && error.details.nextAction === 'reconnect');
   assert.equal(stalledSignal.aborted, true);
   assert.equal(registry.resolve('mcp__stalled__echo'), undefined);
   assert.ok(registry.resolve('mcp__healthy__echo'));
@@ -384,6 +386,7 @@ test('a stalled tools/list is bounded and never publishes a partial catalog', as
   manager.submit(snapshot([server('catalog', { startupTimeoutMs: 25 })]));
   await until(() => manager.snapshot().applicationState === 'applied');
   assert.match(manager.snapshot().servers[0].lastError, /tool discovery timed out/);
+  await assert.rejects(manager.waitForServer('catalog'), error => error.details.phase === 'tool_discovery' && error.details.targetDispatched === false);
   assert.equal(discoverySignal.aborted, true);
   assert.equal(c.closeCalls, 1); assert.equal(registry.definitions().length, 0);
 });

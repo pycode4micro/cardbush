@@ -1,7 +1,7 @@
 import { assistantCallPhases, assistantSurfaceState, dragAssistantSurface, maxAssistantReplyHeight, residentCapsuleSize, sizeAssistantSurface, type AssistantCallPhase, type AssistantSurface } from './assistantSurface';
 import { browserConnectionEnvironment } from './browserEnvironment';
 import { resolveUiLanguage, uiText } from '@cardbush/platform/i18n';
-import { terminalInvocation, terminalRuntimes, bundledToolPath, platformFeatures, localPath, windowsReleaseSupported, type TerminalRuntime } from '@cardbush/platform';
+import { terminalInvocation, terminalRuntimes, activePluginRuntime, bundledToolPath, platformFeatures, localPath, windowsReleaseSupported, type TerminalRuntime } from '@cardbush/platform';
 import { registerRuntimePluginUiIpc } from './runtimePluginUi';
 import { readWorkspaceDirectory } from './workspaceFiles';
 import { inspectLocalApplication, launchLocalApplication, localApplicationDialog, validateLocalApplication } from './localApplications';
@@ -3196,7 +3196,9 @@ ipcMain.handle('plugin-runtimes:manage', async (event, action, kind, version) =>
   assertMainWindowSender(event.sender.id);
   if (event.senderFrame !== event.sender.mainFrame) throw Error('INVALID_SENDER');
   const { managePluginRuntime } = await import('./pluginRuntimeManager.mjs');
-  return managePluginRuntime(action, kind, version, undefined, pluginFetch);
+  const runtimes = await managePluginRuntime(action, kind, version, undefined, pluginFetch);
+  if (action !== 'list' && runtimeStartupStatus.phase === 'ready') await productHostController?.refreshMcp();
+  return runtimes;
 });
 ipcMain.handle('inspector:capture-region', async (event, input: import('./inspectorRegionCapture').InspectorRegionCapture) => {
   const owner = BrowserWindow.fromWebContents(event.sender);
@@ -4088,7 +4090,12 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
         },
         async ensure(kind: 'node' | 'python', version: string | undefined, abort: AbortSignal) {
           const { ensurePluginRuntime } = await import('./pluginRuntimeManager.mjs');
-          return ensurePluginRuntime(kind, version, undefined, pluginFetch, abort);
+          const previous = activePluginRuntime(kind)?.version;
+          const result = await ensurePluginRuntime(kind, version, undefined, pluginFetch, abort);
+          if ((result.action === 'installed' || result.active && previous !== result.version) && runtimeStartupStatus.phase === 'ready') {
+            await productHostController?.refreshMcp(undefined, undefined, abort);
+          }
+          return result;
         },
       }));
   if (signal.aborted) { await management.close(); signal.throwIfAborted(); }

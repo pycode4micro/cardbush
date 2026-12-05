@@ -4,6 +4,7 @@ import { isCoreCapabilityId } from './coreCapabilities';
 import { resolveRuntimePluginPackage, readRuntimePluginBundle } from './runtimePluginPackage';
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { resolvePluginManifest, pluginRootForManifest, type ResolvedPluginManifest } from './pluginManifest';
 import { safePackagePath } from './pluginPackagePaths';
 import { localLargeLogo } from './pluginPresentation';
@@ -187,12 +188,14 @@ export interface DeferredPluginServer {
   pluginId: string;
   description: string;
   load: () => Promise<Record<string, unknown>>;
+  environmentError?: MissingPluginEnvironmentError;
 }
 
 /** External plugin MCP servers use their own namespace and explicit permission. */
 export async function loadEnabledProductPluginMcpServers(roots: PluginRoot[], configPath: string, standalone: Array<Record<string, unknown>> = [], dataRoot = join(dirname(configPath), 'plugin-data'),
   activateOptional?: (server: DeferredPluginServer) => boolean) {
-  const { resolvePluginMcpConnection } = await import('./pluginMcpConfiguration.mjs');
+  const { resolvePluginMcpConnection, pluginMcpServerId } = await import('./pluginMcpConfiguration.mjs');
+  const { pluginRuntimeCommand } = await import('@cardbush/platform');
   const { mcpAttachmentReadersSchema, mcpFileOperationsSchema } = await import('@cardbush/bush-protocol');
   const servers: Record<string, unknown>[] = [];
   for (const plugin of await loadEnabledProductPlugins(roots, configPath)) {
@@ -204,31 +207,43 @@ export async function loadEnabledProductPluginMcpServers(roots: PluginRoot[], co
     let fingerprint: string | undefined;
     for (const name of new Set([...Object.keys(declarations), ...Object.keys(registeredApps)])) {
       const settings = objectOrEmpty(policies[name]);
+      const resolveConnection = () => resolvePluginMcpConnection(plugin.id, name, root, declarations, registeredApps, settings, standalone, dataRoot);
+      const prepare = async (configured: NonNullable<ReturnType<typeof resolveConnection>>) => {
+        const transport = configured.transport;
+        if (transport.kind === 'stdio' || ('headersHelper' in transport && transport.headersHelper)) await mkdir(pluginDataDirectory(plugin.id, dataRoot), { recursive: true });
+        if (!('command' in transport) || !transport.command) return configured;
+        fingerprint ??= await pluginRuntimeFingerprint(root, plugin.version);
+        const declaration = objectOrEmpty(declarations[name]);
+        const trusted = plugin.source === 'bundled' && !settings.server && !Object.keys(objectOrEmpty(settings.connection)).length;
+        const readers = trusted ? mcpAttachmentReadersSchema.safeParse(declaration.cardbush_attachment_readers).data : undefined;
+        const operations = trusted && declaration.cardbush_file_operations !== undefined
+          ? mcpFileOperationsSchema.parse(declaration.cardbush_file_operations) : undefined;
+        const invocation = pluginRuntimeCommand(transport.command, transport.args);
+        // Include the selected interpreter in change detection; the launcher still resolves aliases at startup.
+        const implementationFingerprint = invocation.command === transport.command ? fingerprint
+          : createHash('sha256').update(JSON.stringify([fingerprint, invocation.command])).digest('hex');
+        return { ...configured, implementationFingerprint,
+          ...(readers ? { attachmentReaders: readers } : {}), ...(operations ? { fileOperations: operations } : {}) };
+      };
       let configured;
-      try { configured = resolvePluginMcpConnection(plugin.id, name, root, declarations, registeredApps, settings, standalone, dataRoot); }
+      try { configured = resolveConnection(); }
       catch (error) {
-        // An incomplete optional connection must not stop unrelated plugins.
-        // PluginConnectionManager exposes its specific configuration error.
-        if (error instanceof MissingPluginEnvironmentError && !error.required) continue;
-        throw error;
+        if (!(error instanceof MissingPluginEnvironmentError) || error.required) throw error;
+        if (plugin.source === 'user' && activateOptional) {
+          activateOptional({ id: pluginMcpServerId(plugin.id, name), pluginId: plugin.id, description: plugin.description || plugin.name, environmentError: error,
+            load: async () => {
+              const current = resolveConnection();
+              if (!current) throw error;
+              return prepare(current);
+            } });
+        }
+        continue;
       }
-      if (configured) {
-        const load = async () => {
-          if (configured.transport.kind === 'stdio' || ('headersHelper' in configured.transport && configured.transport.headersHelper)) await mkdir(pluginDataDirectory(plugin.id, dataRoot), { recursive: true });
-          if (configured.transport.kind !== 'stdio') return configured;
-          fingerprint ??= await pluginRuntimeFingerprint(root, plugin.version);
-          const declaration = objectOrEmpty(declarations[name]);
-          const trusted = plugin.source === 'bundled' && !settings.server && !Object.keys(objectOrEmpty(settings.connection)).length;
-          const readers = trusted ? mcpAttachmentReadersSchema.safeParse(declaration.cardbush_attachment_readers).data : undefined;
-          const operations = trusted && declaration.cardbush_file_operations !== undefined
-            ? mcpFileOperationsSchema.parse(declaration.cardbush_file_operations) : undefined;
-          return { ...configured, implementationFingerprint: fingerprint,
-            ...(readers ? { attachmentReaders: readers } : {}), ...(operations ? { fileOperations: operations } : {}) };
-        };
-        if (plugin.source === 'user' && !configured.required && activateOptional &&
-          !activateOptional({ id: configured.id, pluginId: plugin.id, description: plugin.description || plugin.name, load })) continue;
-        servers.push(await load());
-      }
+      if (!configured) continue;
+      const load = () => prepare(configured);
+      if (plugin.source === 'user' && !configured.required && activateOptional &&
+        !activateOptional({ id: configured.id, pluginId: plugin.id, description: plugin.description || plugin.name, load })) continue;
+      servers.push(await load());
     }
   }
   if (new Set(servers.map(server => server.id)).size !== servers.length) throw new Error('Plugin MCP server IDs collide after namespacing.');
