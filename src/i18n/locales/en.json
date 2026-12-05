@@ -117,6 +117,8 @@
     "desktop.retryEvents": "Reload events",
     "desktop.eventsUnavailable": "Events are temporarily unavailable.",
     "assistantActivity.open": "Open {name}, {status}",
+    "assistantActivity.openUnread": "Open {name}, {status}, {count} unread",
+    "assistantActivity.unreadOverflow": "{count}+",
     "voiceNative.httpsRequired": "Voice services require HTTPS. Loopback services may use HTTP.",
     "voiceNative.speakerUnavailable": "The speaker verification component is unavailable.",
     "voiceNative.localUnavailable": "The local voice component is unavailable.",

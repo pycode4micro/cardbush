@@ -408,7 +408,7 @@ function CardbushApp() {
     contextWindowUsageAvailable: backendCapabilities.contextWindowUsage,
     workspaceChangesAvailable: backendCapabilities.workspaceChanges,
   });
-  useTaskbarUnread(chat.workspaceNotices.length, runtimeStartup.phase === 'ready', chat.initialListSettled);
+  const assistantUnread = useTaskbarUnread(chat.workspaceNotices.length, runtimeStartup.phase === 'ready', chat.initialListSettled);
   useEffect(() => installUiLongTaskObserver(), []);
   useEffect(() => {
     setUiPerformanceActiveSession(chat.activeConversationId);
@@ -1955,7 +1955,8 @@ function CardbushApp() {
     if (drawerLayout) collapseSidebar();
     setRequestedTurn(null);
   }, [chat.activeConversationId, chat.clearConversationSelection, creationSessionId, teamInspector?.sessionId, openConversation, revealConversation, drawerLayout, collapseSidebar]);
-  const assistantEntry = <AssistantStageButton language={language} active={assistantVisible} onOpen={() => openRecentConversation(PERSONAL_ASSISTANT_SESSION)}/>;
+  const assistantEntry = <AssistantStageButton language={language} active={assistantVisible} unread={assistantUnread}
+    onOpen={() => openRecentConversation(PERSONAL_ASSISTANT_SESSION)}/>;
   const openWorkspaceNotice = async (notice: WorkspaceNotice) => {
     if (notice.type === 'event') return openEventResult(notice.item);
     const { sessionId, kind, turnId } = notice.item;

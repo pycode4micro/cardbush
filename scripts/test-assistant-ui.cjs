@@ -28,9 +28,23 @@ async function buildFixture(directory, scenario) {
     name: 'assistant-fixture', enforce: 'pre', resolveId(source, importer) {
       if (source.endsWith('__assistant_fixture__.tsx')) return '\0assistant-fixture.tsx';
       if (source === './assistantBackend' || source.endsWith('/assistantBackend.ts')) return '\0assistant-backend.ts';
+      if (source === '../../backend/conversationJournal' && importer?.endsWith('useTaskbarUnread.ts')) return '\0assistant-reply-status.ts';
       if (source === './eventBackend' && importer?.endsWith('useEventExecution.ts')) return '\0assistant-event-backend.ts';
       if (source === '../subagents/useLoopSubagentTasks' && importer?.endsWith('AssistantView.tsx')) return '\0assistant-tasks.ts';
     }, load(id) {
+      if (id === '\0assistant-reply-status.ts') return `
+        import {isAssistantPageMessage} from '@cardbush/bush-protocol';
+        export async function conversationJournalCommand({after}) {
+          const replies = fixture.entries.filter(entry => entry.role === 'assistant' && isAssistantPageMessage(entry));
+          const latest = replies.at(-1);
+          const position = replies.findIndex(entry => entry.id === after?.id);
+          const unread = !after ? 0 : position < 0 ? replies.filter(entry => entry.createdAt > after.at).length : replies.length-position-1;
+          if (fixture.holdReplyStatus) {
+            fixture.holdReplyStatus = false;
+            await new Promise(resolve => { fixture.releaseReplyStatus = resolve; });
+          }
+          return {unread,generation:fixture.generation??0,latest:latest&&{id:latest.id,at:latest.createdAt}};
+        }`;
       if (id === '\0assistant-event-backend.ts') return `export const eventBackend={read:async()=>structuredClone(fixture.eventSnapshot??{events:[],detections:[],permissions:[],solutions:[]})};`;
       if (id === '\0assistant-tasks.ts') return `import {useEffect,useState} from 'react';export function useLoopSubagentTasks(){const [tasks,setTasks]=useState(()=>[...(fixture.tasks??[])]);useEffect(()=>{const refresh=()=>setTasks([...(fixture.tasks??[])]);window.addEventListener('fixture-tasks',refresh);return()=>window.removeEventListener('fixture-tasks',refresh);},[]);return tasks;}`;
       if (id === '\0assistant-backend.ts') return `
@@ -68,6 +82,7 @@ async function buildFixture(directory, scenario) {
         import {WindowSidebarToggle} from ${file('src/components/WindowSidebarToggle.tsx')};
         import {useCompactSidebar} from ${file('src/hooks/useCompactSidebar.ts')};
         import {AssistantStageButton} from ${file('src/features/desktop/AssistantStageButton.tsx')};
+        import {useTaskbarUnread} from ${file('src/features/desktop/useTaskbarUnread.ts')};
         import {WindowConversationBar} from ${file('src/features/desktop/WindowConversationBar.tsx')};
         import {AssistantSkinContext} from ${file('src/features/assistant/assistantSkinContext.ts')};
         import {pixelRobot} from ${file('src/features/assistant/art/pixelRobot.ts')};
@@ -79,6 +94,8 @@ async function buildFixture(directory, scenario) {
         import ${file('src/styles/theme.css')};import ${file('src/styles/app.css')};import ${file('src/features/voice/voice.css')};
         import ${file('src/features/inspector/inspectorWorkspace.css')};
         window.cardbushDesktop={onCapsuleCallPhase:handler=>{fixture.callPhase=handler;return()=>delete fixture.callPhase;},pickAttachments:async()=>['C:/fixture/report.txt'],inspectAttachments:async paths=>paths.map(path=>({path,name:'report.txt',kind:'file',size:100})),
+          onAssistantReplyAdded:handler=>{fixture.notifyReply=handler;return()=>delete fixture.notifyReply;},
+          setSessionAttentionCount:async count=>{fixture.taskbarCount=count;},
           voice:{settings:async()=>({engine:'cloud',recognitionEngine:'cloud',hasApiKey:true,voice:'female',language:'zh-CN'}),
             cancel:async()=>{},setCallActive:async()=>{},transcribe:async()=>{if(fixture.holdTranscription)await new Promise(resolve=>fixture.releaseTranscription=resolve);return{text:'录音发送也应定位到最新消息'};}}};
         const noop=()=>{};const controls={selectedModel:'fixture',availableModels:[],onModelChange:noop,onConfigureModels:()=>fixture.configure=true,
@@ -92,6 +109,14 @@ async function buildFixture(directory, scenario) {
           {id:'p',role:'assistant',content:'## 今日重点\\n\\n先确认方向，再逐步推进。\\n\\n- 保留关键资料\\n- 后台任务可以继续执行',source:'page',visibility:'conversation',createdAt:new Date().toISOString()},
           {id:'loop',role:'user',content:'不应显示的工具日志',source:'task',visibility:'internal',createdAt:new Date().toISOString()}
         ],busy:false};
+        if (${scenario === 'sidebar-layout'}) {
+          Object.defineProperties(document,{hasFocus:{value:()=>true},hidden:{get:()=>false}});
+          const createdAt = new Date(Date.now()+1000).toISOString();
+          fixture.publishReply=(id,visibility='conversation')=>{
+            fixture.entries.push({id,role:'assistant',content:id,source:'page',visibility,createdAt});
+            fixture.notifyReply?.();
+          };
+        }
         fixture.legacyAvatar=document.createElement('canvas').toDataURL('image/png');
         localStorage.setItem('cardbush_personal_assistant_avatar_v1',fixture.legacyAvatar);
         fixture.callContext=()=>realtimeConversationSnapshot(applicationVoiceSession().target).context;
@@ -102,6 +127,7 @@ async function buildFixture(directory, scenario) {
           const permissions=useAssistantPermissions();
           const {drawerLayout,sidebarCollapsed,setSidebarCollapsed}=useCompactSidebar();
           const desktopLayout=${scenario === 'sidebar-layout'};
+          const unread=useTaskbarUnread(0,desktopLayout,true);
           fixture.hide=()=>setActive(false);fixture.show=()=>setActive(true);fixture.theme=setTheme;fixture.language=setLanguage;fixture.portal=setPortal;fixture.inspector=setInspector;
           fixture.locateNotice=id=>setNoticeTarget(id?{id}:undefined);
           const [skin,setSkin]=useState(pixelRobot);
@@ -109,11 +135,13 @@ async function buildFixture(directory, scenario) {
           fixture.changeSkin=custom=>setSkin(custom?{...pixelRobot,props:{anchor:{x:10,y:45,size:40},paths:{pencil:'M1 1h3v3H1z'},gestures:{pencil:'scan'}}}:pixelRobot);
           const content=<>
             <ChatSidebar language={language} section="assistant" activeConversationId="" projects={[]} conversations={[]} changeReportsByConversation={{}} railCollapsed={desktopLayout&&sidebarCollapsed}
-              assistantEntry={<AssistantStageButton language={language} active={active} onOpen={noop}/>}
+              assistantEntry={<AssistantStageButton language={language} active={active} unread={unread} onOpen={()=>{
+                setActive(true); if (drawerLayout) setSidebarCollapsed(true);
+              }}/>}
               onSectionChange={noop} onConversationChange={noop} onAddProject={noop} onProjectAction={noop}
               onDeleteConversation={noop} onRenameConversation={async()=>true} onOpenConversationChanges={noop} onOpenSettings={noop} onOpenSearch={noop}/>
             <section className="main-stage">{header&&<WindowConversationBar language={language} assistantName={profile.name} activeView="assistant" conversation={{id:'personal-assistant',title:profile.name}} viewingConversation open={noop}/>}
-            <AssistantView active={active} language={language}
+            <AssistantView active={active} language={language} transcriptVisible={active && !(desktopLayout && drawerLayout && !sidebarCollapsed)}
               noticeTarget={noticeTarget} onNoticeLocated={()=>setNoticeTarget(undefined)}
               composerControls={{...controls,...permissions}} prepare={async()=>{if(fixture.holdPrepare)await new Promise(resolve=>fixture.releasePrepare=resolve);return {sessionId:'personal-assistant',model:'fixture',userInput:'',...readAssistantPermissions()};}} inspectorOpen={inspector} onToggleInspector={()=>{fixture.inspected=true;setInspector(value=>!value);}}
               composerPortalTarget={portal?target:null} subagentObservabilityAvailable browserTabs={[{kind:"browser",tabId:"test-tab",url:"https://example.com",title:"网页参考"}]}/></section>
@@ -188,8 +216,28 @@ runElectronFixture(app, async () => {
         const reopenedTrack = await geometry(); fits(reopenedTrack);
         assert.ok(Math.abs(reopenedTrack['.assistant-view'].left - collapsed['.assistant-view'].left) <= 1, 'closing restores the full chat track');
       }
+      const badge = '.sidebar-assistant-unread';
+      await until('JSON.parse(localStorage.getItem("cardbush_assistant_read_receipt"))?.id==="p"');
+      await read('fixture.hide(); void 0');
+      await until('!document.querySelector(".sidebar-assistant").hasAttribute("aria-current")');
+      await read('fixture.holdReplyStatus=true;fixture.publishReply("parallel-one");void 0');
+      await until('typeof fixture.releaseReplyStatus==="function"');
+      await read(`fixture.publishReply("parallel-two");fixture.publishReply("parallel-three");
+        fixture.publishReply("internal-child-notice","internal");fixture.notifyReply();fixture.releaseReplyStatus();void 0`);
+      await until(`document.querySelector("${badge}")?.textContent.trim()==="3"&&fixture.taskbarCount===3`);
+      assert.equal(await read(`getComputedStyle(document.querySelector("${badge}")).position`), 'absolute', 'collapsed badge sits on the Assistant icon');
+      await click('.window-sidebar-toggle');
+      await until(`document.querySelector('.sidebar').getBoundingClientRect().width>=361&&getComputedStyle(document.querySelector("${badge}")).position!=='absolute'`);
+      assert.equal(await read(`document.querySelector("${badge}").textContent.trim()`), '3', 'expanding the drawer preserves the unread count');
+      assert.ok(await read(`document.querySelector('.sidebar-assistant-name').getBoundingClientRect().right<=document.querySelector("${badge}").getBoundingClientRect().left`), 'expanded badge fits to the right of the Assistant name');
+      assert.match(await read('document.querySelector(".sidebar-assistant").ariaLabel'), /3 条未读消息/);
+      await read('fixture.language("en");void 0');
+      await until('document.querySelector(".sidebar-assistant").ariaLabel.includes("3 unread")');
+      await click('.sidebar-assistant');
+      await until(`!document.querySelector("${badge}")&&fixture.taskbarCount===0`);
+      await until('document.querySelector(".assistant-view").textContent.includes("parallel-three")');
       assert.deepEqual(errors, []);
-      console.log('Assistant drawer layout passed: 1098px screenshot width and both layout boundaries, with visible transcript and composer.');
+      console.log('Assistant drawer layout and shared unread badge passed, including parallel replies, both sidebar modes, localization and clearing after opening.');
       return;
     }
     if (['character', 'submission', 'shortcuts', 'timeline', 'management', 'attachments', 'message-actions', 'markdown'].includes(process.env.CARDBUSH_ASSISTANT_UI_CASE)) {

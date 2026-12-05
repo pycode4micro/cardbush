@@ -117,6 +117,8 @@
     "desktop.retryEvents": "重新加载事件",
     "desktop.eventsUnavailable": "暂时无法读取事件。",
     "assistantActivity.open": "打开 {name}，{status}",
+    "assistantActivity.openUnread": "打开 {name}，{status}，{count} 条未读消息",
+    "assistantActivity.unreadOverflow": "{count}+",
     "voiceNative.httpsRequired": "语音服务需要 HTTPS 地址，本机服务可使用 HTTP。",
     "voiceNative.speakerUnavailable": "声纹组件不可用。",
     "voiceNative.localUnavailable": "本地语音组件不可用。",

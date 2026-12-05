@@ -5,7 +5,7 @@ import { observeAssistantReceipt, readAssistantReceipt, saveAssistantReceipt } f
 
 type ReplyStatus = { unread: number; generation: number; latest?: { id: string; at: string } };
 
-/** Only the workspace publishes the combined badge. The capsule shares its read position. */
+/** Publish the combined taskbar badge and expose the same Assistant count to the sidebar. */
 export function useTaskbarUnread(workspaceUnread: number, ready: boolean, workspaceReady: boolean) {
   const [assistantUnread, setAssistantUnread] = useState(0);
   useEffect(() => {
@@ -19,19 +19,20 @@ export function useTaskbarUnread(workspaceUnread: number, ready: boolean, worksp
       try {
         while (dirty && !disposed) {
           dirty = false;
-          const receipt = readAssistantReceipt();
-          const state = await conversationJournalCommand<ReplyStatus>({
-            action: 'reply-status', sessionId: PERSONAL_ASSISTANT_SESSION,
-            ...(receipt ? { after: { id: receipt.id, at: receipt.at } } : {}),
-          });
-          if (disposed || dirty) continue;
-          if (!receipt && !readAssistantReceipt()) {
-            saveAssistantReceipt({ generation: state.generation, id: state.latest?.id ?? '', at: state.latest?.at ?? '' });
-          }
-          setAssistantUnread(state.unread);
+          try {
+            const receipt = readAssistantReceipt();
+            const state = await conversationJournalCommand<ReplyStatus>({
+              action: 'reply-status', sessionId: PERSONAL_ASSISTANT_SESSION,
+              ...(receipt ? { after: { id: receipt.id, at: receipt.at } } : {}),
+            });
+            if (disposed) continue;
+            if (!receipt && !readAssistantReceipt()) {
+              saveAssistantReceipt({ generation: state.generation, id: state.latest?.id ?? '', at: state.latest?.at ?? '' });
+            }
+            if (!dirty) setAssistantUnread(state.unread);
+          } catch { /* Keep the last known count during runtime recovery. */ }
         }
-      } catch { /* Keep the last known count during runtime recovery. */ }
-      finally { reading = false; }
+      } finally { reading = false; }
     };
     const offReply = desktop.onAssistantReplyAdded(refresh);
     const offRead = observeAssistantReceipt(refresh);
@@ -43,4 +44,5 @@ export function useTaskbarUnread(workspaceUnread: number, ready: boolean, worksp
     const count = (workspaceReady ? workspaceUnread : 0) + assistantUnread;
     void window.cardbushDesktop?.setSessionAttentionCount?.(count).catch(() => undefined);
   }, [ready, workspaceReady, workspaceUnread, assistantUnread]);
+  return assistantUnread;
 }
