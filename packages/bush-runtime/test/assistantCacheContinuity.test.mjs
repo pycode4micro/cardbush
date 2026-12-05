@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, appendFileSync, readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { assistantProfileSchema, PERSONAL_ASSISTANT_SESSION as id } from '@cardbush/bush-protocol';
 import { AssistantConversation } from '../dist/assistantConversation.js';
+import { InMemoryRuntimeEventLog } from '../dist/runtimeEventLog.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
 import { modelReplayMatches } from '../dist/modelReplay.js';
 import { validateConversation } from '../dist/sessionStore.js';
@@ -19,20 +21,21 @@ const parent = { protocol: 'bush.session_turn_request.v1', requestId: 'request',
   metadata: { contextWindowTokens: 400000 }, permissionMode: 'ask_for_approval' };
 const event = (request, sequence, kind, fields = {}) => ({ protocol: 'bush.model_event.v1', requestId: request.requestId,
   sequence, createdAt: new Date().toISOString(), kind, ...fields });
-async function* reply(request, { calls = [], text = '', reasoning = '', replay } = {}) {
+async function* reply(request, { calls = [], text = '', reasoning = '', replay, usage } = {}) {
   let sequence = 0;
   if (reasoning) yield event(request, sequence++, 'reasoning_delta', { delta: reasoning });
   if (text) yield event(request, sequence++, 'text_delta', { delta: text });
   for (const [index, call] of calls.entries()) yield event(request, sequence++, 'tool_call_delta', { index,
     toolCallId: call.id, nameDelta: call.name, argumentsDelta: JSON.stringify(call.args) });
+  if (usage) yield event(request, sequence++, 'usage', usage);
   yield event(request, sequence, 'response_completed', { finishReason: calls.length ? 'tool_calls' : 'stop', ...(replay ? { providerReplay: replay } : {}) });
 }
 const until = async predicate => { for (let i = 0; i < 400; i++) { if (predicate()) return; await new Promise(r => setTimeout(r, 5)); } assert.fail('timed out'); };
-function fixture(t, provider, delegate = async () => ({ status: 'accepted' }), checkpoint = () => ({}), environment) {
+function fixture(t, provider, delegate = async () => ({ status: 'accepted' }), checkpoint = () => ({}), environment, eventLog) {
   const root = mkdtempSync(join(tmpdir(), 'assistant-cache-')), instances = [];
   const create = () => {
     const journal = new ConversationJournal(root);
-    const assistant = new AssistantConversation(journal, { provider, delegate, exists: () => true, tasks: () => [], checkpoint, environment });
+    const assistant = new AssistantConversation(journal, { provider, delegate, exists: () => true, tasks: () => [], checkpoint, environment, eventLog });
     instances.push(assistant);
     return { assistant, journal, send: (key, outputMode = 'text') => assistant.command({ action: 'turn', sessionId: id,
       entry: { ...entry(key), source: outputMode }, parent: { ...parent, metadata: { ...parent.metadata, assistantOutputMode: outputMode } }, profile: assistantProfileSchema.parse({}) }),
@@ -52,13 +55,20 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: assistant prese
       ...calls.map(c => ({ type: 'function_call', id: `item-${c.id}`, call_id: c.id, name: c.name, arguments: JSON.stringify(c.args), status: 'completed' })),
     ] } };
   let delegated = 0;
-  const f = fixture(t, { async *stream(request) {
+  const wire = request => protocol === 'chat' ? toChatCompletionsParams(request, 'https://api.deepseek.com').messages : toResponsesCreateParams(request).input;
+  const diagnostics = [];
+  const eventLog = new InMemoryRuntimeEventLog({ persistence: { load: () => [], append: event => diagnostics.push(event) } });
+  let observations = 0;
+  eventLog.observe(() => observations++);
+  const usage = { inputTokens: 3000, outputTokens: 40, cachedInputTokens: 2300 };
+  const f = fixture(t, { async *stream(request, options) {
     requests.push(structuredClone(request));
-    yield* reply(request, requests.length === 1 ? { calls, reasoning, replay } : { text: `Answer ${requests.length}` });
-  } }, async () => { delegated++; return { status: 'accepted' }; });
+    options.onInputProjection({ format: protocol, transport: 'full', parameterDigests: {},
+      inputDigests: wire(request).map(item => createHash('sha256').update(JSON.stringify(item)).digest('hex')) });
+    yield* reply(request, requests.length === 1 ? { calls, reasoning, replay, usage } : { text: `Answer ${requests.length}`, usage });
+  } }, async () => { delegated++; return { status: 'accepted' }; }, undefined, undefined, eventLog);
   const first = f.create(); first.send('first', 'voice'); await until(() => !first.read().busy);
   assert.equal(first.read().error, '');
-  const wire = request => protocol === 'chat' ? toChatCompletionsParams(request, 'https://api.deepseek.com').messages : toResponsesCreateParams(request).input;
   const previous = wire(requests[1]);
   const originalAssistant = requests[1].messages.find(m => m.role === 'assistant' && m.toolCalls.length);
   assert.equal(originalAssistant.reasoningContent, reasoning);
@@ -70,6 +80,21 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: assistant prese
   first.assistant.close();
   const restarted = f.create(); restarted.send('third'); await until(() => !restarted.read().busy);
   assert.equal(restarted.read().error, '');
+  assert.equal(requests.length, 4, 'diagnostics reuse the four foreground calls');
+  const projections = diagnostics.filter(event => event.kind === 'provider_input_observed');
+  assert.deepEqual(projections.map(event => event.payload.requestOrdinal), [1, 2, 3, 4]);
+  assert.deepEqual(projections.map(event => event.payload.previousProjectionAvailable), [false, true, true, true]);
+  assert.ok(projections.every(event => !event.payload.frozenPrefixBreak));
+  assert.equal(diagnostics.filter(event => event.kind === 'cache_chain_observed').length, 4);
+  assert.equal(diagnostics.filter(event => event.kind === 'turn_terminal').length, 3);
+  assert.equal(observations, 0, 'cache diagnostics must not trigger event predicates');
+  const usageEvents = diagnostics.filter(event => event.kind === 'model_request_usage');
+  assert.equal(usageEvents.length, requests.length);
+  for (const [i, observation] of usageEvents.entries()) {
+    assert.equal(observation.turnId, projections[i].turnId);
+    assert.equal(observation.payload.providerInputSequence, projections[i].sequence);
+    assert.equal(observation.payload.cachedInputTokens, usage.cachedInputTokens);
+  }
   const second = wire(requests[2]);
   assert.deepEqual(wire(requests[3]).slice(0, second.length), second);
   for (const request of requests) validateConversation(request.messages);
@@ -80,6 +105,7 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: assistant prese
   assert.ok(restarted.journal.read(id).every(m => !('reasoningContent' in m) && m.role !== 'tool'), 'UI journal excludes reasoning and tool receipts');
   restarted.assistant.command({ action: 'reset', sessionId: id });
   assert.deepEqual(new ConversationJournal(f.root).modelHistory(id).read().messages, []);
+  assert.equal(new ConversationJournal(f.root).readCacheChain(id), undefined);
 });
 
 test('new input arriving during a tool preserves the cache prefix and enters the current response once', async t => {

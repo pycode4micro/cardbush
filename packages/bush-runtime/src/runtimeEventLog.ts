@@ -113,7 +113,7 @@ export class InMemoryRuntimeEventLog {
     this.#persistence = options.persistence;
   }
 
-  append(identity: RuntimeEventIdentity, draft: RuntimeEventDraft): RuntimeEvent {
+  append(identity: RuntimeEventIdentity, draft: RuntimeEventDraft, options?: { notifyObservers: boolean }): RuntimeEvent {
     const stream = this.#stream(identity.sessionId, identity.turnId);
     if (stream.events.at(-1)?.kind === "turn_terminal") {
       throw new Error(`Turn ${identity.turnId} is already terminal.`);
@@ -139,7 +139,7 @@ export class InMemoryRuntimeEventLog {
     this.#eventIds.add(eventId);
     stream.events.push(event);
     stream.activity.observe(event);
-    for (const observer of this.#observers) observer(event);
+    if (options?.notifyObservers !== false) for (const observer of this.#observers) observer(event);
     for (const listener of stream.listeners) {
       listener(event);
     }

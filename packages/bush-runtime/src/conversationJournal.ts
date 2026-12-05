@@ -2,11 +2,11 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSy
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { conversationEntrySchema, isAssistantPageMessage, assistantReactionsSchema, assistantProfileSchema, runtimeSessionTurnRequestSchema,
-  type AssistantReaction, type ConversationEntry } from '@cardbush/bush-protocol';
+import { cacheChainStateSchema, conversationEntrySchema, isAssistantPageMessage, assistantReactionsSchema, assistantProfileSchema, runtimeSessionTurnRequestSchema,
+  type AssistantReaction, type CacheChainState, type ConversationEntry } from '@cardbush/bush-protocol';
 import { AssistantModelHistory } from './assistantModelHistory.js';
 import { taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
-import { cacheFiles, temporaryCacheEntries } from './cacheMaintenance.js';
+import { blobCacheEntries, cacheFiles, temporaryCacheEntries } from './cacheMaintenance.js';
 
 const submissionSchema = z.object({ parent: runtimeSessionTurnRequestSchema, profile: assistantProfileSchema });
 const journalEntrySchema = conversationEntrySchema.extend({ submission: submissionSchema.optional(), taskResultReference: taskResultReferenceSchema.optional() });
@@ -26,10 +26,28 @@ export class ConversationJournal {
     const files = await cacheFiles(this.root, name => /^[a-f0-9]{64}(?:\.model)?\.jsonl$/.test(name));
     return files.map(file => file.path);
   }
-  cacheEntries() {
-    return temporaryCacheEntries(this.root, /^[a-f0-9]{64}\.jsonl\.reactions\.json\.[a-f0-9-]{36}\.tmp$/);
+  async cacheEntries() {
+    return [
+      ...await temporaryCacheEntries(this.root, /^[a-f0-9]{64}\.jsonl\.(?:reactions|cache-chain)\.json\.[a-f0-9-]{36}\.tmp$/),
+      ...await blobCacheEntries(this.root, 'events', name => /^[a-f0-9]{64}\.jsonl\.cache-chain\.json$/.test(name)),
+    ];
   }
   private file(sessionId: string) { return join(this.root, createHash('sha256').update(sessionId).digest('hex') + '.jsonl'); }
+  readCacheChain(sessionId: string): CacheChainState | undefined {
+    try { return cacheChainStateSchema.parse(JSON.parse(readFileSync(this.file(sessionId) + '.cache-chain.json', 'utf8'))); }
+    catch { return undefined; } // Missing or damaged diagnostics cannot stop a reply.
+  }
+  saveCacheChain(sessionId: string, state: CacheChainState) {
+    this.replaceJson(this.file(sessionId) + '.cache-chain.json', state);
+  }
+  private replaceJson(file: string, value: unknown) {
+    const temporary = file + '.' + randomUUID() + '.tmp';
+    mkdirSync(this.root, { recursive: true });
+    try {
+      writeFileSync(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600, flush: true });
+      renameSync(temporary, file);
+    } finally { rmSync(temporary, { force: true }); }
+  }
   modelHistory(sessionId: string) {
     let history = this.histories.get(sessionId);
     if (!history) { history = new AssistantModelHistory(this.file(sessionId).replace(/\.jsonl$/, '.model.jsonl')); this.histories.set(sessionId, history); }
@@ -120,12 +138,7 @@ export class ConversationJournal {
     if (!this.read(sessionId).some(item => item.id === messageId && isAssistantPageMessage(item) && item.source !== 'task')) throw Error('assistant_message_unavailable');
     const state = { ...this.readReactions(sessionId), ...(reaction === null ? {} : { [messageId]: reaction }) };
     if (reaction === null) delete state[messageId];
-    const file = this.file(sessionId) + '.reactions.json', temporary = file + '.' + randomUUID() + '.tmp';
-    mkdirSync(this.root, { recursive: true });
-    try {
-      writeFileSync(temporary, JSON.stringify(state), { encoding: 'utf8', mode: 0o600, flush: true });
-      renameSync(temporary, file);
-    } finally { rmSync(temporary, { force: true }); }
+    this.replaceJson(this.file(sessionId) + '.reactions.json', state);
     this.reactions.set(sessionId, state);
     return this.readReactions(sessionId);
   }
@@ -133,5 +146,6 @@ export class ConversationJournal {
     this.replyPositions.delete(sessionId);
     this.modelHistory(sessionId).clear(); rmSync(this.file(sessionId), { force: true }); this.cache.delete(sessionId);
     rmSync(this.file(sessionId) + '.reactions.json', { force: true }); this.reactions.delete(sessionId);
+    rmSync(this.file(sessionId) + '.cache-chain.json', { force: true });
   }
 }

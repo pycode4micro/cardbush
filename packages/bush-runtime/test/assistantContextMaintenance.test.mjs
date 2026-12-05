@@ -40,6 +40,45 @@ test('idle checkpoint bounds the working set, preserves complete exchanges, IDs 
   assert.match(readFileSync(f.path,'utf8'),/Input 0/);assert.deepEqual(new AssistantModelHistory(f.path).read(),after);
   assert.equal(f.maintenance.snapshot().phase,'completed');assert.ok(f.maintenance.snapshot().afterTokens<64000);
 });
+
+test('a failed idle source is skipped after cooldown, unrelated appends and restart; a different model can compact it', async t => {
+  const f = fixture(t);
+  const initial = assistantCheckpointPlan(f.history.read(), parent);
+  const requests = [];
+  let valid = false;
+  const provider = { async *stream(request) {
+    requests.push(request);
+    yield* checkpoint(request, valid ? undefined : 'x'.repeat(6001));
+  } };
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const runIdle = async (maintenance, history, model, tasks) => {
+    maintenance.schedule(signal => maintenance.compact(history, model, provider, f.checkpoint, signal, tasks), 1);
+    t.mock.timers.tick(1);
+    await new Promise(setImmediate);
+  };
+  await runIdle(f.maintenance, f.history, parent, [{ taskId: 't', status: 'pending' }]);
+  assert.equal(f.maintenance.snapshot().errorCode, 'context_checkpoint_invalid');
+  assert.equal(requests.length, 3);
+  assert.equal(f.history.read().through, 0);
+
+  f.history.append([{ role: 'user', content: 'New request' }, { role: 'assistant', content: 'New answer', toolCalls: [] }]);
+  const latest = assistantCheckpointPlan(f.history.read(), parent);
+  assert.deepEqual(latest.messages, initial.messages);
+  t.mock.timers.tick(60_000);
+  await runIdle(f.maintenance, f.history, parent, [{ taskId: 't', status: 'running' }]);
+  const restored = new AssistantModelHistory(f.path), maintenance = new AssistantContextMaintenance();
+  await runIdle(maintenance, restored, parent, [{ taskId: 't', status: 'stopped' }]);
+  assert.equal(requests.length, 3, 'only the first idle job sends requests for the failed source');
+  assert.equal(restored.read().through, 0);
+
+  valid = true;
+  await runIdle(maintenance, restored, { ...parent, model: 'replacement' }, []);
+  assert.equal(maintenance.snapshot().phase, 'completed');
+  assert.equal(requests[3].model, 'replacement');
+  assert.ok(restored.read().through >= initial.through);
+  assert.deepEqual(restored.read().messages, new AssistantModelHistory(f.path).read().messages);
+});
+
 for(const mutation of ['cancel','checkpoint','unfinished-reply'])test(`a ${mutation} during maintenance prevents stale checkpoint commit`,async t=>{
   const f=fixture(t), gate=Promise.withResolvers(), controller=new AbortController();let started=false;
   const run=f.maintenance.compact(f.history,parent,{async *stream(request){started=true;await gate.promise;yield*checkpoint(request);}},f.checkpoint,controller.signal,[]);
@@ -50,6 +89,10 @@ for(const mutation of ['cancel','checkpoint','unfinished-reply'])test(`a ${mutat
   const expected=f.history.read();gate.resolve();
   if(mutation==='cancel')await assert.rejects(run);else await run;
   assert.deepEqual(f.history.read(),expected);
+  if (mutation === 'cancel') {
+    await f.maintenance.compact(f.history, parent, { stream: request => checkpoint(request) }, f.checkpoint, new AbortController().signal, []);
+    assert.ok(f.history.read().through > 0, 'foreground cancellation must leave the same source eligible');
+  }
 });
 test('new input cancels scheduled or in-flight idle work immediately, with no foreground error or retry storm',async t=>{
   const f=fixture(t), gate=Promise.withResolvers();let calls=0,signal;

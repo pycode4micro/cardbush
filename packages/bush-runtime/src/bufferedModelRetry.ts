@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { BUSH_MODEL_EVENT_PROTOCOL, type ModelRequest } from '@cardbush/bush-protocol';
-import type { ModelProvider } from './modelProvider.js';
+import type { ModelProvider, ModelStreamOptions } from './modelProvider.js';
 import { executeModelRound, type ModelRoundResult } from './modelRound.js';
 import { ModelRequestAttempts } from './modelRequestAttempts.js';
 import { defaultRuntimeRetryDelayMs } from './runtimeRetry.js';
@@ -24,6 +24,8 @@ export async function executeBufferedModelRound(provider: ModelProvider, request
   wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   idleTimeoutMs?: number;
   reservedToolCallIds?: readonly string[];
+  onInputProjection?: ModelStreamOptions['onInputProjection'];
+  onAttempt?: (attempt: number) => void;
 }) {
   const maxAttempts = 3;
   const attempts = new ModelRequestAttempts(maxAttempts);
@@ -43,10 +45,14 @@ export async function executeBufferedModelRound(provider: ModelProvider, request
       }
     };
     let result: ModelRoundResult;
+    options.onAttempt?.(attempt);
     progress();
     try {
       result = await settleAtAbort(executeModelRound(provider, request, {
         signal, attempts, onEvent: progress, reservedToolCallIds: options.reservedToolCallIds,
+        onInputProjection: options.onInputProjection && (projection => {
+          if (!signal.aborted) options.onInputProjection!(projection);
+        }),
       }), signal, 'Model request stopped.');
       signal.throwIfAborted();
     } catch (error) {

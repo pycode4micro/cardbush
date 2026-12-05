@@ -567,6 +567,7 @@ export class InMemoryRuntimeHost {
       wait: (milliseconds, signal) => this.#wait(milliseconds, signal),
       releaseTurnResources: (sessionId, turnId) => this.#toolTurnResources.release(sessionId, turnId),
       onMaintenanceError: options.onRecoveryError,
+      eventLog: this.#eventLog,
       exists: id => this.#sessions.hasSession(id), tasks: id => this.#subagentTasks.list(id),
       teamRuns: id => this.#teams.listRuns(id),
       resultDelivery: this.#subagentTasks.delivery,

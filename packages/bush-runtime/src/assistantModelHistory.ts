@@ -18,6 +18,7 @@ const eventSchema = z.discriminatedUnion('type', [
       role: z.enum(['user', 'tool']), text: z.string(), excerpt: z.literal(true).optional() })).optional() }),
   z.object({ type: z.literal('project'), generation: z.string().uuid(), updates: z.array(z.object({
     index: z.number().int().nonnegative(), callId: z.string(), content: z.string() })) }),
+  z.object({ type: z.literal('idle_checkpoint_failed'), sourceDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
 ]);
 type HistoryEvent = z.infer<typeof eventSchema>;
 
@@ -28,6 +29,7 @@ export class AssistantModelHistory {
   private consumed = new Set<string>();
   private taskResults = new Map<string, TaskResultReference>();
   private callIds = new Set<string>();
+  private failedIdleCheckpoints = new Set<string>();
   private activeReplyInputs?: string[];
   private through = 0;
   private summary = '';
@@ -39,7 +41,7 @@ export class AssistantModelHistory {
 
   read(settings?: IndividuationSettings) {
     if (!this.loaded) {
-      this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = '';
+      this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = '';
       this.hasArchiveLocator = false; this.evidence = [];
       this.summaryScope = 0;
       if (existsSync(this.path)) {
@@ -88,6 +90,13 @@ export class AssistantModelHistory {
     return this.activeReplyInputs && [...this.activeReplyInputs];
   }
   toolCallIds(): string[] { return [...this.callIds]; }
+  hasFailedIdleCheckpoint(sourceDigest: string) {
+    if (!this.loaded) this.read();
+    return this.failedIdleCheckpoints.has(sourceDigest);
+  }
+  recordFailedIdleCheckpoint(sourceDigest: string) {
+    if (!this.hasFailedIdleCheckpoint(sourceDigest)) this.write({ type: 'idle_checkpoint_failed', sourceDigest });
+  }
   append(messages: ModelMessage[], entryIds: string[] = [], taskResults: TaskResultReference[] = [], replyInputs?: string[]) {
     if (messages.length || entryIds.length || taskResults.length || replyInputs !== undefined)
       this.write({ type: 'append', messages, entryIds, taskResults, ...(replyInputs !== undefined ? { replyInputs } : {}) });
@@ -151,7 +160,7 @@ export class AssistantModelHistory {
   private validate(event: HistoryEvent) {
     if (event.type === 'checkpoint' && (event.through < this.through || event.through > this.through + this.records.length))
       throw Error('Invalid assistant model history checkpoint.');
-    if (event.type !== 'append' && event.generation && this.hasArchiveLocator && event.generation !== this.generation)
+    if ('generation' in event && event.generation && this.hasArchiveLocator && event.generation !== this.generation)
       throw Error('Assistant history generation changed.');
     if (event.type === 'project') for (const update of event.updates) {
       const original = this.records[update.index - this.through];
@@ -160,6 +169,7 @@ export class AssistantModelHistory {
   }
   private apply(event: HistoryEvent) {
     this.validate(event);
+    if (event.type === 'idle_checkpoint_failed') { this.failedIdleCheckpoints.add(event.sourceDigest); return; }
     if (event.type === 'append') {
       this.records.push(...event.messages);
       for (const id of modelToolCallIds(event.messages)) this.callIds.add(id);
@@ -174,6 +184,7 @@ export class AssistantModelHistory {
       return;
     } else {
       // Retain source events on disk without keeping compacted tool output in RAM.
+      if (event.through > this.through) this.failedIdleCheckpoints.clear();
       this.summaryScope = event.memoryScope ?? (this.summaryScope | historyMemoryScope(this.records.slice(0, event.through - this.through)));
       this.records = this.records.slice(event.through - this.through);
       this.through = event.through; this.summary = event.summary;
@@ -185,6 +196,6 @@ export class AssistantModelHistory {
   clear() {
     rmSync(this.path, { force: true });
     this.generation = randomUUID(); this.hasArchiveLocator = false; this.evidence = [];
-    this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = ''; this.summaryScope = 0; this.loaded = true;
+    this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = ''; this.summaryScope = 0; this.loaded = true;
   }
 }

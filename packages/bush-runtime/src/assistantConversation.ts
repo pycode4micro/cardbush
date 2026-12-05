@@ -35,6 +35,8 @@ import { DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS } from '@cardbush
 import type { RuntimeEnvironment } from './runtimeEnvironment.js';
 import { AssistantContextMaintenance, assistantWorkingSetPolicy, tryAssistantReceiptProjection } from './assistantContextMaintenance.js';
 import { childApprovalNoticeId, finishedChildApprovals, silentChildApproval } from './childApproval.js';
+import { CacheChainTracker } from './cacheChainTracker.js';
+import type { InMemoryRuntimeEventLog, RuntimeEventDraft, RuntimeEventIdentity } from './runtimeEventLog.js';
 
 const assistantToolRoundLimit = 10;
 type AssistantRoundLimit = { reason: 'tool_round_limit'; reportUnavailable?: true };
@@ -101,6 +103,7 @@ export class AssistantConversation {
   private notifications = new Map<string, ResultLease>();
   private completionTurn?: { key: string; assignment: string; dirty: boolean };
   private readonly maintenance = new AssistantContextMaintenance();
+  private cacheChain?: CacheChainTracker;
   private requestIds = new Set<string>();
   private generation = 0;
   constructor(readonly journal: ConversationJournal, private deps: {
@@ -129,6 +132,7 @@ export class AssistantConversation {
     wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
     releaseTurnResources?: (sessionId: string, turnId: string) => Promise<void>;
     onMaintenanceError?: (error: Error) => void;
+    eventLog?: InMemoryRuntimeEventLog;
   }) { this.results = deps.resultDelivery ?? new TaskResultDelivery(); }
   private runningTasks(sessionId: string) {
     return this.deps.runningTaskCount?.(sessionId) ?? this.deps.tasks(sessionId).filter(task => task.status === 'running').length;
@@ -258,6 +262,28 @@ export class AssistantConversation {
     this.results.restore(id, this.journal.modelHistory(id).read().taskResults);
     this.results.restoreWatching(id, this.deps.tasks(id));
   }
+  private cacheTrace({ requestId, sessionId, turnId }: RuntimeEventIdentity) {
+    const eventLog = this.deps.eventLog;
+    if (!eventLog) return;
+    const identity = { requestId, sessionId, turnId };
+    const tracker = this.cacheChain ??= new CacheChainTracker(this.journal.readCacheChain(sessionId));
+    let observed = false;
+    const append = (draft: RuntimeEventDraft) => {
+      try {
+        // These events are diagnostic only. Assistant publishes its own task lifecycle.
+        const event = eventLog.append(identity, draft, { notifyObservers: false });
+        observed = true;
+        return event.sequence;
+      } catch { return undefined; }
+    };
+    return { tracker, append, finish: (status: 'completed' | 'stopped' | 'failed') => {
+      if (!observed) return;
+      append({ kind: 'turn_terminal', payload: { status, reason: 'assistant_cache_diagnostics', details: {} } });
+      if (tracker !== this.cacheChain) return;
+      try { this.journal.saveCacheChain(sessionId, tracker.snapshot()); }
+      catch { /* A missing diagnostic baseline must not affect the conversation. */ }
+    } };
+  }
   private async pump() {
     if (this.busy || this.paused || this.stopped || !this.configured || !this.pending) return;
     let configured = this.configured;
@@ -287,10 +313,11 @@ export class AssistantConversation {
       initialIds: new Set(this.journal.read(configured.parent.sessionId).map(entry => entry.id)), entries: [] };
     const execution = { ...configured.parent, turnId: `assistant_${randomUUID()}`,
       metadata: { ...configured.parent.metadata, personalAssistant: true } };
+    const cacheTrace = this.cacheTrace(execution);
     this.deps.agents?.begin(execution, 'running');
     let status: 'completed' | 'stopped' | 'failed' = 'completed';
     try {
-      const interruption = await settleAtAbort(this.respond(configured, controller.signal, execution.turnId, retryRequested), controller.signal, 'Assistant reply stopped.');
+      const interruption = await settleAtAbort(this.respond(configured, controller.signal, execution.turnId, retryRequested, cacheTrace), controller.signal, 'Assistant reply stopped.');
       if (interruption?.reason === 'tool_round_limit') {
         status = 'stopped';
         if (interruption.reportUnavailable && !this.stopped && !controller.signal.aborted) this.error = new RuntimeUiError('assistantRuntime.roundLimit');
@@ -299,6 +326,7 @@ export class AssistantConversation {
     finally {
       await this.deps.releaseTurnResources?.(configured.parent.sessionId, configured.parent.turnId);
       if (controller.signal.aborted) status = 'stopped';
+      cacheTrace?.finish(status);
       this.deps.agents?.update(execution.sessionId, execution.turnId, status);
       const sources = configured.parent.metadata.botSourceRefs;
       if (!configured.parent.metadata.botSourceRef && !(Array.isArray(sources) && sources.length))
@@ -407,7 +435,8 @@ export class AssistantConversation {
       return prediction && prediction.expiresAt > Date.now() ? { ...prediction, id: `${latest.id}:${prediction.id}` } : undefined;
     }
   }
-  private async respond({ parent, profile }: { parent: RuntimeSessionTurnRequest; profile: AssistantProfile }, signal: AbortSignal, executionId: string, retryRequested: boolean): Promise<void | AssistantRoundLimit> {
+  private async respond({ parent, profile }: { parent: RuntimeSessionTurnRequest; profile: AssistantProfile }, signal: AbortSignal, executionId: string,
+    retryRequested: boolean, cacheTrace?: ReturnType<AssistantConversation['cacheTrace']>): Promise<void | AssistantRoundLimit> {
     parent = await this.deps.prepareParent?.(parent, signal) ?? parent;
     signal.throwIfAborted();
     const id = PERSONAL_ASSISTANT_SESSION;
@@ -741,6 +770,7 @@ export class AssistantConversation {
       const roundTools = closing ? [] : modelTools;
       let request: ModelRequest;
       let result: Awaited<ReturnType<typeof executeBufferedModelRound>>;
+      let attemptNumber = 1, providerInputSequence: number | undefined;
       try {
         await consumeGuidance();
         await consumeCompletions();
@@ -750,9 +780,20 @@ export class AssistantConversation {
           requestCapabilities: { vision: parent.requestCapabilities?.vision === true, interactiveRequests: false },
           metadata: { ...parent.metadata, personalAssistant: true } };
         if (live?.entries.length || completionState?.dirty) { round--; continue; }
-        result = await this.reasoning.run(live?.turnId ?? executionId, signal, attempt => executeBufferedModelRound(this.deps.provider, request,
-          { signal: attempt, wait: this.deps.wait, reservedToolCallIds: history.toolCallIds(),
-            onRetry: status => { if (!attempt.aborted) this.retry = status; } }));
+        result = await this.reasoning.run(live?.turnId ?? executionId, signal, attempt => {
+          if (cacheTrace) cacheTrace.append({ kind: 'cache_chain_observed', payload: cacheTrace.tracker.observe(request) });
+          return executeBufferedModelRound(this.deps.provider, request, {
+            signal: attempt, wait: this.deps.wait, reservedToolCallIds: history.toolCallIds(),
+            onRetry: status => { if (!attempt.aborted) this.retry = status; },
+            ...(cacheTrace ? {
+              onAttempt: number => { attemptNumber = number; providerInputSequence = undefined; },
+              onInputProjection: projection => {
+                providerInputSequence = cacheTrace.append({ kind: 'provider_input_observed',
+                  payload: cacheTrace.tracker.observeProviderInput(projection) });
+              },
+            } : {}),
+          });
+        });
       } catch (error) {
         if (error instanceof ModelRequestInterrupted) { this.retry = undefined; round--; continue; }
         signal.throwIfAborted();
@@ -760,6 +801,10 @@ export class AssistantConversation {
         throw error;
       }
       signal.throwIfAborted();
+      if (result.usage.inputTokens !== undefined) cacheTrace?.append({ kind: 'model_request_usage', payload: {
+        ...result.usage, inputTokens: result.usage.inputTokens, round: round + 1, attempt: attemptNumber,
+        model: request.model, providerInputSequence, providerResponseId: result.providerResponseId,
+      } });
       if (live?.entries.length || completionState?.dirty) { round--; continue; }
       const retried = Boolean(this.retry);
       this.retry = undefined;
@@ -1006,6 +1051,7 @@ export class AssistantConversation {
   }
   forget(sessionId: string) {
     if (sessionId === PERSONAL_ASSISTANT_SESSION) this.maintenance.cancel();
+    if (sessionId === PERSONAL_ASSISTANT_SESSION) this.cacheChain = undefined;
     if (sessionId === PERSONAL_ASSISTANT_SESSION) { this.recovery.abort(); this.recovery = new AbortController(); }
     this.deps.agents?.forget(sessionId);
     if (sessionId === PERSONAL_ASSISTANT_SESSION) { this.replyExpression = undefined; this.directTools.clear(); }

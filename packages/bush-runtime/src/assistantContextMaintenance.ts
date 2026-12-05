@@ -1,11 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DEFAULT_MAX_CONTEXT_TOKENS, normalizeIndividuation, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type ToolDefinition } from '@cardbush/bush-protocol';
 import { historyMemoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
 import { AssistantModelHistory } from './assistantModelHistory.js';
 import { projectAssistantReceipts } from './assistantHistoryProjection.js';
 import { compactionHeadroom } from './contextCompactionScope.js';
 import { completeContextUnits } from './contextCompactionTransaction.js';
-import { estimateContextPressure } from './contextCompaction.js';
+import { estimateContextPressure, resolveContextOutputTokens } from './contextCompaction.js';
 import { compactRealtimeContext, serializeRealtimeContextSource } from './realtimeContextCompaction.js';
 import type { ModelProvider } from './modelProvider.js';
 
@@ -138,13 +138,26 @@ export class AssistantContextMaintenance {
       const plan = assistantCheckpointPlan(source, parent, tasks);
       if (!plan) return;
       const projected = projectMemoryHistory(plan.messages, settings);
+      const pairs = checkpointPairs(projected);
+      const maxSummaryCharacters = assistantWorkingSetPolicy.summaryCharacters;
+      // Appends and live task state can change without altering the source that
+      // failed. A different selected range or model contract can try again.
+      const sourceDigest = createHash('sha256').update(JSON.stringify({
+        from: source.through, through: plan.through, previousSummary: source.summary, pairs, maxSummaryCharacters,
+        model: parent.model, binding: parent.providerBinding, effort: parent.reasoningEffort, checkpoint, capacity,
+        outputTokens: resolveContextOutputTokens(capacity, parent.maxOutputTokens),
+      })).digest('hex');
+      if (history.hasFailedIdleCheckpoint(sourceDigest)) return;
       this.state = { phase: 'running', beforeTokens: plan.before, checkpoints: this.state.checkpoints };
       const summary = await compactRealtimeContext(provider, {
         job: { jobId: randomUUID(), sessionId: parent.sessionId, revision: source.through, through: plan.through,
-          previousSummary: source.summary, maxSummaryCharacters: assistantWorkingSetPolicy.summaryCharacters,
-          pairs: checkpointPairs(projected) },
+          previousSummary: source.summary, maxSummaryCharacters, pairs },
         model: parent,
-      }, checkpoint, signal, tasks, { timeoutMs: 180_000, maintenance: 'assistant_context_compaction' });
+      }, checkpoint, signal, tasks, { timeoutMs: 180_000, maintenance: 'assistant_context_compaction' }).catch(error => {
+        signal.throwIfAborted();
+        history.recordFailedIdleCheckpoint(sourceDigest);
+        throw error;
+      });
       signal.throwIfAborted();
       const latest = history.read();
       if (latest.through !== source.through || history.replyInputs()?.length ||
