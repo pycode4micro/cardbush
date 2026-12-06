@@ -29,7 +29,7 @@ export type InspectorDefinitionTab = {
 };
 export type InspectorConversationTab = { id: string; kind: 'conversation'; title: string };
 export type InspectorTab = InspectorResourceTab | InspectorReviewTab | InspectorShadowTab
-  | InspectorHistoryTab | InspectorSubagentTab | InspectorDefinitionTab | InspectorConversationTab;
+  | InspectorHistoryTab | InspectorSubagentTab | InspectorDefinitionTab | InspectorConversationTab | { id: string; kind: 'widgets' };
 
 export function workSummaryInspectorTab(detail: WorkSummaryInspectorDetail, language: AppLanguage): InspectorHistoryTab | InspectorSubagentTab | InspectorDefinitionTab {
   if (detail.kind === 'agent-definition') return {

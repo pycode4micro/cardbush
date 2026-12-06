@@ -9,7 +9,7 @@ import { hasOpenModal } from './useQuickInputDismiss';
 import './regionSelection.css';
 
 export type RegionGuest = HTMLElement & { executeJavaScript?: (script: string) => Promise<unknown>; getWebContentsId?: () => number };
-export type RegionConversation = { scope: string; busy: boolean; error?: string | null; messages: ChatMessage[]; send: (text: UserPromptInput) => Promise<boolean>; saveImage?: (data: string) => Promise<string> };
+export type RegionConversation = { scope: string; busy: boolean; error?: string | null; messages: ChatMessage[]; fill?: (text: string) => void; send: (text: UserPromptInput) => Promise<boolean>; saveImage?: (data: string) => Promise<string> };
 
 export function InspectorRegionSelection({ surface, guest, enabled, language, target, revision, conversation, onClose, onRefresh, onReference }: {
   surface: RefObject<HTMLDivElement | null>; guest: RefObject<RegionGuest | null>; enabled: boolean; language: AppLanguage;

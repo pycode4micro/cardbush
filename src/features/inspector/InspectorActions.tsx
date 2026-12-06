@@ -1,5 +1,5 @@
 import { uiText } from '../../i18n';
-import { Clipboard, Clock3, Ellipsis, FolderOpen, PanelsTopLeft, Plus, Save } from 'lucide-react';
+import { Blocks, ChevronRight, Clipboard, Clock3, Ellipsis, FolderOpen, PanelsTopLeft, Plus, Save } from 'lucide-react';
 import { ShadowCloneIcon } from '../../components/ShadowCloneIcon';
 import type { AppLanguage } from '../../types';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
@@ -15,6 +15,7 @@ export function InspectorActions({
   language,
   tabId,
   filesAvailable,
+  onOpenWidgets,
   shadowUnavailableReason,
   onOpenReview,
   onOpenHistory,
@@ -30,6 +31,7 @@ export function InspectorActions({
   language: AppLanguage;
   tabId?: string;
   filesAvailable: boolean;
+  onOpenWidgets?: () => void;
   shadowUnavailableReason: string;
   onOpenReview?: () => void;
   onOpenHistory?: (tabId?: string) => void;
@@ -108,6 +110,9 @@ export function InspectorActions({
         </button>
         <button type="button" className="inspector-saved-layout-edit" aria-label={uiText(language)('inspectorActions.edit', { value1: layout.name })} onClick={() => setEditingLayout(layout)}><Ellipsis size={15} aria-hidden="true"/></button>
       </div>)}
+      {onOpenWidgets && <button type="button" data-inspector-action="widgets" onClick={onOpenWidgets}>
+        <Blocks aria-hidden="true"/><span><strong>{uiText(language)('appCenterModel.components')}</strong></span><ChevronRight aria-hidden="true"/>
+      </button>}
       </section>
       {onOpenBookmark && <BrowserStartBookmarks language={language} onNavigate={onOpenBookmark}
         onImport={() => setBookmarkDialog('import')} onManage={() => setBookmarkDialog('bookmarks')}/>}

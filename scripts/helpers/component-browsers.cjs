@@ -21,19 +21,19 @@ module.exports = async ({library,item,card,win,read,wait,inFrame,project}) => {
   const ready = url => wait(async () => { const view=guest(url); return view && !view.isLoading() && await view.executeJavaScript('!!document.querySelector("button")') && view; },'declared website loaded: '+url);
   const roundTrip = async (section, hidden = async () => {}) => {
     const loads=requests.filter(request=>request.url===page).length, embedLoads=embeds.filter(url=>url===page).length;
-    await read(`window.retainedHome={root:document.querySelector('[data-desktop-page=overview]'),frame:document.querySelector('${card} iframe')};
+    await read(`window.retainedHome={root:document.querySelector('${card}')?.closest('[data-inspector-page-id]'),frame:document.querySelector('${card} iframe')};
       document.querySelector('[data-nav-section=${section}]').click();void 0`);
     await wait(()=>read(`document.querySelector('.desktop-shell')?.dataset.page==='${section}' && retainedHome.root.dataset.pageVisible==='false'`),'Home hidden behind '+section);
-    assert.deepEqual(await read(`({connected:retainedHome.root.isConnected,hidden:getComputedStyle(retainedHome.root).visibility,
+    assert.deepEqual(await read(`({connected:retainedHome.root.isConnected,visible:retainedHome.root.checkVisibility({visibilityProperty:true}),
       inert:retainedHome.root.inert,aria:retainedHome.root.getAttribute('aria-hidden'),
       stageOffset:parseFloat(getComputedStyle(document.querySelector('.main-stage')).marginTop)>0})`),
-      {connected:true,hidden:'hidden',inert:true,aria:'true',stageOffset:true},'retained Home cannot cover or change the conversation layout');
+      {connected:true,visible:false,inert:true,aria:'true',stageOffset:true},'retained Home cannot cover or change the conversation layout');
     await hidden();
-    await read("document.querySelector('[data-nav-section=home]').click();void 0");
-    await wait(()=>read("document.querySelector('[data-desktop-page=overview]')?.dataset.pageVisible==='true'"),'return to Home');
-    assert.deepEqual(await read(`({root:retainedHome.root===document.querySelector('[data-desktop-page=overview]'),
+    await read("document.querySelector('[data-nav-section=tabs]').click();void 0");
+    await wait(()=>read("document.querySelector('.right-inspector-tab-page:has(.home-board)')?.dataset.pageVisible==='true'"),'return to Home');
+    assert.deepEqual(await read(`({root:retainedHome.root===document.querySelector('${card}')?.closest('[data-inspector-page-id]'),
       frame:retainedHome.frame===document.querySelector('${card} iframe'),inert:retainedHome.root.inert,
-      hidden:getComputedStyle(retainedHome.root).visibility})`),{root:true,frame:true,inert:false,hidden:'visible'},'Home and its authored document survive navigation');
+      visible:retainedHome.root.checkVisibility({visibilityProperty:true})})`),{root:true,frame:true,inert:false,visible:true},'Home and its authored document survive navigation');
     assert.equal(requests.filter(request=>request.url===page).length,loads,'navigation does not reload the native website');
     assert.equal(embeds.filter(url=>url===page).length,embedLoads,'navigation does not reload an embedded website');
   };
@@ -123,12 +123,12 @@ module.exports = async ({library,item,card,win,read,wait,inFrame,project}) => {
     fs.writeFileSync(path.join(project,'tmp/component-browser-ui.png'),(await win.webContents.capturePage()).toPNG());
     const before=webContents.getAllWebContents().filter(w=>w.session===isolated);
     await read("document.querySelector('[data-nav-section=assistant]').click();void 0");
-    await wait(()=>read("document.querySelector('[data-desktop-page=overview]')?.dataset.pageVisible==='false'"),'Home hidden before revoking access');
+    await wait(()=>read("document.querySelector('.right-inspector-tab-page:has(.home-board)')?.dataset.pageVisible==='false'"),'Home hidden before revoking access');
     library.publish({...item,html,embedDomains:[]},true);
     await wait(()=>read(`!document.querySelector('${card} webview')`),'removing the declaration immediately removes browser access');
     await wait(()=>before.every(w=>w.isDestroyed()),'declaration changes release all guests even while Home is hidden');
-    await read("document.querySelector('[data-nav-section=home]').click();void 0");
-    await wait(()=>read("document.querySelector('[data-desktop-page=overview]')?.dataset.pageVisible==='true'"),'Home visible after revocation');
+    await read("document.querySelector('[data-nav-section=tabs]').click();void 0");
+    await wait(()=>read("document.querySelector('.right-inspector-tab-page:has(.home-board)')?.dataset.pageVisible==='true'"),'Home visible after revocation');
     library.publish({...item,html:'<iframe src="'+page+'"></iframe>',embedDomains:[site]},true);
     await wait(()=>win.webContents.mainFrame.framesInSubtree.some(f=>f.url===page),'ordinary official iframes also load from a declaration');
     const embedded=win.webContents.mainFrame.framesInSubtree.find(f=>f.url===page);

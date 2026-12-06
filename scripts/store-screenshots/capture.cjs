@@ -46,8 +46,8 @@ async function capture() {
   const read = source => win.webContents.executeJavaScript(source);
   const visible = selector => until(() => read('Boolean(document.querySelector('+JSON.stringify(selector)+')?.checkVisibility())'), selector);
   const click = async selector => { await visible(selector); await read('document.querySelector('+JSON.stringify(selector)+').click();void 0'); };
-  const home = '[data-desktop-page="overview"]';
-  await visible(home);
+  const start = '.desktop-shell[data-page=assistant]';
+  await visible(start);
   await read('localStorage.setItem("cardbush_language_mode",'+JSON.stringify(language)+');localStorage.setItem("cardbush_theme_mode","light");localStorage.setItem("cardbush_projects",'+JSON.stringify(JSON.stringify([{id:'tide-atlas',title:demo.project,rootPath:'D:\\Studio\\Tide Atlas'}]))+');void 0');
   const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
   win.webContents.reload();
@@ -55,8 +55,9 @@ async function capture() {
   const dev = win.webContents.debugger;
   dev.attach('1.3');
   await dev.sendCommand('Emulation.setDeviceMetricsOverride', { width:1440, height:810, deviceScaleFactor:4/3, mobile:false });
-  await visible(home);
-  await until(() => read('document.querySelector(".desktop-cover")?.innerText.includes('+JSON.stringify(demo.titles[0])+')'), 'featured event');
+  await visible(start);
+  await click('[data-nav-section=tabs]');
+  await visible('.inspector-start-tools');
   fs.mkdirSync(path.join(output, locale), {recursive:true});
   const shot = async name => {
     await read('document.fonts.ready;');
@@ -74,8 +75,10 @@ async function capture() {
   await click('[data-nav-section=assistant]');
   await visible('.assistant-view .assistant-message-assistant table');
   await shot('02-assistant');
-  await click('[data-nav-section=home]');
-  await click('.desktop-cover');
+  await read("window.dispatchEvent(new KeyboardEvent('keydown',{key:'t',code:'KeyT',ctrlKey:true,altKey:true,bubbles:true}))");
+  const eventRow = 'Array.from(document.querySelectorAll(".desktop-list .desktop-row")).find(node=>node.textContent.includes('+JSON.stringify(demo.titles[0])+'))';
+  await until(() => read('!!'+eventRow), 'event list');
+  await read(eventRow+'.click()');
   await visible('.desktop-detail-heading');
   await shot('03-event');
   await click('.sidebar-more-apps');

@@ -19,7 +19,13 @@ module.exports = async ({root,project,win,read,visible,click,wait}) => {
   assert.equal(cli(...options).home,false);
   assert.deepEqual(cli('list').find(item=>item.id==='qa-review').resourceDomains,['https://graphics.example.org']);
   const edit = () => require('./open-home-editor.cjs')(read,visible,click);
-  const done = '[data-home-action=done]';
+  const viewWidgets = async () => {
+    await click('[data-home-action=done]');
+    await click('[data-nav-section=tabs]');
+    const page = '.right-inspector-tab-page[data-page-visible=true]';
+    if (!await read(`!!document.querySelector('${page} .inspector-widgets-page')`)) await click(page+' [data-inspector-action=widgets]');
+    await visible(page+' .inspector-widgets-page');
+  };
   await edit();
   await click('[data-home-action=add]');
   const choice = '[data-home-html="qa-review"]';
@@ -27,7 +33,7 @@ module.exports = async ({root,project,win,read,visible,click,wait}) => {
   await click(choice);
   const card = '[data-home-block="html:qa-review"]';
   await visible(card);
-  await click(done);
+  await viewWidgets();
   await read(`document.querySelector('${card}').scrollIntoView()`);
   await visible(card+' iframe');
   assert.equal(cli('list').find(item => item.id === 'qa-review').home,true);
@@ -40,7 +46,7 @@ module.exports = async ({root,project,win,read,visible,click,wait}) => {
   await edit();
   await click(card+' [data-home-action=remove]');
   await wait(() => read(`!document.querySelector('${card}')`),'removed only from home');
-  await click(done);
+  await viewWidgets();
   assert.equal(cli('list').find(item => item.id === 'qa-review').home,false);
   assert.equal(cli(...options,'--home').home,true);
   await visible(card);
@@ -50,8 +56,8 @@ module.exports = async ({root,project,win,read,visible,click,wait}) => {
   await edit();
   await click(card+' [data-home-action=remove]');
   await wait(() => read(`!document.querySelector('${card}')`),'only network fixture on Home');
-  await click(done);
-  await verifyNetworkAndPreview({root,project,win,read,visible,click,wait,inFrame,edit});
+  await viewWidgets();
+  await verifyNetworkAndPreview({root,project,win,read,visible,click,wait,inFrame,edit,viewWidgets});
   await edit();
   await click('[data-home-action=add]');
   await click('[data-home-add=chat]');
@@ -59,7 +65,7 @@ module.exports = async ({root,project,win,read,visible,click,wait}) => {
   console.log('Home components passed: skill publication, sandboxed TS/CSS interaction, add/remove, retained state and chat authoring entry.');
 };
 
-async function verifyNetworkAndPreview({root,project,win,read,visible,click,wait,inFrame,edit}) {
+async function verifyNetworkAndPreview({root,project,win,read,visible,click,wait,inFrame,edit,viewWidgets}) {
   const {BrowserWindow,nativeImage}=require('electron');
   const library=require(path.join(project,'assets/skills/cardbush-docs/scripts/home-library.cjs')).openLibrary(root);
   const origin='https://scores.example.org';
@@ -82,7 +88,7 @@ async function verifyNetworkAndPreview({root,project,win,read,visible,click,wait
     assert.equal(await read('document.querySelector(".component-import fieldset input").checked'),false);
     await click('.component-import fieldset input'); await click('.component-import button[type=submit]');
     await wait(()=>read('!document.querySelector(".component-import")'),'save network grant');
-    await click('[data-home-action=done]');
+    await viewWidgets();
     await wait(()=>inFrame('!!window.cardbush?.net'),'grant applied in live card');
     assert.deepEqual(await inFrame('cardbush.net.fetchJson("https://scores.example.org/live")'),{score:92});
     assert.deepEqual(await read('window.fixtureScoreRequests'),[['GET','omit','error','no-referrer']]);

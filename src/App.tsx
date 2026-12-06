@@ -50,6 +50,7 @@ import { useCapabilityCatalogRefresh } from './hooks/useCapabilityCatalogRefresh
 import {
   Bot,
   UsersRound,
+  Blocks,
   Clipboard,
   Clock3,
   ExternalLink,
@@ -115,6 +116,7 @@ import { AssistantStageButton } from './features/desktop/AssistantStageButton';
 import { quickInputState } from './features/composer/quickInputState';
 import { conversationDisplayTitle } from './shared/conversationTitle';
 import { applicationMenus } from './features/windowMenu/applicationMenus';
+import { InspectorWidgetsPage } from './features/inspector/InspectorWidgetsPage';
 import { InspectorActions } from './features/inspector/InspectorActions';
 import { InspectorTabPages } from './features/inspector/InspectorTabPages';
 import { BrowserBookmarkButton } from './features/inspector/BrowserBookmarkButton';
@@ -130,7 +132,7 @@ import {
   swapPanels,
 } from './features/inspector/panelLayout';
 import { ComposerPortalContext } from './features/composer/ComposerPortalContext';
-import { HtmlComponentContext } from './features/components/HtmlComponentContext';
+import { HtmlComponentContext, type HtmlComponentHost } from './features/components/HtmlComponentContext';
 import { dispatchComponentMessage } from './features/components/dispatchComponentMessage';
 import './features/inspector/inspectorWorkspace.css';
 import { ConversationEventInbox, ConversationEventToast } from './features/automations/ConversationEventInbox';
@@ -294,10 +296,10 @@ function CardbushApp() {
   );
   const [appSettings, setAppSettings] = useAppSettings();
   const requestedWorkspace = new URLSearchParams(window.location.search).get('workspace');
-  const [destination, setSection] = useState<WorkspaceDestination>(requestedWorkspace === 'team' ? requestedWorkspace : 'home');
+  const [destination, setSection] = useState<WorkspaceDestination>(requestedWorkspace === 'team' ? requestedWorkspace : 'assistant');
   const workspacePage = destination === 'tabs';
   const section = workspacePage ? 'home' : destination;
-  const [homePage, setHomePage] = useState<HomePage>({ kind: 'overview' });
+  const [homePage, setHomePage] = useState<HomePage>({ kind: 'projects' });
   const homeShowsProjects = homePage.kind === 'projects' || homePage.kind === 'project';
   const { compactLayout, drawerLayout, sidebarCollapsed, setSidebarCollapsed } = useCompactSidebar();
   const [sidebarWidth, setSidebarWidthState] = useState(() =>
@@ -392,7 +394,7 @@ function CardbushApp() {
     modelsReady: modelConfigSyncReady,
     runtimeReady: runtimeStartup.phase === 'ready',
     viewActive: destination === 'chat' && !settingsOpen,
-    deferSkillDiscovery: section === 'home' && !settingsOpen,
+    deferSkillDiscovery: (section === 'home' || section === 'assistant') && !settingsOpen,
     language,
     disabledSkillNames,
     standardImageInputEnabled: visualInputEnabled,
@@ -539,7 +541,7 @@ function CardbushApp() {
     }
   }, page => !('conversationId' in page) || !page.conversationId || [...chat.conversations, ...chat.preparedConversations].some(item => item.id === page.conversationId));
   const leaveWorkspacePage = useCallback(() => {
-    if (pageNavigation.canGoBack) pageNavigation.back(); else setSection('home');
+    if (pageNavigation.canGoBack) pageNavigation.back(); else setSection('assistant');
   }, [pageNavigation]);
   const { outlets: conversationInspectorOutlets, register: registerConversationInspectorOutlet } = useConversationInspectorOutlets();
   const openConversationInspector = useCallback((id: string, title: string) => {
@@ -559,7 +561,7 @@ function CardbushApp() {
   const regionConversation: RegionConversation | undefined = workspacePage ? undefined : activeCreationInspector ? {
     scope: inspectorWorkspaceId, busy: activeCreationInspector.busy, error: activeCreationInspector.error, messages: activeCreationInspector.messages, send: activeCreationInspector.send,
   } : section === 'assistant' || section === 'md-presentation' || section === 'team' ? (hostRegionConversation?.scope === inspectorWorkspaceId ? hostRegionConversation : undefined) : {
-    scope: inspectorWorkspaceId, busy: chat.sending, error: chat.error, messages: chat.activeMessages,
+    scope: inspectorWorkspaceId, busy: chat.sending, error: chat.error, messages: chat.activeMessages, fill: setActiveDraft,
     send: text => submissionReceipt(accepted => chat.sendMessage(text, chat.activeConversation ?? undefined, undefined, undefined, undefined, undefined, accepted)),
   };
   const [inspectorNavigationByTarget, setInspectorNavigationByTarget] = useState<
@@ -998,8 +1000,18 @@ function CardbushApp() {
   const inspectorReviewAvailable = section === 'team' ? Boolean(teamInspector) : section === 'md-presentation' ? Boolean(creationSessionId) : section === 'chat' && Boolean(chat.activeConversation) && Boolean(
     activeConversationProjectDir || changeReportsByConversation[chat.activeConversationId]?.length,
   );
+  const widgetHost: HtmlComponentHost = {
+    revision: inspectorWorkspaceId,
+    sessionId: workspacePage ? '' : section === 'assistant' ? PERSONAL_ASSISTANT_SESSION : inspectorConversationId,
+    language, running: regionConversation?.busy ?? false, fill: regionConversation?.fill, send: regionConversation?.send,
+    openBrowser: url => openInspectorTarget({target: url}),
+  };
   const inspectorActionProps = {
     language,
+    onOpenWidgets: () => {
+      openInspectorTab({ id: `widgets:${inspectorWorkspaceId}`, kind: 'widgets' }, inspectorWorkspaceId);
+      setInspectorOpen(true);
+    },
     filesAvailable: Boolean(window.cardbushDesktop?.pickAttachments),
     shadowUnavailableReason: inspectorShadowUnavailableReason,
     onOpenReview: inspectorReviewAvailable
@@ -1837,20 +1849,15 @@ function CardbushApp() {
     [visualInputAvailable],
   );
 
-  const resetHomeOnNavigation = homeShowsProjects || (section === 'home' && !settingsOpen)
-    || (homePage.kind === 'overview' && homePage.editing === true);
   // Keep the sidebar outside high-frequency chat/reasoning renders. These
   // handlers used to be recreated by App on every message update, defeating
   // React.memo and making an unrelated stream interrupt title animations.
   const handleSidebarSectionChange = useCallback((nextSection: AppSection) => {
     setSettingsOpen(false);
-    if (nextSection === 'home' && resetHomeOnNavigation) {
-      setHomePage({ kind: 'overview' });
-    }
     if (drawerLayout) collapseSidebar();
     if (section === nextSection || (section !== 'assistant' && nextSection !== 'assistant')) revealConversation();
     setSection(nextSection);
-  }, [section, resetHomeOnNavigation, revealConversation, drawerLayout, collapseSidebar]);
+  }, [section, revealConversation, drawerLayout, collapseSidebar]);
   const handleSidebarConversationChange = useCallback((conversationId: string) => {
     if (section === 'chat' && conversationId === chat.activeConversationId) revealConversation();
     openConversation(conversationId);
@@ -1876,7 +1883,7 @@ function CardbushApp() {
   }, [openChangeReviewInspector, drawerLayout, collapseSidebar]);
   useEffect(() => window.cardbushDesktop?.onOpenDesktopHome?.(() => {
     setSettingsOpen(false);
-    handleSidebarSectionChange('home');
+    handleSidebarSectionChange('assistant');
   }), [handleSidebarSectionChange]);
   const handleSidebarOpenSettings = useCallback(() => {
     openSettings();
@@ -2233,10 +2240,9 @@ function CardbushApp() {
                 send: text => dispatchComponentMessage(text, { ready: runtimeStartup.phase === 'ready', model: chat.selectedModel, send: chat.sendMessage,
                   onError: error => { void showUiError(uiText(language)('app.componentMessageFailed'), error instanceof Error ? error.message : String(error)); } }),
                 openBrowser: url => openInspectorTarget({ target: url }) }}>
-            <DesktopCollection section={section} onCreateComponent={openPluginPrompt} projectsRef={setProjectsHost} language={language} ready={runtimeStartup.phase === 'ready'} unavailable={runtimeStartup.phase === 'error'} visible={!settingsVisible && !workspacePage}
+            <DesktopCollection section={section} projectsRef={setProjectsHost} language={language} ready={runtimeStartup.phase === 'ready'} unavailable={runtimeStartup.phase === 'error'} visible={!settingsVisible && !workspacePage}
               page={homePage} onPage={setHomePage} projects={projectItems} conversations={chat.conversations}
-              conversationsLoading={runtimeStartup.phase === 'initializing' || chat.loading}
-              onProject={project => handleSidebarProjectAction('newChat', project)} onAddProject={handleSidebarAddProject}
+              onProject={project => handleSidebarProjectAction('newChat', project)}
               onNew={handleSidebarCreateConversation} onConversation={handleSidebarConversationChange}
               onAssistant={() => handleSidebarSectionChange('assistant')}/>
             {section === 'chat' && (
@@ -2349,7 +2355,6 @@ function CardbushApp() {
             <VisitedFeaturePages current={settingsVisible || section === 'home' || section === 'chat' || section === 'assistant' ? undefined : section}>
               {feature => <FeaturePanel
                 projects={projectItems}
-                onEditHomeLayout={() => { handleSidebarSectionChange('home'); setHomePage({kind:'overview', editing:true}); }}
                 headerActionsTarget={section === feature && chatActionsSlot ? chatActionsTarget : null}
                 creationChatOptions={{ theme, disabledSkillNames, onToggleSkill: toggleSkillEnabled, onConfigureModels: () => openSettings('models'), browserTabs: composerBrowserTabs,
                   onConversationChanged: () => { void chat.reloadConversations().catch(() => undefined); },
@@ -2407,12 +2412,12 @@ function CardbushApp() {
                             : undefined;
                           const label = tab.kind === 'resource'
                             ? navigation?.title || inspectorTabLabel(tab.detail)
-                            : tab.title;
+                            : tab.kind === 'widgets' ? uiText(language)('appCenterModel.components') : tab.title;
                           const targetTitle = tab.kind === 'resource'
                             ? (isInspectorBrowserTarget(tab.detail.target, tab.detail.mediaType) && navigation?.url) || tab.detail.target
                             : tab.kind === 'review'
                               ? `${label} · ${tab.conversationId}`
-                              : tab.kind === 'conversation' ? label : tab.kind === 'shadow'
+                              : tab.kind === 'conversation' || tab.kind === 'widgets' ? label : tab.kind === 'shadow'
                                 ? tab.context.title
                                 : `${label} · ${tab.detail.sessionId}`;
                           return (
@@ -2437,6 +2442,7 @@ function CardbushApp() {
                                   ? isInspectorBrowserTarget(tab.detail.target, tab.detail.mediaType)
                                     ? <BrowserSiteIcon url={navigation?.url || tab.detail.target} icon={navigation?.faviconUrl} icons={navigation?.faviconUrls} revision={navigation?.faviconRevision}/>
                                     : <FileText size={13} aria-hidden="true" />
+                                  : tab.kind === 'widgets' ? <Blocks size={13} aria-hidden="true" />
                                   : tab.kind === 'review' || tab.kind === 'conversation'
                                     ? <Clipboard size={13} aria-hidden="true" />
                                     : tab.kind === 'history'
@@ -2658,6 +2664,8 @@ function CardbushApp() {
                               onOpenTarget={detail => openInspectorTarget(detail,
                                 active ? inspectorWorkspaceId : inspectorTabOwner(tab.id) ?? inspectorWorkspaceId)}
                             />
+                          ) : tab.kind === 'widgets' ? (
+                            <InspectorWidgetsPage language={language} active={active} host={widgetHost}/>
                           ) : tab.kind === 'conversation' ? (
                             <ConversationInspectorOutlet id={tab.id} register={registerConversationInspectorOutlet} />
                           ) : tab.kind === 'shadow' ? (

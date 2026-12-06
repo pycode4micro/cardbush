@@ -109,8 +109,8 @@ function ComponentFrame({ component, active = true, eventPage, onHome = false, o
             if (replay.size >= 128) throw new Error('ACTION_LIMIT');
             const action = Promise.resolve().then(async () => {
               const args = params.args ?? {};
-              if (params.command === 'composer.fill') { current.fill(validateComponentText(args.text)); return { status: 'applied' }; }
-              if (params.command === 'conversation.send') { const accepted = await current.send(validateComponentText(args.text)); if (accepted === false) throw new Error('NOT_ACCEPTED'); return { status: 'accepted' }; }
+              if (params.command === 'composer.fill') { if (!current.fill) throw Error('CAPABILITY_DENIED'); current.fill(validateComponentText(args.text)); return { status: 'applied' }; }
+              if (params.command === 'conversation.send') { if (!current.send) throw Error('CAPABILITY_DENIED'); const accepted = await current.send(validateComponentText(args.text)); if (accepted === false) throw new Error('NOT_ACCEPTED'); return { status: 'accepted' }; }
               if (params.command === 'browser.open') { const url = bookmarkUrl(args.url); if (!url) throw new Error('INVALID_URL'); current.openBrowser(url); return { status: 'opened' }; }
               throw new Error('UNKNOWN_COMMAND');
             });

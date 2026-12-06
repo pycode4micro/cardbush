@@ -35,7 +35,6 @@ type FeaturePanelProps = {
   projects: ProjectItem[];
   backendCapabilities: BackendCapabilities;
   onOpenPluginPrompt: (prompt: string) => void;
-  onEditHomeLayout: () => void;
   section: FeatureSection;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
@@ -51,8 +50,8 @@ type FeaturePanelProps = {
 
 const content: Record<FeatureSection, (props: FeaturePanelProps) => ReactNode> = {
   assets: ({language,projects}) => <Assets language={language} projects={projects}/>,
-  components: ({ language, onOpenPluginPrompt, onEditHomeLayout }) =>
-    <Components language={language} onCreate={onOpenPluginPrompt} onEditHomeLayout={onEditHomeLayout} />,
+  components: ({ language, onOpenPluginPrompt }) =>
+    <Components language={language} onCreate={onOpenPluginPrompt} />,
   'md-presentation': ({ language, creationChatOptions }) => <Creation {...creationChatOptions} language={language} />,
   team: ({ language, creationChatOptions, onOpenConversation }) =>
     <Team language={language} chatOptions={creationChatOptions} onOpenConversation={onOpenConversation} />,

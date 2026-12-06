@@ -15,7 +15,6 @@ import {
   Archive,
   PanelsTopLeft,
   LibraryBig,
-  House,
   CircleAlert,
   CircleCheck,
   TriangleAlert,
@@ -741,7 +740,6 @@ export const ChatSidebar = memo(function ChatSidebar({
         <button type="button" className="desktop-search" data-shortcut="searchConversations" aria-keyshortcuts={shortcuts.aria('searchConversations')} aria-label={searchLabel} title={searchLabel} onClick={onOpenSearch}>
           <Search aria-hidden="true"/><span>{uiText(language)('desktop.search')}</span>
         </button>
-        <SidebarNavRow navSection="home" icon={<House/>} label={uiText(language)('desktop.home')} active={section === 'home'} onClick={() => onSectionChange('home')}/>
         {quickNavigation?.(showQuickSections ? {
           expanded: quickExpanded,
           onToggle: () => setQuickExpanded(value => !value),

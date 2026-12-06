@@ -7,11 +7,13 @@ import { saveComponents, useComponents } from './componentStore';
 import { HtmlComponentSurface } from './HtmlComponentSurface';
 import { HtmlComponentContext } from './HtmlComponentContext';
 import { ComponentEditor, componentError } from './ComponentEditor';
+import { HomeBoard } from '../desktop/HomeBoard';
 import './components.css';
 
-type Props = {language: AppLanguage; onCreate?: (draft: string) => void; onEditHomeLayout: () => void};
-export function ComponentsApp({language, onCreate, onEditHomeLayout}: Props) {
+type Props = {language: AppLanguage; onCreate?: (draft: string) => void};
+export function ComponentsApp({language, onCreate}: Props) {
   const t = uiText(language), saved = useComponents();
+  const [editingLayout, setEditingLayout] = useState(false);
   const [editor, setEditor] = useState<{item?: HtmlComponent; revision: number}>();
   const [error, setError] = useState('');
   const commit = async (items: HtmlComponent[], revision = saved.revision) => {
@@ -22,10 +24,11 @@ export function ComponentsApp({language, onCreate, onEditHomeLayout}: Props) {
   const startChat = () => onCreate?.(t('homeComponents.createDraft'));
   const create = <button type="button" onClick={startChat}><MessageSquare/>{t('homeComponents.createInChat')}</button>;
   const edit = <button type="button" onClick={() => setEditor({revision:saved.revision})}><Plus/>{t('componentsApp.customComponent')}</button>;
+  if (editingLayout) return <section className="components-app"><HomeBoard language={language} visible editing onCreate={onCreate} onDone={() => setEditingLayout(false)}/></section>;
   return <section className="components-app">
     <header><h1>{t('appCenterModel.components')}</h1><div>
       {onCreate && create}{edit}
-      <button type="button" data-home-action="edit" onClick={onEditHomeLayout}><LayoutGrid/>{t('homeLayout.edit')}</button>
+      <button type="button" data-home-action="edit" onClick={() => setEditingLayout(true)}><LayoutGrid/>{t('homeLayout.edit')}</button>
     </div></header>
     {error && <p role="alert">{error}</p>}
     <div className="components-grid">{saved.items.map(item => <article key={item.id} data-component-id={item.id} className="html-component-card"

@@ -24,7 +24,7 @@ export function registerHomeComponentTools(server:McpServer, host:()=>HomeToolHo
   const metadata = (item:HomeItem) => host().describe(item);
   const snapshot = () => { const state = host().snapshot(); if (!state) throw Error('COMPONENT_LIBRARY_UNAVAILABLE'); return state; };
   server.registerTool('read_home_component', {
-    description:'List installed Home widgets/components in this desktop profile, or inspect one by ID. Supply offset or find for a bounded slice of its actual HTML. Use this and edit_home_component for widget work, including existing components; no source checkout, SQLite access or second app instance is needed. Requested network origins are not user grants.',
+    description:'List installed widgets/components in this desktop profile, or inspect one by ID. Supply offset or find for a bounded slice of its actual HTML. Use this and edit_home_component for widget work, including existing components; no source checkout, SQLite access or second app instance is needed. Requested network origins are not user grants.',
     inputSchema:{id:id.optional(), offset:z.number().int().nonnegative().optional(),find:z.string().min(1).max(1000).optional(),limit:z.number().int().min(1).max(12000).default(4000)},
     annotations:{readOnlyHint:true,openWorldHint:false},
   }, async ({id, offset,find,limit}) => { try {
@@ -37,7 +37,7 @@ export function registerHomeComponentTools(server:McpServer, host:()=>HomeToolHo
       nextOffset:start+limit<item.html.length ? start+limit : null});
   } catch(cause) {return failure(cause);} });
   server.registerTool('edit_home_component', {
-    description:'Create or update one installed Home widget in place. Follow the bundled cardbush-docs Home components guide and use the host --cb-* CSS variables for live theme switching. Use the revision from read_home_component. For updates prefer exact unique replacements, in order. Other widgets, placement, size and widget state are preserved unless explicitly changed. Declare exact HTTPS embedDomains to load websites immediately on Home. Use <cardbush-browser src="https://player.example.org/watch"></cardbush-browser> with CSS dimensions for a complete isolated website inside your own layout, including sites that disallow iframes; set its src, call reload(), and listen for load/error events. Use ordinary iframe for official embedded players and their messaging APIs. The component owns its initial page, navigation and controls; no host toolbar or extra website approval is inserted. networkDomains for cardbush.net.fetchJson still require user grants, revoked on code changes. Never patch host code or build output to edit a widget.',
+    description:'Create or update one installed widget in place. Follow the bundled cardbush-docs Home components guide and use the host --cb-* CSS variables for live theme switching. Use the revision from read_home_component. For updates prefer exact unique replacements, in order. Other widgets, placement, size and widget state are preserved unless explicitly changed. Declare exact HTTPS embedDomains to load websites on the dedicated Components tab. Use <cardbush-browser src="https://player.example.org/watch"></cardbush-browser> with CSS dimensions for a complete isolated website inside your own layout, including sites that disallow iframes; set its src, call reload(), and listen for load/error events. Use ordinary iframe for official embedded players and their messaging APIs. The component owns its initial page, navigation and controls; no host toolbar or extra website approval is inserted. networkDomains for cardbush.net.fetchJson still require user grants, revoked on code changes. Never patch host code or build output to edit a widget.',
     inputSchema:{id,mode:z.enum(['create','update']),expectedRevision:z.number().int().nonnegative(),title:z.string().trim().min(1).max(80).optional(),
       html:z.string().min(1).max(maxComponentBytes).optional(), replacements:z.array(z.object({before:z.string().min(1).max(65536),after:z.string().max(65536)})).min(1).max(24).optional(),
       home:z.boolean().optional(),width:z.number().int().min(3).max(12).optional(),height:z.number().int().min(120).max(1200).optional(),
@@ -61,7 +61,7 @@ export function registerHomeComponentTools(server:McpServer, host:()=>HomeToolHo
     return text({revision:next.revision,...metadata(lookup(next,id))});
   } catch(cause) {return failure(cause);} });
   if(preview) server.registerTool('preview_home_component',{
-    description:'Render one installed Home widget and return its screenshot in an isolated desktop preview. Declared resourceDomains can load browser assets. No live conversation, saved widget state, website slots, JSON bridge or actions. Confirms rendering only, not live data freshness. Does not navigate the user’s window.',
+    description:'Render one installed widget and return its screenshot in an isolated desktop preview. Declared resourceDomains can load browser assets. No live conversation, saved widget state, website slots, JSON bridge or actions. Confirms rendering only, not live data freshness. Does not navigate the user’s window.',
     inputSchema:{id}, annotations:{readOnlyHint:true,openWorldHint:false},
   },async({id},context)=>{try {
     const state=snapshot(),item=lookup(state,id),data=await preview(item,context.mcpReq.signal);

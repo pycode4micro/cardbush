@@ -18,7 +18,7 @@ export function InspectorTileFrame({ tab, language, navigation, handle, onStep, 
 }) {
   const resource = tab.kind === 'resource' ? tab.detail : null;
   const browser = resource && isInspectorBrowserTarget(resource.target, resource.mediaType);
-  const title = resource ? navigation?.title || inspectorTabLabel(resource) : tab.kind !== 'resource' ? tab.title : '';
+  const title = resource ? navigation?.title || inspectorTabLabel(resource) : tab.kind === 'widgets' ? uiText(language)('appCenterModel.components') : tab.kind !== 'resource' ? tab.title : '';
   const address = navigation?.url || resource?.target || '', [draft, setDraft] = useState(address);
   const drag = useInspectorTileDrag(tab.id, onSwap);
   useEffect(() => setDraft(address === 'about:blank' ? '' : address), [address]);

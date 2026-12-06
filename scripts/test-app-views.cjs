@@ -108,7 +108,7 @@ async function buildViews() {
       'src/shared/dialogEvents.ts',
       'src/features/conversationHost.ts',
       'src/features/components/ComponentsApp.tsx', 'src/features/components/HtmlComponentSurface.tsx',
-      'src/features/desktop/HomeBoard.tsx', 'src/features/desktop/homeLayout.ts',
+      'src/features/inspector/InspectorWidgetsPage.tsx',
       'src/features/components/HtmlComponentContext.ts', 'src/features/components/componentStore.ts',
       'src/features/composer/Composer.tsx', 'src/features/composer/ComposerReferenceContext.ts',
       'src/features/inspector/InspectorTabPages.tsx', 'src/features/inspector/InspectorTileFrame.tsx',

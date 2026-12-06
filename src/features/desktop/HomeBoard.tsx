@@ -1,17 +1,16 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { uiText } from '../../i18n';
 import type { AppLanguage } from '../../types';
 import { ComponentEditor, componentError } from '../components/ComponentEditor';
 import { componentId } from '../components/componentId';
 import type { HtmlComponent } from '../components/componentModel';
 import { saveComponents, useComponents } from '../components/componentStore';
-import { HomeBoardView, type NativeHomeContent } from './HomeBoardView';
+import { HomeBoardView } from './HomeBoardView';
 import { HomeWebsiteDialog, type WebsiteBlock } from './HomeWebsiteDialog';
-import { blockKey, homeLayoutKey, moveHomeBlock, readHomeLayout, reconcileHomeLayout, type HomeBlock, type NativeSection } from './homeLayout';
+import { blockKey, homeLayoutKey, moveHomeBlock, readHomeLayout, reconcileHomeLayout, type HomeBlock } from './homeLayout';
 
-export function HomeBoard({language, native, featuredShelf, visible, editing, onDone, onCreate}: {
-  language: AppLanguage; native: NativeHomeContent; visible: boolean; editing: boolean; onDone(): void; onCreate?(draft: string): void;
-  featuredShelf(cards: ReactNode, key: string): ReactNode;
+export function HomeBoard({language, visible, editing = false, onDone, onCreate}: {
+  language: AppLanguage; visible: boolean; editing?: boolean; onDone?(): void; onCreate?(draft: string): void;
 }) {
   const t = uiText(language), library = useComponents();
   const [saved, setSaved] = useState(readHomeLayout);
@@ -23,18 +22,20 @@ export function HomeBoard({language, native, featuredShelf, visible, editing, on
     const reload = (event: StorageEvent) => {
       if (!event.key || event.key === homeLayoutKey) setSaved(readHomeLayout());
     };
+    const sync = () => setSaved(readHomeLayout());
+    window.addEventListener('cardbush:component-layout', sync);
     window.addEventListener('storage', reload);
-    return () => window.removeEventListener('storage', reload);
+    return () => { window.removeEventListener('storage', reload); window.removeEventListener('cardbush:component-layout', sync); };
   }, []);
   const blocks = reconcileHomeLayout(saved, library.items).filter(block => {
-    if (block.kind === 'native') return !block.hidden;
     return block.kind !== 'html' || library.items.some(item => item.id === block.id && item.home);
   });
   function change(update: (current: HomeBlock[]) => HomeBlock[]) {
     try {
       const next = update(reconcileHomeLayout(readHomeLayout(), library.items));
       localStorage.setItem(homeLayoutKey, JSON.stringify({version:1, blocks:next}));
-      setSaved(next); setError(''); return true;
+      window.dispatchEvent(new Event('cardbush:component-layout'));
+      setError(''); return true;
     } catch { setError(t('homeLayout.saveFailed')); return false; }
   }
   function toggleHtml(item: HtmlComponent) {
@@ -45,18 +46,13 @@ export function HomeBoard({language, native, featuredShelf, visible, editing, on
     if (block.kind === 'html') {
       const item = library.items.find(item => item.id === block.id);
       if (item?.home) toggleHtml(item);
-    } else if (block.kind === 'native') toggleNative(block.id);
-    else change(current => current.filter(old => blockKey(old) !== blockKey(block)));
+    } else change(current => current.filter(old => blockKey(old) !== blockKey(block)));
   }
-  function toggleNative(id: NativeSection) {
-    change(current => current.some(block => block.kind === 'native' && block.id === id)
-      ? current.map(block => block.kind === 'native' && block.id === id ? {...block, hidden:!block.hidden} : block)
-      : [...current, {kind:'native', id}]);
-  }
+  if (!editing && !blocks.length) return <p className="inspector-widgets-empty">{t('homeComponents.emptyPlacements')}</p>;
   return <>
-    <HomeBoardView language={language} native={native} featuredShelf={featuredShelf} blocks={blocks} library={library.items} visible={visible}
-      editing={editing} picker={picker} error={error} onDone={() => { setPicker(false); onDone(); }}
-      togglePicker={() => setPicker(open => !open)} toggleHtml={toggleHtml} toggleNative={toggleNative}
+    <HomeBoardView language={language} blocks={blocks} library={library.items} visible={visible}
+      editing={editing} picker={picker} error={error} onDone={() => { setPicker(false); onDone?.(); }}
+      togglePicker={() => setPicker(open => !open)} toggleHtml={toggleHtml}
       createInChat={onCreate && (() => onCreate(t('homeComponents.createDraft')))}
       editHtml={initial => setEditor({initial, revision:library.revision})} editWeb={initial => setWebsite({initial})}
       openWeb={url => {

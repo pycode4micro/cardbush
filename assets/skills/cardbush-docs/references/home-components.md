@@ -1,9 +1,11 @@
 # Create and edit Home components
 
-For requests such as “change the scores component on Home”, work on the installed widget in the current desktop profile. Discover `read_home_component`, `edit_home_component` and `preview_home_component`. Do not patch CardBush source/build output, databases, single-instance locks or global network policy, or start another client to edit a widget.
+For requests such as “change the scores component on the Components tab”, work on the installed widget in the current desktop profile. Discover `read_home_component`, `edit_home_component` and `preview_home_component`. Do not patch CardBush source/build output, databases, single-instance locks or global network policy, or start another client to edit a widget.
+
+Choose Components on the new tab start page to open a separate tab containing only pinned widgets. Both the conversation side panel and the personal tab workspace support this. Manage placement and sizing in More apps → Components.
 
 1. Call `read_home_component({})` and identify the component by title and ID. Read its actual HTML by ID; use `find` or `offset`/`nextOffset` for bounded slices of large documents.
-2. Call `edit_home_component` with `mode:"update"`, the ID and the observed `expectedRevision`. Prefer ordered, exact, unique `replacements:[{before,after}]` for small changes. Only new components use `mode:"create"` with a title and HTML; `home:true` places them on Home. On revision conflicts, read again before merging. Never clear the library, duplicate the widget or overwrite unrelated work.
+2. Call `edit_home_component` with `mode:"update"`, the ID and the observed `expectedRevision`. Prefer ordered, exact, unique `replacements:[{before,after}]` for small changes. Only new components use `mode:"create"` with a title and HTML; `home:true` places them on the Components tab. On revision conflicts, read again before merging. Never clear the library, duplicate the widget or overwrite unrelated work.
 3. Read back the installed revision and call `preview_home_component({id})`. The isolated preview can load declared frontend resources, but has no live conversation, saved widget state, JSON bridge, website slots or actions. It does not navigate the user's window. A screenshot proves rendering, not live data freshness.
 
 ## Frontend capabilities and seamless layout
@@ -94,7 +96,7 @@ node "<skill>/scripts/home-component.mjs" publish --id daily-review --title "Dai
 node "<skill>/scripts/home-component.mjs" list
 ```
 
-`--home` places a new component on Home; omit it to save only to the library. Updating the same ID preserves component state and omitted layout fields. Add/remove saved components through Components → Edit Home layout → Add Home content. Removing from Home retains the library entry; deleting from the library removes the component. In layout editing, drag the body to reorder and the right/bottom edges or corner to resize on the 12-column grid. Narrow windows use one column while preserving the saved width for wider windows. Website open actions, titles and edit controls appear only while editing.
+`--home` places a new component on the Components tab; omit it to save only to the library. Updating the same ID preserves component state and omitted layout fields. Add/remove saved components through Components → Edit widget layout → Add a widget. Unpinning from the Components tab retains the library entry; deleting from the library removes the component. In layout editing, drag the body to reorder and the right/bottom edges or corner to resize on the 12-column grid. Narrow windows use one column while preserving the saved width for wider windows. Website open actions, titles and edit controls appear only while editing.
 
 ## Files and limits
 

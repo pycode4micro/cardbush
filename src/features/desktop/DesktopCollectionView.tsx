@@ -1,12 +1,11 @@
-import { Children, Suspense, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type UIEvent } from 'react';
-import { ArrowUpRight, Blocks, ChevronLeft, ChevronRight, Folder, MessageSquare, Plus, Waves } from 'lucide-react';
+import { Suspense, type KeyboardEvent, type ReactNode, type UIEvent } from 'react';
+import { Blocks, ChevronRight, MessageSquare, Plus, Waves } from 'lucide-react';
 import type { EventPresentation, FriendsSnapshot, FriendsWorkEvent } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ConversationSummary, ProjectItem } from '../../types';
 import { FriendsEventDetails, FriendsExecutionRequests } from '../assistant/events/EventDetails';
 import { DeferredModuleNotice, recoverableLazy } from '../../shared/recoverableLazy';
 import { useDisclosureState } from '../navigation/useDisclosureState';
-import { HomeBoard } from './HomeBoard';
 import { HtmlComponentSurface } from '../components/HtmlComponentSurface';
 import { HtmlComponentContext } from '../components/HtmlComponentContext';
 import type { HtmlComponent } from '../components/componentModel';
@@ -37,54 +36,12 @@ function trackHeaderUnderlap(event: UIEvent<HTMLElement>) {
   }
 }
 
-type Cover = EventPresentation['cover'];
 type MenuHandler = (trigger: SidebarMenuEvent) => void;
 function menuTriggerProps(openMenu?: MenuHandler) {
   if (!openMenu) return;
   return { 'aria-haspopup': 'menu' as const, onContextMenu: openMenu, onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openMenu(event);
   }};
-}
-type Card = {art: Cover; title: string; caption: string; summary?: string; open(): void; openMenu?: MenuHandler};
-function CoverCard({card}: {card?: Card}) {
-  if (!card) return <div className="desktop-cover desktop-cover-pending" aria-hidden="true"/>;
-  return <button type="button" className="desktop-cover" data-cover={card.art} onClick={card.open} {...menuTriggerProps(card.openMenu)}>
-    <span className="desktop-cover-copy"><small>{card.caption}</small><strong>{card.title}</strong>{card.summary && <span>{card.summary}</span>}</span>
-    <ArrowUpRight aria-hidden="true"/>
-  </button>;
-}
-function FeaturedShelf({ language, busy, children, offsets, shelfKey }: { language: AppLanguage; busy: boolean; children: ReactNode; offsets: PageOffsets; shelfKey: string }) {
-  const t = uiText(language);
-  const track = useRef<HTMLDivElement>(null);
-  const restoreTrack = usePageScroll(offsets, shelfKey, 'scrollLeft');
-  const count = Children.count(children);
-  const [edges, setEdges] = useState({ previous: false, next: false });
-  useLayoutEffect(() => {
-    const node = track.current!;
-    const release = restoreTrack(node);
-    const measure = () => {
-      const previous = node.scrollLeft > 1;
-      const next = node.scrollWidth - node.clientWidth - node.scrollLeft > 1;
-      setEdges(old => old.previous === previous && old.next === next ? old : { previous, next });
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    for (let index = 0; index < count; index++) if (node.children[index]) observer.observe(node.children[index]);
-    node.addEventListener('scroll', measure, { passive: true });
-    return () => { release?.(); observer.disconnect(); node.removeEventListener('scroll', measure); };
-  }, [restoreTrack, count]);
-  const scroll = (direction: number) => {
-    const node = track.current;
-    if (node) node.scrollBy({ left: direction * node.clientWidth });
-  };
-  return <Shelf title={t('desktop.featured')}><div className="featured-carousel">
-    <div className="desktop-covers" aria-busy={busy} ref={track}>{children}</div>
-    <button className="featured-step" data-step="previous" type="button" aria-label={t('desktop.previousFeatured')}
-      disabled={!edges.previous} onClick={() => scroll(-1)}><ChevronLeft aria-hidden="true"/></button>
-    <button className="featured-step" data-step="next" type="button" aria-label={t('desktop.nextFeatured')}
-      disabled={!edges.next} onClick={() => scroll(1)}><ChevronRight aria-hidden="true"/></button>
-  </div></Shelf>;
 }
 function Shelf({title, open, children}: {title: string; open?: () => void; children: ReactNode}) {
   return <section className="desktop-shelf"><h2>{open ? <button type="button" onClick={open}>{title}<ChevronRight/></button> : title}</h2>{children}</section>;
@@ -101,15 +58,15 @@ type HomeProps = {
   visible: boolean;
   reading: LibraryReadingState;
   projectsRef: (element: HTMLDivElement | null) => void;
-  language: AppLanguage; page: HomePage; conversationsLoading: boolean; projects: ProjectItem[]; conversations: ConversationSummary[]; assistantName: string;
+  language: AppLanguage; page: HomePage; projects: ProjectItem[]; conversations: ConversationSummary[]; assistantName: string;
   events: FriendsWorkEvent[]; snapshot?: FriendsSnapshot; components: HtmlComponent[]; error: boolean; retry(): Promise<void>;
   onEventMenu(trigger: SidebarMenuEvent, event: FriendsWorkEvent): void;
   onPage(page: HomePage): void; onProject(project: ProjectItem): void; onConversation(id: string): void;
-  onAssistant(): void; onCreateComponent(draft:string): void; onNew(): void; onAddProject(): void;
+  onAssistant(): void; onNew(): void;
 };
 export function DesktopHomeView(p: HomeProps) {
   const {language, page, events, projects, conversations, onPage} = p;
-  const t = uiText(language), home = t('desktop.home'), recent = t('chatSidebar.recent'), projectLabel = t('archivedItemsPanel.projects'), eventLabel = t('desktop.events');
+  const t = uiText(language), recent = t('chatSidebar.recent'), projectLabel = t('archivedItemsPanel.projects'), eventLabel = t('desktop.events');
   const selected = page.kind === 'event' ? events.find(item => item.id === page.id) : undefined;
   const pages = selected?.presentation?.pages ?? [];
   const subpage = page.kind === 'event' ? pages.find(item => item.id === page.page) : undefined;
@@ -124,60 +81,31 @@ export function DesktopHomeView(p: HomeProps) {
   const project = page.kind === 'project' ? projects.find(item => item.id === page.id) : undefined;
   const component = page.kind === 'component' ? p.components.find(item => item.id === page.id) : undefined;
   const attached = subpage?.componentId ? p.components.find(item => item.id === subpage.componentId) : undefined;
-  const heading = page.kind === 'overview' ? home : page.kind === 'events' ? eventLabel : page.kind === 'projects' ? projectLabel :
+  const heading = page.kind === 'events' ? eventLabel : page.kind === 'projects' ? projectLabel :
     page.kind === 'recent' ? recent : page.kind === 'event' ? subpage?.title ?? selected?.title ?? eventLabel : page.kind === 'component' ? component?.title ?? t('appCenterModel.components') : project?.title ?? projectLabel;
   const detail = 'id' in page;
   const pageKey = detail ? JSON.stringify([page.kind, page.id, page.kind === 'event' ? page.page : undefined])
-    : page.kind === 'overview' && page.editing ? 'home-layout-editor' : page.kind;
+    : page.kind;
   const scroll = usePageScroll(detail ? p.reading.detailOffsets : p.reading.offsets, pageKey);
-  const projectRows = (items: ProjectItem[]) => items.map(item => <Row key={item.id} title={item.title} detail={item.rootPath}
-    icon={<Folder/>} open={() => onPage({kind:'project', id:item.id})}/>);
   const recentRows = (items: ConversationSummary[]) => items.map(item => <Row key={item.id} title={item.title} detail={item.preview}
     icon={<MessageSquare/>} open={() => p.onConversation(item.id)}/>);
   const eventRows = (items: FriendsWorkEvent[]) => items.map(item => <Row key={item.id} title={item.title} detail={t(`yourFriends.status.${item.status}`)}
     icon={<Waves/>} open={() => onPage({kind:'event', id:item.id})} openMenu={trigger => p.onEventMenu(trigger, item)}/>);
-  const addProject = <Row title={t('agentDataSettings.addProject')} icon={<Plus/>} open={p.onAddProject}/>;
   const newChat = <Row title={t('chatSidebar.newChat')} icon={<Plus/>} open={p.onNew}/>;
-  const eventCards: Card[] = events.slice(0, 2).map((item, index) => ({art:item.presentation?.cover ?? (index ? 'fern' : 'tide'),
-    title:item.title, caption:t(`yourFriends.status.${item.status}`), summary:item.presentation?.summary, open:() => onPage({kind:'event', id:item.id}),
-    openMenu:trigger => p.onEventMenu(trigger, item)}));
-  // Keep the two local shortcuts in place while the runtime supplies event cards.
-  const waitingForEvents = !p.snapshot && !p.error;
-  const pendingRow = <div className="desktop-row" role="status">{t('common.loading')}</div>;
-  const library: Card = {art:'tide', title:eventLabel, caption:t('desktop.eventLibrary'), open:() => onPage({kind:'events'})};
-  const assistant: Card = {art:'prism', title:p.assistantName, caption:t('desktop.openAssistant'), open:p.onAssistant};
-  const projectCard: Card = {art:'fold', title:projects[0]?.title ?? projectLabel,
-    caption:projects.length ? projectLabel : t('desktop.openProjects'),
-    open:() => onPage(projects[0] ? {kind:'project', id:projects[0].id} : {kind:'projects'})};
-  const recentCard: Card = {art:'fern', title:recent, caption:t('desktop.openRecent'), open:() => onPage({kind:'recent'})};
-  const lead = eventCards[0] ?? (waitingForEvents ? undefined : library);
-  const last = eventCards[1] ?? (waitingForEvents ? undefined : recentCard);
   return <section key={pageKey} className="desktop-library" aria-label={heading} data-desktop-page={page.kind}
     data-page-visible={p.visible} aria-hidden={!p.visible || undefined} inert={!p.visible} ref={scroll} onScroll={trackHeaderUnderlap}>
-    {page.kind !== 'overview' && <nav className="desktop-crumbs" aria-label={t('desktop.breadcrumb')}>
-      <button onClick={() => onPage({kind:'overview'})}>{home}</button>
+    <nav className="desktop-crumbs" aria-label={t('desktop.breadcrumb')}>
+      <button onClick={p.onAssistant}>{p.assistantName}</button>
       {page.kind === 'event' && <><ChevronRight/><button onClick={() => onPage({kind:'events'})}>{eventLabel}</button></>}
       {subpage && selected && <><ChevronRight/><button onClick={() => onPage({kind:'event',id:selected.id})}>{selected.title}</button></>}
       {selected && parents.map(parent => <span className="desktop-crumb-part" key={parent.id}><ChevronRight/><button onClick={() => onPage({kind:'event',id:selected.id,page:parent.id})}>{parent.title}</button></span>)}
       {project && <><ChevronRight/><button onClick={() => onPage({kind:'projects'})}>{projectLabel}</button></>}
-    </nav>}
+    </nav>
     {page.kind === 'event' && selected && !subpage ? <header className="desktop-detail-heading">
       <div aria-hidden="true" className="desktop-detail-art" data-cover={selected.presentation?.cover ?? 'tide'}/>
       <div><small>{t(`yourFriends.status.${selected.status}`)}</small><h1>{heading}</h1>
         {!selected.conversationExecution && <p>{selected.presentation?.summary ?? selected.intent}</p>}</div>
-    </header> : page.kind !== 'overview' && <h1>{heading}</h1>}
-    {page.kind === 'overview' && <HomeBoard language={language} visible={p.visible} editing={!!page.editing}
-      onDone={() => onPage({kind:'overview'})} onCreate={p.onCreateComponent}
-      featuredShelf={(cards, key) => <FeaturedShelf language={language} busy={waitingForEvents} offsets={p.reading.offsets} shelfKey={key}>{cards}</FeaturedShelf>} native={{
-      'featured-event': {title:t('desktop.featuredEventCard'), content:<CoverCard card={lead}/>},
-      'featured-assistant': {title:t('desktop.openAssistant'), content:<CoverCard card={assistant}/>},
-      'featured-project': {title:t('desktop.openProjects'), content:<CoverCard card={projectCard}/>},
-      'featured-recent': {title:t('desktop.featuredRecentCard'), content:<CoverCard card={last}/>},
-      events: {title:eventLabel, content:<Shelf title={eventLabel} open={() => onPage({kind:'events'})}><div className="desktop-rows">{waitingForEvents ? pendingRow : events.length ? eventRows(events.slice(0,6)) :
-        <Row title={p.error ? t('desktop.retryEvents') : t('desktop.openAssistant')} detail={p.error ? undefined : p.assistantName} icon={<Waves/>} open={p.error ? p.retry : p.onAssistant}/>}</div></Shelf>},
-      projects: {title:projectLabel, content:<Shelf title={projectLabel} open={() => onPage({kind:'projects'})}><div className="desktop-rows">{projects.length ? projectRows(projects.slice(0,6)) : addProject}</div></Shelf>},
-      recent: {title:recent, content:<Shelf title={recent} open={() => onPage({kind:'recent'})}><div className="desktop-rows">{conversations.length ? recentRows(conversations.slice(0,6)) : p.conversationsLoading ? pendingRow : newChat}</div></Shelf>},
-    }}/>}
+    </header> : <h1>{heading}</h1>}
     {page.kind === 'events' && <div className="desktop-list">{eventRows(events)}{!events.length && <p role="status">{t(p.error ? 'desktop.eventsUnavailable' : !p.snapshot ? 'desktop.loadingEvents' : 'yourFriends.noEvents')}</p>}
       {p.error && <Row title={t('desktop.retryEvents')} icon={<Waves/>} open={p.retry}/>}
       <Row title={p.assistantName} detail={t('desktop.openAssistant')} icon={<Waves/>} open={p.onAssistant}/>

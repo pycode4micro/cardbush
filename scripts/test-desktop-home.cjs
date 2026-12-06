@@ -51,16 +51,20 @@ async function verify() {
   };
   const capture = async name => {await sleep(260);fs.writeFileSync(path.join(root,name+'.png'), (await win.webContents.capturePage()).toPNG());};
   win.setSize(1340,850); win.show();
-  await active('overview');
+  const assistant = () => wait("document.querySelector('.desktop-shell[data-page=assistant] .assistant-view')?.checkVisibility()");
+  const openEvents = async () => {
+    await js("window.dispatchEvent(new KeyboardEvent('keydown',{key:'t',code:'KeyT',ctrlKey:true,altKey:true,bubbles:true,cancelable:true}))");
+    await active('events');
+  };
+  await assistant();
+  assert.equal(await js("!!document.querySelector('[data-nav-section=home]')"),false);
   await js(`localStorage.setItem('cardbush_language_mode','zh');localStorage.setItem('cardbush_theme_mode','light');
     localStorage.setItem('cardbush_projects',JSON.stringify([{id:'test-project',title:'CardBush Desktop',rootPath:${JSON.stringify(root)}}]))`);
   await js("window.cardbushDesktop.homeComponentLibrary('read').then(state=>window.cardbushDesktop.homeComponentLibrary('save',state.revision,[{id:'local-check',width:4,height:200,order:1,title:'回归结果',html:'<output></output>',allowActions:true}]))");
   const reload = () => new Promise(resolve => {win.webContents.once('did-finish-load',resolve);win.webContents.reload();});
-  await reload(); await active('overview');
+  await reload(); await assistant();
   const checkBoard = () => require('./helpers/editable-home.cjs')({win,js,wait,click,reload,capture});
   if (process.argv.includes('--board-only')) { await checkBoard(); app.quit(); return; }
-  await wait("document.querySelector('.desktop-cover')?.innerText.includes('版本发布周报')");
-  assert.equal(await js("document.querySelector('.desktop-library').innerText.includes('Archived fixture')"),false);
   assert.equal(await js("!!document.querySelector('[data-history-action=forward]')"),false);
   const rail = await js("(()=>{const r=document.querySelector('.desktop-shell>.sidebar').getBoundingClientRect();return [r.top,innerHeight-r.bottom]})()");
   assert.ok(rail.every(n => Math.abs(n)<=1),'full-height sidebar: '+rail);
@@ -85,11 +89,8 @@ async function verify() {
   await clickDrawerNavigation('projects'); await active('projects');
   await clickDrawerNavigation('chat');
   await wait("!!document.querySelector('.desktop-shell[data-page=chat] .chat-panel')");
-  await clickDrawerNavigation('home');
-  await wait("!!document.querySelector('.desktop-shell[data-page=home] .desktop-library[data-page-visible=true]')");
-  assert.equal(await js("document.querySelector('.desktop-library[data-page-visible=true]').dataset.desktopPage"), 'overview',
-    'Home from a conversation does not restore the Projects page');
-  assert.equal(await js("document.querySelector('.sidebar [aria-current=page]')?.dataset.navSection"), 'home');
+  await clickDrawerNavigation('assistant');
+  await assistant();
   const scroller = "document.querySelector('.desktop-library:not([data-page-visible=\"false\"])')";
   const scrollTo = async value => {
     const position = await js(`(()=>{const el=${scroller};el.scrollTop=${value};return el.scrollTop})()`);
@@ -97,20 +98,14 @@ async function verify() {
     return position;
   };
   const atScroll = position => wait(`Math.abs(${scroller}.scrollTop-${position}) < 1`);
-  const homeOffset = await scrollTo(160);
-  await js("Array.from(document.querySelectorAll('.desktop-shelf h2 button')).find(b=>b.textContent==='事件').click()");
-  await active('events'); await atScroll(0);
+  await openEvents();
+  await wait("document.querySelector('.desktop-list')?.innerText.includes('版本发布周报')");
+  assert.equal(await js("document.querySelector('.desktop-library').innerText.includes('Archived fixture')"),false);
   const listOffset = await scrollTo(420);
   await visitAssistant();
-  await click('[data-nav-section=home]'); await active('events'); await atScroll(listOffset);
-  await click('.desktop-crumbs button'); await active('overview'); await atScroll(homeOffset);
   await click('[data-history-action=back]'); await active('events'); await atScroll(listOffset);
-  await visitAssistant();
-  await click('[data-nav-section=home]'); await active('events');
-  await click('.desktop-crumbs button'); await active('overview'); await atScroll(homeOffset);
   win.setSize(1340,850);
-  console.log('Home and event list restore independent scroll positions across Assistant, breadcrumb and window Back.');
-  await capture('home-light'); await click('.desktop-cover'); await active('event');
+  await js(eventButton('.desktop-list .desktop-row',event.title)+'.click()'); await active('event');
   await click('.desktop-list .desktop-row'); await wait("document.querySelector('.desktop-authored[data-layout=facts]')?.innerText.includes('已通过')");
   await click('.desktop-list .desktop-row'); await wait("document.querySelector('.desktop-authored[data-layout=article]')?.innerText.includes('回归')");
   const widget = await until(async () => {
@@ -124,9 +119,9 @@ async function verify() {
   assert.equal(await widget.executeJavaScript("window.cardbush.invoke('conversation.send',{text:'fixture'}).catch(error=>error.message)"), 'CAPABILITY_DENIED');
   await click('[data-history-action=back]'); await wait("!!document.querySelector('.desktop-authored[data-layout=facts]')");
   await click('[data-history-action=back]'); await wait("!!document.querySelector('.desktop-detail-heading')");
-  await capture('event'); await click('[data-history-action=back]'); await active('overview');
+  await capture('event'); await click('[data-history-action=back]'); await active('events');
   const report = '版本发布周报', savedCheck = '已保存的项目检查';
-  await openEventMenu(eventButton('.desktop-cover', report));
+  await openEventMenu(eventButton('.desktop-row', report));
   await click('[data-sidebar-menu-item=delete]');
   await wait("document.querySelector('.confirm-action-dialog[open]')?.textContent.includes('版本发布周报')");
   await click('.confirm-action-dialog .secondary-button');
@@ -134,8 +129,7 @@ async function verify() {
   await openEventMenu(eventButton('.desktop-row', report));
   await click('[data-sidebar-menu-item=details]');
   await active('event');
-  await click('[data-history-action=back]'); await active('overview');
-  await js("Array.from(document.querySelectorAll('.desktop-shelf h2 button')).find(b=>b.textContent==='事件').click()");
+  await click('[data-history-action=back]'); await active('events');
   await active('events');
   assert.equal(await js("!!document.querySelector('.desktop-list .calendar-surface')"), false);
   await click('.desktop-list > details > summary');
@@ -171,16 +165,15 @@ async function verify() {
   await wait("document.querySelector('.confirm-action-dialog[open]')?.textContent.includes('已保存的项目检查')");
   await click('.confirm-action-dialog .danger');
   await wait(`!${savedRow}`);
-  await click('[data-history-action=back]'); await active('overview');
   await openEventMenu(eventButton('.desktop-row', report));
   await click('[data-sidebar-menu-item=delete]');
   await wait("!!document.querySelector('.confirm-action-dialog[open]')");
   await click('.confirm-action-dialog .danger');
-  await wait(`!${eventButton('.desktop-cover, .desktop-row', report)}`);
-  await reload(); await active('overview');
-  await wait("document.querySelector('.desktop-covers')?.getAttribute('aria-busy')==='false'");
-  assert.equal(await js(`!!${eventButton('.desktop-cover, .desktop-row', report)} || !!${eventButton('.desktop-row', savedCheck)}`), false);
-  console.log('Home events passed: context menu on covers and rows, keyboard menu, named delete confirmation, cancellation, and persistent deletion of Assistant and conversation events.');
+  await wait(`!${eventButton('.desktop-row', report)}`);
+  await reload(); await assistant(); await openEvents();
+  await wait("document.querySelector('.desktop-list')?.innerText.includes('历史事件')");
+  assert.equal(await js(`!!${eventButton('.desktop-row', report)} || !!${eventButton('.desktop-row', savedCheck)}`), false);
+  console.log('Home events passed: context menu on event rows, keyboard menu, named delete confirmation, cancellation, and persistent deletion of Assistant and conversation events.');
   const more = '.sidebar-more-apps', flyout = '.sidebar-app-flyout:popover-open';
   const openApps = async () => { await click(more); await wait(`!!document.querySelector('${flyout}')`); };
   const closeApps = async () => {
@@ -189,13 +182,20 @@ async function verify() {
   };
   const hover = async selector => {
     const point = await js(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`);
-    win.webContents.sendInputEvent({type:'mouseMove', ...point});
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved', ...point});
   };
+  const visibleHoverAnchor = selector => wait(`(() => {
+    const el=document.querySelector(${JSON.stringify(selector)}), r=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) &&
+      !document.querySelector('.desktop-shell > .sidebar').getAnimations().some(animation=>animation.playState==='running');
+  })()`);
   const checkSidebarTips = async () => {
     // Deliver a separate initial position so Chromium observes real pointer movement.
-    win.webContents.sendInputEvent({type:'mouseMove', x:400, y:250});
+    win.focus(); win.webContents.focus();
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved', x:400, y:250});
     await sleep(100);
-    for (const selector of ['.window-sidebar-toggle', '[data-nav-section=home]', '.desktop-search', '.sidebar .profile-trigger']) {
+    for (const selector of ['.window-sidebar-toggle', '[data-nav-section=tabs]', '.desktop-search', '.sidebar .profile-trigger']) {
+      await visibleHoverAnchor(selector);
       await hover(selector);
       await wait(`(() => {
         const button = document.querySelector(${JSON.stringify(selector)});
@@ -205,7 +205,15 @@ async function verify() {
         const edge = document.querySelector('.desktop-shell > .sidebar').getBoundingClientRect().right;
         const top = Math.max(8, Math.min(innerHeight - bounds.height - 8, anchor.top + (anchor.height - bounds.height) / 2));
         return Math.abs(bounds.left - edge - 8) <= 1 && Math.abs(bounds.top - top) <= 1;
-      })()`);
+      })()`).catch(async error => {
+        const diagnostic = await js(`(() => {
+          const b=document.querySelector(${JSON.stringify(selector)}), r=b.getBoundingClientRect();
+          const tip=document.querySelector('.global-tooltip');
+          return {anchor:b.outerHTML.slice(0,500),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML.slice(0,300),
+            sidebar:document.querySelector('.desktop-shell').className,focus:document.hasFocus(),tooltip:tip?.outerHTML};
+        })()`);
+        throw new Error(JSON.stringify(diagnostic),{cause:error});
+      });
     }
   };
   win.webContents.debugger.attach('1.3');
@@ -218,7 +226,7 @@ async function verify() {
   assert.equal(await js("!!document.querySelector('[data-sidebar-app=\"builtin:settings\"]')"), false);
   await hover('[data-sidebar-app="builtin:components"]'); await sleep(350);
   assert.ok(await js(`!!document.querySelector('${flyout}')`),'the list stays open while moving the pointer to it');
-  await hover('[data-nav-section=home]'); await sleep(220);
+  await hover('[data-nav-section=projects]'); await sleep(220);
   assert.ok(await js(`!!document.querySelector('${flyout}')`),'moving the pointer away leaves More apps open');
   await click('[data-sidebar-app="builtin:components"]');
   await wait("!document.querySelector('.desktop-explore,.sidebar-app-flyout:popover-open') && !!document.querySelector('.components-app')");
@@ -235,21 +243,22 @@ async function verify() {
   await closeApps(); await openApps();
   await wait("document.querySelector('.sidebar-app-search input')?.value==='xyz-no-match'");
   await closeApps();
-  await click('[data-nav-section=home]'); await active('overview');
-  await js("Array.from(document.querySelectorAll('.desktop-shelf h2 button')).find(b=>b.textContent==='项目').click()");
+  await click('[data-nav-section=projects]');
   await active('projects');
   await wait("!!document.querySelector('.workspace-project-list .project-row')");
   await js("document.querySelector('.workspace-project-list .project-row').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:160}));void 0");
   await js("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='项目详情' && b.checkVisibility()).click()");
   await active('project');
   await visitAssistant();
-  await click('[data-nav-section=home]'); await active('overview');
+  await click('[data-nav-section=tabs]');
+  await wait("document.querySelector('.inspector-start-tools')?.checkVisibility()");
   await click('[data-history-action=back]');
   await wait("!!document.querySelector('.desktop-shell[data-page=assistant]')");
   await click('[data-history-action=back]'); await active('project');
-  await click('[data-nav-section=home]'); await active('overview');
+  await visitAssistant();
   await js("localStorage.setItem('cardbush_theme_mode','dark');localStorage.setItem('cardbush_language_mode','en')");
-  await reload(); await wait("document.querySelector('.theme-dark .desktop-library h1')?.textContent==='Home'");
+  await reload(); await assistant(); await click('[data-nav-section=projects]');
+  await wait("document.querySelector('.theme-dark .desktop-library h1')?.textContent==='Projects'");
   win.setMinimumSize(420,500);win.setSize(650,720);
   await wait("innerWidth < 760"); await capture('home-narrow-dark');
   await checkSidebarTips();

@@ -79,12 +79,20 @@ async function run() {
   const inboxTest = process.argv.includes('--notifications');
   if (inboxTest) require('./helpers/workspace-inbox.cjs').seed(root, sessionId);
   journal.close();
+  const eventsDir = path.join(root, 'runtime-state', 'friends');
+  fs.mkdirSync(eventsDir, {recursive:true});
+  const at = new Date().toISOString();
+  const events = Array.from({length:40}, (_, index) => ({
+    id:'scroll-'+index, logicalKey:'scroll-'+index, origin:'agent', title:'Event '+index, intent:'Scroll fixture',
+    status:'completed', archived:false, revision:1, createdAt:at, updatedAt:at, inputs:[],
+  }));
+  fs.writeFileSync(path.join(eventsDir, 'events.json'), JSON.stringify({version:1, events, signals:[], detections:[]}));
   // Hold real runtime replies until the workspace is mounted, including on fast machines.
   let releaseData;
   const dataGate = new Promise(resolve => { releaseData = resolve; });
   const { ipcMain } = electron;
   const register = ipcMain.handle;
-  let requested = false;
+  let requested = false, responses = 0;
   ipcMain.handle = function(channel, handler) {
     if (channel !== 'bush-runtime:command') return register.call(this, channel, handler);
     ipcMain.handle = register;
@@ -92,6 +100,7 @@ async function run() {
       requested = true;
       await dataGate;
       const result = await handler(...args);
+      responses++;
       const command = args[1]?.command;
       if (titlebarTest && command?.kind === ASSISTANT_CONVERSATION_COMMAND && result?.ok &&
           ['read', 'activity'].includes(command.payload?.action)) {
@@ -111,7 +120,7 @@ async function run() {
   const read = code => win.webContents.executeJavaScript(code, true);
   const visible = selector => wait(() => read('Boolean(document.querySelector(' + JSON.stringify(selector) + ')?.checkVisibility())'), selector);
   const click = async selector => { await visible(selector); await read('document.querySelector(' + JSON.stringify(selector) + ').click();void 0'); };
-  await visible('[data-desktop-page="overview"]');
+  await visible('.desktop-shell[data-page=assistant]');
   const quick = '.recent-bar-list';
   const drawer = '.recent-turn-drawer:popover-open';
   const compactQuick = async () => {
@@ -142,19 +151,21 @@ async function run() {
   await wait(() => requested, 'runtime request held');
   await read('document.fonts.ready.then(() => true)');
   await pause(300);
-  const positions = () => read(`Array.from(document.querySelectorAll('.recent-bar-list,.desktop-covers > *'), el => {
+  const positions = () => read(`Array.from(document.querySelectorAll('.recent-bar-list,.sidebar-nav [data-nav-section=assistant]'), el => {
     const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);
   })`);
   assert.ok(await read("!!document.querySelector('.recent-bar-list:enabled') && !document.querySelector('.window-frame .recent-bar-chat,.window-frame .recent-bar-list')"));
-  assert.equal(await read("document.querySelectorAll('.desktop-covers > *').length"), 4);
-  assert.ok(await read("!!document.querySelector('.desktop-covers[aria-busy=true]')"));
+  assert.equal(await read("!!document.querySelector('[data-nav-section=home]')"), false);
+  assert.ok(await read("document.querySelector('[data-page=assistant]')?.checkVisibility()"));
   await wait(() => win.isVisible(), 'native window visible before data arrives');
   assert.equal(await read("getComputedStyle(document.querySelector('#cardbush-startup-splash')).display"), 'none');
   const initialPositions = await positions();
   fs.writeFileSync(path.join(project, 'tmp/workspace-awaiting-data.png'), (await win.webContents.capturePage()).toPNG());
   releaseData();
-  await wait(() => read("!!document.querySelector('.desktop-covers[aria-busy=false]')"), 'conversation and events arrived');
-  assert.deepEqual(await positions(), initialPositions, 'real data fills the initial toolbar and card slots without reflow');
+  await wait(() => responses > 0, 'runtime resumed');
+  assert.deepEqual(await positions(), initialPositions, 'the startup toolbar stays in place when runtime data arrives');
+  await click('[data-nav-section=projects]');
+  await visible('[data-desktop-page=projects]');
   // Measure cold start at the actual launch size. A resize also changes the
   // native caption and rail breakpoint, independently of runtime hydration.
   win.setContentSize(1400, 800);
@@ -202,10 +213,10 @@ async function run() {
       await enterChatFromList(sessionId);
       await visible('[data-message-id="turn-45-0"]');
       await assertNativeScroll('.chat-panel:has([data-message-id="turn-45-0"]) .message-list');
-      await click('[data-nav-section=home]');
-      win.setContentSize(1400, 580);
-      await visible('[data-desktop-page=overview]');
-      await assertNativeScroll('[data-desktop-page=overview]');
+      await click('[data-nav-section=tabs]');
+      win.setContentSize(700, 400);
+      await visible('.inspector-new-tab-page');
+      await assertNativeScroll('.inspector-new-tab-page');
       console.log('Desktop wheel defaults retained in Assistant, regular conversation and Home.');
     } finally { devtools.detach(); }
     app.exit(0);
@@ -324,8 +335,8 @@ async function run() {
     await checkWidths();
     fs.writeFileSync(path.join(root, 'conversation-titlebar.png'), (await win.webContents.capturePage()).toPNG());
     await restoreHomeWidth();
-    await click('[data-nav-section=home]');
-    await visible('[data-desktop-page="overview"]');
+    await click('[data-nav-section=projects]');
+    await visible('[data-desktop-page=projects]');
     await expectSameChrome(homeChrome, 'Home');
     assert.equal(await read("!!document.querySelector('.window-conversation-identity,.window-conversation-actions')"), false);
     console.log('Conversation titlebars passed: shared native caption, live Assistant states, ordinary chat title, actions, narrow width, zoom and workspace restoration.');
@@ -396,7 +407,7 @@ async function run() {
       }
       await click('.recent-panel-close'); await click('[data-history-action=back]:enabled');
     }
-    await visible('[data-desktop-page=overview]');
+    await visible('[data-desktop-page=projects]');
     console.log('Workspace headings and title bar inspector passed for all built-in feature pages.');
     app.quit(); return;
   }
@@ -410,12 +421,12 @@ async function run() {
   const checkWorkspaceNavigation = async () => {
     win.setContentSize(1400, 800);
     await visible('.desktop-shell[data-sidebar-layout=docked]');
-    await click('[data-nav-section=home]');
+    await click('[data-nav-section=projects]');
     await visible('[data-page=home]');
-    if (await read("!document.querySelector('[data-desktop-page=overview]')?.checkVisibility()")) {
-      await click('[data-nav-section=home]');
+    if (await read("!document.querySelector('[data-desktop-page=projects]')?.checkVisibility()")) {
+      await click('[data-nav-section=projects]');
     }
-    await visible('[data-desktop-page=overview]');
+    await visible('[data-desktop-page=projects]');
     const selected = () => read("Array.from(document.querySelectorAll('.sidebar-nav .nav-row[aria-current=page]'), b => b.dataset.navSection)");
     const tabs = '.sidebar-nav [data-nav-section=tabs]';
     await click(tabs);
@@ -430,18 +441,18 @@ async function run() {
     await visible(tabs + '[aria-current=page]');
     assert.equal(await tabId(), originalTab, 'Back restores the exact tab workspace');
     await click('[data-history-action=back]:enabled');
-    await visible('[data-page=home] [data-desktop-page=overview]');
+    await visible('[data-page=home] [data-desktop-page=projects]');
     await read("window.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',altKey:true,bubbles:true}));void 0");
     await visible('[data-page=tabs]');
     await click(tabs);
-    await visible('[data-desktop-page=overview]');
-    assert.deepEqual(await selected(), ['home'], 'closing the workspace restores its source page');
+    await visible('[data-desktop-page=projects]');
+    assert.deepEqual(await selected(), ['projects'], 'closing the workspace restores its source page');
     const toggleSplit = () => read("window.dispatchEvent(new KeyboardEvent('keydown',{key:'b',ctrlKey:true,altKey:true,bubbles:true}));void 0");
     await toggleSplit();
     await visible('.desktop-shell:not(.inspector-covered) .right-inspector-tab-page.active');
     const splitTab = await tabId();
     assert.notEqual(splitTab, originalTab, 'opening the right-side split starts its own tab');
-    assert.deepEqual(await selected(), ['home'], 'the right-side split keeps Home selected');
+    assert.deepEqual(await selected(), ['projects'], 'the right-side split keeps Projects selected');
     await click(tabs);
     await visible('[data-page=tabs]');
     assert.deepEqual(await selected(), ['tabs']);
@@ -462,9 +473,9 @@ async function run() {
     win.setContentSize(1400, 800);
     await wait(() => read('innerWidth === 1400'), 'wide workspace restored');
     await click(tabs);
-    await click('[data-nav-section=home]');
-    await visible('[data-desktop-page=overview]');
-    assert.deepEqual(await selected(), ['home'], 'navigating away from full-page tabs selects Home');
+    await click('[data-nav-section=projects]');
+    await visible('[data-desktop-page=projects]');
+    assert.deepEqual(await selected(), ['projects'], 'navigating away from full-page tabs selects Projects');
     const assistant = '.sidebar-nav [data-nav-section=assistant]';
     await click(assistant);
     await visible(assistant + '[aria-current=page]');
@@ -486,9 +497,13 @@ async function run() {
     const tabId = () => read("document.querySelector('.right-inspector-tab.active')?.dataset.inspectorTabId");
     await click(tabs);
     await visible('[data-page=tabs] ' + activePane);
+    const selectedTabs = () => read("Array.from(document.querySelectorAll('.right-inspector-tab[data-inspector-tab-id]'), tab => tab.dataset.inspectorTabId)");
     const originalTab = await tabId();
+    const beforeOpen = await selectedTabs();
     await click('.right-inspector-new-tab');
     await wait(async () => (await tabId()) !== originalTab, 'new personal tab selected');
+    const expectedTabs = [...beforeOpen, await tabId()];
+    assert.deepEqual(await selectedTabs(),expectedTabs,'opening a new tab appends exactly one personal tab');
     await click(assistant);
     await visible('[data-page=assistant] .assistant-view:not([hidden])');
     const http = require('node:http');
@@ -502,7 +517,6 @@ async function run() {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
       const origin = 'http://127.0.0.1:' + server.address().port;
-      const selectedTabs = () => read("Array.from(document.querySelectorAll('.right-inspector-tab[data-inspector-tab-id]'), tab => tab.dataset.inspectorTabId)");
       const address = '.right-inspector-content > .right-inspector-navigation .right-inspector-address';
       const navigate = url => read(`(() => {
         const form = document.querySelector(${JSON.stringify(address)}), input = form.querySelector('input');
@@ -522,8 +536,7 @@ async function run() {
 
       await click(tabs);
       await visible('[data-page=tabs] ' + activePane);
-      const expectedTabs = await selectedTabs();
-      assert.equal(expectedTabs.length, 2, 'Assistant opens the same two personal tabs');
+      assert.deepEqual(await selectedTabs(),expectedTabs,'Assistant restores the exact personal tab strip');
       assert.ok(expectedTabs.includes(originalTab));
       const active = await tabId();
       await navigate(origin + '/personal');
@@ -588,11 +601,12 @@ async function run() {
   assert.ok(await read("document.querySelectorAll('[data-nav-section=assistant]').length===1 && !!document.querySelector('.sidebar-nav > .sidebar-assistant:first-child')"), 'the Assistant leads the left navigation');
   assert.deepEqual(await read("Array.from(document.querySelectorAll('.sidebar :is([data-nav-section=chat],[data-nav-section=projects],[data-nav-section=assistant])'), b => b.dataset.navSection)"), ['assistant','chat','projects']);
   const bounds = () => read(`(() => {
-    const quick=document.querySelector('.sidebar-nav .recent-bar-list'), home=document.querySelector('[data-nav-section=home]');
-    const r=quick.getBoundingClientRect(), h=home.getBoundingClientRect();
-    return r.width>=24 && Math.abs(r.x-h.x)<2 && r.y>=h.bottom && r.y<h.bottom+10;
+    const quick=document.querySelector('.sidebar-nav .recent-bar-list'), search=document.querySelector('.sidebar-nav .desktop-search');
+    const r=quick.getBoundingClientRect(), h=search.getBoundingClientRect();
+    const gap=r.y-h.bottom-parseFloat(getComputedStyle(search).marginBottom);
+    return r.width>=24 && Math.abs(r.x-h.x)<2 && gap>=-1 && gap<10;
   })()`);
-  assert.ok(await bounds(), 'Quick access follows Home in the navigation');
+  assert.ok(await bounds(), 'Quick access follows search in the navigation');
   await wait(() => read("document.querySelector('.sidebar').getAnimations().every(a=>a.playState !== 'running')"), 'sidebar has settled after the startup resize');
   const quickCenter = () => read("(()=>{const r=document.querySelector('.recent-bar-list').getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()");
   const away = {x:820,y:135};
@@ -652,6 +666,9 @@ async function run() {
   } finally { win.webContents.debugger.detach(); }
   fs.writeFileSync(path.join(project, 'tmp/conversation-glass-bar.png'), (await win.webContents.capturePage()).toPNG());
   win.setContentSize(1400, 600); await pause(180);
+  await read("window.dispatchEvent(new KeyboardEvent('keydown',{key:'t',code:'KeyT',ctrlKey:true,altKey:true,bubbles:true}));void 0");
+  await visible('[data-desktop-page=events]');
+  await wait(()=>read("document.querySelector('.desktop-library').scrollHeight > innerHeight+300"), 'event list has overflow');
   const scrollbar = await read(`(() => {
     const page = document.querySelector('.desktop-library'), rect = page.getBoundingClientRect();
     const gutter = rect.width - page.clientWidth;
@@ -669,7 +686,7 @@ async function run() {
   win.webContents.sendInputEvent({type:'mouseDown', button:'left', clickCount:1, ...grip});
   move({x:grip.x, y:grip.y+80});
   win.webContents.sendInputEvent({type:'mouseUp', button:'left', clickCount:1, x:grip.x, y:grip.y+80});
-  await wait(()=>read("document.querySelector('.desktop-library').scrollTop > 0"),'dragging the thumb scrolls the home page');
+  await wait(()=>read("document.querySelector('.desktop-library').scrollTop > 0"),'dragging the thumb scrolls the event list');
   await read("document.querySelector('.desktop-library').scrollTop=270;void 0");
   await pause(120);
   assert.ok(await read("document.querySelector('.window-frame').getBoundingClientRect().top===0 && document.querySelector('.desktop-library').getBoundingClientRect().top<2"));
@@ -717,8 +734,8 @@ async function run() {
   await click('.window-sidebar-toggle');
   win.setContentSize(1180, 760);
   await read("document.querySelector('.desktop-library').scrollTop=0;void 0");
-  await require('./helpers/recent-featured-shelf.cjs')({win, read, wait, visible, project});
   win.setContentSize(1400, 800);
+  await click('[data-nav-section=projects]'); await visible('[data-desktop-page=projects]');
   await showQuickPanel();
   await visible('[data-recent-tab=sessions][aria-selected=true]');
   const hoverCategory = async tab => {
@@ -731,7 +748,7 @@ async function run() {
   };
   await hoverCategory('notifications');
   await hoverCategory('sessions');
-  await visible('[data-desktop-page="overview"]');
+  await visible('[data-desktop-page=projects]');
   assert.equal(await read("!!document.querySelector('.recent-tabs button, [data-turn-message]')"), false);
   fs.writeFileSync(path.join(project, 'tmp/recent-conversation-drawer.png'), (await win.webContents.capturePage()).toPNG());
   await click('[data-recent-session=local-navigation-test]');
@@ -837,11 +854,11 @@ async function run() {
   await visible('.assistant-view [data-message-id=assistant-answer]');
   assert.equal(await read("!!document.querySelector('.recent-turn-drawer:popover-open,[data-turn-message]')"), false);
   win.setContentSize(1400, 800);
-  await click('[data-nav-section=home]');
+  await click('[data-nav-section=projects]');
   assert.equal(await read("!!document.querySelector('.window-chat-actions')"), false, 'chat-only controls leave with the conversation');
   assert.equal(await titleText(), null, 'the conversation title leaves with the idle Assistant');
   await showQuickPanel();
-  await visible('[data-desktop-page=overview]');
+  await visible('[data-desktop-page=projects]');
   await visible('[data-recent-tab=sessions][aria-selected=true]');
   win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
   win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
@@ -853,7 +870,7 @@ async function run() {
   assert.equal(await titleStatus(), null, 'a completed reply leaves the conversation title without a running status');
   assert.equal(await read("document.querySelector('.main-stage .chat-panel[role=region]').getAttribute('aria-label')"), '设计评审记录', 'the chat retains its own accessible title');
   // Recent rows open even an empty conversation in one step.
-  await click('[data-nav-section=home]');
+  await click('[data-nav-section=projects]');
   await visible('.sidebar .recent-inline-sessions .conversation-row');
   await showQuickPanel(); await click('[data-recent-tab=sessions]');
   await visible('[data-recent-session=local-earlier]');
@@ -866,7 +883,7 @@ async function run() {
     app.quit();
     return;
   }
-  await click('[data-nav-section=home]'); await showQuickPanel();
+  await click('[data-nav-section=projects]'); await showQuickPanel();
   await click('[data-recent-tab=sessions]');
   const earlierRow = '[data-recent-session=local-earlier]';
   await visible(earlierRow);
@@ -896,28 +913,30 @@ async function run() {
   assert.equal(await titleText(), 'Earlier conversation', 'the title follows the selected chat');
   assert.equal(await titleStatus(), null);
   assert.equal(await read("document.querySelector('.sidebar-assistant-name').textContent"), customName);
-  await click('[data-nav-section=home]');
+  await click('[data-nav-section=projects]');
   assert.equal(await titleText(), null);
   await enterChatFromList('local-earlier');
   await visible('[data-page=chat] [data-message-id=other-user]');
-  await click('[data-nav-section=home]');
+  await click('[data-nav-section=projects]');
   await read("localStorage.setItem('cardbush_projects',JSON.stringify([{id:'fixture-project', rootPath:"+JSON.stringify(root)+",title:'Pinned project',pinned:true}]));void 0");
   win.webContents.reload();
-  await visible('[data-desktop-page="overview"]');
+  await visible('[data-page=assistant]');
+  await click('[data-nav-section=projects]');
+  await visible('[data-desktop-page=projects]');
   await wait(async () => await sidebarName() === customName, 'the Assistant identity survives reload');
   await showQuickPanel();
   await visible('[data-recent-tab=sessions][aria-selected=true]');
   await visible('.recent-session-rows [data-workspace-drop=fixture-project]');
   await click('[data-recent-session=local-earlier]');
   await visible('[data-message-id=other-user]');
-  await click('[data-nav-section=home]');
+  await click('[data-nav-section=projects]');
   win.setSize(480, 650); await pause(200); assert.ok(await bounds(), 'toolbar controls fit at minimum width');
   win.setSize(590, 650);
   await showQuickPanel(); await click('[data-recent-tab=sessions]');
   await visible('[data-recent-session=local-earlier]');
   await wait(() => read("(() => {const p=document.querySelector('.recent-turn-drawer').getBoundingClientRect();const close=document.querySelector('.recent-panel-close').getBoundingClientRect();return p.left>=0 && p.right<=innerWidth && close.width>0 && close.right<=p.right})()"), 'the open drawer settles within the narrow viewport');
   await click('[data-recent-session=local-earlier]'); await visible('[data-message-id=other-user]');
-  await click('[data-nav-section=home]');
+  await click('[data-nav-section=projects]');
   await read("localStorage.setItem('cardbush_archived_conversation_ids',JSON.stringify(['local-earlier']));window.dispatchEvent(new Event('cardbush-conversation-archives-changed'));void 0");
   await showQuickPanel(); await click('[data-recent-tab=sessions]');
   await wait(() => read("!!document.querySelector('[data-recent-session=local-navigation-test]') && !document.querySelector('[data-recent-session=local-earlier],[data-recent-session=local-hidden]')"), 'archived and hidden sessions are excluded');
@@ -930,7 +949,7 @@ async function run() {
   await wait(()=>read("pageEntrances.includes('main-stage')"),'Assistant enters with the Windows page transition');
   assert.equal(await read("!!document.querySelector('[data-nav-section=explore]')"), false);
   assert.equal(await read("!!document.querySelector('.desktop-menu-toggle')"),false);
-  assert.ok(await bounds(), 'Quick stays aligned below Home in the compact sidebar');
+  assert.ok(await bounds(), 'Quick stays aligned below search in the compact sidebar');
   await click('.window-sidebar-toggle'); await visible('.desktop-menu-toggle');
   await pause(300);
   assert.ok(await read("document.querySelector('.desktop-menu-toggle').getBoundingClientRect().right <= document.querySelector('.sidebar').getBoundingClientRect().right+1"),'menu remains within the expanded sidebar');
@@ -956,7 +975,7 @@ async function run() {
   try {
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
     assert.ok(await read("Array.from(document.querySelectorAll('.assistant-stage img'), img=>getComputedStyle(img).animationName).every(name=>name==='none')"), 'reduced motion shows still frames across the stage');
-    await click('[data-nav-section=home]'); await visible('[data-desktop-page=overview]'); await pause(300);
+    await click('[data-nav-section=projects]'); await visible('[data-desktop-page=projects]'); await pause(300);
     assert.deepEqual(await read('pageEntrances'),[], 'reduced motion skips the transition');
   } finally { win.webContents.debugger.detach(); }
   await read("localStorage.setItem('cardbush_archived_conversation_ids',JSON.stringify(['local-navigation-test','local-earlier','local-empty']));window.dispatchEvent(new Event('cardbush-conversation-archives-changed'));void 0");
@@ -1002,6 +1021,10 @@ async function run() {
   console.log('Workspace navigation passed: compact rail, local conversation title actions, section/category entrance and reduced motion.');
   console.log('Recent conversation navigation passed: hover categories, direct chat entry, resume, Escape, reload, empty state, archive and narrow layout.');
   await checkWorkspaceNavigation();
+  // The empty-history case archived the ordinary chat needed by this next scenario.
+  await read(`localStorage.setItem('cardbush_archived_conversation_ids',JSON.stringify(
+    JSON.parse(localStorage.getItem('cardbush_archived_conversation_ids')).filter(id=>id!==${JSON.stringify(sessionId)})));
+    window.dispatchEvent(new Event('cardbush-conversation-archives-changed'));void 0`);
   await checkPersonalTabIsolation();
   app.quit();
 }

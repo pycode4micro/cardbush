@@ -2,7 +2,7 @@
   display:flex; align-items:center; gap:8px; flex-wrap:wrap;
 }
 .home-board-heading { justify-content:space-between; gap:12px; }
-.home-board-heading svg,.home-board-picker svg,.home-board svg:not(.desktop-shelf svg) { width:16px; height:16px; flex:none; }
+.home-board-heading svg,.home-board-picker svg,.home-board svg { width:16px; height:16px; flex:none; }
 .home-board-actions button,.home-board-options button,.home-block-tools button {
   display:inline-flex; align-items:center; justify-content:center; gap:6px; font:inherit; color:var(--text); background:transparent;
   border:1px solid var(--border); border-radius:7px; padding:6px 10px;
@@ -14,15 +14,8 @@
 .home-board-options + .home-board-options { border-top:1px solid var(--border); margin-top:10px; padding-top:10px; }
 .home-board { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:28px 16px; align-items:start; margin-top:24px; }
 .home-block { grid-column:var(--block-column, auto) / span var(--resize-span, var(--block-span)); min-width:0; }
-.home-block .desktop-shelf { margin-top:0; }
-.home-block-body { min-width:0; container-type:inline-size; }
-.home-block[data-kind=native] .home-block-body { height:var(--resize-height,var(--block-height,auto)); overflow:auto; }
-.home-featured-shelf { grid-column: 1 / -1; min-width: 0; container-type: inline-size; }
-.home-featured-shelf .desktop-shelf { margin-top: 0; }
-.home-featured-shelf .featured-step[data-step=previous] { inset-inline: 0 auto; }
-.home-featured-shelf .featured-step[data-step=next] { inset-inline: auto 0; }
-.home-featured-cover { min-width: 0; scroll-snap-align: start; }
-.home-block:not([data-kind=native]) .home-block-body {
+.home-block-body {
+  min-width:0; container-type:inline-size;
   height:var(--resize-height,var(--block-height)); display:flex; flex-direction:column; overflow:hidden;
   border:0; border-radius:0; background:transparent;
 }

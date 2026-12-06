@@ -90,7 +90,7 @@ module.exports = async ({win,BrowserWindow,openHome,openAssistant,wait,root,proj
   } finally { await read('window.cardbushDesktop.voice.setCallActive(false)'); }
   assert.equal(await read("profileWorkspaceDraft.isConnected && profileWorkspaceDraft.value==='Retain this workspace draft'"),true);
   win.hide(); openHome();
-  await visible('[data-desktop-page=overview]');
+  await visible('.desktop-shell[data-page=assistant]');
   assert.ok(capsule.isVisible() && win.isVisible(),'tray Home restores the workspace alongside the capsule');
   await click('[data-history-action=back]'); await visible(composer);
   assert.equal(await read(`(window.profileWorkspaceDraft=document.querySelector(${JSON.stringify(composer)})).value`),'Retain this workspace draft');
@@ -118,7 +118,7 @@ module.exports = async ({win,BrowserWindow,openHome,openAssistant,wait,root,proj
   await action('settings'); await visible('.settings-directory');
   await click('[data-settings-target=connections]'); await visible('[data-settings-section=models][aria-expanded=true]');
   await click('[data-settings-overview]'); await visible('.settings-directory');
-  await click('[data-nav-section=home]'); await visible('[data-desktop-page=overview]');
+  await click('[data-nav-section=assistant]'); await visible('.desktop-shell[data-page=assistant]');
   assert.ok(await read("settingsSidebarIdentity === document.querySelector('.desktop-shell > .sidebar')"));
   current.setContentSize(1180, 760);
   await visible('.desktop-shell[data-sidebar-layout=drawer].sidebar-is-collapsed');
@@ -126,8 +126,8 @@ module.exports = async ({win,BrowserWindow,openHome,openAssistant,wait,root,proj
   await wait(()=>read("document.querySelector('.desktop-shell > .sidebar').getBoundingClientRect().width===48"),'icon rail settled');
   assert.ok(await read("!document.querySelector('.window-frame .window-sidebar-toggle') && !document.querySelector('.window-brand')"));
   assert.ok(await read("document.querySelector('.desktop-search').checkVisibility() && !document.querySelector('.desktop-search span').checkVisibility()"));
-  await click('[data-nav-section=home]');
-  await visible('[data-desktop-page=overview]');
+  await click('[data-nav-section=assistant]');
+  await visible('.desktop-shell[data-page=assistant]');
   await read("window.homeLeft=document.querySelector('.main-stage').getBoundingClientRect().left;void 0");
   fs.writeFileSync(path.join(project,'tmp','sidebar-icons.png'),(await current.webContents.capturePage()).toPNG());
   await click('.window-sidebar-toggle');

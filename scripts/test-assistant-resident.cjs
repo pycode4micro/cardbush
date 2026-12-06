@@ -208,7 +208,7 @@ async function run() {
     await capsule.webContents.executeJavaScript(`const input=document.querySelector('.capsule-form input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Keep this draft');input.dispatchEvent(new Event('input',{bubbles:true}));`);
     tray.emit('click');
     const workspace = await wait(() => BrowserWindow.getAllWindows().find(w => w!==capsule && w.isVisible()), 'tray creates Home with a pending capsule draft');
-    await wait(() => workspace.webContents.executeJavaScript("!!document.querySelector('[data-desktop-page=overview]')"), 'Home after resident launch');
+    await wait(() => workspace.webContents.executeJavaScript("!!document.querySelector('.desktop-shell[data-page=assistant]')"), 'Assistant after resident launch');
     assert.ok(capsule.isVisible());
     capsule.focus();
     assert.equal(await openDraft(capsule), 'Keep this draft');
@@ -247,7 +247,11 @@ async function run() {
       await wait(() => badgeByWindow.get(win.id).calls > previous && badgeByWindow.get(win.id).pixels?.equals(pixels(2)), 'restoring the workspace reapplies unread without marking it read');
     }
     selectedNotice.emit('click');
-    await wait(() => win.webContents.executeJavaScript(`document.querySelector('[data-message-id="selected-reply"] article')?.checkVisibility() && document.querySelector('[data-message-id="selected-reply"] article') === document.activeElement`), 'notice opens and focuses the specific Assistant reply');
+    await wait(() => win.webContents.executeJavaScript(`(() => {
+      const reply=document.querySelector('[data-message-id="selected-reply"] article');
+      return reply?.checkVisibility() && !!reply.querySelector('.assistant-message-locator') &&
+        document.activeElement !== reply && !document.querySelector('[data-message-id="newer-reply"] .assistant-message-locator');
+    })()`), 'notice visibly locates the exact Assistant reply without stealing keyboard focus');
     if (process.platform === 'win32') await wait(() => badgeByWindow.get(win.id)?.pixels === undefined, 'reading Assistant removes the taskbar overlay');
   }
   assert.equal(floatingLibraryReads, 0, 'the floating window never requests the full home component library');

@@ -155,12 +155,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
   window.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
   await until('outerCancelCount===1','the parent still handles its own Escape');
   await run('showComponents()');
-  await run(`window.showHome = editing => renderView(h(views.HomeBoard,{language:"zh",visible:true,editing,
-    onDone:()=>showHome(false),featuredShelf:cards=>cards,native:Object.fromEntries(views.nativeSections.map(id=>[id,{title:id,content:id}]))}));
-    window.showLibrary = () => renderView(h(views.ComponentsApp,{language:"zh",onEditHomeLayout:()=>showHome(true)}));
-    showHome(false);`);
-  await until('!!document.querySelector(".home-board")','editable home');
-  assert.equal(await run('document.querySelectorAll(".html-component-frame").length'),0);
+  await run(`window.showWidgets = () => renderView(h(views.InspectorWidgetsPage,{language:'zh',active:true,host:componentHost}));
+    window.showStart = () => renderView(h(views.InspectorActions,{language:'zh',filesAvailable:false,shadowUnavailableReason:'',onOpenFiles:()=>{},onOpenWidgets:showWidgets,onOpenBookmark:()=>{}}));
+    window.showLibrary = showComponents;
+    showStart();`);
+  await until('!!document.querySelector(".inspector-start-tools")','new tab tools');
+  assert.equal(await run('document.querySelectorAll(".home-board, .html-component-frame").length'),0,'no empty widget section');
   const boardClick = async selector => {
     await until('!!document.querySelector('+JSON.stringify(selector)+')','Home control '+selector);
     return run('document.querySelector('+JSON.stringify(selector)+').click()');
@@ -172,6 +172,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await boardClick('[data-home-html="canvas-a"]');
   await until('document.querySelector("[data-home-html=canvas-a]")?.getAttribute("aria-pressed")==="true"','pin saved');
   await boardClick('[data-home-action=done]');
+  await run('showStart()');
+  await boardClick('[data-inspector-action=widgets]');
+  await until('!!document.querySelector(".inspector-widgets-page .home-board")','pinned widgets open on their own page');
+  assert.equal(await run('!!document.querySelector(".inspector-start-tools,.inspector-bookmark-library")'),false);
+  assert.equal(await run('!!document.querySelector("[data-kind=native], .desktop-shelf")'),false);
   await run('document.querySelector("[data-kind=html]").scrollIntoView()');
   await until('!!document.querySelector(".html-component-frame")','selected component runs on home');
   await run('showLibrary()');

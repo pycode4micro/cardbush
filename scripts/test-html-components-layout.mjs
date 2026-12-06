@@ -56,14 +56,17 @@ test('only custom components survive migration; previously placed custom content
   assert.equal(c.defaultComponents.items.length,0);
 });
 
-test('an existing layout replaces the old featured group with independently hidden native cards', () => {
-  let saved = { version: 1, blocks: [{ kind: 'html', id: 'widget' }, { kind: 'native', id: 'featured', hidden: true }, { kind: 'native', id: 'recent' }] };
-  const storage = { getItem: () => JSON.stringify(saved) };
-  const blocks = home.readHomeLayout(storage);
-  assert.deepEqual(blocks.map(home.blockKey), ['html:widget', ...home.featuredCards.map(id => `native:${id}`), 'native:recent']);
-  assert.ok(blocks.slice(1, 5).every(block => block.hidden));
-  saved = { version: 1, blocks: blocks.map(block => block.id === 'featured-event' ? { ...block, hidden: false } : block) };
-  assert.deepEqual(home.reconcileHomeLayout(home.readHomeLayout(storage), []).filter(block => block.kind === 'native' && !block.hidden).map(block => block.id), ['featured-event', 'recent']);
+test('new tabs reuse saved widget order and dimensions and omit retired Home sections', () => {
+  const saved = {version:1, blocks:[
+    {kind:'web',id:'docs',title:'Docs',url:'https://example.org/',width:8,column:3,height:480},
+    {kind:'native',id:'featured',hidden:true}, {kind:'html',id:'score'}, {kind:'native',id:'events'},
+  ]};
+  const read = home.readHomeLayout({getItem:() => JSON.stringify(saved)});
+  const library = [{id:'score',home:true}, {id:'new',home:true}, {id:'draft',home:false}];
+  const blocks = home.reconcileHomeLayout(read,library);
+  assert.deepEqual(blocks.map(home.blockKey), ['web:docs','html:score','html:new']);
+  assert.deepEqual(blocks[0],saved.blocks[0]);
+  assert.deepEqual(home.reconcileHomeLayout(undefined,[]),[]);
 });
 
 test('bundled frontend documents share size limits and retain resource declarations across publication', () => {

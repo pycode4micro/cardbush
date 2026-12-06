@@ -18,18 +18,16 @@ import './desktopCollection.css';
 
 type Props = {
   projectsRef: (element: HTMLDivElement | null) => void;
-  language: AppLanguage; page: HomePage; ready: boolean; unavailable: boolean; visible: boolean; conversationsLoading: boolean;
+  language: AppLanguage; page: HomePage; ready: boolean; unavailable: boolean; visible: boolean;
   projects: ProjectItem[]; conversations: ConversationSummary[]; onPage(page: HomePage): void;
   onProject(project: ProjectItem): void; onConversation(id: string): void; onAssistant(): void;
-  onCreateComponent(draft:string): void; onNew(): void; onAddProject(): void;
+  onNew(): void;
 };
-// Retain a visited Home and its live guests; only active Home pages poll events.
-// Activity would disconnect guest effects and reload their src on return.
 export function DesktopCollection({section, ...props}: Props & {section: AppSection}) {
   const [reading] = useState<LibraryReadingState>(() => ({offsets: new Map(), detailOffsets: new Map(), expanded: new Set()}));
   const active = section === 'home' && props.visible;
   const home = useSoftPanelPresence(active, 0, {keepMounted:true});
-  const needsEvents = props.page.kind === 'overview' || props.page.kind === 'events' || props.page.kind === 'event';
+  const needsEvents = props.page.kind === 'events' || props.page.kind === 'event';
   const execution = useEventExecution(active && props.ready && needsEvents, props.page.kind === 'event' ? 1500 : 15000);
   return home.mounted ? <DesktopHome {...props} visible={active} execution={execution} reading={reading}/> : null;
 }

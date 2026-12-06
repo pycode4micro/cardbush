@@ -31,7 +31,7 @@ module.exports = async ({run,until,window,root}) => {
   await previewSession.protocol.handle('https',handle);
   try {
     const component={id:'graphics',title:'Graphics',html,resourceDomains:[origin],home:true,allowActions:false,width:12,height:400,order:0};
-    await run(`(async()=>{const state=await views.getComponents();await views.saveComponents({...state,items:[${JSON.stringify(component)}]},state.revision);showHome(false);})()`);
+    await run(`(async()=>{const state=await views.getComponents();await views.saveComponents({...state,items:[${JSON.stringify(component)}]},state.revision);showWidgets();})()`);
     await until("!!document.querySelector('[data-home-block=\"html:graphics\"]')",'published graphics component');
     await run('document.querySelector("[data-kind=html]").scrollIntoView()');
     await until('!!document.querySelector(".html-component-frame")','graphics frame');
@@ -68,7 +68,9 @@ module.exports = async ({run,until,window,root}) => {
     await until(`!document.querySelector('.html-component-frame')?.srcdoc.includes("data: ${origin}")`,'resource revocation applied');
     await new Promise(resolve=>setTimeout(resolve,200));
     assert.equal(await frame().executeJavaScript('typeof window.graphics'),'undefined','revoking declared resources remounts without running the old module');
-    await run('showHome(true)');
+    await run('showLibrary()');
+    await until('!!document.querySelector("[data-home-action=edit]")','component library ready');
+    await run('document.querySelector("[data-home-action=edit]").click()');
     await until('!!document.querySelector(".home-block-title")','title retained in layout editor');
     assert.equal(await run('!!document.querySelector("[data-home-action=configure]")'),true);
     console.log('Home graphics passed:',JSON.stringify(result));

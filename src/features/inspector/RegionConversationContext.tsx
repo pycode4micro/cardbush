@@ -18,13 +18,13 @@ export function usePublishRegionConversation(value: RegionConversation, active: 
   useEffect(() => {
     if (!active || !publish) return;
     const prior = published.current;
-    if (prior?.scope === value.scope && prior.busy === value.busy && prior.error === value.error && Boolean(prior.saveImage) === hasImageUpload
+    if (prior?.scope === value.scope && prior.busy === value.busy && prior.fill === value.fill && prior.error === value.error && Boolean(prior.saveImage) === hasImageUpload
       && prior.messages.length === value.messages.length && prior.messages.every((message, index) => {
         const next = value.messages[index]; return message.id === next.id && message.role === next.role && message.content === next.content && message.metadata?.promptContext === next.metadata?.promptContext;
       })) return;
     published.current = value;
-    publish({ scope: value.scope, busy: value.busy, error: value.error, messages: value.messages, send, ...(hasImageUpload ? { saveImage } : {}) });
-  }, [active, publish, value.scope, value.busy, value.error, value.messages, send, saveImage, hasImageUpload]);
+    publish({ scope: value.scope, busy: value.busy, error: value.error, messages: value.messages, fill: value.fill, send, ...(hasImageUpload ? { saveImage } : {}) });
+  }, [active, publish, value.scope, value.busy, value.fill, value.error, value.messages, send, saveImage, hasImageUpload]);
   useEffect(() => {
     if (!active || !publish) return;
     return () => { published.current = null; publish(null); };
