@@ -3,7 +3,7 @@ import { LoaderCircle } from 'lucide-react';
 import { Suspense, type ComponentProps, type ReactNode } from 'react';
 import { TopBar } from '../../components/TopBar';
 import { DeferredModuleNotice, recoverableLazy } from '../../shared/recoverableLazy';
-import type { AppLanguage, BackendCapabilities, SkillDetail, SkillSummary } from '../../types';
+import type { AppLanguage, BackendCapabilities, ProjectItem, SkillDetail, SkillSummary } from '../../types';
 import { sectionLabels } from '../appSections';
 import type { CreationChatOptions } from '../mdPresentation/CreationConversation';
 import type { FeatureSection } from '../navigation/appPage';
@@ -12,6 +12,8 @@ const retryFeature = ({ language }: { language: AppLanguage }, retry: () => void
   <DeferredModuleNotice language={language} retry={retry} />;
 const Components = recoverableLazy<ComponentProps<typeof import('../components/ComponentsApp').ComponentsApp>>('components', () =>
   import('../components/ComponentsApp').then(({ ComponentsApp }) => ({ default: ComponentsApp })), retryFeature);
+const Assets = recoverableLazy<ComponentProps<typeof import('../assets/AssetLibraryPage').AssetLibraryPage>>('asset-library', () =>
+  import('../assets/AssetLibraryPage').then(({ AssetLibraryPage }) => ({ default: AssetLibraryPage })), retryFeature);
 const Creation = recoverableLazy<ComponentProps<typeof import('../creationCanvas/CreationCanvasApp').CreationCanvasApp>>('creation-canvas', () =>
   import('../creationCanvas/CreationCanvasApp').then(({ CreationCanvasApp }) => ({ default: CreationCanvasApp })), retryFeature);
 const Plugins = recoverableLazy<ComponentProps<typeof import('../plugins/PluginWorkspace').PluginWorkspace>>('plugin-workspace', () =>
@@ -30,6 +32,7 @@ function FeaturePanelLoading({ language }: { language: AppLanguage }) {
 
 type FeaturePanelProps = {
   language: AppLanguage;
+  projects: ProjectItem[];
   backendCapabilities: BackendCapabilities;
   onOpenPluginPrompt: (prompt: string) => void;
   onEditHomeLayout: () => void;
@@ -47,6 +50,7 @@ type FeaturePanelProps = {
 };
 
 const content: Record<FeatureSection, (props: FeaturePanelProps) => ReactNode> = {
+  assets: ({language,projects}) => <Assets language={language} projects={projects}/>,
   components: ({ language, onOpenPluginPrompt, onEditHomeLayout }) =>
     <Components language={language} onCreate={onOpenPluginPrompt} onEditHomeLayout={onEditHomeLayout} />,
   'md-presentation': ({ language, creationChatOptions }) => <Creation {...creationChatOptions} language={language} />,

@@ -8,7 +8,7 @@ import type {
 } from '@cardbush/bush-protocol';
 import type { ConversationStylePreferences } from './features/settings/conversationStyle';
 
-export type AppSection = 'home' | 'chat' | 'assistant' | 'plugins' | 'team' | 'components' | 'md-presentation';
+export type AppSection = 'home' | 'chat' | 'assistant' | 'plugins' | 'team' | 'components' | 'md-presentation' | 'assets';
 export type SettingsSection =
   | 'general'
   | 'notifications'

@@ -2348,6 +2348,7 @@ function CardbushApp() {
             )}
             <VisitedFeaturePages current={settingsVisible || section === 'home' || section === 'chat' || section === 'assistant' ? undefined : section}>
               {feature => <FeaturePanel
+                projects={projectItems}
                 onEditHomeLayout={() => { handleSidebarSectionChange('home'); setHomePage({kind:'overview', editing:true}); }}
                 headerActionsTarget={section === feature && chatActionsSlot ? chatActionsTarget : null}
                 creationChatOptions={{ theme, disabledSkillNames, onToggleSkill: toggleSkillEnabled, onConfigureModels: () => openSettings('models'), browserTabs: composerBrowserTabs,

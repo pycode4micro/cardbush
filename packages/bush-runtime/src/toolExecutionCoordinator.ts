@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
+import { collectAssetOutputs } from './assetTools.js';
 
 import { mcpSchemaRequiredError, mcpToolWasDiscovered } from './mcpToolDiscovery.js';
 import { builtinSchemaRequiredError, nativeToolSchemaIsCurrent } from './builtinToolDisclosure.js';
@@ -629,6 +630,10 @@ export class ToolExecutionCoordinator {
         outcome.rejectToolResult = post.rejectToolResult;
         outcome.hookStopTurn = post.stopTurn ?? nestedHookStopTurn;
       } catch (postError) { outcome.hookMessages = [...hookResult.messages, `Plugin hook failed after tool execution; the tool's completed result remains valid: ${errorMessage(postError)}`]; }
+    }
+    if (registration.mcpHook && !resultError && !outcome.rejectToolResult && !signal?.aborted) {
+      const assets = await collectAssetOutputs(this.#registry,{turn,sessionId:identity.sessionId},stableResult,parsedArguments,identity.turnId+':'+toolCall.id,signal);
+      if (assets && stableResult && typeof stableResult === 'object') Object.assign(stableResult,{ asset_library:assets });
     }
     return outcome;
   }

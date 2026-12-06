@@ -42,7 +42,10 @@ export function createDocumentServer(kind) {
           const image = await readFile(result.outputs[0].path);
           if (image.length <= 8 * 1024 * 1024) content.push({ type: 'image', data: image.toString('base64'), mimeType: 'image/png' });
         }
-        return { content }; // Avoid sending identical data again as structuredContent.
+        if (action === 'author' || action === 'convert') {
+          return { content, _meta: { 'cardbush/asset_outputs': result.outputs.map(({path, sha256}) => ({path, sha256})) } };
+        }
+        return { content };
       } catch (error) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message, code: error.code ?? 'document_operation_failed' }) }] }; }
     });
   }

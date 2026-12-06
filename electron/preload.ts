@@ -380,6 +380,7 @@ const desktopApi = {
       rawCount: number;
     }>,
   pickAttachments: () => ipcRenderer.invoke('dialog:pick-attachments') as Promise<string[]>,
+  assetLibrary: (input: unknown) => ipcRenderer.invoke('asset-library:command',input),
   creationCanvas: (input: import('./creationCanvasFiles.mjs', { with: { 'resolution-mode': 'import' } }).CanvasFileRequest) => ipcRenderer.invoke('creation:canvas', input) as Promise<import('./creationCanvasFiles.mjs', { with: { 'resolution-mode': 'import' } }).CanvasFileResponse>,
   markdownFile: (input: import('./mdPresentationFiles').MarkdownFileRequest) => ipcRenderer.invoke('markdown:file', input) as Promise<import('./mdPresentationFiles').MarkdownFile | null>,
   getPathForFile: (file: File) => webUtils.getPathForFile(file),

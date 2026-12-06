@@ -1,0 +1,65 @@
+.asset-library {
+  --asset-line: var(--border);
+  --asset-inset: clamp(16px, 3.5vw, 48px);
+  container-type: inline-size;
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--surface);
+}
+.asset-directory { flex: 1; min-width: 0; padding: 24px var(--asset-inset); overflow: auto; }
+.asset-tools, .asset-filters, .asset-actions, .asset-inspector header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.asset-tools { margin-bottom: 14px; }
+.asset-library :is(button, input, select, textarea) {
+  font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--asset-line);
+  border-radius: 7px; padding: 7px 10px; min-width: 0;
+}
+.asset-library button { cursor: pointer; display: inline-flex; align-items:center; justify-content:center; gap:6px; }
+.asset-library button:disabled { opacity: .55; cursor: default; }
+.asset-library button:hover:not(:disabled), .asset-library summary:hover { background: color-mix(in srgb, var(--text) 6%, var(--surface)); }
+.asset-library button.asset-primary { background: var(--text); color: var(--surface); border-color: transparent; }
+.asset-library button.asset-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 84%, var(--surface)); }
+.asset-library :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.asset-library button > svg, .asset-search > svg { width: 16px; height: 16px; flex-shrink: 0; }
+.asset-search { display: flex; align-items: center; gap: 6px; flex: 1 1 140px; padding-left: 10px; border: 1px solid var(--asset-line); border-radius: 8px; }
+.asset-search input { flex: 1; border: 0; }
+.asset-filters { margin-bottom: 22px; }
+.asset-filters :is(input, select) { width: min(145px, 100%); }
+.asset-table .asset-row {
+  display: grid; grid-template-columns: minmax(180px,2fr) minmax(96px,1fr) minmax(96px,1fr) 100px;
+  width: 100%; align-items: center; text-align: start; column-gap: 16px;
+  padding: 12px 4px; border: 0; border-bottom: 1px solid var(--asset-line); border-radius: 0;
+}
+.asset-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-row-heading, .asset-name small, .asset-empty span, .asset-inspector dt { font-size: .9em; color: var(--text-mid); }
+.asset-name { display: flex; align-items: center; gap: 10px; }
+.asset-name > span:last-child { display: grid; min-width: 0; gap: 3px; }
+.asset-name :is(strong,small) { overflow: hidden; text-overflow: ellipsis; }
+.asset-empty { min-height: 180px; display: grid; align-content: center; justify-items: center; gap: 10px; text-align: center; }
+.asset-empty > svg { width: 28px; height: 28px; opacity: .55; }
+.asset-inspector { flex: 0 1 340px; min-width: 230px; overflow: auto; display: flex; flex-direction: column; gap: 14px; align-items: stretch; padding: 18px; border-inline-start: 1px solid var(--asset-line); background: var(--surface); }
+.asset-inspector header { justify-content: space-between; flex-wrap: nowrap; }
+.asset-inspector h2 { margin: 0; font-size: 1.15em; overflow-wrap: anywhere; }
+.asset-inspector label { display: grid; gap: 4px; }
+.asset-inspector label.asset-check { display: flex; align-items: center; gap: 6px; }
+.asset-inspector textarea { resize: vertical; min-height: 60px; }
+.asset-inspector dl { margin: 0; display: grid; gap: 6px; }
+.asset-inspector dl > div { display: grid; grid-template-columns: 6em 1fr; gap: 6px; }
+.asset-inspector dd { margin: 0; overflow-wrap: anywhere; }
+.asset-inspector summary { cursor: pointer; }
+.asset-inspector ul { padding-inline-start: 16px; overflow-wrap: anywhere; }
+.asset-preview { max-height: 180px; max-width: 100%; object-fit: contain; }
+.asset-feedback { position: absolute; bottom: 12px; inset-inline-start: 12px; margin: 0; max-width: 85%; overflow-wrap: anywhere; border: 1px solid var(--asset-line); background: var(--surface); border-radius: 7px; padding: 8px 12px; z-index: 1; }
+@container (max-width: 950px) {
+  .asset-library:has(.asset-inspector) .asset-row { grid-template-columns: minmax(0,1fr); }
+  .asset-library:has(.asset-inspector) .asset-row > span:not(:first-child) { display: none; }
+}
+@container (max-width: 680px) {
+  .asset-table .asset-row { grid-template-columns: minmax(0,1fr) 90px; }
+  .asset-row > span:nth-child(2), .asset-row > span:nth-child(3) { display: none; }
+  .asset-inspector { position: absolute; inset: 0; min-width: 0; border: 0; }
+}

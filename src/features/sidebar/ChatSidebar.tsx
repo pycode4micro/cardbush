@@ -14,6 +14,7 @@ import { PERSONAL_ASSISTANT_SESSION, WORKSPACE_REVIEW_TURN_LIMIT } from '@cardbu
 import {
   Archive,
   PanelsTopLeft,
+  LibraryBig,
   House,
   CircleAlert,
   CircleCheck,
@@ -751,6 +752,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         } : undefined)}
         {workspaceNavigation}
         <SidebarNavRow navSection="tabs" icon={<PanelsTopLeft/>} label={uiText(language)('desktop.tabWorkspace')} active={section === 'tabs'} onClick={onOpenTabWorkspace}/>
+        <SidebarNavRow navSection="assets" icon={<LibraryBig/>} label={uiText(language)('assets.title')} active={section === 'assets'} onClick={() => onSectionChange('assets')}/>
         <SidebarApplications language={language}/>
       </nav>
 

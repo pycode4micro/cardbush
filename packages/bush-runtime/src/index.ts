@@ -76,3 +76,4 @@ export * from './agentExecutionRegistry.js';
 export * from './localSubagentInteractions.js';
 export { captureCanvasVersion, releaseCanvasVersion, resourceFormat, rewriteCanvasResources } from './canvasVersions.js';
 export { withWorkspaceFileAccess, openWorkspaceFile } from './workspaceFileAccess.js';
+export { AssetLibrary, assetProjectScope, type AssetActor } from './assetLibrary.js';

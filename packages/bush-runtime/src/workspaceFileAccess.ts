@@ -190,7 +190,7 @@ class WorkspaceFileAccess {
     return handle;
   }
   writeCommitted = false;
-  async replace(path: string, data: string | Buffer, options?: { encoding?: BufferEncoding; flag?: string; mode?: number }) {
+  async replace(path: string, data: string | Buffer | AsyncIterable<Buffer>, options?: { encoding?: BufferEncoding; flag?: string; mode?: number }) {
     this.allowed(path, true);
     await this.parent(path, true);
     const fixed = this.guard.file(path), key = normalizeIdentity(path);
@@ -217,7 +217,8 @@ class WorkspaceFileAccess {
       const handle = await SandboxFileHandle.open(await realpath(fixedStage), identity(staged), true, undefined, this.signal, this.linuxExecutable);
       try {
         if (handle.process.sandbox) this.sandboxStatus = { backend: handle.process.sandbox.backend, network: handle.process.sandbox.network };
-        await handle.writeFile(data, { encoding: options?.encoding });
+        if (typeof data === 'string' || Buffer.isBuffer(data)) await handle.writeFile(data, { encoding: options?.encoding });
+        else for await (const chunk of data) await handle.writeFile(chunk);
         if (!windows) await handle.chmod(options?.mode ?? (initial ? Number(initial.mode & 0o777n) : 0o600));
         await handle.sync();
       } finally { await handle.close(); }
@@ -293,7 +294,7 @@ export async function createWorkspaceParent(path: string) {
   const access = active.getStore();
   if (access) await access.parent(path, true); else await mkdir(dirname(path), { recursive: true });
 }
-export async function writeWorkspaceFile(path: string, data: string | Buffer, options?: { encoding?: BufferEncoding; flag?: string; mode?: number }) {
+export async function writeWorkspaceFile(path: string, data: string | Buffer | AsyncIterable<Buffer>, options?: { encoding?: BufferEncoding; flag?: string; mode?: number }) {
   const access = active.getStore();
   if (!access) throw pathChanged();
   await access.replace(path, data, options);

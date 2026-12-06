@@ -50,6 +50,8 @@ import { RESOLVE_FILE_MEMO_COMMAND } from "@cardbush/bush-protocol";
 import { EXTRACT_RUNTIME_SESSION_COMMAND, FORK_RUNTIME_SESSION_COMMAND, sessionExtractionRequestSchema, forkRuntimeSessionRequestSchema } from '@cardbush/bush-protocol';
 import { extractSessionSource } from './sessionExtraction.js';
 import { registerDesignTool } from './designTool.js';
+import { AssetLibrary } from './assetLibrary.js';
+import { registerAssetTools } from './assetTools.js';
 import { BridgePluginTools, type BotMessagingBridge } from './botMessaging.js';
 import { PERSONAL_ASSISTANT_SESSION, botContextMessage, unavailableBotContext } from '@cardbush/bush-protocol';
 import { LIST_RUNTIME_SESSION_SUMMARIES_COMMAND, GET_RUNTIME_SESSION_HISTORY_COMMAND, sessionHistoryRequestSchema, finalReplySessionSnapshot } from '@cardbush/bush-protocol';
@@ -760,6 +762,7 @@ export class InMemoryRuntimeHost {
       (session, turn, id, result, reference) => this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result, reference));
     if (options.registerDefaultWorkspaceTools !== false) {
       registerDesignTool(this.#toolRegistry);
+      registerAssetTools(this.#toolRegistry,new AssetLibrary(join(runtimeDataRoot,'asset-library')));
       registerWorkspaceTools(this.#toolRegistry, this.#workspaceObservations, { terminals: this.#workspaceTerminals, remote: options.remoteWorkspace, commandSandbox: options.commandSandbox, loadCommandSandbox: options.loadCommandSandbox,
         activeWorkspaces: sessionId => this.#agentExecutions.activeWritableWorkspaces(sessionId).filter(path => !path.startsWith('ssh:')),
         onTerminalStarted: (context, result) => this.#terminalNotifications.watch(context, result),

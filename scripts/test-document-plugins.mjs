@@ -13,7 +13,8 @@ import { loadProductPluginCatalog, loadEnabledProductPluginMcpServers, loadEnabl
 import { listProductSkills } from '../dist-electron/productSkills.js';
 import { pluginRuntimeFingerprint } from '../dist-electron/pluginRuntimeFingerprint.js';
 import { assistantProfileSchema, PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
-import { InMemoryRuntimeHost, SessionStore, SubagentTaskStore, ToolExecutionCoordinator, ToolRegistry } from '@cardbush/bush-runtime';
+import { AssetLibrary, InMemoryRuntimeHost, SessionStore, SubagentTaskStore, ToolExecutionCoordinator, ToolRegistry } from '@cardbush/bush-runtime';
+import { registerAssetTools } from '../packages/bush-runtime/dist/assetTools.js';
 import { libraries } from '@cardbush/document-tools/sdk';
 import { McpClientManager } from '../packages/bush-mcp-client/dist/index.js';
 
@@ -114,6 +115,35 @@ for (const kind of ids) test(`${kind} launches from the product configuration an
     assert.equal(write.error?.code, 'permission_rejected');
     assert.deepEqual(requests.map(request => request.actions), [['external_tool_call', 'read'], ['external_tool_call', 'read', 'write']]);
   } finally { await manager.close(); }
+});
+
+test('an admitted PDF authoring call publishes its verified output in the runtime asset library', async t => {
+  const registry = new ToolRegistry();
+  const manager = new McpClientManager({registry});
+  t.after(() => manager.close());
+  const f = await fixture(t);
+  const library = new AssetLibrary(join(f.root,'library'));
+  registerAssetTools(registry,library);
+  const server = (await f.servers()).find(item => item.pluginId === 'pdf');
+  await manager.apply({protocol:'bush.mcp_snapshot.v2',snapshotId:'asset-library',revision:1,servers:[server]});
+  const coordinator = new ToolExecutionCoordinator({registry,permissions:{request:async request => ({
+    decision:'allow_once',grantedCapabilityIds:request.capabilityIds,
+  })}});
+  const turn = {request:{protocol:'bush.model_request.v1',requestId:'report',sessionId:'ops',turnId:'delivery',model:'test',
+    messages:[],tools:registry.definitions(),permissionMode:'all_free',metadata:{projectDir:f.root}},contextMessages:[]};
+  const output = join(f.root,'weekly.pdf');
+  const receipt = await coordinator.execute({protocol:'bush.tool_call.v1',id:'weekly-report',name:'mcp__plugin_pdf_documents__author_document',
+    argumentsText:JSON.stringify({outputs:[output],code:scripts.pdf})},
+    {requestId:'report',sessionId:'ops',turnId:'delivery',round:1,ordinal:0},undefined,turn);
+  assert.equal(receipt.kind,'returned',JSON.stringify(receipt));
+  assert.equal(receipt.resultError,undefined,JSON.stringify(receipt.result));
+  const [ref] = receipt.result.asset_library.assets;
+  const record = library.get(ref.asset_id,ref.version);
+  const document = JSON.parse(receipt.result.content[0].text);
+  assert.equal(record.entry,'weekly.pdf');
+  assert.equal(record.files[0].sha256,document.outputs[0].sha256);
+  assert.equal(record.project,f.root);
+  assert.equal(library.search({}).items.length,1);
 });
 
 for (const assistant of [true, false]) test(`${assistant ? 'Assistant' : 'ordinary chat'} replays 30 Excel inspections with one attachment approval`, { timeout: 60000 }, async t => {

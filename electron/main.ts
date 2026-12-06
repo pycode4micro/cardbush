@@ -2397,6 +2397,21 @@ ipcMain.handle('dialog:pick-attachments', async event => {
   }
 });
 
+let assetCatalog: import('./assetLibrary.mjs', { with: { 'resolution-mode': 'import' } }).DesktopAssetLibrary | undefined;
+ipcMain.handle('asset-library:command', async (event,input:import('@cardbush/bush-protocol', {with:{'resolution-mode':'import'}}).DesktopAssetRequest) => {
+  assertMainWindowSender(event.sender.id);
+  const owner = appWindowForSender(event.sender);
+  if (!owner || event.senderFrame !== event.sender.mainFrame) throw Error('invalid_window_sender');
+  if (!assetCatalog) {
+    const [{ DesktopAssetLibrary },{ AssetLibrary }] = await Promise.all([import('./assetLibrary.mjs'),import('@cardbush/bush-runtime')]);
+    assetCatalog ??= new DesktopAssetLibrary(new AssetLibrary(path.join(app.getPath('userData'),'runtime-state','asset-library')));
+  }
+  return assetCatalog.command(input,async folder => {
+    const result = await dialog.showOpenDialog(owner,{properties:folder ? ['openDirectory'] : ['openFile','multiSelections']});
+    return result.canceled ? [] : result.filePaths;
+  });
+});
+
 let canvasFiles: import('./creationCanvasFiles.mjs', { with: { 'resolution-mode': 'import' } }).CreationCanvasFiles | undefined;
 ipcMain.handle('creation:canvas', async (event, input: import('./creationCanvasFiles.mjs', { with: { 'resolution-mode': 'import' } }).CanvasFileRequest) => {
   assertMainWindowSender(event.sender.id);
