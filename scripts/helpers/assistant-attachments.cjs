@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 module.exports = async ({ read, until, fill, click, pause, win, directory }) => {
   const portrait = path.join(directory, 'portrait.png'), wide = path.join(directory, 'wide.png'), square = path.join(directory, 'square.png');
@@ -12,6 +13,36 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   fs.writeFileSync(filePath, 'fixture');
   const retained = path.join(directory, 'retained-portrait.png');
   fs.copyFileSync(portrait, retained);
+  // Replay a saved reply before any user turn has provided a workspace to the renderer.
+  const artwork = path.join(directory, 'artwork');
+  fs.mkdirSync(artwork);
+  const files = ['artwork/main.png', 'artwork/native.png', 'drawing.cjs', 'check.md'];
+  const targets = files.map(name => path.join(directory, name));
+  fs.copyFileSync(wide, targets[0]);
+  fs.copyFileSync(square, targets[1]);
+  fs.writeFileSync(targets[2], 'module.exports = {};');
+  fs.writeFileSync(targets[3], '# Review');
+  const reply = files.map(name => `[${name}](./${name})`).join(' · ') + ' · [Missing](./missing.md)';
+  await read(`
+    const available = ${JSON.stringify(targets)};
+    cardbushDesktop.inspectLocalReference = async path => available.includes(path) ? { path, kind: 'file' } : null;
+    window.addEventListener('cardbush:open-inspector', event => { fixture.openedTarget = event.detail.target; });
+    fixture.entries.push({id:'saved-artwork',role:'assistant',source:'page',visibility:'conversation',
+      createdAt:new Date().toISOString(),content:${JSON.stringify(reply)}});
+  `);
+  const row = '[data-message-id="saved-artwork"]';
+  await until(`document.querySelectorAll('${row} .local-file-reference').length===4 && !!document.querySelector('${row} .local-file-reference-unavailable')`);
+  assert.deepEqual(await read(`Array.from(document.querySelectorAll('${row} a'), a => a.href)`),
+    targets.map(target => pathToFileURL(target).href.replace(/^file:/, 'cardbush-file:')));
+  for (const [index, width] of [[0, 1200], [1, 600]]) {
+    await read(`document.querySelectorAll('${row} a')[${index}].click()`);
+    await until(`document.querySelector('.image-preview-stage img')?.naturalWidth===${width}`);
+    await click('.image-preview-close');
+  }
+  for (const index of [2, 3]) {
+    await read(`document.querySelectorAll('${row} a')[${index}].click()`);
+    assert.equal(await read('fixture.openedTarget'), targets[index]);
+  }
   const pick = async paths => {
     await read('fixture.picks=' + JSON.stringify(paths) + ';void 0');
     await click('.composer-tools .tool-chip');
@@ -111,5 +142,5 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   await click('.composer-image-remove'); await until('document.querySelectorAll(".composer-image-thumb").length===2');
   await click('.composer-file-remove'); await until('!document.querySelector(".composer-file-attachment")');
   assert.equal(await read('document.querySelector("textarea").value'), '新草稿');
-  console.log('Assistant attachments passed: draft tray, compact thumbnails, stable admission, full-size portrait and landscape viewer, original payload, removal, portal and both responsive themes. Screenshots: ' + directory);
+  console.log('Assistant attachments passed: saved reply file links, draft tray, compact thumbnails, stable admission, full-size portrait and landscape viewer, original payload, removal, portal and both responsive themes. Screenshots: ' + directory);
 };

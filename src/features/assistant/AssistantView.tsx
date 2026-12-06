@@ -12,7 +12,8 @@ import { assistantBackend } from './assistantBackend';
 import { assistantErrorText } from './assistantError';
 import { VoiceConversation, applicationVoiceSession } from '../voice/VoiceConversation';
 import type { VoiceTarget } from '../voice/voiceSession';
-import { MarkdownContent, MessageFileAttachmentStrip, MessageImageStrip } from '../chatMessages/MessageBubble';
+import { MarkdownContent, MessageFileAttachmentStrip, MessageFileReferenceScope, MessageImageStrip } from '../chatMessages/MessageBubble';
+import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { FileMemoScope } from '../chatMessages/FileMemoScope';
 import { AssistantComposer, type AssistantComposerControls } from './AssistantComposer';
 import { AssistantCharacter } from './AssistantCharacter';
@@ -170,8 +171,14 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     if (capsule.surface === 'voice' && !callHere) void window.cardbushDesktop?.assistantSurface?.('capsule');
   }, [capsule.surface, callHere]);
   const voiceInUse = useSyncExternalStore(voice.subscribe, () => voice.snapshot().mode !== 'idle');
-  const initialize = useRef<Promise<unknown> | undefined>(undefined);
+  const [workspaceRoot, setWorkspaceRoot] = useState('');
+  const initialize = useRef<Promise<void> | undefined>(undefined);
   const ensure = useCallback(() => initialize.current ??= assistantBackend.ensure(profile.name)
+    .then(async conversation => {
+      // A session created by the voice host can predate desktop workspace metadata.
+      const root = conversationWorkspaceRoot(conversation) || await window.cardbushDesktop?.ensureTaskWorkspace?.(conversation.id);
+      setWorkspaceRoot(root ?? '');
+    })
     .catch(error => { initialize.current = undefined; throw error; }), [profile.name]);
   const refresh = useCallback(() => {
     if (refreshing.current) return refreshing.current;
@@ -419,8 +426,8 @@ export function AssistantView({ active, language, floating, prepare, observeActi
           void capsule.show('voice');
         }}/>, capsule.host);
   if (!active && !hasOpened.current) return null;
-  if (!composerControls) return <VoiceConversation target={target} disabled={!ready} active={active}>{floatingView}</VoiceConversation>;
-  return <section className={`assistant-view chat-panel composer-layout-managed${summary.workSummaryPresence.mounted ? ' work-summary-requested' : ''}${summary.workSummaryPresence.visible ? ' work-summary-visible' : ''} ${summary.workSummaryDocked ? 'work-summary-docked' : 'work-summary-overlay'} ${windowMaximized ? 'window-maximized' : 'window-restored'}`}
+  const view = !composerControls ? <VoiceConversation target={target} disabled={!ready} active={active}>{floatingView}</VoiceConversation>
+    : <section className={`assistant-view chat-panel composer-layout-managed${summary.workSummaryPresence.mounted ? ' work-summary-requested' : ''}${summary.workSummaryPresence.visible ? ' work-summary-visible' : ''} ${summary.workSummaryDocked ? 'work-summary-docked' : 'work-summary-overlay'} ${windowMaximized ? 'window-maximized' : 'window-restored'}`}
     hidden={!active} aria-label={profile.name}>
     {floatingView}
     <TopBar language={language} inspectorOpen={inspectorOpen} onToggleInspector={onToggleInspector}
@@ -446,7 +453,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     {retry && !error && !runtimeError && <ConversationConnectionNotice language={language}
       update={{ ...retry, sessionId, state: 'retrying', source: 'provider', reason: retry.code }}/>}
     <div className="assistant-body"><div className="assistant-chat chat-body" ref={chatBody} style={{ '--work-summary-anchor-right': `${summary.workSummaryAnchorRight}px` } as CSSProperties}>
-      {summary.workSummaryPresence.mounted && <ConversationWorkSummary language={language} sessionId={sessionId} messages={pageMessages} changeReports={[]}
+      {summary.workSummaryPresence.mounted && <ConversationWorkSummary language={language} sessionId={sessionId} workspaceRoot={workspaceRoot} messages={pageMessages} changeReports={[]}
         taskPlan={taskPlan} eventExecution={activeEvent} onOpenEvent={eventId => setEventDialog({ eventId })}
         onOpenChangeReview={() => {}} subagentTaskSnapshots={subagentObservabilityAvailable ? currentTasks : undefined}
         hoverProps={summary.workSummaryPanelProps} keepOpenUntil={summary.keepWorkSummaryOpenUntil}
@@ -482,4 +489,5 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       </div><ScrollBottomButton language={language} visible={viewport.scrollBottomVisible && !management?.permissions.length} running={busy} onClick={viewport.scrollToBottom}/>
     </div></div>
   </section>;
+  return <MessageFileReferenceScope workspaceRoot={workspaceRoot}>{view}</MessageFileReferenceScope>;
 }
