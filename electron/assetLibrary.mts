@@ -10,7 +10,7 @@ export class DesktopAssetLibrary {
   constructor(private library: AssetLibrary) {}
   async command(input: DesktopAssetRequest, pick: (folder:boolean) => Promise<string[]>) {
     switch (input.action) {
-      case 'search': { const {action:_,...query} = input; return this.library.search(query); }
+      case 'search': { const {action:_,...query} = input; return this.library.search(query, undefined, 'exact'); }
       case 'inspect': {
         const ref = assetRefSchema.partial({version:true}).parse({asset_id:input.asset_id,version:input.version});
         return this.library.get(ref.asset_id,ref.version);

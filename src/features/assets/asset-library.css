@@ -14,13 +14,13 @@
 .asset-directory { flex: 1; min-width: 0; padding: 24px var(--asset-inset); overflow: auto; }
 .asset-tools, .asset-filters, .asset-actions, .asset-inspector header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .asset-tools { margin-bottom: 14px; }
-.asset-library :is(button, input, select, textarea) {
+.asset-library :is(button, input, select, textarea):not(:where(.settings-dropdown *)) {
   font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--asset-line);
   border-radius: 7px; padding: 7px 10px; min-width: 0;
 }
-.asset-library button { cursor: pointer; display: inline-flex; align-items:center; justify-content:center; gap:6px; }
+.asset-library button:not(:where(.settings-dropdown *)) { cursor: pointer; display: inline-flex; align-items:center; justify-content:center; gap:6px; }
 .asset-library button:disabled { opacity: .55; cursor: default; }
-.asset-library button:hover:not(:disabled), .asset-library summary:hover { background: color-mix(in srgb, var(--text) 6%, var(--surface)); }
+.asset-library button:hover:not(:disabled, :where(.settings-dropdown *)), .asset-library summary:hover { background: color-mix(in srgb, var(--text) 6%, var(--surface)); }
 .asset-library button.asset-primary { background: var(--text); color: var(--surface); border-color: transparent; }
 .asset-library button.asset-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 84%, var(--surface)); }
 .asset-library :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -28,7 +28,16 @@
 .asset-search { display: flex; align-items: center; gap: 6px; flex: 1 1 140px; padding-left: 10px; border: 1px solid var(--asset-line); border-radius: 8px; }
 .asset-search input { flex: 1; border: 0; }
 .asset-filters { margin-bottom: 22px; }
-.asset-filters :is(input, select) { width: min(145px, 100%); }
+.asset-filters > :is(input, .asset-project-select) { width: min(145px, 100%); }
+.asset-project-select { min-width: 0; display: grid; gap: 4px; }
+.asset-project-select .settings-dropdown-trigger { min-height: 34px; gap: 8px; border-radius: 7px; }
+.asset-project-select .settings-dropdown-trigger > span { flex: 1; text-align: start; }
+.asset-project-select .settings-dropdown-description {
+  /* Keep the distinguishing end of a long path visible. The bdi preserves its reading order. */
+  display: block; direction: rtl; text-align: left; white-space: nowrap; text-overflow: ellipsis;
+}
+.asset-project-select :is(.settings-dropdown-trigger, .settings-dropdown-option) > svg:first-child { color: var(--text-mid); }
+.asset-project-select [role=option][aria-selected=true] > svg:last-child { color: var(--accent); }
 .asset-table .asset-row {
   display: grid; grid-template-columns: minmax(180px,2fr) minmax(96px,1fr) minmax(96px,1fr) 100px;
   width: 100%; align-items: center; text-align: start; column-gap: 16px;

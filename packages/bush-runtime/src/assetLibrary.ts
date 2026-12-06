@@ -60,14 +60,18 @@ export class AssetLibrary {
     if (!row) throw denied();
     return JSON.parse(String(row.record));
   }
-  search(raw: unknown, actor?: AssetActor): AssetPage {
+  search(raw: unknown, actor?: AssetActor, projectMatch: 'text' | 'exact' = 'text'): AssetPage {
     const q = assetQuerySchema.parse(raw), where: string[] = [], args: (string | number)[] = [];
     if (actor) { where.push('(scope=? OR shared=1)'); args.push(actor.scope); }
     for (const term of q.query?.toLowerCase().trim().split(/\s+/).filter(Boolean) ?? []) {
       where.push('instr(search,?)>0'); args.push(term);
     }
     for (const key of ['project', 'creator', 'kind'] as const) if (q[key]) {
-      where.push(`instr(lower(json_extract(summary,'$.${key}')),lower(?))>0`); args.push(q[key]!);
+      if (key === 'project' && projectMatch === 'exact') {
+        where.push('scope=?'); args.push(assetProjectScope(q[key]!));
+      } else {
+        where.push(`instr(lower(json_extract(summary,'$.${key}')),lower(?))>0`); args.push(q[key]!);
+      }
     }
     return this.db(db => {
       const rows = db.prepare('SELECT summary,shared FROM assets ' + (where.length ? 'WHERE ' + where.join(' AND ') : '') +

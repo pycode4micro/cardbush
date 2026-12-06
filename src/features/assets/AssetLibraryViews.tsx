@@ -1,17 +1,25 @@
-import { useState } from 'react';
-import { ArrowDownToLine, ChevronRight, Copy, FolderInput, LibraryBig, Plus, RefreshCw, Search, X } from 'lucide-react';
+import { useId, useState } from 'react';
+import { ArrowDownToLine, ChevronRight, Copy, Folder, FolderInput, Folders, LibraryBig, Plus, RefreshCw, Search, X } from 'lucide-react';
 import type { AssetDetail, AssetPage, AssetRef, AssetSelection } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ProjectItem } from '../../types';
 import { FileTypeIcon } from '../chatMessages/FileTypeIcon';
+import { SettingsDropdown } from '../settings/SettingsDropdown';
 
 type Text = ReturnType<typeof uiText>;
 type ProjectProps = { t:Text; projects:ProjectItem[] };
 function ProjectSelect({t,projects,value,onChange,all}:ProjectProps & {value:string;onChange:(v:string)=>void;all?:boolean}) {
-  return <select aria-label={t('assets.project')} value={value} onChange={e=>onChange(e.target.value)}>
-    <option value="">{t(all ? 'assets.allProjects':'assets.unassigned')}</option>
-    {projects.map(p=><option key={p.id} value={p.rootPath}>{p.title}</option>)}
-  </select>;
+  const id = useId(), label = t('assets.project');
+  const options = [
+    {value:'', label:t(all ? 'assets.allProjects' : 'assets.unassigned'), icon:<Folders aria-hidden="true"/>},
+    ...projects.map(project => ({
+      value:project.rootPath, label:project.title, description:<bdi>{project.rootPath}</bdi>, icon:<Folder aria-hidden="true"/>,
+    })),
+  ];
+  return <div className="asset-project-select">
+    {!all && <label htmlFor={id}>{label}</label>}
+    <SettingsDropdown id={id} label={label} value={value} options={options} onChange={onChange} align="start"/>
+  </div>;
 }
 export function AssetDirectoryView(p:ProjectProps & {
   language:AppLanguage; projectName:(v:string)=>string; label:(v:string)=>string;
@@ -57,7 +65,7 @@ export function AssetImportView(p:ProjectProps & {selection:AssetSelection;busy:
     <button type="button" disabled={p.busy} onClick={p.pick}><Plus/>{t('assets.addFiles')}</button>
     <label>{t('assets.description')}<textarea value={description} maxLength={2000} onChange={e=>setDescription(e.target.value)}/></label>
     <label>{t('assets.creator')}<input value={originalAuthor} maxLength={300} onChange={e=>setOriginalAuthor(e.target.value)}/></label>
-    <label>{t('assets.project')}<ProjectSelect {...p} value={project} onChange={setProject}/></label>
+    <ProjectSelect {...p} value={project} onChange={setProject}/>
     <label className="asset-check"><input type="checkbox" checked={shared} onChange={e=>setShared(e.target.checked)}/>{t('assets.shared')}</label>
     <button className="asset-primary" type="submit" disabled={p.busy || !name.trim()}><FolderInput/>{t('assets.import')}</button>
   </form>;

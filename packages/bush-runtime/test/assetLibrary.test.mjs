@@ -49,6 +49,8 @@ test('independent level Agent discovers a light by purpose, opens its versioned 
   await assert.rejects(call(b,'asset_checkout',first),/asset_unavailable/);
   const match=(await call(b,'asset_search',{query:'矿井 照明',creator:'artist'})).items;
   assert.deepEqual(match.map(m=>m.asset_id),[first.asset_id]);
+  const partialProject = (await call(b,'asset_search',{project:a.slice(0,-1)})).items;
+  assert.deepEqual(partialProject.map(item=>item.asset_id),[first.asset_id],'Agents can still search by partial project path');
   const received=await call(b,'asset_checkout',shared);
   const object=new OBJLoader().parse(await readFile(received.entry,'utf8'));
   assert.equal(object.children[0].geometry.attributes.position.count,3);

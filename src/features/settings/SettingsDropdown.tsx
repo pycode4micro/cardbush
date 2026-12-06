@@ -12,7 +12,7 @@ export interface SettingsDropdownOption {
   disabled?: boolean;
 }
 
-export function SettingsDropdown({ id, name, label, describedBy, value, options, disabled, onChange, minMenuWidth = 218 }: {
+export function SettingsDropdown({ id, name, label, describedBy, value, options, disabled, onChange, minMenuWidth = 218, align = 'end' }: {
   id?: string;
   name?: string;
   label: string;
@@ -22,6 +22,7 @@ export function SettingsDropdown({ id, name, label, describedBy, value, options,
   disabled?: boolean;
   onChange: (value: string) => void;
   minMenuWidth?: number;
+  align?: 'start' | 'end';
 }) {
   const generatedId = useId();
   const menuId = `${id ?? generatedId}-options`;
@@ -66,13 +67,14 @@ export function SettingsDropdown({ id, name, label, describedBy, value, options,
     const wanted = Math.min(336, menu.current.scrollHeight + 2);
     const upwards = below < wanted && above > below;
     const height = Math.max(0, Math.min(336, upwards ? above : below));
+    const alignLeft = (align === 'start') !== (getComputedStyle(trigger.current).direction === 'rtl');
     Object.assign(menu.current.style, {
-      left: `${Math.min(Math.max(margin, rect.right - width), window.innerWidth - width - margin)}px`,
+      left: `${Math.min(Math.max(margin, alignLeft ? rect.left : rect.right - width), window.innerWidth - width - margin)}px`,
       top: `${upwards ? rect.top - gap : rect.bottom + gap}px`,
       width: `${width}px`, maxHeight: `${height}px`,
       translate: upwards ? '0 -100%' : 'none',
     });
-  }, [open, disabled, options.length, minMenuWidth]);
+  }, [open, disabled, options.length, minMenuWidth, align]);
 
   useEffect(() => {
     const node = menu.current;
