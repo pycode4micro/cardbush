@@ -1,5 +1,6 @@
 import { uiText } from '@cardbush/platform/i18n';
 import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 // Read each file through the Windows Shell. Electron's extension-based icon
@@ -100,12 +101,12 @@ foreach ($file in $request.paths) {
 `;
 
 type IconResult = { path: string; icon: string };
-function runShell(request: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+function runShell(request: Record<string, unknown>, signal?: AbortSignal, source = script): Promise<unknown> {
   const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return new Promise((resolve, reject) => {
-    const child = execFile(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    const child = execFile(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], {
       windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024,
-      ...(request.action === 'pick' ? {} : { timeout: 10_000 }), signal,
+      ...(request.action === 'icons' ? { timeout: 10_000 } : {}), signal,
     }, (error, stdout) => {
       if (error) { reject(Error('无法读取系统快捷方式。 / Could not read Windows shortcuts.', { cause: error })); return; }
       try { resolve(JSON.parse(stdout.trim())); } catch (error) { reject(error); }
@@ -131,12 +132,37 @@ export async function readWindowsApplicationIcons(targets: string[]): Promise<Re
 }
 
 export async function pickWindowsApplication(language: string, owner: Buffer | undefined, signal?: AbortSignal): Promise<IconResult | null> {
-  const handle = owner ? (owner.length >= 8 ? owner.readBigUInt64LE().toString() : String(owner.readUInt32LE())) : '0';
-  const result = await runShell({ action: 'pick', owner: handle,
+  const result = await runShell({ action: 'pick', owner: windowHandleValue(owner),
     title: uiText(language)('windowsApplicationShortcuts.addADesktopShortcutOrLocalApp'),
     filter: uiText(language)('windowsApplicationShortcuts.desktopShortcutsLnkUrlLnkUrlApplications'),
   }, signal);
   if (result === null) return null;
   if (!result || typeof result !== 'object' || !('path' in result) || typeof result.path !== 'string') throw Error('Invalid shortcut selection');
   return { path: result.path, icon: '' };
+}
+
+function windowHandleValue(owner?: Buffer): string {
+  if (!owner) return '0';
+  return owner.length >= 8 ? String(owner.readBigUInt64LE()) : String(owner.readUInt32LE());
+}
+
+export async function openWindowsFileWithChooser(targetPath: string, owner: Buffer, language: string | undefined, signal?: AbortSignal): Promise<void> {
+  const t = uiText(language);
+  let result: unknown;
+  try {
+    const bridge = await readFile(path.join(__dirname, '../assets/windows-shell/open-file-with.ps1'), 'utf8');
+    result = await runShell({
+      action: 'openWith', path: targetPath, owner: windowHandleValue(owner),
+    }, signal, bridge);
+  } catch (error) {
+    if (signal?.aborted) return;
+    throw Error(t('fileContextMenu.chooserUnavailable'), { cause: error });
+  }
+  if (typeof result !== 'number' || !Number.isInteger(result)) {
+    throw Error(t('fileContextMenu.chooserUnavailable'));
+  }
+  const hresult = result >>> 0;
+  if (result < 0 && hresult !== 0x800704c7) { // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+    throw Error(t('fileContextMenu.systemChooserFailed', { code: '0x' + hresult.toString(16).toUpperCase() }));
+  }
 }

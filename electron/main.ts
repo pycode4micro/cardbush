@@ -5,7 +5,7 @@ import { terminalInvocation, terminalRuntimes, activePluginRuntime, bundledToolP
 import { registerRuntimePluginUiIpc } from './runtimePluginUi';
 import { readWorkspaceDirectory } from './workspaceFiles';
 import { inspectLocalApplication, launchLocalApplication, localApplicationDialog, validateLocalApplication } from './localApplications';
-import { pickWindowsApplication, readWindowsApplicationIcon, readWindowsApplicationIcons } from './windowsApplicationShortcuts';
+import { openWindowsFileWithChooser, pickWindowsApplication, readWindowsApplicationIcon, readWindowsApplicationIcons } from './windowsApplicationShortcuts';
 import type { SandboxSetupHost } from './sandboxTypes';
 import type { RuntimeHostIpcRegistration } from './runtimeHostController.mjs' with { 'resolution-mode': 'import' };
 import type { RemoteSubagentAccepted, SshConnectionInput } from '@cardbush/bush-protocol' with { 'resolution-mode': 'import' };
@@ -1207,26 +1207,19 @@ async function openTargetExternally(value: string, previewTarget?: UiPreviewTarg
   await shell.openExternal(value);
 }
 
-async function openFileWithChooser(targetPath: string) {
-  if (process.platform !== 'win32') {
-    const error = await shell.openPath(targetPath);
-    if (error) throw new Error(error);
+async function openFileWithChooser(targetPath: string, owner: BrowserWindow, language = nativeUiLanguage ?? app.getLocale()) {
+  if (owner.isDestroyed()) return;
+  if (process.platform === 'win32') {
+    const controller = new AbortController();
+    const close = () => controller.abort();
+    owner.once('closed', close);
+    try {
+      await openWindowsFileWithChooser(path.win32.normalize(targetPath), owner.getNativeWindowHandle(), language, controller.signal);
+    } finally { owner.removeListener('closed', close); }
     return;
   }
-  const child = spawn(
-    'rundll32.exe',
-    ['shell32.dll,OpenAs_RunDLL', targetPath],
-    {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    },
-  );
-  child.unref();
-  await new Promise<void>((resolve, reject) => {
-    child.once('spawn', resolve);
-    child.once('error', reject);
-  });
+  const error = await shell.openPath(targetPath);
+  if (error) throw new Error(error);
 }
 
 function loadRenderer(target: BrowserWindow, mode: 'main' | 'shadow' | 'assistant', workspace?: string) {
@@ -3345,14 +3338,15 @@ ipcMain.handle('clipboard:show-inspector-context-menu', async (event, payload: {
     if (template.length > 0) template.push({ type: 'separator' });
     template.push({ label: nativeText()('main.copy_link_address'), click: () => clipboard.writeText(linkURL) });
   }
-  if (localStats?.isFile()) {
+  const owner = mainWindow;
+  if (owner && localStats?.isFile()) {
     if (template.length > 0) template.push({ type: 'separator' });
     template.push(...buildFileContextMenu({ path: localTarget, exists: true, isFile: true, language: nativeUiLanguage }, {
-      openWith: () => openFileWithChooser(localTarget),
+      openWith: () => openFileWithChooser(localTarget, owner),
       reveal: () => shell.showItemInFolder(localTarget),
       copyFile: () => copyLocalFileToClipboard(localTarget),
       copyPath: () => clipboard.writeText(localTarget),
-      onError: error => { if (mainWindow) void showWindowError(mainWindow, nativeText()('main.file_operation_failed'), error instanceof Error ? error.message : String(error)); },
+      onError: error => { void showWindowError(owner, nativeText()('main.file_operation_failed'), error instanceof Error ? error.message : String(error)); },
     }));
   }
   if (template.length === 0) {
@@ -3400,7 +3394,7 @@ ipcMain.handle('shell:file-context-menu', async (event, targetPath: string, opti
   if (sourceWindow.isDestroyed() || event.sender.isDestroyed()) return '';
   const menu = Menu.buildFromTemplate(buildFileContextMenu({ path: normalizedPath, exists: Boolean(stats), isFile: stats?.isFile() === true, language: options.language }, {
     open: () => openUiPreview(normalizedPath),
-    openWith: () => openFileWithChooser(normalizedPath),
+    openWith: () => openFileWithChooser(normalizedPath, sourceWindow, options.language),
     reveal: () => shell.showItemInFolder(normalizedPath),
     copyPath: () => clipboard.writeText(normalizedPath),
     copyFile: () => copyLocalFileToClipboard(normalizedPath),

@@ -3743,6 +3743,8 @@
     "fileContextMenu.file_does_not_exist": "File does not exist",
     "fileContextMenu.open_in_cardbush": "Open in CardBush",
     "fileContextMenu.open_with": "Open with...",
+    "fileContextMenu.chooserUnavailable": "Windows could not display the app chooser.",
+    "fileContextMenu.systemChooserFailed": "Windows could not complete the Open With action ({code}).",
     "fileContextMenu.show_in_folder": "Show in folder",
     "fileContextMenu.copy_file": "Copy file",
     "fileContextMenu.copy_path": "Copy path",

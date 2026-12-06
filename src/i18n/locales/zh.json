@@ -3702,6 +3702,8 @@
     "fileContextMenu.file_does_not_exist": "文件不存在（无法打开）",
     "fileContextMenu.open_in_cardbush": "在 CardBush 中打开",
     "fileContextMenu.open_with": "打开方式...",
+    "fileContextMenu.chooserUnavailable": "Windows 未能显示应用选择窗口。",
+    "fileContextMenu.systemChooserFailed": "Windows 无法完成“打开方式”操作（{code}）。",
     "fileContextMenu.show_in_folder": "跳转到文件位置",
     "fileContextMenu.copy_file": "复制文件",
     "fileContextMenu.copy_path": "复制路径",
