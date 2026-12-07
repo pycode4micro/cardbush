@@ -84,6 +84,7 @@ module.exports = async function testProjectHoverPreview({ run, until, pause, win
     assert.deepEqual(await run("[...document.querySelectorAll('.project-hover-conversation')].map(el => el.dataset.conversationId)"), ['project-chat-6', 'project-chat-5', 'project-chat-4'], 'only the three latest summaries appear, including the pinned chat');
     assert.match(await run("document.querySelector('[data-conversation-id=project-chat-5] .project-hover-conversation-meta').textContent"), /运行中/);
     assert.equal(await run("document.querySelector('.project-hover-preview').textContent.includes('D:/fixture')"), false, 'no unrelated paths or settings in the card');
+    assert.ok(await run("(() => {const a=projectRow('hover-project').getBoundingClientRect(), p=document.querySelector('.project-hover-preview').getBoundingClientRect(); return p.top>=a.bottom && Math.abs(p.left-Math.max(12,a.left))<=1;})()"), 'a full-width project row anchors its card below the project name');
     const cardPoint = await run("(() => { const r = document.querySelector('.project-hover-preview').getBoundingClientRect(); return {x: Math.round(r.left+40), y:Math.round(r.top+30)}; })()");
     window.webContents.sendInputEvent({ type: 'mouseMove', ...cardPoint });
     await pause(170);
@@ -146,6 +147,12 @@ module.exports = async function testProjectHoverPreview({ run, until, pause, win
     assert.equal(await run("document.querySelector('.project-hover-empty').textContent"), 'No chats yet');
     assert.equal(await run("document.querySelectorAll('.project-hover-conversation').length"), 0, 'switching projects never retains the previous list');
     await escape();
+    // Put the original trigger near the viewport bottom to exercise collision handling.
+    await run("projectRow('empty-project').style.marginTop = 'calc(100vh - 175px)'");
+    await hoverProject('empty-project');
+    assert.ok(await run("(() => {const row=projectRow('empty-project').getBoundingClientRect(), card=document.querySelector('.project-hover-preview');return card.dataset.side==='top' && card.getBoundingClientRect().bottom <= row.top;})()"), 'the card flips above its project when there is insufficient room below');
+    await escape();
+    await run("projectRow('empty-project').style.marginTop = ''");
     window.setSize(400, 430);
     await pause(180);
     await hoverProject();

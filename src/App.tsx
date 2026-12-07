@@ -110,7 +110,6 @@ import { WindowSidebarToggle } from './components/WindowSidebarToggle';
 import { WindowFrame } from './components/WindowFrame';
 import { WorkspaceChatNavigation } from './features/sidebar/WorkspaceChatNavigation';
 import { RecentConversationBar, type RecentListOutlet } from './features/desktop/RecentConversationBar';
-import type { RecentInlineDisclosure } from './features/desktop/RecentConversationBarView';
 import { WindowConversationBar } from './features/desktop/WindowConversationBar';
 import { AssistantStageButton } from './features/desktop/AssistantStageButton';
 import { quickInputState } from './features/composer/quickInputState';
@@ -1987,9 +1986,7 @@ function CardbushApp() {
     createConversation();
   }, [createConversation]);
   const projectsActive = currentPage.section === 'home' && homeShowsProjects;
-  const renderQuickNavigation = (inline?: RecentInlineDisclosure) => <RecentConversationBar key={JSON.stringify([currentPage, inspectorOpen && inspectorCover])}
-    inline={inline}
-    conversations={chat.conversations}
+  const conversationInbox = <RecentConversationBar key={JSON.stringify([currentPage, inspectorOpen && inspectorCover])}
     actions={chatActionsSlot} language={language} assistantName={assistantProfile.name}
     selectedId={assistantVisible ? PERSONAL_ASSISTANT_SESSION : chat.activeConversationId}
     onRecentList={setRecentList} notices={chat.workspaceNotices} openNotice={openWorkspaceNotice} open={openRecentConversation}/>;
@@ -2085,8 +2082,8 @@ function CardbushApp() {
         language={language}
         sidebarCollapsed={sidebarCollapsed}
         menus={windowMenus}
-        actions={conversationTitlebar && <div className="window-conversation-actions no-drag" ref={setConversationActionsTarget}
-          inert={drawerLayout && !sidebarCollapsed || undefined}/>}
+        actions={<>{conversationInbox}{conversationTitlebar && <div className="window-conversation-actions no-drag" ref={setConversationActionsTarget}
+          inert={drawerLayout && !sidebarCollapsed || undefined}/>}</>}
         onBack={pageNavigation.canGoBack ? pageNavigation.back : settingsOpen ? () => setSettingsOpen(false) : undefined}
         onForward={pageNavigation.canGoForward ? pageNavigation.forward : undefined}
         onInspectorHistory={(direction, tabId = activeInspectorTabIdentity) => {
@@ -2123,7 +2120,7 @@ function CardbushApp() {
           <WindowSidebarToggle language={language} collapsed={sidebarCollapsed} onToggle={toggleSidebar}/>
           <CompactSidebarBackdrop visible={(drawerLayout || (!settingsOpen && inspectorCover)) && !sidebarCollapsed} language={language} onClose={collapseSidebar} />
           {(showChatRail || recentList || projectsHost) && <ChatSidebar showRail={showChatRail} recentList={recentList}
-            quickNavigation={renderQuickNavigation} showQuickSections={!sidebarCollapsed} onOpenQuickConversation={openRecentConversation}
+            showSessionGroups={!sidebarCollapsed} onOpenSidebarConversation={openRecentConversation}
             language={language}
             section={projectsActive ? 'projects' : navigationSection} workspaceNavigation={workspaceNavigation} assistantEntry={assistantEntry}
             activeConversationId={navigationSection === 'chat' ? chat.activeConversationId : ''}
@@ -2155,13 +2152,13 @@ function CardbushApp() {
           {!sidebarCollapsed && (
             <>
               {navigationSection === 'team' ? (
-                <NativeTeamSidebar softVisible workspaceNavigation={<>{renderQuickNavigation()}{workspaceNavigation}<SidebarApplications language={language}/></>} assistantEntry={assistantEntry}
+                <NativeTeamSidebar softVisible workspaceNavigation={<>{workspaceNavigation}<SidebarApplications language={language}/></>} assistantEntry={assistantEntry}
                   language={language}
                   onOpenSettings={() => openSettings()}
                   onSelect={() => { if (drawerLayout) collapseSidebar(); }}
                 />
               ) : navigationSection === 'md-presentation' ? (
-                <CanvasSidebar language={language} softVisible workspaceNavigation={<>{renderQuickNavigation()}{workspaceNavigation}<SidebarApplications language={language}/></>} assistantEntry={assistantEntry}
+                <CanvasSidebar language={language} softVisible workspaceNavigation={<>{workspaceNavigation}<SidebarApplications language={language}/></>} assistantEntry={assistantEntry}
                   onSelect={() => { if (drawerLayout) collapseSidebar(); }}/>
               ) : null}
               <SidebarResizer
@@ -2243,7 +2240,7 @@ function CardbushApp() {
             <DesktopCollection section={section} projectsRef={setProjectsHost} language={language} ready={runtimeStartup.phase === 'ready'} unavailable={runtimeStartup.phase === 'error'} visible={!settingsVisible && !workspacePage}
               page={homePage} onPage={setHomePage} projects={projectItems} conversations={chat.conversations}
               onProject={project => handleSidebarProjectAction('newChat', project)}
-              onNew={handleSidebarCreateConversation} onConversation={handleSidebarConversationChange}
+              onConversation={handleSidebarConversationChange}
               onAssistant={() => handleSidebarSectionChange('assistant')}/>
             {section === 'chat' && (
               <ComposerPortalContext.Provider value={quickInputOpen ? quickInputTarget : null}>

@@ -29,7 +29,7 @@ module.exports = async function testSidebarTitleLayout({ run, until, pause, wind
       changeReportsByConversation: {}, onSectionChange: sidebarNoop,
       onConversationChange: id => sidebarSelections.push(id),
       onCreateConversation: sidebarNoop, onAddProject: sidebarNoop, onProjectAction: sidebarNoop,
-      showQuickSections: true, quickNavigation: inline => inline?.content,
+      showSessionGroups: true,
       onDeleteConversation: sidebarNoop, onRenameConversation: async () => true,
       onOpenConversationChanges: sidebarNoop, onOpenSettings: sidebarNoop,
     };

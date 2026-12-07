@@ -36,7 +36,7 @@ module.exports = async ({ win, run, until, pause, root }) => {
       const y = bar.y + bar.height / 2;
       return [.1,.5,.9].map(fraction => ({name:'drag-' + fraction, x:bar.left + bar.width * fraction, y})).concat([
         center('[data-nav-section=chat]', 'new-chat'), center('[data-nav-section=projects]', 'projects'),
-        center('.sidebar-assistant', 'assistant'), center('.recent-bar-list', 'quick-access'), center('.window-sidebar-toggle', 'sidebar-button'),
+        center('.sidebar-assistant', 'assistant'), center('.conversation-inbox-trigger', 'inbox'), center('.window-sidebar-toggle', 'sidebar-button'),
         center('.frame-chip', 'menu-button'),
         ...['minimize', 'maximize', 'close'].map((name, index) => ({
           name: 'caption-' + name, x: area.right + width * (index + .5), y: area.y + area.height / 2,

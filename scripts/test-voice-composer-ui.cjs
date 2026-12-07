@@ -91,7 +91,7 @@ app.whenReady().then(async()=>{
     await read('fixture.view("chat");fixture.viewingConversation(false);void 0');
     await until('document.querySelector(".recent-chat-copy strong")?.textContent==="Assistant"');
     await read('fixture.activity("idle");void 0');await until('!document.querySelector(".recent-bar-chat")');
-    await click('.recent-bar-list');await until('document.querySelector(".recent-turn-drawer:popover-open")');
+    await click('.conversation-inbox-trigger');await until('document.querySelector(".recent-turn-drawer:popover-open")');
     await read('fixture.activity("thinking");void 0');await until('document.querySelector(".recent-bar-chat")');
     assert.ok(await read(`(() => {
       const title = document.querySelector('.recent-bar-chat').getBoundingClientRect();

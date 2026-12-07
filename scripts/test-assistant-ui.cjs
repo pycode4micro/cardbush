@@ -84,8 +84,6 @@ async function buildFixture(directory, scenario) {
         import {AssistantStageButton} from ${file('src/features/desktop/AssistantStageButton.tsx')};
         import {useTaskbarUnread} from ${file('src/features/desktop/useTaskbarUnread.ts')};
         import {WindowConversationBar} from ${file('src/features/desktop/WindowConversationBar.tsx')};
-        import {AssistantSkinContext} from ${file('src/features/assistant/assistantSkinContext.ts')};
-        import {pixelRobot} from ${file('src/features/assistant/art/pixelRobot.ts')};
         import ${file('src/features/desktop/recentConversationBar.css')};
         import {ApplicationVoiceHost,applicationVoiceSession} from ${file('src/features/voice/VoiceConversation.tsx')};
         import {realtimeConversationSnapshot} from ${file('src/features/voice/realtimeAgentBridge.ts')};
@@ -106,7 +104,7 @@ async function buildFixture(directory, scenario) {
           {id:'legacy-speech',role:'user',content:'不应显示的旧版用户转写',source:'voice',visibility:'conversation',createdAt:new Date().toISOString()},
           {id:'hidden-speech',role:'user',content:'不应显示的新版用户转写',source:'voice',visibility:'internal',createdAt:new Date().toISOString()},
           {id:'speech',role:'assistant',content:'这是不应出现在页面上的口头回复。',source:'voice',visibility:'internal',createdAt:new Date().toISOString()},
-          {id:'p',role:'assistant',content:'## 今日重点\\n\\n先确认方向，再逐步推进。\\n\\n- 保留关键资料\\n- 后台任务可以继续执行',source:'page',visibility:'conversation',createdAt:new Date().toISOString()},
+          {id:'p',originTurnId:'report-parent',role:'assistant',content:'## 今日重点\\n\\n先确认方向，再逐步推进。\\n\\n- 保留关键资料\\n- 后台任务可以继续执行',source:'page',visibility:'conversation',createdAt:new Date().toISOString()},
           {id:'loop',role:'user',content:'不应显示的工具日志',source:'task',visibility:'internal',createdAt:new Date().toISOString()}
         ],busy:false};
         if (${scenario === 'sidebar-layout'}) {
@@ -130,9 +128,7 @@ async function buildFixture(directory, scenario) {
           const unread=useTaskbarUnread(0,desktopLayout,true);
           fixture.hide=()=>setActive(false);fixture.show=()=>setActive(true);fixture.theme=setTheme;fixture.language=setLanguage;fixture.portal=setPortal;fixture.inspector=setInspector;
           fixture.locateNotice=id=>setNoticeTarget(id?{id}:undefined);
-          const [skin,setSkin]=useState(pixelRobot);
           const [header,showHeader]=useState(false);fixture.showHeader=showHeader;
-          fixture.changeSkin=custom=>setSkin(custom?{...pixelRobot,props:{anchor:{x:10,y:45,size:40},paths:{pencil:'M1 1h3v3H1z'},gestures:{pencil:'scan'}}}:pixelRobot);
           const content=<>
             <ChatSidebar language={language} section="assistant" activeConversationId="" projects={[]} conversations={[]} changeReportsByConversation={{}} railCollapsed={desktopLayout&&sidebarCollapsed}
               assistantEntry={<AssistantStageButton language={language} active={active} unread={unread} onOpen={()=>{
@@ -147,11 +143,11 @@ async function buildFixture(directory, scenario) {
               composerPortalTarget={portal?target:null} subagentObservabilityAvailable browserTabs={[{kind:"browser",tabId:"test-tab",url:"https://example.com",title:"网页参考"}]}/></section>
             {portal&&<aside ref={setTarget} className="inspector-quick-input" style={{position:"fixed",bottom:20,left:300,width:450,zIndex:30}}/>}
           </>;
-          return <div className={'app theme-'+theme} style={{height:'100vh',display:'flex',...(desktopLayout?{'--sidebar-width':'362px'}:{})}}><AssistantSkinContext.Provider value={skin}><ApplicationVoiceHost><ProfileCenter language={language} ready={false} prepare={noop} settings={noop}>
+          return <div className={'app theme-'+theme} style={{height:'100vh',display:'flex',...(desktopLayout?{'--sidebar-width':'362px'}:{})}}><ApplicationVoiceHost><ProfileCenter language={language} ready={false} prepare={noop} settings={noop}>
             {desktopLayout?<main className={'desktop-shell'+(sidebarCollapsed?' sidebar-is-collapsed':'')} data-sidebar-layout={drawerLayout?'drawer':'docked'} style={{width:'100%'}}>
               <WindowSidebarToggle language={language} collapsed={sidebarCollapsed} onToggle={()=>setSidebarCollapsed(value=>!value)}/>{content}
             </main>:content}
-          </ProfileCenter></ApplicationVoiceHost></AssistantSkinContext.Provider></div>;
+          </ProfileCenter></ApplicationVoiceHost></div>;
         }createRoot(document.getElementById('root')).render(<Fixture/>);`;
     },
   }], build: { write: false, minify: false, lib: { entry: path.resolve('src/__assistant_fixture__.tsx'), name: 'AssistantFixture', formats: ['iife'] } } });
@@ -280,6 +276,17 @@ runElectronFixture(app, async () => {
     assert.equal(await read('!!document.querySelector(".assistant-view > .runtime-status-banner")'), false);
     await click('.assistant-messages [data-report-id=old-report] button');
     await until('fixture.retriedReport==="old-report"&&!document.querySelector("[data-report-id=old-report]")');
+    await read(`fixture.tasks=[{taskId:'failed-report-task',origin:'subagent',parentSessionId:'personal-assistant',parentTurnId:'report-parent',status:'completed',terminal:true,createdAt:new Date().toISOString()}];
+      fixture.reportIssues=[{id:'child-report',messageIds:[],taskIds:['failed-report-task'],error:'Child report failed'},
+        {id:'unlinked-report',messageIds:[],taskIds:['unknown-task'],error:'Unlinked report failed'}];
+      window.dispatchEvent(new Event('fixture-tasks'));void 0`);
+    await until('document.querySelectorAll(".assistant-messages [data-report-id]").length === 2');
+    assert.equal(await read('document.querySelector(".assistant-messages [data-report-id=child-report]").previousElementSibling.dataset.messageId'), 'p');
+    await click('.assistant-messages [data-report-id=child-report] button');
+    await until('fixture.retriedReport === "child-report" && !document.querySelector("[data-report-id=child-report]")');
+    await click('.assistant-messages [data-report-id=unlinked-report] button');
+    await until('fixture.retriedReport === "unlinked-report" && !document.querySelector("[data-report-id]")');
+    await read("fixture.tasks=[];window.dispatchEvent(new Event('fixture-tasks'));void 0");
     assert.equal(await read('!!document.querySelector(".assistant-composer-dock .composer-stack.simple")'), true);
     assert.equal(await read('!!document.querySelector(".assistant-composer-dock .permission-center-button")'), false);
     const openPermissions = async () => {
@@ -354,8 +361,8 @@ runElectronFixture(app, async () => {
     fs.writeFileSync(path.join(directory, 'assistant-dark.png'), (await win.webContents.capturePage()).toPNG());
     await read('fixture.entries=[];fixture.busy=false;void 0');
     await until('document.querySelectorAll(".assistant-message").length===0');
-    await until('document.querySelector(".assistant-welcome .assistant-sprite img")?.naturalWidth>0');
-    assert.notEqual(await read('document.querySelector(".assistant-welcome .assistant-sprite img").src'), await read('fixture.legacyAvatar'), 'the welcome screen also ignores saved static avatars');
+    await until('document.querySelector(".assistant-welcome svg[data-icon=card]")');
+    assert.notEqual(await read('document.querySelector(".assistant-welcome img")?.src'), await read('fixture.legacyAvatar'), 'the welcome screen also ignores saved static avatars');
     await fill('.assistant-composer-dock textarea', '清空后继续'); await click('.assistant-composer-dock .send-button[aria-label="发送"]');
     await until('document.querySelectorAll(".assistant-message-user").length===1');
     await click('.assistant-composer-dock .model-select'); assert.equal(await read('fixture.configure'), true);
@@ -454,50 +461,44 @@ runElectronFixture(app, async () => {
     await read('fixture.portal(false);void 0');await until('document.querySelector(".assistant-composer-dock textarea")');
     assert.equal(await read('document.querySelector(".assistant-composer-dock textarea").value'),'');
     await read(`fixture.tasks=[{taskId:'task-visible',origin:'subagent',parentSessionId:'personal-assistant',childSessionId:'child-execution',parentTurnId:'voice_turn_fixture',agentName:'桌面整理',requestPrompt:'整理桌面应用清单',status:'running',terminal:false,createdAt:new Date().toISOString(),remote:{agentId:'ssh-1',taskId:'remote-task'}}];window.addEventListener('cardbush:open-work-summary-inspector',e=>fixture.taskDetail=e.detail);window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until('document.querySelector(".assistant-task-bubble[data-status=running]")');
     const badge = 'document.querySelector("[data-work-summary-toggle] .work-summary-badge")';
+    const summaryRow = '.work-summary-subagent-task';
+    const transcriptRows = 'document.querySelectorAll(".assistant-messages .assistant-message-row").length';
     await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
     assert.equal(await read(`getComputedStyle(${badge}, "::after").animationName`), 'cardbush-spin');
-    assert.equal(await read('document.querySelector(".assistant-task-name").textContent'),'桌面整理');
-    assert.equal(await read('document.querySelector(".assistant-task-meta > span").textContent'), '子 Agent');
-    assert.equal(await read('document.querySelector(".assistant-task-status").textContent'), '运行中');
-    assert.ok(await read('!!document.querySelector(".assistant-task-glyph svg[aria-hidden=true]")'));
-    assert.match(await read('document.querySelector(".assistant-task-bubble").getAttribute("aria-label")'),/运行中/);
-    await click('.assistant-task-bubble');
-    assert.equal(await read('fixture.taskDetail.kind'),'subagent-task');
-    assert.equal(await read('fixture.taskDetail.task.childSessionId'),'child-execution');
-    assert.equal(await read('fixture.taskDetail.title'),'整理桌面应用清单','the execution inspector retains the assignment title');
-    assert.equal(await read('fixture.taskDetail.task.remote.agentId'),'ssh-1','execution inspector receives remote routing unchanged');
-    for (const theme of ['dark','bright']) {
-      await read(`fixture.theme('${theme}');void 0`);await pause(100);
-      assert.notEqual(await read('getComputedStyle(document.querySelector(".assistant-task-bubble")).backgroundColor'),'rgba(0, 0, 0, 0)');
-      await click('.scroll-bottom');await pause(150);
-      fs.writeFileSync(path.join(directory,'assistant-task-'+theme+'.png'),(await win.webContents.capturePage()).toPNG());
-    }
-    await read(`fixture.taskBubble=document.querySelector('.assistant-task-bubble');const first=fixture.tasks[0];fixture.tasks.push({...first,taskId:'task-queued',childTurnId:'child-next-turn',requestPrompt:'用户补充：两台都是 Ubuntu',createdAt:new Date(Date.parse(first.createdAt)+1).toISOString(),raw:{queuedAfterTaskId:first.taskId}});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await pause(100);
-    assert.equal(await read('document.querySelectorAll(".assistant-task-bubble").length'),1,'queued continuations share the original child conversation entry');
-    assert.equal(await read('document.querySelector(".assistant-task-bubble")===fixture.taskBubble'),true,'the entry does not move or remount on a follow-up');
-    assert.equal(await read('document.querySelector(".assistant-task-name").textContent'),'桌面整理','retain the original child name');
-    assert.equal(await read(`${badge}.textContent`), '1', 'a queued follow-up does not count as a second child');
+    assert.equal(await read(`${transcriptRows} === document.querySelectorAll(".assistant-messages [data-message-id]").length`), true);
+    const rowCount = await read(transcriptRows);
+    await click('[data-work-summary-toggle]');
+    await until(`document.querySelector("${summaryRow} .work-summary-subagent-status")?.textContent === "运行中"`);
+    assert.equal(await read(`document.querySelector("${summaryRow} strong").textContent`), '桌面整理');
+    await click(summaryRow);
+    assert.equal(await read('fixture.taskDetail.kind'), 'subagent-task');
+    assert.equal(await read('fixture.taskDetail.task.childSessionId'), 'child-execution');
+    assert.equal(await read('fixture.taskDetail.task.requestPrompt'), '整理桌面应用清单');
+    assert.equal(await read('fixture.taskDetail.task.remote.agentId'), 'ssh-1', 'execution inspector receives remote routing unchanged');
+    await read(`fixture.firstSummaryRow = document.querySelector('${summaryRow}'); const first=fixture.tasks[0];fixture.tasks.push({...first,taskId:'task-queued',childTurnId:'child-next-turn',requestPrompt:'用户补充：两台都是 Ubuntu',createdAt:new Date(Date.parse(first.createdAt)+1).toISOString(),raw:{queuedAfterTaskId:first.taskId}});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await read(`fixture.tasks[0]={...fixture.tasks[0],status:'completed',terminal:true};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until('document.querySelector(".assistant-task-bubble").getAttribute("aria-label").includes("本轮结束后执行")');
-    assert.equal(await read(`${badge}.textContent`), '1', 'the queued child is still counted');
-    assert.equal(await read(`${badge}.hasAttribute("data-spinning")`), false, 'a queued-only child does not spin');
+    await until(`document.querySelector("${summaryRow} .work-summary-subagent-status")?.textContent === fixture.uiText("zh")("queue.parentWaitingTurn")`);
+    assert.equal(await read(`document.querySelectorAll("${summaryRow}").length`), 1, 'queued continuations share the original child conversation');
+    assert.equal(await read(`document.querySelector("${summaryRow}") === fixture.firstSummaryRow`), true);
+    assert.equal(await read(`document.querySelector("${summaryRow} strong").textContent`), '桌面整理');
+    assert.equal(await read(`${badge}.textContent`), '1');
+    assert.equal(await read(`${badge}.hasAttribute("data-spinning")`), false);
     await read(`fixture.tasks[1]={...fixture.tasks[1],raw:{...fixture.tasks[1].raw,executionStartedAt:new Date().toISOString()}};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until('!document.querySelector(".assistant-task-bubble").getAttribute("aria-label").includes("本轮结束后执行")');
+    await until(`${badge}?.hasAttribute("data-spinning") && document.querySelector("${summaryRow} .work-summary-subagent-status").textContent === "运行中"`);
     await read(`fixture.tasks=fixture.tasks.map(task=>({...task,status:'completed',terminal:true,completedAt:new Date().toISOString()}));window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until('document.querySelector(".assistant-task-bubble[data-status=completed]")');
-    assert.match(await read('document.querySelector(".assistant-task-bubble").getAttribute("aria-label")'),/已完成/);
-    assert.equal(await read(`!!${badge}`), false, 'completion clears the badge before either the summary or the result is opened');
+    await until(`document.querySelector("${summaryRow} .work-summary-subagent-status")?.textContent === "已完成" && !${badge}`);
+    assert.equal(await read(transcriptRows), rowCount, 'dispatch, continuations and completion add no transcript rows');
     assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要');
     await read(`fixture.tasks.push({...fixture.tasks[0],taskId:'task-new',childSessionId:'child-new',agentName:'新子任务',remote:undefined,status:'running',terminal:false,createdAt:new Date().toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
     assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要（1 个子 Agent 运行中或排队）');
-    await click('.assistant-task-bubble[data-status=completed]');
+    await click('.work-summary-subagent-task:has(.work-summary-subagent-status.complete)');
     assert.equal(await read(`${badge}.textContent`), '1', 'opening a finished child leaves the active count intact');
     await read(`fixture.tasks[2]={...fixture.tasks[2],status:'completed',terminal:true,completedAt:new Date().toISOString()};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`!${badge}`);
+    await click('[data-work-summary-toggle]');
+    await until('!document.querySelector(".conversation-work-summary")');
     await read(`document.querySelector('[data-work-summary-toggle]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}));void 0`);
     await until('document.querySelector(".conversation-work-summary.soft-panel-visible .work-summary-subagent-list")');
     assert.equal(await read('document.querySelectorAll(".work-summary-subagent-list .work-summary-subagent-status.complete").length'), 2,
@@ -507,10 +508,13 @@ runElectronFixture(app, async () => {
     await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));void 0');
     await until('!document.querySelector(".conversation-work-summary")');
     await menu();await choose('重置上下文');await until('document.querySelector(".confirm-action-dialog[open]")');
-    await click('.confirm-action-dialog .danger');await until('document.querySelectorAll(".assistant-message,.assistant-task-bubble").length===0');
+    await click('.confirm-action-dialog .danger');await until('document.querySelectorAll(".assistant-messages .assistant-message-row").length===0');
     await read(`fixture.entries.push({id:'after-task-reset',role:'user',content:'重新开始',source:'text',visibility:'conversation',createdAt:new Date().toISOString()});void 0`);
     await until('document.querySelectorAll(".assistant-message").length===1');
-    assert.equal(await read('document.querySelectorAll(".assistant-task-bubble").length'),0,'reset does not resurrect earlier tasks');
+    await click('[data-work-summary-toggle]');
+    await until('document.querySelector(".conversation-work-summary.soft-panel-visible")');
+    assert.equal(await read('document.querySelectorAll(".work-summary-subagent-task").length'), 0, 'reset does not resurrect earlier tasks in the summary');
+    await click('[data-work-summary-toggle]');
     await require('./helpers/assistant-reference-bubbles.cjs')({read,until,fill,click,pause,win,directory});
     await require('./helpers/assistant-markdown.cjs')({read,until,win});
     assert.deepEqual(errors, []);

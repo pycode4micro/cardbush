@@ -4,7 +4,7 @@
 
 [中文](PERSONAL_ASSISTANT.en.md) | [Documentation](README.md)
 
-Click the pixel robot above your profile in the left sidebar to open your personal Assistant, initially named `assistant`. The robot responds to messages, background work, requests for input and voice calls. You can change its name and portrait in Assistant settings. Background tasks use the existing Agent's model, tools and permissions.
+Click the Assistant icon in the left sidebar to open your personal Assistant, initially named `assistant`. The icon shows cues for messages, background work, requests for input and voice calls. You can change its name and portrait in Assistant settings. Background tasks use the existing Agent's model, tools and permissions.
 
 ## Getting started
 
@@ -19,11 +19,11 @@ Background startup creates no workspace window. Runtime starts with the app and 
 Verbatim local reminders can deliver a system notification directly. The desktop and local CLI load built-in tools asynchronously at startup. Chat accepts messages during loading. Optional plugins advertise their MCP servers and connect when a search targets the server or the user connects it in settings. Connections stay available for the lifetime of the Runtime and refresh when configuration changes.
 
 1. Configure a text model in Settings → Models, then click the robot in the sidebar. Text conversation needs no realtime voice service.
-2. Assistant settings in the profile menu change name, role, communication style or avatar. PNG/JPG/WebP avatars up to 8 MB stay local; restore the default pixel robot at any time. Role changes affect subsequent text requests and the next call; an active call retains its initial persona.
+2. Assistant settings in the profile menu change name, role, communication style or avatar. PNG/JPG/WebP avatars up to 8 MB stay local; choose the outline robot (default) or the folded card at any time. Role changes affect subsequent text requests and the next call; an active call retains its initial persona.
 3. Execution defaults to Local. Connect a deployed service through Connect SSH / Manage hosts following [Agent services](AGENT_SERVICES.en.md), then select it as execution host. Saving an SSH project alone does not create an independent Agent service.
 4. Model selection, attachments, drag/drop, pasted images and browser references reuse the ordinary composer. See [Realtime voice](REALTIME_VOICE.en.md) and [Local voice](LOCAL_VOICE_MODELS.en.md).
 
-The assistant reuses the conversation title bar, Inspector, work summary and return-to-bottom control. Compact input aligns with the conversation. Returning from Inspector input preserves drafts/attachments. Hover over the Quick access lightning bolt below Home in the left sidebar to see pinned items and recent chats together. The Messages tab shows notifications. Click Quick access to open the most recently updated chat, or focus it and press Down Arrow to browse. The panel groups the Inspector and work summary controls. The title bar shows the current conversation title, with its status on the right while working. Call controls share this row. From another page, click the active task title to return to the conversation. The sidebar robot reflects connection, listening, speech, mute, background execution and errors, respecting reduced motion.
+The assistant reuses the conversation title bar, Inspector, work summary and return-to-bottom control. Compact input aligns with the conversation. Returning from Inspector input preserves drafts/attachments. Expand the sidebar for pinned projects and recent chats. Click the title bar bell to browse chats and notifications. The panel groups the Inspector and work summary controls. The title bar shows the current conversation title, with its status on the right while working. Call controls share this row. From another page, click the active task title to return to the conversation. The sidebar robot reflects connection, listening, speech, mute, background execution and errors, respecting reduced motion.
 
 Browser `@` references display clickable tab titles in the composer, sent messages and floating conversation, retaining tab identity rather than encoded long URLs. Existing messages use the same presentation. Floating reply bubbles have distinct backgrounds/borders in both themes.
 
@@ -47,7 +47,7 @@ Right-click a text message to reply, quote or copy; select text first to quote o
 | Final text reply | Visible prose without expanded reasoning, tool arguments or loop internals. |
 | `page_write` | Save written material during a voice call. Share a verified file link and the key finding when delivering a report. |
 | Speech during a call | Final speech appears as ordinary messages in the same conversation. The active call receives new text from that conversation. Dictation still fills the draft. |
-| Background-task bubble | Intent and actual status; opens the original child execution, remaining available afterward. |
+| Subagent dispatches in the work summary | Shows the assignment and its current status. Select a task to open the original child execution. |
 
 Delegation returns a task ID immediately so conversation can continue. Acceptance is not completion; actual task states determine completed/failed/stopped. Follow-up work stays in the same child conversation, including continuation after completion. Results arrive asynchronously.
 
@@ -101,7 +101,7 @@ Assistant compaction uses the ordinary token budget, including `contextWindowTok
 
 This memory is distinct from cross-session `summary_for_user` habits and user message prediction. Opening assistant does not enable personalization. Model compaction and spoken task summaries consume text-model usage. Reset clears both page and model journals.
 
-Right-click → Reset context requires confirmation, ends the assistant call, and irreversibly clears page messages, internal transcripts, summaries and encrypted voice memory. Name, avatar, persona, execution host and mute settings remain. Late old requests/calls cannot enter the new context. Other conversations and dispatched child tasks remain; old task bubbles do not reappear. Stop those tasks from their execution details if required.
+Right-click → Reset context requires confirmation, ends the assistant call, and irreversibly clears page messages, internal transcripts, summaries and encrypted voice memory. Name, avatar, persona, execution host and mute settings remain. Late old requests/calls cannot enter the new context. Other conversations and dispatched child tasks remain; the new work summary only lists tasks from the new context. Stop those tasks from their execution details if required.
 
 ## Implementation and checks
 

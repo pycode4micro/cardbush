@@ -2,7 +2,7 @@
 
 [English](LOCAL_VOICE_MODELS.en.md) · [简体中文](LOCAL_VOICE_MODELS.md)
 
-本文适用于录音转文字及「转写 + Agent + 朗读」通话模式。默认的实时语音通话使用独立 Provider 配置，不依赖本地识别或 TTS 模型，详见[实时语音通话](REALTIME_VOICE.md)。持续交流、任务气泡和执行主机选择见[个人助手](PERSONAL_ASSISTANT.md)。
+本文适用于录音转文字及「转写 + Agent + 朗读」通话模式。默认的实时语音通话使用独立 Provider 配置，不依赖本地识别或 TTS 模型，详见[实时语音通话](REALTIME_VOICE.md)。持续交流、子任务摘要和执行主机选择见[个人助手](PERSONAL_ASSISTANT.md)。
 
 CardBush 推荐 SenseVoice Small 作为中英文离线识别选项，但不预装模型，也不在启动、打开设置或开始录音时自动下载。新安装仍使用原有 Windows 系统听写；既有识别设置保留。安装和选用是两个独立操作。
 

@@ -119,8 +119,8 @@ html[data-window-material] .app[data-desktop-workspace] > .window-frame { border
 .desktop-library button:focus-visible,.desktop-search:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .desktop-shelf { margin-top:30px; }
 .desktop-shelf h2 { font-size:18px; line-height:1.4; margin-bottom:12px; letter-spacing:-.025em; }
-.desktop-shelf h2 button,.desktop-crumbs button { display:inline-flex; align-items:center; gap:5px; padding:0; border:0; background:transparent; text-align:start; }
-.desktop-shelf h2 svg,.desktop-crumbs svg { width:16px; height:16px; color:var(--text-soft); }
+.desktop-crumbs button { display:inline-flex; align-items:center; gap:5px; padding:0; border:0; background:transparent; text-align:start; }
+.desktop-crumbs svg { width:16px; height:16px; color:var(--text-soft); }
 .desktop-library [data-cover="tide"] { --cover-image:url('./art/tide.jpg'); }
 .desktop-library [data-cover="fold"] { --cover-image:url('./art/fold.jpg'); }
 .desktop-library [data-cover="fern"] { --cover-image:url('./art/fern.jpg'); }

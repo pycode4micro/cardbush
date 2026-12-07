@@ -42,25 +42,22 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
     fixture.tasks.push({ ...task, taskId: 'after-message', childSessionId: 'last-child', agentName: 'B', createdAt: new Date(lastMessage + 1000).toISOString() });
     window.dispatchEvent(new Event('fixture-tasks'));
   }void 0`);
-  await until('document.querySelectorAll(".assistant-messages .assistant-task-strip").length === 2 && !!document.querySelector(".quick-input-transcript .assistant-task-strip")');
-  assert.deepEqual(await read(`Array.from(document.querySelectorAll('.assistant-messages .assistant-task-strip')).map(row => row.children.length)`), [10, 1]);
-  assert.deepEqual(await read(`Array.from(document.querySelectorAll('.assistant-messages .assistant-task-strip')[0].children).slice(0, 3).map(card => card.querySelector('.assistant-task-name').textContent)`),
-    ['A0', 'VeryLongUnbrokenSubagentName', '子 Agent 00000002'], 'cards show stored names or the localized legacy identifier');
-  for (const surface of ['.assistant-messages', '.quick-input-transcript']) {
-    assert.ok(await read(`(() => {
-      const row = document.querySelector('${surface} .assistant-task-strip'), tiles = Array.from(row.children);
-      const rects = tiles.map(tile => tile.getBoundingClientRect());
-      return rects.every((r, i) => r.width > r.height && r.top === rects[0].top
-        && (!i || r.left > rects[i - 1].right) && parseFloat(getComputedStyle(tiles[i]).borderRadius) > 0);
-    })()`), 'the strip lays out the compact cards in one row');
+  await until('document.querySelector("[data-work-summary-toggle] .work-summary-badge")?.textContent === "11"');
+  for (const [surface, count] of [['.assistant-messages', 20], ['.quick-input-transcript', 12]]) {
+    assert.equal(await read(`document.querySelectorAll('${surface} .assistant-message-row').length`), count, 'child activity adds no transcript rows');
+    assert.equal(await read(`document.querySelectorAll('${surface} .assistant-time-separator').length`), 1);
+    assert.equal(await read(`document.querySelector('${surface}').innerText.includes('Private assignment')`), false);
   }
-  assert.ok(await read(`(() => {
-    const row = document.querySelector('.assistant-messages .assistant-task-strip');
-    row.scrollLeft = row.scrollWidth;
-    return row.scrollLeft > 0 && row.lastElementChild.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1
-      && document.documentElement.scrollWidth <= innerWidth;
-  })()`), 'a narrow window scrolls the strip to its last card');
+  assert.equal(await read('document.documentElement.scrollWidth <= innerWidth'), true);
+  await click('[data-work-summary-toggle]');
+  await until('document.querySelector(".work-summary-subagent-list")');
+  for (let page = 0; page < 3; page++) {
+    await click('.work-summary-subagents .work-summary-history-more');
+  }
+  const names = 'Array.from(document.querySelectorAll(".work-summary-subagent-task strong"), node => node.textContent)';
+  assert.equal(await read(`${names}.length`), 11);
+  assert.ok(await read(`${names}.includes("VeryLongUnbrokenSubagentName")`));
   await read('fixture.language("en");void 0');
-  await until('document.querySelector("[data-message-id=task-2]").getAttribute("aria-label").includes("View execution for Subagent 00000002")');
+  await until(`${names}.includes("Task task-2")`);
   console.log('Assistant timeline passed: no per-message timestamps, long-gap/midnight separators, centered responsive themes and quick transcript grouping. Screenshots: '+directory);
 };

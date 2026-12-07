@@ -16,7 +16,7 @@ module.exports = async ({win,BrowserWindow,openHome,openAssistant,wait,root,proj
   await wait(()=>read("!document.querySelector('[data-profile-action=startup]').disabled"),'profile menu ready');
   fs.writeFileSync(path.join(project,'tmp','personal-profile-menu.png'),(await current.webContents.capturePage()).toPNG());
   await click('[data-profile-action=edit]');await visible('.profile-editor');
-  // Image validation belongs to the personal profile now that Assistant has no static avatar picker.
+  // Invalid images must leave the personal profile photo untouched.
   for (const [contents,key] of [["'corrupted'",'assistantAvatar.thisImageCouldNotBeReadTry'],['new Uint8Array(8*1024*1024+1)','assistantAvatar.chooseAnImageSmallerThan8Mb']]) {
     await read(`(()=>{const files=new DataTransfer();files.items.add(new File([${contents}],'photo.png',{type:'image/png'}));
       const picker=document.querySelector('.profile-editor input[type=file]');picker.files=files.files;picker.dispatchEvent(new Event('change',{bubbles:true}));})()`);

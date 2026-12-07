@@ -13,7 +13,7 @@ export function VoiceStageFixture({ language, running, activeView, open = () => 
       <WindowConversationBar language={language} assistantName="Assistant" open={open} viewingConversation={Boolean(activeView)} activeView={activeView}
         conversation={{ id: 'chat', title: 'Fixture chat', status: running ? 'Working' : undefined }}/>
     </WindowFrame>
-    <RecentConversationBar language={language} assistantName="Assistant" selectedId="chat" conversations={[]}
+    <RecentConversationBar language={language} assistantName="Assistant" selectedId="chat"
       notices={[]} openNotice={() => {}} onRecentList={() => {}} open={open}/>
   </>;
 }

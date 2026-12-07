@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode, type Ref } from 'react';
-import { Bell, ChevronRight, X, Zap, CircleAlert, CircleCheck, MessageCircleQuestion } from 'lucide-react';
+import { Bell, X, CircleAlert, CircleCheck, MessageCircleQuestion } from 'lucide-react';
 import { EventReadButton } from '../automations/ConversationEventInbox';
 import { sessionAttentionLabel } from '../sessionAttention';
 import type { WorkspaceNotice } from './workspaceNotifications';
@@ -7,34 +7,24 @@ import type { AppLanguage, ConversationSummary } from '../../types';
 import { uiText } from '../../i18n';
 
 export type RecentTab = 'sessions' | 'notifications';
-export type RecentInlineDisclosure = { expanded: boolean; onToggle(): void; content: ReactNode };
 
-export function RecentConversationBarView({ actions, inline, language, panelId, panelRef, expanded, unread, tab, onTab, onToggle, onActivate, onBrowse, children }: {
+export function RecentConversationBarView({ actions, language, panelId, panelRef, expanded, unread, tab, onTab, onToggle, children }: {
   language: AppLanguage; panelId: string; panelRef: Ref<HTMLElement>; expanded: boolean;
   actions?: ReactNode;
-  inline?: RecentInlineDisclosure;
   unread: number;
-  onActivate(): void; onBrowse(): void;
   tab: RecentTab; onTab(tab: RecentTab): void; onToggle(value: boolean): void; children: ReactNode;
 }) {
   const t = uiText(language), tabId = useId();
   const tabs = [{ id: 'sessions', label: t('conversationSearchDialog.chats') }, { id: 'notifications', label: t('recentBar.notifications') }] as const;
-  const listLabel = unread ? t('recentBar.navigatorUnread', { count: unread }) : t('recentBar.navigator');
-  const inlineId = panelId + '-inline';
+  const listLabel = unread ? t('recentBar.inboxUnread', { count: unread }) : t('recentBar.inbox');
   return <div className="recent-bar">
-    <button className={`nav-row recent-bar-list${inline ? ' recent-inline-toggle' : ''}`} type="button"
-      {...(!inline && { interestfor: panelId, 'aria-keyshortcuts': 'ArrowDown', 'aria-description': t('recentBar.quickHint') })}
-      data-unread={unread > 0 || undefined} aria-haspopup={inline ? undefined : 'dialog'}
-      aria-controls={inline ? inlineId : panelId} aria-expanded={inline?.expanded ?? expanded} aria-label={listLabel}
-      onClick={inline?.onToggle ?? onActivate}
-      onKeyDown={inline ? undefined : event => { if (event.key === 'ArrowDown') { event.preventDefault(); onBrowse(); } }}>
-      <span className="nav-row-icon" aria-hidden="true"><Zap/>{unread > 0 && <i className="recent-unread-dot"/>}</span>
-      <span>{t('recentBar.navigator')}</span>
-      {inline && <ChevronRight className="recent-inline-chevron" aria-hidden="true"/>}
+    <button className="frame-chip conversation-inbox-trigger no-drag" type="button" popoverTarget={panelId}
+      data-unread={unread > 0 || undefined} aria-haspopup="dialog" aria-controls={panelId} aria-expanded={expanded}
+      aria-label={listLabel} title={listLabel}>
+      <Bell aria-hidden="true"/>{unread > 0 && <i className="recent-unread-dot" aria-hidden="true"/>}
     </button>
-    {inline && <div className="recent-inline-sessions" id={inlineId} hidden={!inline.expanded}>{inline.content}</div>}
-    <aside className="recent-turn-drawer" ref={panelRef} id={panelId} popover="auto" role="dialog"
-      aria-label={t('recentBar.navigator')} onToggle={event => {
+    <aside className="recent-turn-drawer no-drag" ref={panelRef} id={panelId} popover="auto" role="dialog"
+      aria-label={t('recentBar.inbox')} onToggle={event => {
         if (event.target === event.currentTarget) onToggle(event.newState === 'open');
       }}>
       <div className="recent-panel-header">
@@ -44,7 +34,7 @@ export function RecentConversationBarView({ actions, inline, language, panelId, 
             aria-label={t('common.close')} title={t('common.close')}><X aria-hidden="true"/></button>
         </div>
       </div>
-      <div className="recent-tabs" role="tablist" aria-label={t('recentBar.navigator')} onKeyDown={event => {
+      <div className="recent-tabs" role="tablist" aria-label={t('recentBar.inbox')} onKeyDown={event => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
         const index = tabs.findIndex(item => item.id === tab);

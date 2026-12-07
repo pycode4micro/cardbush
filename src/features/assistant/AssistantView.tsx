@@ -31,7 +31,6 @@ import type { BrowserPromptReference } from '../../shared/promptReferences';
 import '../chat/conversationComposerLayout.css';
 import './assistant.css';
 import { useLoopSubagentTasks } from '../subagents/useLoopSubagentTasks';
-import { AssistantTaskBubble } from './AssistantTaskBubble';
 import { childConversationSummaries, isQueuedSubagentTask } from '../subagents/subagentTaskPresentation';
 import { PromptReferenceFallback } from '../composer/PromptReferenceLink';
 import { usePublishRegionConversation } from '../inspector/RegionConversationContext';
@@ -43,7 +42,6 @@ import { copyText } from '../messageFeedback';
 
 const sessionId = PERSONAL_ASSISTANT_SESSION;
 type SubmittedMessage = { entry: ConversationEntry; prompt: UserPromptInput; state: 'preparing' | 'sending' | 'accepted' | 'failed' };
-type TimelineRow = { key: string; at: string } & ({ entry: ConversationEntry } | { tasks: ReturnType<typeof childConversationSummaries> });
 export function AssistantView({ active, language, floating, prepare, observeActivity, ownsConfiguration = true, composerControls,
   workSummaryAvailable = true, transcriptFooter, headerActionsTarget, inspectorOpen = false, onToggleInspector, noticeTarget, onNoticeLocated, transcriptVisible = active,
   browserTabs = [], composerPortalTarget = null, windowMaximized = false, subagentObservabilityAvailable = false }: {
@@ -103,11 +101,9 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   const currentTasks = useMemo(() => allTasks.filter(task => task.taskId && firstEntryAt &&
     (task.createdAt || task.startedAt || '') >= firstEntryAt), [allTasks, firstEntryAt]);
   const taskSummaries = useMemo(() => childConversationSummaries(currentTasks), [currentTasks]);
-  const tasks = taskSummaries.filter(task => task.origin === 'subagent');
   const activeTasks = taskSummaries.filter(task => !task.terminal);
-  const timeline = [...pageEntries.map(entry => ({ key: entry.id, at: entry.createdAt, entry })),
-    ...tasks.map(task => ({ key: task.taskId!, at: task.createdAt || task.startedAt || '', task }))]
-    .sort((a, b) => a.at.localeCompare(b.at));
+  const timeline = useMemo(() => pageEntries.map(entry => ({ key: entry.id, at: entry.createdAt, entry }))
+    .sort((a, b) => a.at.localeCompare(b.at)), [pageEntries]);
   const lastPageEntry = timeline.at(-1)?.key;
   const pageMessages = useMemo(() => journalMessages(pageEntries, sessionId), [pageEntries]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [draft, setDraft] = useState('');
@@ -394,21 +390,12 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   };
   const renderTimeline = (items: typeof timeline, quick = false) => {
     const separators = assistantTimeSeparators(items);
-    const rows: TimelineRow[] = [];
-    for (const item of items) {
-      if ('entry' in item) {
-        rows.push(item);
-        continue;
-      }
-      const row = rows.at(-1);
-      if (row && 'tasks' in row && !separators.has(item.key)) row.tasks.push(item.task);
-      else rows.push({ key: item.key, at: item.at, tasks: [item.task] });
-    }
     const reportRows = new Map<string, typeof reportIssues>();
     for (const issue of reportIssues) {
-      const row = rows.find(item => 'tasks' in item && item.tasks.some(task => task.taskId && issue.taskIds.includes(task.taskId))) ??
-        rows.filter(item => 'entry' in item && issue.messageIds.includes(item.entry.id)).at(-1);
-      const key = row?.key ?? '';
+      const message = items.filter(item => issue.messageIds.includes(item.entry.id)).at(-1);
+      const relatedTurns = message ? [] : currentTasks.filter(task => task.taskId && issue.taskIds.includes(task.taskId)).map(task => task.parentTurnId);
+      const anchor = message ?? items.filter(item => item.entry.originTurnId && relatedTurns.includes(item.entry.originTurnId)).at(-1);
+      const key = anchor?.key ?? '';
       reportRows.set(key, [...reportRows.get(key) ?? [], issue]);
     }
     const renderReports = (key: string) => reportRows.get(key)?.map(issue => <div key={issue.id} className="message-list-item assistant-message-row" data-report-id={issue.id}>
@@ -416,15 +403,9 @@ export function AssistantView({ active, language, floating, prepare, observeActi
         actionLabel={!busy && !submitting ? uiText(language)('assistantView.retryReport') : undefined}
         onAction={!busy && !submitting ? () => retryReply(issue.id) : undefined}/>
     </div>);
-    return <>{rows.map(row => <Fragment key={row.key}>
+    return <>{items.map(row => <Fragment key={row.key}>
       {separators.has(row.key) && <div className="assistant-time-separator"><time dateTime={row.at}>{assistantTimeLabel(row.at, language)}</time></div>}
-      {'tasks' in row
-        ? <div className="message-list-item assistant-message-row">
-          <div className="assistant-task-strip">
-            {row.tasks.map(task => <AssistantTaskBubble key={task.taskId} task={task} language={language}/>)}
-          </div>
-        </div>
-        : renderTimelineMessage(row.entry, quick)}
+      {renderTimelineMessage(row.entry, quick)}
       {renderReports(row.key)}
     </Fragment>)}{renderReports('')}</>;
   };
@@ -479,7 +460,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       <div className="chat-content-frame">
       <div className="assistant-messages message-list" ref={scroller} tabIndex={-1} role="log" aria-label={uiText(language)('assistantView.assistantConversation')}>
       <div className="message-list-content">
-        {!timeline.length && <div className="assistant-welcome"><AssistantCharacter/><h2>{uiText(language)('assistantView.letSTalk')}</h2><p>{uiText(language)('assistantView.shareAThoughtOrHandOverA')}</p></div>}
+        {!timeline.length && !reportIssues.length && <div className="assistant-welcome"><AssistantCharacter/><h2>{uiText(language)('assistantView.letSTalk')}</h2><p>{uiText(language)('assistantView.shareAThoughtOrHandOverA')}</p></div>}
         {renderTimeline(timeline)}
         {typingBubble}
         {transcriptFooter}
@@ -487,7 +468,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       <VoiceConversation target={target} disabled={!ready} active={active}>
         <div className="assistant-composer-dock composer-dock" ref={composerDock}>
           <ComposerPortalContext.Provider value={composerPortalTarget}>
-          <QuickInputStatus language={language} messages={pageMessages} sending={busy || tasks.some(task => !task.terminal)}
+          <QuickInputStatus language={language} messages={pageMessages} sending={busy || activeTasks.some(task => task.origin === 'subagent')}
             submitting={submitting} error={error || runtimeError}
             recovery={retry ? { ...retry, sessionId, state: 'retrying', source: 'provider' } : null} sessionId={sessionId}>
             {renderTimeline(timeline.slice(-12), true)}

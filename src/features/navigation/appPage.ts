@@ -1,8 +1,8 @@
 import type { AppSection } from '../../types';
 import type { SettingsPage } from '../settings/settingsNavigation';
 export type FeatureSection = Exclude<AppSection, 'home' | 'assistant' | 'chat'>;
-export type HomePage = { kind: 'events' | 'projects' | 'recent' } |
-  { kind: 'project' | 'component'; id: string } | { kind: 'event'; id: string; page?: string };
+export type HomePage = { kind: 'events' | 'projects' } |
+  { kind: 'project'; id: string } | { kind: 'event'; id: string; page?: string };
 
 export type WorkspaceDestination = AppSection | 'tabs';
 /** Library pages can browse the conversation's tabs without inheriting its open split. */

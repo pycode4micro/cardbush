@@ -2,19 +2,55 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 module.exports = async ({read,until,fill,click,pause,win,directory}) => {
     const stage = '[data-nav-section=assistant] .assistant-stage';
     const character = `${stage} .assistant-character`;
-    const assertAnimatedCharacter = async state => {
-      await until(`document.querySelector('${character}.assistant-sprite[data-state=${state}] img')?.naturalWidth>0`);
-      assert.notEqual(await read(`document.querySelector('${character} img').src`), await read('fixture.legacyAvatar'), 'saved static images never replace the skin');
-    };
     await read('document.documentElement.dataset.motionPreference="off";fixture.busy=false;delete fixture.activity;void 0');
-    await assertAnimatedCharacter('idle');
+    await until(`document.querySelector('${stage}[data-state=idle] svg[data-icon=robot]')`);
     assert.equal(await read('localStorage.cardbush_personal_assistant_avatar_v1===fixture.legacyAvatar'), true, 'exercise an existing, valid saved avatar from first mount');
     const openSettings = async () => { await click('.profile-trigger'); await click('[data-profile-action=assistant]'); }, dialog = '.assistant-settings-dialog';
     const bounds = await read('document.querySelector(".composer-surface").getBoundingClientRect().toJSON()');
+    const selectIcon = kind => click(dialog+` input[name=sidebar-icon][value=${kind}]`);
+    const saveSettings = () => click(dialog+' button[type=submit]');
+    await openSettings();
+    assert.deepEqual(await read('Array.from(document.querySelectorAll("input[name=sidebar-icon]"), item=>item.value)'), ['robot','card']);
+    await selectIcon('card'); await until('document.querySelector(".assistant-settings-heading svg[data-icon=card]")'); await click(dialog+' .assistant-settings-close');
+    assert.ok(await read(`!!document.querySelector('${stage} svg[data-icon=robot]')`), 'cancel keeps the original icon');
+    await openSettings(); await selectIcon('card'); await saveSettings();
+    await until(`document.querySelector('${stage} svg[data-icon=card]')`);
+    await openSettings();
+    assert.equal(await read('document.querySelector("input[name=sidebar-icon]:checked").value'), 'card');
+    const upload = async valid => read(`(async()=>{
+      const bytes=${valid ? "await (await fetch(fixture.legacyAvatar)).arrayBuffer()" : "'invalid'"};
+      const transfer=new DataTransfer(); transfer.items.add(new File([bytes],'icon.png',{type:'image/png'}));
+      const input=document.querySelector('.assistant-icon-upload input'); input.files=transfer.files;
+      input.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await upload(false);
+    await until('document.querySelector(".assistant-settings-error")?.textContent===fixture.uiText("zh")("assistantAvatar.thisImageCouldNotBeReadTry")');
+    assert.equal(await read('document.querySelector("input[name=sidebar-icon]:checked").value'), 'card');
+    await upload(true);
+    await until('document.querySelector(".assistant-icon-choices img[data-icon=custom]")?.naturalWidth===256');
+    await saveSettings();
+    await until(`document.querySelector('${stage} img[data-icon=custom]')?.naturalWidth===256`);
+    const custom = await read(`document.querySelector('${stage} img').src`);
+    assert.notEqual(custom, await read('fixture.legacyAvatar'), 'uses the prepared icon rather than the obsolete avatar key');
+    assert.equal(await read('(localStorage.cardbush_personal_assistant_v1??"").includes("data:image")'), false, 'the uploaded image is isolated from the Runtime profile');
+    // Simulate another window restoring the retired preference with a saved upload.
+    await read(`localStorage.setItem('cardbush_assistant_sidebar_icon_v1', JSON.stringify({kind:'pixel',image:${JSON.stringify(custom)}}));
+      window.dispatchEvent(new StorageEvent('storage',{key:'cardbush_assistant_sidebar_icon_v1'}));void 0`);
+    await until(`document.querySelector('${stage} svg[data-icon=robot]')`);
+    await openSettings();
+    assert.equal(await read('document.querySelector(".assistant-icon-choices img[data-icon=custom]").src'), custom);
+    await selectIcon('custom'); await until('document.querySelector(".assistant-settings-heading img[data-icon=custom]")?.naturalWidth===256');
+    await saveSettings(); await until(`document.querySelector('${stage} img[data-icon=custom]')?.src===${JSON.stringify(custom)}`);
+    await read('fixture.beforeIconWelcome=fixture.entries;fixture.entries=[];void 0');
+    await until(`document.querySelector('.assistant-welcome img[data-icon=custom]')?.src===${JSON.stringify(custom)}`);
+    await read('fixture.entries=fixture.beforeIconWelcome;delete fixture.beforeIconWelcome;void 0');
+    await openSettings(); await selectIcon('card'); await saveSettings();
+    await until(`document.querySelector('${stage} svg[data-icon=card]')`);
     await openSettings(); await until('document.querySelector(".assistant-settings-dialog:modal")');
-    assert.equal(await read('document.querySelectorAll(".assistant-settings-dialog input[type=file], .assistant-avatar-picker, .assistant-avatar-reset").length'), 0, 'assistant settings offers no static image upload or reset');
-    await until('document.querySelector(".assistant-settings-heading .assistant-sprite img")?.naturalWidth>0');
-    assert.equal(await read('!!document.querySelector(".assistant-settings-heading .assistant-character").closest("button")'), false, 'the animated preview is not an upload control');
+    assert.equal(await read('document.querySelectorAll(".assistant-settings-dialog input[type=file]").length'), 1, 'only the icon setting offers image upload');
+    assert.equal(await read('document.querySelector(".assistant-icon-choices img[data-icon=custom]").src'), custom, 'switching presets retains the uploaded icon for reuse');
+    await until('document.querySelector(".assistant-settings-heading svg[data-icon=card]")');
+    assert.equal(await read('!!document.querySelector(".assistant-settings-heading .assistant-glyph").closest("button")'), false, 'the animated preview is not an upload control');
     assert.equal(await read('document.querySelector(".assistant-settings-dialog").getAttribute("aria-labelledby")'), 'assistant-settings-title');
     assert.equal(await read('document.activeElement.name'), 'assistant-name');
     assert.deepEqual(await read('document.querySelector(".composer-surface").getBoundingClientRect().toJSON()'), bounds, 'modal does not move the conversation/composer');
@@ -39,7 +75,7 @@ module.exports = async ({read,until,fill,click,pause,win,directory}) => {
     await until('!document.querySelector(".assistant-settings-dialog")');
     assert.equal(await read('document.activeElement.title'), '个人资料', 'closing returns focus to the profile trigger');
     assert.equal(await read('document.querySelector(".assistant-view").getAttribute("aria-label")'), 'assistant');
-    await openSettings(); await until('document.querySelector(".assistant-settings-heading .assistant-sprite img")?.naturalWidth>0');
+    await openSettings(); await until('document.querySelector(".assistant-settings-heading svg[data-icon=card]")');
     await fill(dialog+' input[name="assistant-name"]', 'Lumi'); await fill(dialog+' textarea', '温和、可靠');
     win.webContents.invalidate(); await pause(250);
     fs.writeFileSync(path.join(directory, 'assistant-settings-dark.png'), (await win.webContents.capturePage()).toPNG());
@@ -65,30 +101,24 @@ module.exports = async ({read,until,fill,click,pause,win,directory}) => {
     await read('fixture.hide();void 0'); await until('document.querySelector(".assistant-view").hidden');
     await read('fixture.show();fixture.busy=true;void 0'); await until('document.querySelector(".assistant-character[data-state=thinking]")');
     const stageCue = cue => until(`document.querySelector('${stage} [data-cue=${cue}]')`);
-    const checkAction = async (state, row) => {
-      await assertAnimatedCharacter(state);
-      assert.deepEqual(await read(`(() => {
-        const n=document.querySelector('${character}');
-        const image=n.querySelector('img'),animation=image.getAnimations().find(a=>a.animationName==='assistant-sprite-frames');
-        if(!animation)return null;
-        animation.pause();animation.currentTime=0;const first=getComputedStyle(image).translate;
-        animation.currentTime=animation.effect.getTiming().duration/2;
-        return [n.style.getPropertyValue('--clip-y'),getComputedStyle(image).imageRendering,first!==getComputedStyle(image).translate];
-      })()`), [`${-10*row}%`,'pixelated',true], state+' selects and advances its animation in the sidebar');
+    const checkAction = async state => {
+      await until(`document.querySelector('${character}[data-state=${state}] svg[data-icon=card]')`);
+      if (state !== 'idle') await stageCue(state);
+      else assert.equal(await read(`document.querySelector('${stage} [data-cue]')===null`), true);
     };
-    for (const [row,state] of ['idle','thinking','working','waiting','retrying','error'].entries()) {
+    for (const state of ['idle','thinking','working','waiting','retrying','error']) {
       await read(`fixture.activity=${JSON.stringify(state)};void 0`);
-      await checkAction(state, row);
+      await checkAction(state);
     }
-    await read('fixture.activity="working";void 0'); await assertAnimatedCharacter('working');
-    for (const [offset,state] of ['connecting','listening','speaking','muted'].entries()) {
+    await read('fixture.activity="working";void 0'); await checkAction('working');
+    for (const state of ['connecting','listening','speaking','muted']) {
       await read(`fixture.callPhase(${JSON.stringify(state)});void 0`);
-      await checkAction(state, offset+6);
+      await checkAction(state);
     }
-    await read('fixture.callPhase(null);void 0'); await assertAnimatedCharacter('working');
+    await read('fixture.callPhase(null);void 0'); await checkAction('working');
     for (const [mood,gesture] of [['happy','nod'],['curious','glance'],['caring','soften'],['surprised','lift']]) {
       await read(`fixture.expression={mood:'${mood}',replyId:'expression-${mood}',expiresAt:Date.now()+10000};void 0`);
-      await until(`document.querySelectorAll('${stage} .robot-expression[data-expression=${mood}][data-gesture=${gesture}] path').length>0`);
+      await until(`document.querySelectorAll('${stage} .assistant-icon-face[data-expression=${mood}][data-gesture=${gesture}] svg[data-icon=card]').length===1`);
     }
     for (const [tool,prop,gesture] of [
       ['read_file','page','scan'],['edit_file','pencil','write'],['search_plugins','lens','scan'],['terminal_exec','terminal','type'],
@@ -101,45 +131,32 @@ module.exports = async ({read,until,fill,click,pause,win,directory}) => {
       assert.equal(await read(`document.querySelectorAll('${stage} .assistant-tool-prop').length`), 1, 'switching tools replaces the prop');
     }
     await read('fixture.activity="thinking";fixture.toolName="search_plugins";delete fixture.expression;void 0');
-    await assertAnimatedCharacter('thinking');
-    await until(`document.querySelector('${stage} [data-tool-prop=lens]') && !document.querySelector('${stage} [data-cue=thought]')`);
+    await until(`document.querySelector('${character}[data-state=thinking] svg[data-icon=card]')`);
+    await until(`document.querySelector('${stage} [data-tool-prop=lens]') && !document.querySelector('${stage} [data-cue=thinking]')`);
     await read('delete fixture.toolName;void 0');
-    await stageCue('thought');
+    await stageCue('thinking');
     await read('document.documentElement.dataset.motionPreference="off";fixture.activity="working";fixture.toolName="terminal_exec";void 0');
     await until(`document.querySelector('${stage} [data-tool-prop=terminal]')`);
-    assert.deepEqual(await read(`(() => {
-      const actor = document.querySelector('${stage} .assistant-stage-actor');
-      const sprite = actor.querySelector('img');
-      const [gesture, loop] = sprite.getAnimations();
-      fixture.workLoop = loop;
-      const timing = loop.effect.getTiming();
-      gesture.finish(); loop.pause(); loop.currentTime = timing.delay + timing.duration * 0.5;
-      return [gesture.effect.getTiming().iterations, timing.iterations === Infinity, actor.getAnimations().length, getComputedStyle(sprite).translate];
-    })()`), [2, true, 0, '-12.5%'], 'two opening gestures lead into a small, repeating frame change without moving the actor');
-    await read('fixture.theme("bright");void 0');
+    await read(`fixture.iconBeforeTheme=document.querySelector('${stage} svg[data-icon=card]');fixture.theme('bright');void 0`);
     await until('document.querySelector(".app.theme-bright")');
-    assert.ok(await read(`document.querySelector('${stage} img').getAnimations().includes(fixture.workLoop)`), 'a theme change does not restart the gesture');
+    assert.ok(await read(`fixture.iconBeforeTheme===document.querySelector('${stage} svg[data-icon=card]')`), 'theme changes preserve the selected icon');
     await read('fixture.toolName="edit_file";fixture.expression={mood:"happy",replyId:"reply-1",expiresAt:Date.now()+3100};void 0');
     await until(`document.querySelector('${stage}[data-state=working] [data-expression=happy]') && document.querySelector('${stage} [data-tool-prop=pencil]')`);
     const propStyle = `getComputedStyle(document.querySelector('${stage} .assistant-tool-prop'))`;
     await read('document.documentElement.dataset.windowVisible="false";void 0');
     assert.equal(await read(`${propStyle}.animationPlayState`), 'paused', 'props pause in a hidden window');
-    assert.ok(await read(`getComputedStyle(document.querySelector('${stage} .assistant-sprite img')).animationPlayState.split(',').every(s=>s.trim()==='paused')`), 'the character pauses with its props');
+    assert.ok(await read(`getComputedStyle(document.querySelector('${stage} [data-expression]')).animationPlayState==='paused'`), 'the character pauses with its props');
     await read('delete document.documentElement.dataset.windowVisible;document.documentElement.dataset.motionPreference="on";void 0');
     assert.equal(await read(`${propStyle}.animationName`), 'none', 'the tool remains legible without motion');
-    assert.ok(await read(`getComputedStyle(document.querySelector('${stage} .assistant-sprite img')).animationName.split(',').every(s=>s.trim()==='none')`), 'reduced motion retains a static character pose');
-    await until(`!document.querySelector('${stage} .robot-expression') && document.querySelector('${stage}[data-state=working] [data-tool-prop=pencil]')`);
-    await read('fixture.changeSkin(true);void 0');
-    await until(`document.querySelector('${stage} .assistant-tool-prop[data-gesture=scan] [data-tool-prop=pencil] path')?.getAttribute('d')==='M1 1h3v3H1z'`);
-    assert.equal(await read(`${propStyle}.getPropertyValue('--prop-x')`), '10%', 'a replacement skin controls placement, drawing and gesture without changing the tool');
-    await read('fixture.changeSkin(false);void 0');
+    assert.ok(await read(`getComputedStyle(document.querySelector('${stage} [data-expression]')).animationName==='none'`), 'reduced motion retains a static character pose');
+    await until(`!document.querySelector('${stage} [data-expression]') && document.querySelector('${stage}[data-state=working] [data-tool-prop=pencil]')`);
     await read('delete document.documentElement.dataset.motionPreference;void 0');
     await read('fixture.activity="waiting";void 0');
-    await stageCue('hourglass');
+    await stageCue('waiting');
     assert.equal(await read(`!!document.querySelector('${stage} .assistant-tool-prop')`), false, 'waiting does not pretend to execute a tool');
-    assert.equal(await read(`!!document.querySelector('${stage} .robot-expression')`), false, 'waiting clears the transient expression');
+    assert.equal(await read(`!!document.querySelector('${stage} [data-expression]')`), false, 'waiting clears the transient expression');
     await read('delete fixture.activity;delete fixture.expression;delete fixture.toolName;fixture.theme("dark");void 0');
-    await stageCue('thought');
+    await stageCue('thinking');
     assert.equal(await read('localStorage.cardbush_personal_assistant_avatar_v1===fixture.legacyAvatar'), true, 'all animation regressions ran with the old avatar still saved');
-    console.log('Assistant character passed: legacy avatar ignored, animated settings, actions, expressions, props and stage cues.');
+    console.log('Assistant icons passed: presets, custom uploads, pixel fallback, shared previews, activities, reactions and tool cues.');
 };

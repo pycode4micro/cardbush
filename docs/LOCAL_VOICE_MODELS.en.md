@@ -4,7 +4,7 @@
 
 [中文](LOCAL_VOICE_MODELS.en.md) | [Documentation](README.md)
 
-This guide covers dictation and transcription + Agent + speech calls. Default [realtime calls](REALTIME_VOICE.en.md) have a separate Provider configuration and do not depend on local ASR/TTS. See [assistant](PERSONAL_ASSISTANT.en.md) for continuous conversation, task bubbles and host selection. Dated experiments remain in the [original Chinese record](LOCAL_VOICE_MODELS.en.md); their old controls are not current UI instructions.
+This guide covers dictation and transcription + Agent + speech calls. Default [realtime calls](REALTIME_VOICE.en.md) have a separate Provider configuration and do not depend on local ASR/TTS. See [assistant](PERSONAL_ASSISTANT.en.md) for continuous conversation, the work summary and host selection. Dated experiments remain in the [original Chinese record](LOCAL_VOICE_MODELS.en.md); their old controls are not current UI instructions.
 
 ## SenseVoice recognition
 

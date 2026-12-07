@@ -2,7 +2,7 @@ import { uiText } from '../../i18n';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import { SidebarNavRow } from './SidebarNavRow';
 import type { RecentListOutlet } from '../desktop/RecentConversationBar';
-import { ConversationRowContent, type RecentInlineDisclosure } from '../desktop/RecentConversationBarView';
+import { ConversationRowContent } from '../desktop/RecentConversationBarView';
 import { ProfileMenu } from '../profile/ProfileMenu';
 import { SidebarApplications } from './SidebarApplications';
 import { recentVisibleConversations, setConversationsArchived, useConversationArchives } from './conversationArchives';
@@ -178,7 +178,7 @@ type ConversationMenuOptions = {
 import { useSidebarContextMenu, type SidebarContextMenuItem, type SidebarMenuEvent } from './SidebarContextMenu';
 
 const inlineRecentPageSize = 6;
-type QuickSessions = Omit<RecentListOutlet, 'element'>;
+type SessionList = Omit<RecentListOutlet, 'element'>;
 
 export const ChatSidebar = memo(function ChatSidebar({
   language,
@@ -201,13 +201,12 @@ export const ChatSidebar = memo(function ChatSidebar({
   onOpenSettings,
   onOpenArchives,
   onOpenSearch,
-  projectsHost, onOpenProject, onOpenTabWorkspace, workspaceNavigation, quickNavigation, assistantEntry,
-  softVisible = true, showRail = true, showQuickSections = false, recentList, onOpenQuickConversation = onConversationChange,
+  projectsHost, onOpenProject, onOpenTabWorkspace, workspaceNavigation, assistantEntry,
+  softVisible = true, showRail = true, showSessionGroups = false, recentList, onOpenSidebarConversation = onConversationChange,
 }: {
   language: AppLanguage;
   section: AppSection | 'settings' | 'tabs' | 'projects';
   workspaceNavigation?: React.ReactNode;
-  quickNavigation?: (inline?: RecentInlineDisclosure) => React.ReactNode;
   assistantEntry?: React.ReactNode;
   activeConversationId: string;
   runningConversationIds?: Set<string>;
@@ -226,8 +225,8 @@ export const ChatSidebar = memo(function ChatSidebar({
   onOpenConversationChanges: (conversationId: string) => void;
   onOpenSettings: () => void;
   showRail?: boolean;
-  showQuickSections?: boolean;
-  onOpenQuickConversation?: (id: string) => void;
+  showSessionGroups?: boolean;
+  onOpenSidebarConversation?: (id: string) => void;
   recentList?: RecentListOutlet | null;
   onOpenArchives?: () => void;
   onOpenSearch: () => void;
@@ -251,8 +250,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [quickExpanded, setQuickExpanded] = useState(true);
-  const [quickLimit, setQuickLimit] = useState(inlineRecentPageSize);
+  const [sidebarLimit, setSidebarLimit] = useState(inlineRecentPageSize);
   const [pinnedConversationIds, setPinnedConversationIds] = useState<Set<string>>(
     readPinnedConversationIds,
   );
@@ -608,7 +606,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     return items;
   }
 
-  function renderProjectBlock(project: ProjectItem, quickList?: QuickSessions) {
+  function renderProjectBlock(project: ProjectItem, sidebarList?: SessionList) {
     const projectConversations = visibleConversations.filter(item => conversationMatchesScope(item, {
       mode: 'project', projectId: project.id, projectDir: project.rootPath,
     }));
@@ -619,10 +617,10 @@ export const ChatSidebar = memo(function ChatSidebar({
       <ProjectBlock
         key={project.id}
         project={project}
-        conversations={quickList ? projectConversations.filter(item => !pinnedConversationIds.has(item.id)) : projectConversations}
+        conversations={sidebarList ? projectConversations.filter(item => !pinnedConversationIds.has(item.id)) : projectConversations}
         previewConversations={projectConversations}
-        showConversationHoverPreview={quickList !== undefined}
-        activeConversationId={quickList?.selectedId ?? activeConversationId}
+        surface={sidebarList ? 'navigation' : 'projects'}
+        activeConversationId={sidebarList?.selectedId ?? activeConversationId}
         runningConversationIds={runningConversationIds}
         attentionByConversation={attentionByConversation}
         unreadConversationIds={unreadConversationIds}
@@ -637,7 +635,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           onProjectAction(action, project);
         }}
         onRenameProject={title => onRenameProject(project, title)}
-        onConversationChange={quickList?.enter ?? onConversationChange}
+        onConversationChange={sidebarList?.enter ?? onConversationChange}
         onConversationArchive={toggleConversationArchive}
         onDeleteConversation={onDeleteConversation}
         onRenameConversation={onRenameConversation}
@@ -645,7 +643,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           openContextMenu(
             event,
             `conversation:${conversation.id}`,
-            conversationMenuItems(conversation, options, quickList?.enter),
+            conversationMenuItems(conversation, options, sidebarList?.enter),
           )
         }
         pinnedConversationIds={pinnedConversationIds}
@@ -660,7 +658,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     );
   }
 
-  function renderQuickConversation(conversation: ConversationSummary, list: QuickSessions, drawer: boolean) {
+  function renderSessionRow(conversation: ConversationSummary, list: SessionList, drawer: boolean) {
     const project = projectItems.find(item => conversationMatchesScope(conversation, {
       mode: 'project', projectId: item.id, projectDir: item.rootPath,
     }));
@@ -700,13 +698,13 @@ export const ChatSidebar = memo(function ChatSidebar({
   const trackDrag = (event: React.DragEvent) => setDraggedConversationId(event.dataTransfer.getData(CONVERSATION_DRAG_TYPE));
   const endDrag = () => { setDraggedConversationId(''); setWorkspaceDropTarget(null); };
 
-  function renderQuickSessions(list: QuickSessions, inline = false) {
+  function renderSessions(list: SessionList, inline = false) {
     const projects = inline ? visibleProjects : pinnedProjects;
     const expandedProjects = projects.filter(project => expandedProjectIds.has(project.id));
     const unpinnedProjects = projects.filter(project => !project.pinned);
     const recentConversations = visibleConversations.filter(item => !pinnedConversationIds.has(item.id) && !expandedProjects.some(project =>
       conversationMatchesScope(item, { mode: 'project', projectId: project.id, projectDir: project.rootPath })));
-    const renderConversation = (item: ConversationSummary) => renderQuickConversation(item, list, !inline);
+    const renderConversation = (item: ConversationSummary) => renderSessionRow(item, list, !inline);
     const t = uiText(language);
     return <div className="recent-session-rows" onDragStart={trackDrag} onDragEnd={endDrag}>
       {(pinnedProjects.length > 0 || pinnedConversations.length > 0) && <section data-recent-group="pinned">
@@ -740,18 +738,16 @@ export const ChatSidebar = memo(function ChatSidebar({
         <button type="button" className="desktop-search" data-shortcut="searchConversations" aria-keyshortcuts={shortcuts.aria('searchConversations')} aria-label={searchLabel} title={searchLabel} onClick={onOpenSearch}>
           <Search aria-hidden="true"/><span>{uiText(language)('desktop.search')}</span>
         </button>
-        {quickNavigation?.(showQuickSections ? {
-          expanded: quickExpanded,
-          onToggle: () => setQuickExpanded(value => !value),
-          content: quickExpanded && renderQuickSessions({
-            selectedId: activeConversationId, enter: onOpenQuickConversation, limit: quickLimit,
-            more: () => setQuickLimit(value => value + inlineRecentPageSize),
-          }, true),
-        } : undefined)}
         {workspaceNavigation}
         <SidebarNavRow navSection="tabs" icon={<PanelsTopLeft/>} label={uiText(language)('desktop.tabWorkspace')} active={section === 'tabs'} onClick={onOpenTabWorkspace}/>
         <SidebarNavRow navSection="assets" icon={<LibraryBig/>} label={uiText(language)('assets.title')} active={section === 'assets'} onClick={() => onSectionChange('assets')}/>
         <SidebarApplications language={language}/>
+        {showSessionGroups && (visibleProjects.length > 0 || visibleConversations.length > 0) && <div className="sidebar-session-groups">
+          {renderSessions({
+            selectedId: activeConversationId, enter: onOpenSidebarConversation, limit: sidebarLimit,
+            more: () => setSidebarLimit(value => value + inlineRecentPageSize),
+          }, true)}
+        </div>}
       </nav>
 
       <div className="sidebar-footer">
@@ -766,7 +762,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         <button type="button" onClick={onOpenArchives ?? onOpenSettings}><Archive/>{uiText(language)('chatSidebar.manageArchives')}</button>
       </div>
     </div>, projectsHost)}
-    {recentList && createPortal(renderQuickSessions(recentList), recentList.element)}
+    {recentList && createPortal(renderSessions(recentList), recentList.element)}
       {menu}
   </>;
 });
@@ -775,7 +771,7 @@ function ProjectBlock({
   project,
   conversations: projectConversations,
   previewConversations,
-  showConversationHoverPreview,
+  surface,
   activeConversationId,
   runningConversationIds,
   attentionByConversation,
@@ -800,7 +796,7 @@ function ProjectBlock({
   project: ProjectItem;
   conversations: ConversationSummary[];
   previewConversations: ConversationSummary[];
-  showConversationHoverPreview: boolean;
+  surface: 'navigation' | 'projects';
   activeConversationId: string;
   runningConversationIds?: Set<string>;
   attentionByConversation?: Record<string, SessionAttentionState>;
@@ -893,7 +889,7 @@ function ProjectBlock({
           <Archive size={15} />
         </button>
       </div>
-      {hoverPreview.anchor && <ProjectHoverPreview preview={hoverPreview} project={project} conversations={previewConversations}
+      {hoverPreview.anchor && <ProjectHoverPreview surface={surface} preview={hoverPreview} project={project} conversations={previewConversations}
         language={language} activeConversationId={activeConversationId} runningConversationIds={runningConversationIds}
         attentionByConversation={attentionByConversation} onRename={onRenameProject} onConversationChange={id => {
           if (unreadConversationIds.has(id)) onToggleConversationRead(id);
@@ -908,7 +904,7 @@ function ProjectBlock({
           attention={attentionByConversation?.[conversation.id]}
           unread={unreadConversationIds.has(conversation.id)}
           nested
-          showHoverPreview={showConversationHoverPreview}
+          showHoverPreview={surface === 'navigation'}
           projectLabel={project.title}
           pinned={pinnedConversationIds.has(conversation.id)}
           language={language}

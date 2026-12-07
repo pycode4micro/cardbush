@@ -10,8 +10,9 @@ import { relativeConversationAge } from './ConversationHoverPreview';
 const conversationPageSize = 3;
 
 /** Mounted only while the project card is open; uses summaries, never full histories. */
-export function ProjectHoverPreview({ preview, project, conversations, language, activeConversationId,
+export function ProjectHoverPreview({ surface, preview, project, conversations, language, activeConversationId,
   runningConversationIds, attentionByConversation, onRename, onConversationChange }: {
+  surface: 'navigation' | 'projects';
   preview: ReturnType<typeof useHoverPreview>;
   project: ProjectItem;
   conversations: ConversationSummary[];
@@ -71,6 +72,7 @@ export function ProjectHoverPreview({ preview, project, conversations, language,
   }
 
   return <HoverPreview preview={preview} className="project-hover-preview"
+    placement={surface === 'projects' ? 'bottom-start' : 'side'} boundarySelector={surface === 'projects' ? '.desktop-library' : undefined}
     interactiveLabel={t('projectHoverPreview.details')} onEscape={() => {
       if (!editing) return false;
       if (!pending.current) finishRename();

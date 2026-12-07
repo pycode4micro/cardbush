@@ -99,7 +99,7 @@ export function HoverPreview({ preview, className = '', boundarySelector, intera
   className?: string;
   boundarySelector?: string;
   interactiveLabel?: string;
-  placement?: 'side' | 'top';
+  placement?: 'side' | 'top' | 'bottom-start';
   clickOnly?: boolean;
   onEscape?: () => boolean;
   children: ReactNode;
@@ -116,6 +116,21 @@ export function HoverPreview({ preview, className = '', boundarySelector, intera
       if (!anchor.isConnected || !trigger.width || !trigger.height) { close(); return; }
       const area = boundary?.getBoundingClientRect() ?? { left: 0, right: innerWidth, top: 0, bottom: innerHeight };
       element.style.maxWidth = `${Math.max(0, Math.min(innerWidth, area.right) - Math.max(0, area.left) - 24)}px`;
+      if (placement === 'bottom-start') {
+        const leftEdge = Math.max(0, area.left) + 12, rightEdge = Math.min(innerWidth, area.right) - 12;
+        const above = Math.max(0, trigger.top - Math.max(0, area.top) - 20);
+        const below = Math.max(0, Math.min(innerHeight, area.bottom) - trigger.bottom - 20);
+        element.style.maxHeight = '';
+        const natural = element.getBoundingClientRect();
+        const useBelow = natural.height <= below || below >= above;
+        element.style.maxHeight = (useBelow ? below : above) + 'px';
+        const bounds = element.getBoundingClientRect();
+        element.style.left = Math.max(leftEdge, Math.min(trigger.left, rightEdge - bounds.width)) + 'px';
+        element.style.top = (useBelow ? trigger.bottom + 8 : trigger.top - bounds.height - 8) + 'px';
+        element.dataset.side = useBelow ? 'bottom' : 'top';
+        element.style.setProperty('--hover-preview-gap', '8px');
+        return;
+      }
       const bounds = element.getBoundingClientRect();
       if (placement === 'top') {
         const above = trigger.top - bounds.height - 8;

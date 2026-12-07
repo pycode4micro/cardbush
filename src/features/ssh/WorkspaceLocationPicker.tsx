@@ -252,7 +252,7 @@ export function WorkspaceLocationButton({ language, root, projects, onSelect, di
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [open, setOpen] = useState<'project' | 'location' | null>(null);
   const t = uiText(language);
   const label = remote ? connections.find(item => item.id === remote.connectionId)?.name ?? 'SSH' : t('workspace.computer');
-  const projectName = root ? projects.find(item => samePath(item.rootPath, root))?.title ?? basename(remote?.path ?? root) : t('workspace.chooseProject');
+  const projectName = root ? projects.find(item => samePath(item.rootPath, root))?.title ?? basename(remote?.path ?? root) : t('workspace.noProject');
   async function choose(anchor: HTMLElement, control: 'project' | 'location') {
     setOpen(control);
     try {
@@ -264,9 +264,9 @@ export function WorkspaceLocationButton({ language, root, projects, onSelect, di
     finally { setOpen(null); setBusy(false); }
   }
   return <div className="workspace-location-control">
-    <button type="button" className="workspace-project-chip" disabled={disabled || busy} aria-haspopup="dialog" aria-expanded={open === 'project'} aria-label={t('workspace.chooseProject')}
+    <button type="button" className="workspace-project-chip" disabled={disabled || busy} aria-haspopup="dialog" aria-expanded={open === 'project'} aria-label={t('workspace.chooseProject', { project: projectName })}
       onClick={event => void choose(event.currentTarget, 'project')} title={root || projectName}>
-      <Folder size={14} strokeWidth={1.7}/><span className="workspace-location-name">{projectName}</span>
+      {root ? <Folder size={14} strokeWidth={1.7}/> : <MessageSquare size={14} strokeWidth={1.7}/>}<span className="workspace-location-name">{projectName}</span>
     </button>
     <button type="button" disabled={disabled || busy} aria-haspopup="dialog" aria-expanded={open === 'location'} aria-label={t('workspace.chooseLocation')}
       onClick={event => void choose(event.currentTarget, 'location')}>

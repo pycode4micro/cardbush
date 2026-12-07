@@ -44,6 +44,8 @@ module.exports = async ({run,until,pause,window,root}) => {
   };
   for (const theme of ['dark', 'bright']) {
     await run(`viewTheme='theme-${theme}';updateChat({});undefined;`);await pause(60);
+    assert.equal(await run("document.querySelector('.workspace-project-chip').textContent.trim()"),'不在项目中工作');
+    assert.match(await run("document.querySelector('.workspace-project-chip').getAttribute('aria-label')"), /不在项目中工作/);
     await openProjects();
     assert.equal(await run("document.querySelector('.workspace-picker').textContent.includes('Archived hidden')"),false);
     assert.equal(await run("document.querySelector('.workspace-location-control > button').getAttribute('aria-expanded')"),'true');
@@ -81,6 +83,9 @@ module.exports = async ({run,until,pause,window,root}) => {
     await run("fill('.workspace-picker-search input','CardBush');document.querySelector('.workspace-picker-search input').focus()");
     await key('Tab');assert.equal(await run("document.activeElement.textContent"),'CardBush');
     await key('Return');await until("selected.at(-1)==='D:/projects/cardbush'",'keyboard selects the filtered project');
+    await until("document.querySelector('.workspace-project-chip').textContent.trim()==='CardBush'",'selected project replaces standalone state');
+    await openProjects(); await run("clickText('不在项目中工作')");
+    await until("document.querySelector('.workspace-project-chip').textContent.trim()==='不在项目中工作'",'clearing the project restores its explicit state');
     await run("selected=[];updateChat({availableProjects:pickerProjects,selectedProjectDir:'',activeProjectDir:''})");
   }
   await run("document.querySelector('.workspace-location-control button[aria-label=选择工作位置]').click()");await until("!!document.querySelector('.ssh-dialog')",'location picker');

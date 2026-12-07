@@ -136,6 +136,7 @@ app.whenReady().then(async () => {
       views.useWindowAppearance(theme, themePreference === 'custom' ? 'dark' : themePreference, material, undefined, themePreference === 'custom');
       return h('div', { className: 'app ' + ('theme-' + theme), 'data-desktop-workspace': '', 'data-translucent-sidebar': 'true', 'data-window-material-preference': material, style: { '--sidebar-width':'252px' } },
         h(views.WindowFrame, { language:'zh', sidebarCollapsed:collapsed,
+          actions:h(views.RecentConversationBar, {language:'zh', assistantName:'assistant', selectedId:'fixture', notices:[],openNotice:noop,onRecentList:noop,open:noop}),
           onBack:settings ? () => setSettings(false) : undefined, onError:error => failures.push(String(error)), menus:[{id:'view',label:'视图',items:[
             {id:'theme',label:'切换主题',onSelect:() => changeAppearance(theme === 'dark' ? 'bright' : 'dark', material)},
             {id:'material',label:'切换材质',onSelect:() => setMaterial(material === 'auto' ? 'solid' : 'auto')},
@@ -143,7 +144,6 @@ app.whenReady().then(async () => {
         h('main', { className:'desktop-shell' + (collapsed ? ' sidebar-is-collapsed' : ''), 'data-sidebar-layout':'docked','data-settings-visible':settings || undefined },
           h(views.WindowSidebarToggle, {language:'zh',collapsed,onToggle:() => setCollapsed(!collapsed)}),
           h(views.ChatSidebar, { language:'zh', section:'chat', activeConversationId:'', runningConversationIds:new Set(), attentionByConversation:{}, projects:[], conversations:[], changeReportsByConversation:{},
-            quickNavigation:() => h(views.RecentConversationBar, {language:'zh', assistantName:'assistant', selectedId:'fixture', notices:[],openNotice:noop,onRecentList:noop,open:noop}),
             assistantEntry:h(views.AssistantStageButton,{language:'zh',active:false,onOpen:noop}),
             workspaceNavigation:h(views.WorkspaceChatNavigation,{language:'zh', projectsActive:false, onProjects:noop, onNewChat:noop}),
             railCollapsed:collapsed, onSectionChange:noop, onConversationChange:noop, onCreateConversation:noop, onAddProject:noop, onProjectAction:noop, onDeleteConversation:noop,

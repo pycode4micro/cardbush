@@ -1,8 +1,7 @@
 import { PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { AppLanguage, ConversationSummary } from '../../types';
-import { recentVisibleConversations } from '../sidebar/conversationArchives';
-import { RecentConversationBarView, NotificationListView, type RecentInlineDisclosure, type RecentTab } from './RecentConversationBarView';
+import type { AppLanguage } from '../../types';
+import { RecentConversationBarView, NotificationListView, type RecentTab } from './RecentConversationBarView';
 import type { WorkspaceNotice } from './workspaceNotifications';
 import './recentConversationBar.css';
 
@@ -13,21 +12,18 @@ export type RecentListOutlet = {
 };
 type Props = {
   actions?: ReactNode;
-  inline?: RecentInlineDisclosure;
-  language: AppLanguage; assistantName: string; selectedId: string; conversations: ConversationSummary[];
+  language: AppLanguage; assistantName: string; selectedId: string;
   notices: WorkspaceNotice[]; openNotice(notice: WorkspaceNotice): void;
   open(id: string): void; onRecentList(value: RecentListOutlet | null): void;
 };
 
-export function RecentConversationBar({ actions, inline, language, assistantName, selectedId, conversations, open, onRecentList, notices, openNotice }: Props) {
+export function RecentConversationBar({ actions, language, assistantName, selectedId, open, onRecentList, notices, openNotice }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [present, setPresent] = useState(false);
   const toggleVersion = useRef(0);
   const [tab, setTab] = useState<RecentTab>('sessions');
   const panel = useRef<HTMLElement>(null);
   const id = useId();
-  const inlineAccess = Boolean(inline);
-  useLayoutEffect(() => { if (inlineAccess) panel.current?.hidePopover(); }, [inlineAccess]);
   useEffect(() => {
     // The native popover handles clicks in this document. Guest pages and other
     // windows receive their own input, so also observe those focus changes.
@@ -63,17 +59,9 @@ export function RecentConversationBar({ actions, inline, language, assistantName
     if (animations?.length) void Promise.allSettled(animations.map(animation => animation.finished)).then(finish);
     else finish();
   };
-  return <RecentConversationBarView actions={actions} inline={inline} language={language} panelId={id}
+  return <RecentConversationBarView actions={actions} language={language} panelId={id}
     panelRef={panel} expanded={expanded} unread={notices.length} tab={tab} onTab={setTab}
-    onBrowse={() => {
-      panel.current?.showPopover();
-      requestAnimationFrame(() => panel.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
-    }}
-    onActivate={() => {
-      const latest = recentVisibleConversations(conversations)[0];
-      if (latest) enter(latest.id);
-      else panel.current?.showPopover();
-    }} onToggle={togglePanel}>
+    onToggle={togglePanel}>
     {present && (tab === 'notifications' ? <NotificationListView notices={notices} language={language}
       open={notice => { panel.current?.hidePopover(); openNotice(notice); }}/>
       : <RecentSessions selectedId={selectedId} register={onRecentList} enter={enter}>
