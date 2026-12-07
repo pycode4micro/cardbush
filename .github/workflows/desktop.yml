@@ -69,7 +69,7 @@ jobs:
         env:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-        run: npx electron-builder --config electron-builder.release.yml --win nsis --x64 --publish never
+        run: npx electron-builder --config packaging/electron-builder.release.yml --win nsis --x64 --publish never
       - name: Linux AppImage
         if: runner.os == 'Linux'
         run: npx electron-builder --linux AppImage --x64 --publish never

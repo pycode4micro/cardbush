@@ -49,7 +49,7 @@ they are not prerequisites for preparing a Windows-only Store submission.
    events, request-size recovery, process ownership, file boundaries, plugin/MCP
    behavior, platform contracts and Electron UI regression tests.
 3. Build signed NSIS on Windows x64 and AppImage on Linux x64. Tagged Windows
-   builds use `electron-builder.release.yml`, require a publisher certificate,
+   builds use `packaging/electron-builder.release.yml`, require a publisher certificate,
    and audit the installer and packaged EXE/DLL/Node binaries. A missing signing
    identity is a release failure, not a reason to fall back to the development build.
 4. Launch packaged binaries with isolated user data and no provider credentials.

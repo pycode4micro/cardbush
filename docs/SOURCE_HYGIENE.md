@@ -43,7 +43,7 @@
 | StreamingLab 与 history/streaming replay | 独立诊断入口、导出脚本和回归夹具 |
 | `scripts/helpers/assistant-submission.cjs`、`assistant-shortcuts.cjs` | Assistant 测试入口通过计算文件名加载 |
 | 协议兼容层、数据迁移、Office 兼容预览 | 已有数据、已发布协议或兼容路由仍依赖它们 |
-| `cardbush-subproj-demo` | 独立实验项目，不属于产品运行时；不能因主应用无引用而推断已下线 |
+| `docs/examples/cardbush-subproj-demo` | 独立实验项目，不属于产品运行时；不能因主应用无引用而推断已下线 |
 
 其余动态消息键按键前缀和运行时组合核对，没有因缺少完整字面量引用而批量删除。
 

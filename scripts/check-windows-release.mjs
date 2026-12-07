@@ -14,13 +14,13 @@ export function signingReadiness(config, env = process.env) {
   const configured = Boolean(env.WIN_CSC_LINK?.trim() || env.CSC_LINK?.trim()
     || options.certificateFile || options.certificateSha1 || options.certificateSubjectName
     || options.sign || win.azureSignOptions);
-  if (!configured) throw Error('Windows release signing is not configured. Set WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD in the private build environment, or configure a certificate-store/cloud signing provider in electron-builder.release.yml. No public EXE was built. Do not use a self-signed development certificate for public distribution.');
+  if (!configured) throw Error('Windows release signing is not configured. Set WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD in the private build environment, or configure a certificate-store/cloud signing provider in packaging/electron-builder.release.yml. No public EXE was built. Do not use a self-signed development certificate for public distribution.');
   return { configured: true, verified: false };
 }
 
 export async function checkWindowsRelease(root, channel, env = process.env) {
   if (channel === 'exe') {
-    const config = await getConfig(root, 'electron-builder.release.yml');
+    const config = await getConfig(root, 'packaging/electron-builder.release.yml');
     return { channel, ...signingReadiness(config, env), pending: ['Trusted publisher identity, timestamp and actual output signatures'] };
   }
   if (channel !== 'store-msix') throw Error('Choose --channel exe or --channel store-msix.');

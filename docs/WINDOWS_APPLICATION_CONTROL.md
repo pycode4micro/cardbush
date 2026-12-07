@@ -16,7 +16,7 @@
 - 开发构建会单独记录失败候选的源码版本和二进制摘要，避免每次打开 GUI 都重新构建；任一 C# 源码、构建脚本或候选文件变化都会使记录失效。修复签名/组件后使用 `npm run gui:rebuild` 重新验证。普通 `npm run build`、CI 和发布验收仍严格要求启动检查通过；编译错误和协议不匹配在开发启动中也会失败。
 - 进程保护层将明确的策略错误 `4551`、`1260` 标为 `process_application_control_blocked`，将签名错误 `577` 标为 `process_signature_rejected`，保留原始错误码和目标程序路径。普通权限不足、文件缺失、未知启动失败不会被误报为应用控制。此识别只针对辅助程序返回的创建进程错误；程序启动后加载 DLL 被拦截仍需结合 Windows Code Integrity 日志诊断。
 - 启动失败仍然失败，不回退到无 Job Object 保护的执行，也不重试关闭安全功能。没有增加每次执行前的全盘验签，正常工具执行路径不增加外部进程或网络请求。
-- `npm run package:win` 使用 `electron-builder.release.yml`，强制配置发布者签名，并将 EXE、DLL、Windows 原生 Node 模块纳入签名。签名后递归校验解包目录，安装程序生成后再校验安装包；有遗漏或无效签名即终止构建。
+- `npm run package:win` 使用 `packaging/electron-builder.release.yml`，强制配置发布者签名，并将 EXE、DLL、Windows 原生 Node 模块纳入签名。签名后递归校验解包目录，安装程序生成后再校验安装包；有遗漏或无效签名即终止构建。
 - GitHub Actions 的 `v*` 标签发布使用同一强制签名配置。普通分支和 PR 的安装包仅用于内部开发验证，不进入自动公开发布；`package:dir` 保留内部开发用途。
 
 ## 发布者需要完成的配置

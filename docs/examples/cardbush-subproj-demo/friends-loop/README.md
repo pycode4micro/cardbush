@@ -25,7 +25,7 @@ v5 的 `environment-service.mjs` 导入 `../v4/environment-service.mjs`，因此
 在仓库根目录执行以下命令，只读取文件并比对哈希，不创建运行数据、不访问网络、不调用模型：
 
 ```sh
-node cardbush-subproj-demo/friends-loop/verify-archive.mjs
+node docs/examples/cardbush-subproj-demo/friends-loop/verify-archive.mjs
 ```
 
 归档从 `/opt/friends-loop-demo-20261104` 提取源码、模板、原始报告、文本审计、终轮和产物。未携带 `model.private.json`、SQLite 数据库、日志及原有 ZIP。导出时检查了私有模型配置值与常见凭据格式，未发现匹配。Git 属性固定快照文件使用 LF，以保持原始哈希。

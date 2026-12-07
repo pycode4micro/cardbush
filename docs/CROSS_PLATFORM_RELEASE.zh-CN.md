@@ -23,7 +23,7 @@ Windows Store MSIX 使用 [MSIX 流程](MSIX_STORE_RELEASE.zh-CN.md)及准确包
 
 1. `npm ci`、`npm run runtime-tools:install`、`npm run build` 和类型检查。
 2. `npm run test:release`：Runtime、权限、取消、畸形 Provider 事件、请求大小恢复、进程归属、文件边界、插件/MCP、平台契约及 Electron UI。
-3. Windows x64 构建签名 NSIS，Linux x64 构建 AppImage。Windows tag 构建使用 `electron-builder.release.yml`，必须有发布者证书并审计安装器和 EXE/DLL/Node。缺签名即发布失败，不能回退开发包冒充。
+3. Windows x64 构建签名 NSIS，Linux x64 构建 AppImage。Windows tag 构建使用 `packaging/electron-builder.release.yml`，必须有发布者证书并审计安装器和 EXE/DLL/Node。缺签名即发布失败，不能回退开发包冒充。
 4. 用隔离用户数据、无 Provider 凭据启动打包产物，检查 renderer、Runtime/Product Host IPC、Unicode 终端、内置搜索和清理退出。
 5. 隔离 Windows CI 配置下安装到含空格目录、启动已安装程序并卸载，不操作用户日常安装。
 6. 在 Xvfb 下启动真实 AppImage（可解包回退）；生产和发布启动器都不能禁用 Chromium sandbox。

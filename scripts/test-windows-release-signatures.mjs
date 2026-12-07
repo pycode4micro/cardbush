@@ -30,12 +30,12 @@ test('trusted RSA and ECC are accepted, while invalid or incomplete signature ev
 });
 
 test('user Windows installers enforce signing; development and Store upload staging remain separate', async () => {
-  const profile = await getConfig(process.cwd(), 'electron-builder.release.yml');
+  const profile = await getConfig(process.cwd(), 'packaging/electron-builder.release.yml');
   await validateConfiguration(profile, { debugLogger: { isEnabled: false } });
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(profile.win.forceCodeSigning, true);
   assert.deepEqual(profile.win.signExts, ['.exe', '.dll', '.node']);
-  assert.ok(packageJson.scripts['package:win'].includes('electron-builder.release.yml'));
+  assert.ok(packageJson.scripts['package:win'].includes('--config packaging/electron-builder.release.yml'));
   assert.ok(!packageJson.scripts['package:dir'].includes('electron-builder.release.yml'));
   assert.equal(profile.afterSign, 'scripts/windows-release-signature-check.cjs');
   assert.equal(profile.artifactBuildCompleted, profile.afterSign);
