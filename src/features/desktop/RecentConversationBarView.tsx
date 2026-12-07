@@ -1,22 +1,19 @@
-import { useId, useState, type ReactNode, type Ref } from 'react';
+import { useState, type ReactNode, type Ref } from 'react';
 import { Bell, X, CircleAlert, CircleCheck, MessageCircleQuestion } from 'lucide-react';
 import { EventReadButton } from '../automations/ConversationEventInbox';
 import { sessionAttentionLabel } from '../sessionAttention';
 import type { WorkspaceNotice } from './workspaceNotifications';
-import type { AppLanguage, ConversationSummary } from '../../types';
+import type { AppLanguage } from '../../types';
 import { uiText } from '../../i18n';
 
-export type RecentTab = 'sessions' | 'notifications';
-
-export function RecentConversationBarView({ actions, language, panelId, panelRef, expanded, unread, tab, onTab, onToggle, children }: {
+export function RecentConversationBarView({ actions, language, panelId, panelRef, expanded, unread, onToggle, children }: {
   language: AppLanguage; panelId: string; panelRef: Ref<HTMLElement>; expanded: boolean;
   actions?: ReactNode;
   unread: number;
-  tab: RecentTab; onTab(tab: RecentTab): void; onToggle(value: boolean): void; children: ReactNode;
+  onToggle(value: boolean): void; children: ReactNode;
 }) {
-  const t = uiText(language), tabId = useId();
-  const tabs = [{ id: 'sessions', label: t('conversationSearchDialog.chats') }, { id: 'notifications', label: t('recentBar.notifications') }] as const;
-  const listLabel = unread ? t('recentBar.inboxUnread', { count: unread }) : t('recentBar.inbox');
+  const t = uiText(language);
+  const listLabel = unread ? t('recentBar.inboxUnread', { count: unread }) : t('recentBar.notifications');
   return <div className="recent-bar">
     <button className="frame-chip conversation-inbox-trigger no-drag" type="button" popoverTarget={panelId}
       data-unread={unread > 0 || undefined} aria-haspopup="dialog" aria-controls={panelId} aria-expanded={expanded}
@@ -24,33 +21,18 @@ export function RecentConversationBarView({ actions, language, panelId, panelRef
       <Bell aria-hidden="true"/>{unread > 0 && <i className="recent-unread-dot" aria-hidden="true"/>}
     </button>
     <aside className="recent-turn-drawer no-drag" ref={panelRef} id={panelId} popover="auto" role="dialog"
-      aria-label={t('recentBar.inbox')} onToggle={event => {
+      aria-label={t('recentBar.notifications')} onToggle={event => {
         if (event.target === event.currentTarget) onToggle(event.newState === 'open');
       }}>
       <div className="recent-panel-header">
+        <h2>{t('recentBar.notifications')}{unread > 0 && <span className="recent-unread-count">{new Intl.NumberFormat(language, { notation: 'compact' }).format(unread)}</span>}</h2>
         <div className="recent-bar-actions">
           {actions}
           <button className="recent-panel-close" type="button" popoverTarget={panelId} popoverTargetAction="hide"
             aria-label={t('common.close')} title={t('common.close')}><X aria-hidden="true"/></button>
         </div>
       </div>
-      <div className="recent-tabs" role="tablist" aria-label={t('recentBar.inbox')} onKeyDown={event => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-        event.preventDefault();
-        const index = tabs.findIndex(item => item.id === tab);
-        const next = tabs[event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
-          (index + tabs.length + (event.key === 'ArrowRight' ? 1 : -1)) % tabs.length].id;
-        onTab(next); event.currentTarget.querySelector<HTMLElement>('[data-recent-tab="'+next+'"]')?.focus();
-      }}>
-        {tabs.map(item => <span key={item.id} id={tabId + item.id} role="tab" data-recent-tab={item.id}
-          aria-controls={panelId + '-content'} aria-selected={tab === item.id} tabIndex={tab === item.id ? 0 : -1}
-          onPointerEnter={event => { if (event.pointerType === 'mouse' && tab !== item.id) onTab(item.id); }}
-          onFocus={() => onTab(item.id)} onClick={() => onTab(item.id)}>{item.label}{item.id === 'notifications' && unread > 0 &&
-            <span className="recent-unread-count">{new Intl.NumberFormat(language, { notation: 'compact' }).format(unread)}</span>}</span>)}
-      </div>
-      <section role="tabpanel" id={panelId + '-content'} aria-labelledby={tabId + tab}>
-        {children}
-      </section>
+      {children}
     </aside>
   </div>;
 }
@@ -86,9 +68,4 @@ export function NotificationListView({ notices, language, open }: {
       })}</ol>}
     {notices.length > limit && <button className="recent-turn-more" type="button" onClick={() => setLimit(value => value + 40)}>{t('recentBar.moreNotifications')}</button>}
   </div>;
-}
-
-export function ConversationRowContent({ title, conversation, language }: { title: string; conversation: ConversationSummary; language: AppLanguage }) {
-  return <><strong className="recent-row-copy">{title}</strong>
-    <RowTime at={conversation.updatedAt} language={language}/></>;
 }

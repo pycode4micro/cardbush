@@ -490,10 +490,15 @@ runElectronFixture(app, async () => {
     await until(`document.querySelector("${summaryRow} .work-summary-subagent-status")?.textContent === "已完成" && !${badge}`);
     assert.equal(await read(transcriptRows), rowCount, 'dispatch, continuations and completion add no transcript rows');
     assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要');
-    await read(`fixture.tasks.push({...fixture.tasks[0],taskId:'task-new',childSessionId:'child-new',agentName:'新子任务',remote:undefined,status:'running',terminal:false,createdAt:new Date().toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
+    await read(`fixture.tasks.push({taskId:'task-new',childSessionId:'child-new',agentName:'新子任务',origin:'subagent',
+      parentSessionId:'personal-assistant',parentTurnId:'next-turn',status:'running',terminal:false,
+      createdAt:new Date(Date.parse(fixture.tasks[1].completedAt)+1).toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
+    assert.equal(await read(`document.querySelector("${summaryRow} strong").textContent`), '新子任务');
     assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要（1 个子 Agent 运行中或排队）');
-    await click('.work-summary-subagent-task:has(.work-summary-subagent-status.complete)');
+    await click('.work-summary-subagents .work-summary-history-more');
+    await until('document.querySelector(".work-summary-task-history:popover-open .work-summary-subagent-status.complete")');
+    await click('.work-summary-task-history:popover-open .work-summary-subagent-task');
     assert.equal(await read(`${badge}.textContent`), '1', 'opening a finished child leaves the active count intact');
     await read(`fixture.tasks[2]={...fixture.tasks[2],status:'completed',terminal:true,completedAt:new Date().toISOString()};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`!${badge}`);
@@ -501,8 +506,10 @@ runElectronFixture(app, async () => {
     await until('!document.querySelector(".conversation-work-summary")');
     await read(`document.querySelector('[data-work-summary-toggle]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}));void 0`);
     await until('document.querySelector(".conversation-work-summary.soft-panel-visible .work-summary-subagent-list")');
-    assert.equal(await read('document.querySelectorAll(".work-summary-subagent-list .work-summary-subagent-status.complete").length'), 2,
-      'the work summary still lists both completed child conversations');
+    assert.equal(await read('document.querySelector(".work-summary-subagents .work-summary-section-title span").textContent'), "2",
+      'summary counts both completed child conversations');
+    assert.equal(await read('document.querySelectorAll(".work-summary-subagent-list .work-summary-subagent-status.complete").length'), 1,
+      'the overview shows only the most recent completed child');
     await click('[data-work-summary-toggle]');
     await until('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-expanded")==="true"');
     await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));void 0');

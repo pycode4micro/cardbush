@@ -109,7 +109,7 @@ import { RightInspectorResizer } from './components/RightInspectorResizer';
 import { WindowSidebarToggle } from './components/WindowSidebarToggle';
 import { WindowFrame } from './components/WindowFrame';
 import { WorkspaceChatNavigation } from './features/sidebar/WorkspaceChatNavigation';
-import { RecentConversationBar, type RecentListOutlet } from './features/desktop/RecentConversationBar';
+import { RecentConversationBar } from './features/desktop/RecentConversationBar';
 import { WindowConversationBar } from './features/desktop/WindowConversationBar';
 import { AssistantStageButton } from './features/desktop/AssistantStageButton';
 import { quickInputState } from './features/composer/quickInputState';
@@ -1941,7 +1941,6 @@ function CardbushApp() {
   const chatActionsSlot = !workspacePage && section !== 'home' && section !== 'chat' && section !== 'assistant' && !settingsOpen
     ? <span className="window-chat-actions no-drag" ref={setChatActionsTarget}/> : null;
   const [projectsHost, setProjectsHost] = useState<HTMLDivElement | null>(null);
-  const [recentList, setRecentList] = useState<RecentListOutlet | null>(null);
   const hasWorkspaceSidebar = navigationSection !== 'team' && navigationSection !== 'md-presentation';
   const showChatRail = sidebarCollapsed || hasWorkspaceSidebar;
   const [requestedTurn, setRequestedTurn] = useState<{ sessionId: string; turnId: string } | null>(null);
@@ -1987,9 +1986,7 @@ function CardbushApp() {
   }, [createConversation]);
   const projectsActive = currentPage.section === 'home' && homeShowsProjects;
   const conversationInbox = <RecentConversationBar key={JSON.stringify([currentPage, inspectorOpen && inspectorCover])}
-    actions={chatActionsSlot} language={language} assistantName={assistantProfile.name}
-    selectedId={assistantVisible ? PERSONAL_ASSISTANT_SESSION : chat.activeConversationId}
-    onRecentList={setRecentList} notices={chat.workspaceNotices} openNotice={openWorkspaceNotice} open={openRecentConversation}/>;
+    actions={chatActionsSlot} language={language} notices={chat.workspaceNotices} openNotice={openWorkspaceNotice}/>;
   const workspaceNavigation = <WorkspaceChatNavigation language={language} projectsActive={projectsActive}
     onProjects={() => showProjectPage()} onNewChat={handleSidebarCreateConversation}/>;
   const handleSearchOpenFiles = useCallback(() => {
@@ -2119,7 +2116,7 @@ function CardbushApp() {
       >
           <WindowSidebarToggle language={language} collapsed={sidebarCollapsed} onToggle={toggleSidebar}/>
           <CompactSidebarBackdrop visible={(drawerLayout || (!settingsOpen && inspectorCover)) && !sidebarCollapsed} language={language} onClose={collapseSidebar} />
-          {(showChatRail || recentList || projectsHost) && <ChatSidebar showRail={showChatRail} recentList={recentList}
+          {(showChatRail || projectsHost) && <ChatSidebar showRail={showChatRail}
             showSessionGroups={!sidebarCollapsed} onOpenSidebarConversation={openRecentConversation}
             language={language}
             section={projectsActive ? 'projects' : navigationSection} workspaceNavigation={workspaceNavigation} assistantEntry={assistantEntry}

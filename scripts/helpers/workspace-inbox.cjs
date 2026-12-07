@@ -19,7 +19,7 @@ exports.seed = (root, sessionId) => {
 };
 
 exports.verify = async ({ win, read, visible, wait, click, sessionId, showQuickPanel }) => {
-  const list = '.conversation-inbox-trigger', unread = list + '[data-unread]', inbox = '[data-recent-tab=notifications][aria-selected=true]';
+  const list = '.conversation-inbox-trigger', unread = list + '[data-unread]', inbox = '.recent-turn-drawer:popover-open .recent-notifications';
   await visible(unread);
   // Restore one real session hint and an older client's mirrored hint for the same isolated run.
   const hint = (id, turnId) => ({sessionId:id,turnId,kind:'completed',title:id,body:'Background result',updatedAt:new Date().toISOString()});
@@ -49,7 +49,11 @@ exports.verify = async ({ win, read, visible, wait, click, sessionId, showQuickP
   await click('.recent-notifications .event-result-ack');
   await visible('.recent-notifications-empty');
   assert.equal(await read("!!document.querySelector('.conversation-inbox-trigger[data-unread],.conversation-event-inbox')"), false, 'acknowledging in the list clears the badge and source card');
-  await read("document.querySelector('[data-recent-tab=notifications]').focus();document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'ArrowRight'}));");
-  await visible('[data-recent-tab=sessions][aria-selected=true]');
+  assert.equal(await read("document.querySelector('.recent-panel-header h2').textContent"), '消息');
+  assert.equal(await read("document.querySelector('.recent-turn-drawer [role=tablist], .recent-turn-drawer .conversation-row')"), null);
+  await read("document.querySelector('.recent-panel-close').focus();void 0");
+  win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+  win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+  await wait(() => read("!document.querySelector('.recent-turn-drawer:popover-open')"), 'Escape closes messages');
   console.log('Desktop notifications passed: source navigation, scheduler receipts, session completion, legacy deduplication, keyboard and reading-track geometry.');
 };

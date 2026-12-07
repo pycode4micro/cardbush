@@ -139,19 +139,18 @@ app.whenReady().then(async () => {
         const draftKey = activeId || '__new__', draft = drafts[draftKey] || '', setDraft = text => setDrafts(current => ({ ...current, [draftKey]:text }));
         const routing = useNavigationFixture({ activeId, setActiveId, conversations, setConversations, projectItems:projects, setProjectItems, setDraftsByConversation:setDrafts, setSection });
         const [projectsHost,setProjectsHost] = React.useState(null);
-        const [recentHost, setRecentHost] = React.useState(null);
         window.routing = routing; window.clearActive = () => setActiveId('');
         React.useLayoutEffect(() => { navigationRenders.push({ id:activeId, projectDir:routing.projectDir }); });
         window.changeDraft = setDraft; window.changeTheme = setTheme; window.showWelcome = setShown; window.draftValue = draft;
         return h('div', { className: 'app theme-' + theme },
           h('main', { className: 'desktop-shell' },
-            h(ChatSidebar, { projectsHost, recentList: recentHost && {element:recentHost, selectedId:activeId, limit:40, select:routing.openConversation, more:noop}, language:'zh', section, activeConversationId:activeId, projects, conversations, changeReportsByConversation:{},
+            h(ChatSidebar, { projectsHost, showSessionGroups:true, language:'zh', section, activeConversationId:activeId, projects, conversations, changeReportsByConversation:{},
               runningConversationIds:running, onConversationWorkspaceChange:(id, project)=>routing.chat.setConversationProject(id, project?.rootPath??null, project?.id??null),
               onSectionChange:setSection, onConversationChange:routing.openConversation,
               workspaceNavigation:h(WorkspaceChatNavigation, {language:'zh',projectsActive:false,onProjects:noop,onNewChat:routing.newChat}),
               onAddProject:noop, onProjectAction:routing.handleProjectAction,
               onDeleteConversation:noop, onRenameConversation:async()=>true, onOpenConversationChanges:noop, onOpenSettings:noop }),
-            h('div',{ref:setProjectsHost}), h('aside', {className:'recent-turn-drawer', ref:setRecentHost}),
+            h('div',{ref:setProjectsHost}),
             h('section', { className: 'main-stage' }, h('div', { className: 'chat-panel' },
               h(TopBar, { title:'新会话', language:'zh', inspectorOpen:true, onToggleInspector:noop,
                 workspaceControl:!shown && h(WorkspaceLocationButton, {key:activeId, placement:'toolbar', language:'zh', projects:projects.filter(p=>!p.missing),
@@ -186,7 +185,7 @@ app.whenReady().then(async () => {
     }
     await run("routing.openConversation('saved-project-chat')");
     await until("routing.chat.activeConversationId === 'saved-project-chat'", 'open project history');
-    await until("document.querySelectorAll('.recent-session-rows .conversation-row').length === 2", 'project and independent history shown together in the recent drawer');
+    await until("document.querySelectorAll('.recent-session-rows .conversation-row').length === 2", 'project and independent history shown together in the expanded sidebar');
     await run("routing.openConversation('saved-task-chat')");
     await until("routing.chat.activeConversationId === 'saved-task-chat' && routing.projectDir === ''", 'independent history restores its own context');
     assert.equal(await run("document.querySelectorAll('.recent-session-rows .conversation-row').length"), 2, 'history stays visible across selection');

@@ -111,7 +111,7 @@ assert.match(presence, /exitDurationMs\s*=\s*240/);
 assert.match(presence, /setTimeout\([\s\S]*setMounted\(false\)/);
 assert.match(presence, /prefersReducedMotion\(\)/);
 assert.match(read('src', 'shared', 'motionPreference.ts'), /prefers-reduced-motion/);
-assert.match(app, /\(showChatRail \|\| recentList \|\| projectsHost\) && <ChatSidebar showRail=\{showChatRail\}/);
+assert.match(app, /\(showChatRail \|\| projectsHost\) && <ChatSidebar showRail=\{showChatRail\}/);
 assert.match(app, /inspectorPresence\.mounted/);
 assert.match(app, /workSummaryPresence\.mounted/);
 assert.equal(
@@ -260,7 +260,7 @@ assert.match(
 );
 assert.match(
   summary,
-  /className="work-summary-section outputs"[\s\S]*?data-testid="work-summary-subagents"/,
+  /className="work-summary-section outputs"[\s\S]*?<WorkSummaryTaskGroup[^>]*tasks=\{subagentTasks\}/,
   'Summary keeps outputs and subagent dispatches; execution history belongs to the turn',
 );
 assert.doesNotMatch(summary, /work-summary-tool-list|Tool activity|executions\.length/,

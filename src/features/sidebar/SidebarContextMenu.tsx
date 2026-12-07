@@ -21,7 +21,6 @@ type SidebarContextMenuState = {
   items: SidebarContextMenuItem[];
   anchor?: HTMLButtonElement;
   focusFirst?: boolean;
-  drawerHost?: HTMLElement | null;
   trigger?: HTMLElement;
 };
 export type SidebarMenuEvent = MouseEvent | KeyboardEvent<HTMLElement>;
@@ -66,7 +65,7 @@ export function useSidebarContextMenu() {
     const rect = trigger.getBoundingClientRect();
     const x = 'clientX' in event ? event.clientX + 2 : rect.left;
     const y = 'clientY' in event ? event.clientY + 2 : rect.bottom;
-    setContextMenu({ id, items, x, y, trigger, drawerHost: trigger.closest<HTMLElement>('.recent-turn-drawer') });
+    setContextMenu({ id, items, x, y, trigger });
   }
 
   function runContextMenuItem(item: SidebarContextMenuItem) {
@@ -82,7 +81,7 @@ export function useSidebarContextMenu() {
 
   const menu = contextMenu && createPortal(
     <SidebarContextMenu menu={contextMenu} onSelect={runContextMenuItem} onClose={closeMenus} onDismiss={closeMenus}/>,
-    contextMenu.drawerHost ?? contextMenu.trigger?.closest('.app') ?? document.body,
+    contextMenu.trigger?.closest('.app') ?? document.body,
   );
   return { menu, openContextMenu, closeMenus };
 }
@@ -104,9 +103,6 @@ function SidebarContextMenu({
     const node = ref.current;
     if (!node) return;
     setSubmenu(null);
-    // A translated drawer establishes a containing block for fixed descendants.
-    // Keep DOM ownership for light-dismiss, but position the menu in the viewport's top layer.
-    if (menu.drawerHost) node.showPopover();
     const anchor = menu.anchor?.getBoundingClientRect();
     let left = anchor ? anchor.right : menu.x;
     if (anchor && left + node.offsetWidth > window.innerWidth - 8) left = anchor.left - node.offsetWidth;
@@ -114,29 +110,21 @@ function SidebarContextMenu({
     node.style.top = Math.max(8, Math.min(anchor ? anchor.top - 8 : menu.y, window.innerHeight - node.offsetHeight - 8)) + 'px';
     if (menu.focusFirst) node.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
     else if (!menu.anchor) node.focus({ preventScroll: true });
-    return () => { if (node.matches(':popover-open')) node.hidePopover(); };
   }, [menu]);
   useEffect(() => {
     window.addEventListener('resize', onDismiss);
-    const drawer = menu.drawerHost;
-    const dismissOnClose = (event: ToggleEvent) => { if (event.newState === 'closed') onDismiss(); };
-    drawer?.addEventListener('beforetoggle', dismissOnClose);
-    return () => {
-      window.removeEventListener('resize', onDismiss);
-      drawer?.removeEventListener('beforetoggle', dismissOnClose);
-    };
-  }, [onDismiss, menu.drawerHost]);
+    return () => window.removeEventListener('resize', onDismiss);
+  }, [onDismiss]);
 
   function expand(item: SidebarContextMenuItem, anchor: HTMLButtonElement, focusFirst = false) {
     if (item.disabled || !item.children?.length) { setSubmenu(null); return; }
-    setSubmenu({ id: item.key, x: 0, y: 0, items: item.children, anchor, focusFirst, drawerHost: menu.drawerHost });
+    setSubmenu({ id: item.key, x: 0, y: 0, items: item.children, anchor, focusFirst });
   }
 
   return <>
     <div
       ref={ref}
       className="sidebar-context-menu"
-      popover={menu.drawerHost ? 'manual' : undefined}
       role="menu"
       tabIndex={-1}
       aria-label={menu.anchor?.textContent ?? undefined}

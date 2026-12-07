@@ -37,7 +37,7 @@ assert.match(
 );
 assert.match(
   stylesSource,
-  /\.nav-row:focus-visible,[\s\S]*?outline:\s*2px solid color-mix\(in srgb, var\(--accent\) 34%, transparent\)/,
+  /\.nav-row:focus-visible\s*\{\s*outline:\s*2px solid color-mix\(in srgb, var\(--accent\) 34%, transparent\)/,
   'Primary navigation must use the shared theme focus ring instead of the browser default outline',
 );
 assert.match(sidebarSource, /data-shortcut="openProject" onClick=\{onAddProject\}/);
@@ -138,7 +138,7 @@ assert.doesNotMatch(
   'OS, Team, tools, and skills must not remain duplicated in primary sidebar navigation',
 );
 assert.match(sidebarSource, /cardbush_pinned_conversation_ids/);
-assert.match(sidebarSource, /pinnedProjects\.map\(project => renderProjectBlock\(project, list\)\)/);
+assert.match(sidebarSource, /pinnedProjects\.map\(project => renderProjectBlock\(project, 'navigation'\)\)/);
 assert.match(sidebarSource, /pinnedConversations\.map\(renderConversation\)/);
 assert.match(sidebarSource, /options\.pinned\s*\? uiText\(language\)\('chatSidebar\.unpinChat'\)\s*:\s*uiText\(language\)\('chatSidebar\.pinChat'\)/);
 assert.match(stylesSource, /\.window-frame-menu-popover\s*\{/);
@@ -151,8 +151,8 @@ assert.doesNotMatch(stylesSource, /\.only-talk-toggle|new-chat-mode-row|sidebar-
 assert.match(sidebarSource, /projectsHost && createPortal[\s\S]*?visibleProjects.map[\s\S]*?projectsHost\)/);
 assert.doesNotMatch(sidebarSource, /recent-inline-toggle|quickNavigation/);
 assert.match(sidebarSource, /showSessionGroups && [\s\S]*?className="sidebar-session-groups"[\s\S]*?renderSessions\(/);
-assert.match(sidebarSource, /recentList && createPortal\(renderSessions\(recentList\), recentList\.element\)/);
-assert.match(sidebarSource, /recentConversations\.slice\(0, list\.limit\)\.map\(renderConversation\)/);
+assert.doesNotMatch(sidebarSource, /createPortal\(renderSessions/);
+assert.match(sidebarSource, /recentConversations\.slice\(0, sidebarLimit\)\.map\(renderConversation\)/);
 assert.match(sidebarSource, /cardbush_conversation_read_state_v1/);
 assert.match(sidebarSource, /conversationReadReceipt\(/);
 assert.match(sidebarSource, /if \(!isCardbushForeground\(\)\) return;/,

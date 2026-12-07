@@ -51,13 +51,31 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
   assert.equal(await read('document.documentElement.scrollWidth <= innerWidth'), true);
   await click('[data-work-summary-toggle]');
   await until('document.querySelector(".work-summary-subagent-list")');
-  for (let page = 0; page < 3; page++) {
-    await click('.work-summary-subagents .work-summary-history-more');
-  }
-  const names = 'Array.from(document.querySelectorAll(".work-summary-subagent-task strong"), node => node.textContent)';
-  assert.equal(await read(`${names}.length`), 11);
-  assert.ok(await read(`${names}.includes("VeryLongUnbrokenSubagentName")`));
+  const overview = '.work-summary-subagents > .work-summary-subagent-list';
+  assert.equal(await read(`document.querySelectorAll('${overview} button').length`), 1);
+  assert.equal(await read(`document.querySelector('${overview} strong').textContent`), 'B');
+  await click('.work-summary-subagents .work-summary-history-more');
+  const history = '.work-summary-subagents .work-summary-task-history:popover-open';
+  const names = `Array.from(document.querySelectorAll('${history} .work-summary-subagent-task strong'), node => node.textContent)`;
+  await until(`${names}.length === 10`);
+  assert.ok(await read(`${names}.includes("VeryLongUnbrokenSubagentName") && !${names}.includes("B")`));
+  const fits = `(() => {const r=document.querySelector('${history}').getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;})()`;
+  assert.ok(await read(fits), 'history stays inside the viewport: ' + JSON.stringify(await read(`({r:document.querySelector('${history}').getBoundingClientRect().toJSON(), a:document.querySelector('.work-summary-subagents .work-summary-history-more').getBoundingClientRect().toJSON(), width:innerWidth,height:innerHeight,left:getComputedStyle(document.querySelector('${history}')).left})`)));
   await read('fixture.language("en");void 0');
   await until(`${names}.includes("Task task-2")`);
+  await click(history + ' header button');
+  await until(`!document.querySelector('${history}')`);
+  await read(`fixture.tasks = fixture.tasks.map(task => ({...task, agentProfileId:'registered:artist'}));window.dispatchEvent(new Event('fixture-tasks'));void 0`);
+  const employees = '.work-summary-employee-runs';
+  await until(`document.querySelector('${employees} .work-summary-subagent-main strong')?.textContent === 'B'`);
+  assert.equal(await read(`document.querySelectorAll('${employees} .work-summary-subagent-task').length`), 1);
+  await click(employees + ' .work-summary-history-more');
+  await until(`document.querySelectorAll('${employees} :popover-open .work-summary-subagent-task').length === 10`);
+  await read(`fixture.tasks.push({...fixture.tasks[0], taskId:'follow-up', createdAt:new Date(Date.parse(fixture.tasks.at(-1).createdAt)+1000).toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
+  await until(`document.querySelector('${employees} > .work-summary-subagent-list strong')?.textContent === 'A0'`);
+  assert.equal(await read(`document.querySelector('${employees} :popover-open .work-summary-subagent-main strong').textContent`), 'B');
+  assert.equal(await read(`document.querySelectorAll('${employees} :popover-open .work-summary-subagent-task').length`), 10);
+  await read(`fixture.tasks = [fixture.tasks[0]];window.dispatchEvent(new Event('fixture-tasks'));void 0`);
+  await until(`document.querySelector('${employees} .work-summary-subagent-task') && !document.querySelector('${employees} .work-summary-history-more')`);
   console.log('Assistant timeline passed: no per-message timestamps, long-gap/midnight separators, centered responsive themes and quick transcript grouping. Screenshots: '+directory);
 };

@@ -36,9 +36,13 @@ export function childConversationSummaries(tasks: SubagentTaskSnapshot[]) {
     const original = group[0];
     const current = [...group].reverse().find(task => task.status === 'running' && !isQueuedSubagentTask(task))
       ?? [...group].reverse().find(task => task.status === 'running') ?? group[group.length - 1];
-    // Retain the entry's position and inspector identity; the watcher follows all child turns.
+    // Open the original inspector, but rank the conversation by activity across all its turns.
+    const updatedAt = group.reduce((latest, task) => {
+      const activity = task.updatedAt || task.completedAt || task.startedAt || task.createdAt || '';
+      return activity > latest ? activity : latest;
+    }, '');
     return { ...original, status: current.status, terminal: current.terminal,
-      responsePrompt: current.responsePrompt, errorMessage: current.errorMessage, updatedAt: current.updatedAt,
+      responsePrompt: current.responsePrompt, errorMessage: current.errorMessage, updatedAt,
       completedAt: current.completedAt, usage: current.usage, raw: current.raw };
   }).sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
 }

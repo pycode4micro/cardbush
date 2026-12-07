@@ -1,12 +1,12 @@
 const assert = require('node:assert/strict');
 
-module.exports = async ({win, read, wait, visible, click, showQuickPanel, row}) => {
-  const drawer = '.recent-turn-drawer:popover-open', menu = '.sidebar-context-menu[role=menu]';
+module.exports = async ({win, read, wait, visible, click, showSidebarSessions, row}) => {
+  const drawer = '.sidebar', menu = '.sidebar-context-menu[role=menu]';
   const pin = row + ' .conversation-pin', archive = row + ' .conversation-archive';
   const item = key => '[data-sidebar-menu-item="' + key + '"]';
   const rects = () => read(`(() => {
-    const panel = document.querySelector('${drawer}'), list = panel.querySelector('.recent-turn-scroll');
-    return [panel, list, ...list.querySelectorAll('[data-recent-session]')].map(node => {
+    const panel = document.querySelector('${drawer}'), list = panel.querySelector('.sidebar-session-groups');
+    return [panel, list, ...list.querySelectorAll('.conversation-row[data-conversation-id]')].map(node => {
       const r = node.getBoundingClientRect();
       return [r.x,r.y,r.width,r.height,node.scrollWidth,node.scrollHeight,node.scrollTop].map(Math.round);
     });
@@ -33,8 +33,7 @@ module.exports = async ({win, read, wait, visible, click, showQuickPanel, row}) 
     const layout = width === 1400 ? 'docked' : 'drawer';
     await wait(() => read(`document.querySelector('.desktop-shell').dataset.sidebarLayout === '${layout}' && !document.querySelector('.sidebar').getAnimations().length`), 'sidebar anchor settles at the new width');
     // Changing between docked and overlay modes can finish a previous light-dismiss.
-    await showQuickPanel();
-    await click('[data-recent-tab=sessions]');
+    await showSidebarSessions();
     await visible(row);
     await wait(() => read(`document.querySelector('${drawer}').getAnimations().every(a => a.playState !== 'running') && document.querySelector('${drawer}').getBoundingClientRect().right<=innerWidth`), 'drawer has settled');
     const original = await rects();
@@ -52,7 +51,7 @@ module.exports = async ({win, read, wait, visible, click, showQuickPanel, row}) 
     await wait(() => read(`document.querySelector('${pin}').getAttribute('aria-pressed') === '${pinned}'`), 'menu updates pin state');
     assert.equal(await read(`!!document.querySelector('${pin} .lucide-pin-off')`), pinned, 'pin artwork reflects the available action');
     for (const selector of [pin, archive]) assert.ok(await read(`document.querySelector('${selector} svg').getBoundingClientRect().width >= 18`));
-    assert.ok(await read(`document.querySelector('${row}').firstElementChild.matches('.recent-row-copy') && !document.querySelector('${row} small')`));
+    assert.ok(await read(`document.querySelector('${row}').querySelector('.conversation-title-text') !== null && !document.querySelector('${row} small')`));
   }
   await read(`document.querySelector('${row}').focus();void 0`);
   const key = (keyCode, modifiers = []) => {

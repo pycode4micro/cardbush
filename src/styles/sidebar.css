@@ -675,7 +675,6 @@ body.sidebar-resizing .right-inspector {
   position: fixed;
   z-index: 1400;
 }
-.sidebar-context-menu[popover] { inset: auto; margin: 0; }
 
 .sidebar-menu-button {
   box-sizing: border-box;

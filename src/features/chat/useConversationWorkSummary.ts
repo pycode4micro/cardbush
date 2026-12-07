@@ -60,7 +60,7 @@ export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement
       hover.dismiss();
     };
     const closeOverlaySummaryWithKeyboard = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !chatBodyRef.current?.querySelector('.work-summary-task-history:popover-open')) {
         setWorkSummaryVisible(false);
         hover.dismiss();
       }
@@ -71,7 +71,7 @@ export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement
       document.removeEventListener('pointerdown', closeOverlaySummary);
       document.removeEventListener('keydown', closeOverlaySummaryWithKeyboard);
     };
-  }, [showWorkSummary, workSummaryDocked, hover.dismiss]);
+  }, [showWorkSummary, workSummaryDocked, hover.dismiss, chatBodyRef]);
   useEffect(() => {
     setWorkSummaryVisible(false);
     setPinnedLayout(false);

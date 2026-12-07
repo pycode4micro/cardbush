@@ -354,13 +354,12 @@ runElectronFixture(app, async () => {
       const h = React.createElement;
       const reactRoot = createRoot(document.getElementById('root'));
       window.renderView = child => reactRoot.render(h(React.StrictMode, null, h('div', { className: 'app ' + (window.viewTheme || 'theme-dark'), style: { height: '100vh', width: '900px' } }, child)));
-      // Exercise the same project-page and pinned-drawer outlets as the desktop shell.
+      // Exercise the project page and expanded sidebar as the desktop shell.
       window.WorkspaceListFixture = function WorkspaceListFixture({pinned, ...props}) {
         const [host, setHost] = React.useState(null);
+        if (pinned) return h(views.ChatSidebar, {...props, showSessionGroups:true});
         return h('section', {className: 'sidebar'}, h('div', {ref:setHost}),
-          h(views.ChatSidebar, {...props, showRail:false, projectsHost:pinned ? null : host,
-            recentList:pinned && host ? {element:host, tab:'pinned', selectedId:props.activeConversationId,
-              limit:40, select:props.onConversationChange, enter:props.onConversationChange, more:()=>{}} : null}));
+          h(views.ChatSidebar, {...props, showRail:false, projectsHost:host}));
       };
       window.views = views;
       window.h = h;

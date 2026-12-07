@@ -1,8 +1,6 @@
 import { uiText } from '../../i18n';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import { SidebarNavRow } from './SidebarNavRow';
-import type { RecentListOutlet } from '../desktop/RecentConversationBar';
-import { ConversationRowContent } from '../desktop/RecentConversationBarView';
 import { ProfileMenu } from '../profile/ProfileMenu';
 import { SidebarApplications } from './SidebarApplications';
 import { recentVisibleConversations, setConversationsArchived, useConversationArchives } from './conversationArchives';
@@ -10,7 +8,7 @@ import { showUiError } from '../../shared/showUiError';
 import { ConversationExtractionContext, CONVERSATION_DRAG_TYPE, ExtractionMenuIcon } from '../chat/ConversationExtraction';
 import { useContext } from 'react';
 import { ConversationHostContext } from '../conversationHost';
-import { PERSONAL_ASSISTANT_SESSION, WORKSPACE_REVIEW_TURN_LIMIT } from '@cardbush/bush-protocol';
+import { WORKSPACE_REVIEW_TURN_LIMIT } from '@cardbush/bush-protocol';
 import {
   Archive,
   PanelsTopLeft,
@@ -178,7 +176,6 @@ type ConversationMenuOptions = {
 import { useSidebarContextMenu, type SidebarContextMenuItem, type SidebarMenuEvent } from './SidebarContextMenu';
 
 const inlineRecentPageSize = 6;
-type SessionList = Omit<RecentListOutlet, 'element'>;
 
 export const ChatSidebar = memo(function ChatSidebar({
   language,
@@ -202,7 +199,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   onOpenArchives,
   onOpenSearch,
   projectsHost, onOpenProject, onOpenTabWorkspace, workspaceNavigation, assistantEntry,
-  softVisible = true, showRail = true, showSessionGroups = false, recentList, onOpenSidebarConversation = onConversationChange,
+  softVisible = true, showRail = true, showSessionGroups = false, onOpenSidebarConversation = onConversationChange,
 }: {
   language: AppLanguage;
   section: AppSection | 'settings' | 'tabs' | 'projects';
@@ -227,7 +224,6 @@ export const ChatSidebar = memo(function ChatSidebar({
   showRail?: boolean;
   showSessionGroups?: boolean;
   onOpenSidebarConversation?: (id: string) => void;
-  recentList?: RecentListOutlet | null;
   onOpenArchives?: () => void;
   onOpenSearch: () => void;
   projectsHost?: HTMLElement | null;
@@ -518,7 +514,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   function conversationMenuItems(
     conversation: ConversationSummary,
     options: ConversationMenuOptions,
-    open = onConversationChange,
+    open: (id: string) => void,
   ): SidebarContextMenuItem[] {
     const items: SidebarContextMenuItem[] = [
       {
@@ -606,7 +602,8 @@ export const ChatSidebar = memo(function ChatSidebar({
     return items;
   }
 
-  function renderProjectBlock(project: ProjectItem, sidebarList?: SessionList) {
+  function renderProjectBlock(project: ProjectItem, surface: 'navigation' | 'projects') {
+    const open = surface === 'navigation' ? onOpenSidebarConversation : onConversationChange;
     const projectConversations = visibleConversations.filter(item => conversationMatchesScope(item, {
       mode: 'project', projectId: project.id, projectDir: project.rootPath,
     }));
@@ -617,10 +614,10 @@ export const ChatSidebar = memo(function ChatSidebar({
       <ProjectBlock
         key={project.id}
         project={project}
-        conversations={sidebarList ? projectConversations.filter(item => !pinnedConversationIds.has(item.id)) : projectConversations}
+        conversations={surface === 'navigation' ? projectConversations.filter(item => !pinnedConversationIds.has(item.id)) : projectConversations}
         previewConversations={projectConversations}
-        surface={sidebarList ? 'navigation' : 'projects'}
-        activeConversationId={sidebarList?.selectedId ?? activeConversationId}
+        surface={surface}
+        activeConversationId={activeConversationId}
         runningConversationIds={runningConversationIds}
         attentionByConversation={attentionByConversation}
         unreadConversationIds={unreadConversationIds}
@@ -635,7 +632,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           onProjectAction(action, project);
         }}
         onRenameProject={title => onRenameProject(project, title)}
-        onConversationChange={sidebarList?.enter ?? onConversationChange}
+        onConversationChange={open}
         onConversationArchive={toggleConversationArchive}
         onDeleteConversation={onDeleteConversation}
         onRenameConversation={onRenameConversation}
@@ -643,7 +640,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           openContextMenu(
             event,
             `conversation:${conversation.id}`,
-            conversationMenuItems(conversation, options, sidebarList?.enter),
+            conversationMenuItems(conversation, options, open),
           )
         }
         pinnedConversationIds={pinnedConversationIds}
@@ -658,7 +655,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     );
   }
 
-  function renderSessionRow(conversation: ConversationSummary, list: SessionList, drawer: boolean) {
+  function renderConversation(conversation: ConversationSummary) {
     const project = projectItems.find(item => conversationMatchesScope(conversation, {
       mode: 'project', projectId: item.id, projectDir: item.rootPath,
     }));
@@ -666,8 +663,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       <ConversationRow
         key={conversation.id}
         conversation={conversation}
-        drawer={drawer}
-        active={conversation.id === list.selectedId}
+        active={conversation.id === activeConversationId}
         running={runningConversationIds?.has(conversation.id) ?? false}
         attention={attentionByConversation?.[conversation.id]}
         unread={unreadConversationIds.has(conversation.id)}
@@ -687,10 +683,10 @@ export const ChatSidebar = memo(function ChatSidebar({
           openContextMenu(
             event,
             `conversation:${conversation.id}`,
-            conversationMenuItems(conversation, options, list.enter),
+            conversationMenuItems(conversation, options, onOpenSidebarConversation),
           )
         }
-        onClick={() => list.enter(conversation.id)}
+        onClick={() => onOpenSidebarConversation(conversation.id)}
       />
     );
   }
@@ -698,29 +694,26 @@ export const ChatSidebar = memo(function ChatSidebar({
   const trackDrag = (event: React.DragEvent) => setDraggedConversationId(event.dataTransfer.getData(CONVERSATION_DRAG_TYPE));
   const endDrag = () => { setDraggedConversationId(''); setWorkspaceDropTarget(null); };
 
-  function renderSessions(list: SessionList, inline = false) {
-    const projects = inline ? visibleProjects : pinnedProjects;
-    const expandedProjects = projects.filter(project => expandedProjectIds.has(project.id));
-    const unpinnedProjects = projects.filter(project => !project.pinned);
+  function renderSessions() {
+    const expandedProjects = visibleProjects.filter(project => expandedProjectIds.has(project.id));
+    const unpinnedProjects = visibleProjects.filter(project => !project.pinned);
     const recentConversations = visibleConversations.filter(item => !pinnedConversationIds.has(item.id) && !expandedProjects.some(project =>
       conversationMatchesScope(item, { mode: 'project', projectId: project.id, projectDir: project.rootPath })));
-    const renderConversation = (item: ConversationSummary) => renderSessionRow(item, list, !inline);
     const t = uiText(language);
     return <div className="recent-session-rows" onDragStart={trackDrag} onDragEnd={endDrag}>
       {(pinnedProjects.length > 0 || pinnedConversations.length > 0) && <section data-recent-group="pinned">
         <h3>{t('chatSidebar.pinned')}</h3>
-        {pinnedProjects.map(project => renderProjectBlock(project, list))}
+        {pinnedProjects.map(project => renderProjectBlock(project, 'navigation'))}
         {pinnedConversations.map(renderConversation)}
       </section>}
       {unpinnedProjects.length > 0 && <section data-recent-group="projects">
         <h3>{t('archivedItemsPanel.projects')}</h3>
-        {unpinnedProjects.map(project => renderProjectBlock(project, list))}
+        {unpinnedProjects.map(project => renderProjectBlock(project, 'navigation'))}
       </section>}
       <section data-workspace-drop="recent" className={workspaceDropTarget === 'recent' ? 'workspace-drop-active' : undefined} {...workspaceDropHandlers(null)}>
         {recentConversations.length > 0 && <h3>{t('recentBar.sessions')}</h3>}
-        {recentConversations.slice(0, list.limit).map(renderConversation)}
-        {!visibleConversations.length && !projects.length && list.selectedId !== PERSONAL_ASSISTANT_SESSION && <p>{t('conversationSearchDialog.noChatsYet')}</p>}
-        {recentConversations.length > list.limit && <button className="recent-turn-more" type="button" onClick={list.more}>{t('recentBar.moreChats')}</button>}
+        {recentConversations.slice(0, sidebarLimit).map(renderConversation)}
+        {recentConversations.length > sidebarLimit && <button className="recent-turn-more" type="button" onClick={() => setSidebarLimit(value => value + inlineRecentPageSize)}>{t('recentBar.moreChats')}</button>}
       </section>
     </div>;
   }
@@ -743,10 +736,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         <SidebarNavRow navSection="assets" icon={<LibraryBig/>} label={uiText(language)('assets.title')} active={section === 'assets'} onClick={() => onSectionChange('assets')}/>
         <SidebarApplications language={language}/>
         {showSessionGroups && (visibleProjects.length > 0 || visibleConversations.length > 0) && <div className="sidebar-session-groups">
-          {renderSessions({
-            selectedId: activeConversationId, enter: onOpenSidebarConversation, limit: sidebarLimit,
-            more: () => setSidebarLimit(value => value + inlineRecentPageSize),
-          }, true)}
+          {renderSessions()}
         </div>}
       </nav>
 
@@ -756,13 +746,12 @@ export const ChatSidebar = memo(function ChatSidebar({
       </div>
     </aside>}
     {projectsHost && createPortal(<div className="workspace-project-list" onDragStart={trackDrag} onDragEnd={endDrag}>
-      {visibleProjects.map(project => renderProjectBlock(project))}
+      {visibleProjects.map(project => renderProjectBlock(project, 'projects'))}
       <div className="project-list-actions">
         <button type="button" data-shortcut="openProject" onClick={onAddProject}><FolderOpen/>{uiText(language)('agentDataSettings.addProject')}</button>
         <button type="button" onClick={onOpenArchives ?? onOpenSettings}><Archive/>{uiText(language)('chatSidebar.manageArchives')}</button>
       </div>
     </div>, projectsHost)}
-    {recentList && createPortal(renderSessions(recentList), recentList.element)}
       {menu}
   </>;
 });
@@ -939,7 +928,6 @@ function ConversationRow({
   nested,
   remote = false,
   quickActionsAvailable = true,
-  drawer = false,
   showHoverPreview = true,
   projectLabel,
   hostLabel,
@@ -963,7 +951,6 @@ function ConversationRow({
   nested?: boolean;
   remote?: boolean;
   quickActionsAvailable?: boolean;
-  drawer?: boolean;
   showHoverPreview?: boolean;
   projectLabel?: string;
   hostLabel?: string;
@@ -987,7 +974,7 @@ function ConversationRow({
   const [renameDraft, setRenameDraft] = useState(displayTitle);
   const [renamePending, setRenamePending] = useState(false);
   const [renameFailed, setRenameFailed] = useState(false);
-  const hoverPreview = useHoverPreview(!showHoverPreview || editingTitle || drawer, { interactive: true });
+  const hoverPreview = useHoverPreview(!showHoverPreview || editingTitle, { interactive: true });
   const changeCount = changeReports?.reduce((sum, report) => sum + report.fileCount, 0) ?? 0;
   const beginRename = useCallback(() => {
     setRenameDraft(displayTitle);
@@ -1044,7 +1031,7 @@ function ConversationRow({
     <div
       {...(showHoverPreview ? hoverPreview.triggerProps : undefined)}
       className={`conversation-row ${nested ? 'nested' : ''} ${active ? 'active' : ''} ${running ? 'running' : ''} ${unread ? 'unread' : ''}${remote ? ' remote-conversation' : ''}${quickActionsAvailable ? '' : ' without-quick-actions'}`}
-      data-recent-session={drawer ? conversation.id : undefined}
+      data-conversation-id={conversation.id}
       draggable={!remote && !editingTitle}
       onDragStart={event => { hoverPreview.close(); event.dataTransfer.effectAllowed = 'copyMove'; event.dataTransfer.setData(CONVERSATION_DRAG_TYPE, conversation.id); }}
       role="button"
@@ -1132,7 +1119,7 @@ function ConversationRow({
             <X size={12} />
           </button>
         </form>
-      ) : drawer ? <ConversationRowContent title={displayTitle} conversation={conversation} language={language}/> : (
+      ) : (
         <ScrollingConversationTitle title={displayTitle} />
       )}
       {!editingTitle && running && attention?.kind !== 'interaction' && attention?.kind !== 'error' && (

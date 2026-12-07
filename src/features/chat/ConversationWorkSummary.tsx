@@ -4,13 +4,9 @@ import { ConversationHostContext } from '../conversationHost';
 import { localCanvasFilePath } from '../inspector/inspectorTargets';
 import {
   CalendarClock,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   FileOutput,
-  LoaderCircle,
-  CircleStop,
-  TriangleAlert,
 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useMemo, useState, type HTMLAttributes } from 'react';
 
@@ -34,7 +30,7 @@ import {
   openWorkSummaryInspector,
   SUBAGENT_DISPATCH_UI_EVENT,
 } from '../subagents/subagentObservabilityEvents';
-import { childConversationSummaries, subagentTaskPresentation } from '../subagents/subagentTaskPresentation';
+import { childConversationSummaries } from '../subagents/subagentTaskPresentation';
 import { FileTypeIcon } from '../chatMessages/FileTypeIcon';
 import { openInspector, openMediaInspector } from '../inspector/inspectorEvents';
 import type { ProjectPathAlias } from '../conversationScope';
@@ -44,7 +40,7 @@ import { isEmployeeTask } from '../team/employeePresentation';
 import { withConversationAgentNames } from '../team/toolAgentActivity';
 import { conversationTaskPlan } from './conversationTaskPlan';
 import { RuntimeTaskPlan } from './TurnRuntimeDetails';
-const subagentTaskPageSize = 3;
+import { WorkSummaryTaskGroup } from './WorkSummaryTaskGroup';
 const outputPageSize = 5;
 const noPathAliases: ProjectPathAlias[] = [];
 
@@ -88,17 +84,11 @@ export function ConversationWorkSummary({
   const host = useContext(ConversationHostContext);
   const t = uiText(language);
   const openSummary = host?.openWorkSummary ?? openWorkSummaryInspector;
-  const [visibleSubagentTaskCount, setVisibleSubagentTaskCount] = useState(subagentTaskPageSize);
   const [outputsExpanded, setOutputsExpanded] = useState(false);
   const fetchedTasks = useSubagentTaskFeed(sessionId, subagentObservabilityAvailable && subagentTaskSnapshots === undefined);
   const taskFeed = subagentTaskSnapshots ?? fetchedTasks;
   const allTasks = useMemo(() => childConversationSummaries(withConversationAgentNames(taskFeed, messages)), [taskFeed, messages]);
   const subagentTasks = allTasks.filter(task => !isEmployeeTask(task));
-  const visibleSubagentTasks = subagentTasks.slice(0, visibleSubagentTaskCount);
-  const remainingSubagentTaskCount = Math.max(
-    0,
-    subagentTasks.length - visibleSubagentTasks.length,
-  );
   const changeSummary = useMemo(
     () => summarizeChangeReports(changeReports),
     [changeReports],
@@ -112,7 +102,6 @@ export function ConversationWorkSummary({
     [taskPlan, messages, running, activeTurnId]);
 
   useEffect(() => {
-    setVisibleSubagentTaskCount(subagentTaskPageSize);
     setOutputsExpanded(false);
   }, [sessionId]);
 
@@ -211,74 +200,11 @@ export function ConversationWorkSummary({
               )}
             </div>
 
-            <TeamWorkSummary key={sessionId} messages={messages} tasks={allTasks.filter(isEmployeeTask)} sessionId={sessionId} language={language} />
-            {subagentTasks.length > 0 && (
-              <div className="work-summary-section work-summary-subagents" data-testid="work-summary-subagents">
-                <div className="work-summary-section-title">
-                  <strong>{uiText(language)('conversationWorkSummary.subagentDispatches')}</strong>
-                  <span>{subagentTasks.length}</span>
-                </div>
-                <div className="work-summary-subagent-list">
-                  {visibleSubagentTasks.map((task) => {
-                    const status = subagentTaskPresentation(task, language);
-                    return (
-                      <button
-                        className="work-summary-subagent-task"
-                        type="button"
-                        key={subagentTaskIdentity(task)}
-                        onClick={() => openSummary({
-                          kind: 'subagent-task',
-                          sessionId,
-                          task,
-                          title: subagentTaskTitle(task, language),
-                        })}
-                      >
-                        <span className={`work-summary-subagent-state ${status.tone}`}>
-                          {subagentTaskActive(task)
-                            ? <LoaderCircle className="spin" size={13} />
-                            : task.status === 'failed'
-                              ? <TriangleAlert size={13} />
-                              : task.status === 'stopped'
-                                ? <CircleStop size={13} />
-                                : <CheckCircle2 size={13} />}
-                        </span>
-                        <span className="work-summary-subagent-main">
-                          <strong>{subagentTaskTitle(task, language)}</strong>
-                          {task.origin === 'team' && (
-                            <span className="work-summary-subagent-tags">
-                              {task.teamId && <em>{uiText(language)('conversationWorkSummary.team')}{task.teamId}</em>}
-                              {task.teamMemberId && <em>{uiText(language)('conversationWorkSummary.member')} · {task.teamMemberId}</em>}
-                              {task.agentProfileId && <em>{uiText(language)('conversationWorkSummary.profile')}{task.agentProfileId}</em>}
-                            </span>
-                          )}
-                          <small title={task.requestPrompt || task.errorMessage}>
-                            {task.requestPrompt || task.errorMessage || status.label}
-                          </small>
-                        </span>
-                        <span className={`work-summary-subagent-status ${status.tone}`}>
-                          {status.label}
-                        </span>
-                        <ChevronRight size={14} />
-                      </button>
-                    );
-                  })}
-                </div>
-                {remainingSubagentTaskCount > 0 && (
-                  <button
-                    className="work-summary-history-more"
-                    type="button"
-                    onClick={() => setVisibleSubagentTaskCount(
-                      (current) => current + subagentTaskPageSize,
-                    )}
-                  >
-                    {uiText(language)('conversationWorkSummary.showEarlierTasks', { value1: Math.min(subagentTaskPageSize, remainingSubagentTaskCount) })}
-                    <ChevronDown size={13} />
-                  </button>
-                )}
-              </div>
-            )}
-
-
+            <TeamWorkSummary key={sessionId} messages={messages} sessionId={sessionId} language={language} />
+            <WorkSummaryTaskGroup key={sessionId + ':employees'} employees tasks={allTasks.filter(isEmployeeTask)}
+              language={language} onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
+            <WorkSummaryTaskGroup key={sessionId + ':subagents'} tasks={subagentTasks}
+              language={language} onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
         </section>
       </div>
     </aside>
@@ -431,10 +357,6 @@ function subagentTaskMatches(left: SubagentTaskSnapshot, right: SubagentTaskSnap
   );
 }
 
-function subagentTaskIdentity(task: SubagentTaskSnapshot) {
-  return task.taskId || task.toolCallId || `${task.parentTurnId}:${task.status}`;
-}
-
 function subagentTaskTime(task: SubagentTaskSnapshot) {
   const parsed = Date.parse(task.updatedAt || task.createdAt || '');
   return Number.isFinite(parsed) ? parsed : 0;
@@ -442,14 +364,4 @@ function subagentTaskTime(task: SubagentTaskSnapshot) {
 
 function subagentTaskActive(task: SubagentTaskSnapshot) {
   return task.status === 'running';
-}
-
-function subagentTaskTitle(task: SubagentTaskSnapshot, language: AppLanguage) {
-  if (task.agentName?.trim()) return task.agentName.trim();
-  if (task.origin === 'team' && task.teamMemberId?.trim()) return task.teamMemberId.trim();
-  if (task.taskId?.trim()) {
-    const compact = task.taskId.trim().replace(/^subagent[_:-]?/i, '').slice(0, 8);
-    return uiText(language)('conversationWorkSummary.task', { compact });
-  }
-  return uiText(language)('conversationWorkSummary.dispatchingSubagent');
 }

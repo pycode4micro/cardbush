@@ -1,0 +1,28 @@
+/* Use the free side of the summary first, then fit over it on narrow screens. */
+.work-summary-task-history {
+  --history-width: min(300px, max(220px, calc(var(--side-room, 300px) - 16px)), calc(100vw - 16px));
+  --history-height: min(380px, calc(100dvh - 24px));
+  position: fixed;
+  inset: auto;
+  left: clamp(8px, calc(var(--side-edge, 0px) - var(--history-width) - 8px), calc(100vw - var(--history-width) - 8px));
+  top: clamp(8px, anchor(top), calc(100dvh - var(--history-height) - 8px));
+  box-sizing: border-box;
+  width: var(--history-width);
+  max-height: var(--history-height);
+  margin: 0;
+  padding: 12px;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px var(--shadow, #0003);
+}
+.work-summary-task-history[data-side="right"] { left: clamp(8px, calc(var(--side-edge) + 8px), calc(100vw - var(--history-width) - 8px)); }
+.work-summary-task-history:popover-open { display: flex; flex-direction: column; gap: 8px; }
+.work-summary-task-history header { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+.work-summary-task-history header button { display: grid; place-items: center; border: 0; border-radius: 5px; padding: 4px; color: var(--text-mid); background: transparent; }
+.work-summary-task-history header button:hover { background: var(--hover); }
+.work-summary-task-history header svg { width: 15px; height: 15px; }
+.work-summary-task-history .work-summary-subagent-list { overflow-y: auto; overscroll-behavior: contain; }
+.work-summary-subagent-state svg { width: 14px; height: 14px; }

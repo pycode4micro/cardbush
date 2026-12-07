@@ -136,7 +136,7 @@ app.whenReady().then(async () => {
       views.useWindowAppearance(theme, themePreference === 'custom' ? 'dark' : themePreference, material, undefined, themePreference === 'custom');
       return h('div', { className: 'app ' + ('theme-' + theme), 'data-desktop-workspace': '', 'data-translucent-sidebar': 'true', 'data-window-material-preference': material, style: { '--sidebar-width':'252px' } },
         h(views.WindowFrame, { language:'zh', sidebarCollapsed:collapsed,
-          actions:h(views.RecentConversationBar, {language:'zh', assistantName:'assistant', selectedId:'fixture', notices:[],openNotice:noop,onRecentList:noop,open:noop}),
+          actions:h(views.RecentConversationBar, {language:'zh', notices:[],openNotice:noop}),
           onBack:settings ? () => setSettings(false) : undefined, onError:error => failures.push(String(error)), menus:[{id:'view',label:'视图',items:[
             {id:'theme',label:'切换主题',onSelect:() => changeAppearance(theme === 'dark' ? 'bright' : 'dark', material)},
             {id:'material',label:'切换材质',onSelect:() => setMaterial(material === 'auto' ? 'solid' : 'auto')},

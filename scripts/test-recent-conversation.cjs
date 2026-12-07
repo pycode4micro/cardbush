@@ -129,8 +129,14 @@ async function run() {
     await wait(() => read("document.querySelector('.recent-turn-drawer:popover-open')?.getAnimations().length === 0"), 'inbox settles');
   };
   await visible(inbox);
+  const showSidebarSessions = async () => {
+    if (await read("!!document.querySelector('.recent-turn-drawer:popover-open')")) await click('.recent-panel-close');
+    if (await read("!!document.querySelector('.desktop-shell.sidebar-is-collapsed')")) await click('.window-sidebar-toggle');
+    await visible('.sidebar-session-groups');
+  };
   const enterChatFromList = async id => {
-    await showQuickPanel(); await click('[data-recent-tab=sessions]'); await click('[data-recent-session='+id+']');
+    await showSidebarSessions();
+    await click('.sidebar-session-groups .conversation-row[data-conversation-id="'+id+'"]');
   };
   await wait(() => requested, 'runtime request held');
   await read('document.fonts.ready.then(() => true)');
@@ -341,13 +347,12 @@ async function run() {
     await wait(() => read("!document.querySelector('.right-inspector').getAnimations().length"), 'manual sidebar entrance settled');
     const splitWidth = await read("document.querySelector('.right-inspector').offsetWidth");
     await read('window.originalPageText=document.querySelector(' + JSON.stringify(pageText) + ');void 0');
-    for (const viaList of [false, true]) {
+    {
       await click('.sidebar-nav [data-nav-section=assistant]');
       await visible('[data-page=assistant]');
-      if (viaList) { await showQuickPanel(); await click('[data-recent-tab=sessions]'); }
-      const switched = !viaList && await read("!!document.querySelector('.desktop-shell.sidebar-is-collapsed')");
+      const switched = await read("!!document.querySelector('.desktop-shell.sidebar-is-collapsed')");
       if (switched) await click('.window-sidebar-toggle');
-      const entry = viaList ? '[data-recent-session=local-navigation-test]' : '.sidebar-session-groups [data-workspace-drop=recent] .conversation-row';
+      const entry = '.sidebar-session-groups .conversation-row[data-conversation-id=local-navigation-test]';
       const firstFrame = await read(`new Promise(resolve => {
         document.querySelector(${JSON.stringify(entry)}).click();
         requestAnimationFrame(() => resolve({
@@ -362,7 +367,7 @@ async function run() {
     assert.equal(await read("!!document.querySelector('[data-message-id=\"turn-41-0\"]')"), false);
     await click('.conversation-history-paging button');
     await visible('[data-message-id="turn-41-0"]');
-    console.log('Fast and recent list both restore the PDF split on the first frame; earlier turns remain available.');
+    console.log('Sidebar conversations restore the PDF split on the first frame; earlier turns remain available.');
     app.quit(); return;
   }
   if (inboxTest) {
@@ -710,21 +715,11 @@ async function run() {
   win.setContentSize(1400, 800);
   await click('[data-nav-section=projects]'); await visible('[data-desktop-page=projects]');
   await showQuickPanel();
-  await visible('[data-recent-tab=sessions][aria-selected=true]');
-  const hoverCategory = async tab => {
-    const selector = '[data-recent-tab=' + tab + ']';
-    await visible(selector);
-    await wait(() => read(`(() => {const el=document.querySelector('${selector}'), r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()`), 'category reachable');
-    const point = await read(`(() => {const r=document.querySelector('${selector}').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`);
-    win.webContents.sendInputEvent({type:'mouseMove',...point});
-    await visible(selector+'[aria-selected=true]');
-  };
-  await hoverCategory('notifications');
-  await hoverCategory('sessions');
+  await visible('.recent-turn-drawer:popover-open .recent-notifications');
+  assert.equal(await read("document.querySelector('.recent-turn-drawer [role=tablist], .recent-turn-drawer .conversation-row')"), null);
   await visible('[data-desktop-page=projects]');
-  assert.equal(await read("!!document.querySelector('.recent-tabs button, [data-turn-message]')"), false);
   fs.writeFileSync(path.join(project, 'tmp/recent-conversation-drawer.png'), (await win.webContents.capturePage()).toPNG());
-  await click('[data-recent-session=local-navigation-test]');
+  await enterChatFromList(sessionId);
   const targetId = 'turn-45-0';
   await visible('[data-message-id="' + targetId + '"]');
   await wait(() => read("!document.querySelector('.recent-turn-drawer:popover-open')"), 'one click enters the chat');
@@ -822,8 +817,7 @@ async function run() {
   win.setContentSize(480, 720);
   await wait(titlebarFits, 'Assistant title actions fit in a narrow window');
   await visible('.assistant-view:not([hidden])');
-  await showQuickPanel(); await click('[data-recent-tab=sessions]');
-  await click('[data-recent-session=personal-assistant]');
+  await click('[data-nav-section=assistant]');
   await visible('.assistant-view [data-message-id=assistant-answer]');
   assert.equal(await read("!!document.querySelector('.recent-turn-drawer:popover-open,[data-turn-message]')"), false);
   win.setContentSize(1400, 800);
@@ -832,7 +826,7 @@ async function run() {
   assert.equal(await titleText(), null, 'the conversation title leaves with the idle Assistant');
   await showQuickPanel();
   await visible('[data-desktop-page=projects]');
-  await visible('[data-recent-tab=sessions][aria-selected=true]');
+  await visible('.recent-turn-drawer:popover-open .recent-notifications');
   win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
   win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
   await wait(() => read("!document.querySelector('.recent-turn-drawer:popover-open')"), 'dismiss with Escape');
@@ -845,10 +839,10 @@ async function run() {
   // Recent rows open even an empty conversation in one step.
   await click('[data-nav-section=projects]');
   await visible('.sidebar .sidebar-session-groups .conversation-row');
-  await showQuickPanel(); await click('[data-recent-tab=sessions]');
-  await visible('[data-recent-session=local-earlier]');
-  assert.equal(await read("document.querySelectorAll('[data-recent-session]').length"), 3);
-  await click('[data-recent-session=local-empty]');
+  await showSidebarSessions();
+  await visible('.conversation-row[data-conversation-id=local-earlier]');
+  assert.equal(await read("document.querySelectorAll('.sidebar-session-groups .conversation-row[data-conversation-id]').length"), 3);
+  await click('.conversation-row[data-conversation-id=local-empty]');
   await wait(() => read("document.querySelector('.main-stage .chat-panel[role=region]')?.getAttribute('aria-label')==='Empty conversation' && !document.querySelector('.recent-turn-drawer:popover-open')"), 'empty chat opens directly');
   assert.equal(await titleText(), 'Empty conversation');
   if (process.argv.includes('--conversation-title')) {
@@ -856,23 +850,21 @@ async function run() {
     app.quit();
     return;
   }
-  await click('[data-nav-section=projects]'); await showQuickPanel();
-  await click('[data-recent-tab=sessions]');
-  const earlierRow = '[data-recent-session=local-earlier]';
+  await click('[data-nav-section=projects]'); await showSidebarSessions();
+  const earlierRow = '.conversation-row[data-conversation-id=local-earlier]';
   await visible(earlierRow);
-  await require('./helpers/recent-session-menu.cjs')({win, read, wait, visible, click, showQuickPanel, row: earlierRow});
+  await require('./helpers/recent-session-menu.cjs')({win, read, wait, visible, click, showSidebarSessions, row: earlierRow});
   await visible('[data-recent-group=pinned] ' + earlierRow);
-  await visible('[data-workspace-drop=recent] [data-recent-session=local-navigation-test]');
-  assert.equal(await read("document.querySelectorAll('[data-recent-session=local-earlier]').length"), 1);
-  assert.equal(await read("[...document.querySelectorAll('.sidebar .conversation-row')].every(row => row.closest('.recent-turn-drawer, .sidebar-session-groups'))"), true);
-  const latestTitle = await read("document.querySelector('.recent-turn-drawer [data-workspace-drop=recent] .recent-row-copy').textContent");
+  await visible('[data-workspace-drop=recent] .conversation-row[data-conversation-id=local-navigation-test]');
+  assert.equal(await read("document.querySelectorAll('.conversation-row[data-conversation-id=local-earlier]').length"), 1);
+  assert.equal(await read("[...document.querySelectorAll('.sidebar .conversation-row')].every(row => row.closest('.sidebar-session-groups'))"), true);
+  const latestTitle = await read("document.querySelector('.sidebar-session-groups [data-workspace-drop=recent] .conversation-title-text').textContent");
   assert.notEqual(latestTitle, 'Earlier conversation');
   await wait(() => read("innerWidth === 1400 && document.querySelector('.desktop-shell').dataset.sidebarLayout === 'docked' && !document.querySelector('.sidebar').getAnimations().length"), 'inbox settles after resizing');
-  await click('.recent-turn-drawer [data-workspace-drop=recent] [data-recent-session=local-navigation-test]');
+  await click('.sidebar-session-groups [data-workspace-drop=recent] .conversation-row[data-conversation-id=local-navigation-test]');
   await wait(async () => await titleText() === latestTitle && !await isOpen(), 'the recent list opens its newest unpinned chat');
   move(away);
-  await showQuickPanel();
-  await click('[data-recent-tab=sessions]');
+  await showSidebarSessions();
   await click(earlierRow);
   await visible('[data-message-id=other-user]');
   assert.equal(await titleText(), 'Earlier conversation', 'the title follows the selected chat');
@@ -889,23 +881,20 @@ async function run() {
   await click('[data-nav-section=projects]');
   await visible('[data-desktop-page=projects]');
   await wait(async () => await sidebarName() === customName, 'the Assistant identity survives reload');
-  await showQuickPanel();
-  await visible('[data-recent-tab=sessions][aria-selected=true]');
+  await showSidebarSessions();
   await visible('.recent-session-rows [data-workspace-drop=fixture-project]');
-  await click('[data-recent-session=local-earlier]');
+  await click('.conversation-row[data-conversation-id=local-earlier]');
   await visible('[data-message-id=other-user]');
   await click('[data-nav-section=projects]');
   win.setSize(480, 650); await pause(200); assert.ok(await bounds(), 'toolbar controls fit at minimum width');
   win.setSize(590, 650);
-  await showQuickPanel(); await click('[data-recent-tab=sessions]');
-  await visible('[data-recent-session=local-earlier]');
+  await showQuickPanel();
   await wait(() => read("(() => {const p=document.querySelector('.recent-turn-drawer').getBoundingClientRect();const close=document.querySelector('.recent-panel-close').getBoundingClientRect();return p.left>=0 && p.right<=innerWidth && close.width>0 && close.right<=p.right})()"), 'the open drawer settles within the narrow viewport');
-  await click('[data-recent-session=local-earlier]'); await visible('[data-message-id=other-user]');
+  await enterChatFromList('local-earlier'); await visible('[data-message-id=other-user]');
   await click('[data-nav-section=projects]');
   await read("localStorage.setItem('cardbush_archived_conversation_ids',JSON.stringify(['local-earlier']));window.dispatchEvent(new Event('cardbush-conversation-archives-changed'));void 0");
-  await showQuickPanel(); await click('[data-recent-tab=sessions]');
-  await wait(() => read("!!document.querySelector('[data-recent-session=local-navigation-test]') && !document.querySelector('[data-recent-session=local-earlier],[data-recent-session=local-hidden]')"), 'archived and hidden sessions are excluded');
-  await click('.recent-panel-close');
+  await showSidebarSessions();
+  await wait(() => read("!!document.querySelector('.conversation-row[data-conversation-id=local-navigation-test]') && !document.querySelector('.conversation-row[data-conversation-id=local-earlier],.conversation-row[data-conversation-id=local-hidden]')"), 'archived and hidden sessions are excluded');
   win.setContentSize(1084, 760);
   await pause(300);
   await read("window.pageEntrances=[];document.addEventListener('animationstart',event=>{if(event.animationName==='workspace-page-entrance') pageEntrances.push(event.target.className)});void 0");
@@ -960,7 +949,7 @@ async function run() {
   await visible('.desktop-shell[data-page=assistant] .assistant-view:not([hidden])');
   await visible(inbox);
   assert.equal(await sidebarName(), customName, 'Assistant keeps its saved name after reload even with no ordinary chats');
-  await showQuickPanel(); await click('[data-recent-tab=sessions]'); await click('[data-recent-session=personal-assistant]'); await visible('.assistant-view [data-message-id=assistant-answer]');
+  await click('[data-nav-section=assistant]'); await visible('.assistant-view [data-message-id=assistant-answer]');
   win.setContentSize(480, 700);
   await wait(() => read('Math.abs(innerWidth - 480) <= 2'), 'narrow workspace');
   await click('.window-sidebar-toggle');
