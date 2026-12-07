@@ -312,7 +312,8 @@ export function registerMcpDiscovery(registry: ToolRegistry, loadSearchResultLim
     });
     return { candidates: rankMcpTools(catalog, query),
       standby: standby.filter(item => !item.failure),
-      unavailable: server ? [] : unavailable };
+      unavailable,
+      catalogScope: !canOpenPluginServer(request) ? 'current_turn' as const : undefined };
   }
   function mcpCard(candidate: ReturnType<typeof rankMcpTools>[number], loaded: LoadedTools) {
     const description = discoveryDescription(candidate.definition.description);
@@ -320,9 +321,9 @@ export function registerMcpDiscovery(registry: ToolRegistry, loadSearchResultLim
       server: candidate.server, tool: candidate.tool, loaded: loaded.has(candidate.definition.name) && loaded.get(candidate.definition.name) === revision(registry, candidate.definition) };
   }
   configurePluginSearch(registry, { loadSearchResultLimit, packages, mcp: async (request, query, server, signal) => {
-    const { candidates, standby, unavailable } = await searchMcp(request, query, server, signal);
+    const { candidates, standby, unavailable, catalogScope } = await searchMcp(request, query, server, signal);
     const loaded = loadedTools(registry, request);
-    return { standby, unavailable, matches: candidates.map(candidate => ({ score: query === '*' ? 1 : candidate.score, card: { kind: 'mcp', ...mcpCard(candidate, loaded) } })) };
+    return { standby, unavailable, catalogScope, matches: candidates.map(candidate => ({ score: query === '*' ? 1 : candidate.score, card: { kind: 'mcp', ...mcpCard(candidate, loaded) } })) };
   } });
   const manifest = { effect_kind: 'observation' as const, operation: 'mcp.search', risk: 'low' as const, owner: 'runtime', dispatch_scope: 'parent_session' as const, mutating: false };
   registry.register<{ query: string; server?: string; limit?: number; cursor?: McpSearchCursor }>({

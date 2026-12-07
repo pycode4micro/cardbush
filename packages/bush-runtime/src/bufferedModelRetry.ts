@@ -26,6 +26,7 @@ export async function executeBufferedModelRound(provider: ModelProvider, request
   reservedToolCallIds?: readonly string[];
   onInputProjection?: ModelStreamOptions['onInputProjection'];
   onAttempt?: (attempt: number) => void;
+  retryEmpty?: () => boolean;
 }) {
   const maxAttempts = 3;
   const attempts = new ModelRequestAttempts(maxAttempts);
@@ -64,10 +65,14 @@ export async function executeBufferedModelRound(provider: ModelProvider, request
       } };
     } finally { clearTimeout(timer); }
     options.signal.throwIfAborted();
-    if (result.status === 'completed' || !attempts.canRetry(result.error, attempt)) return result;
+    const empty = result.status === 'completed' && !result.text.trim() && !result.toolCalls.length &&
+      !['length', 'max_tokens'].includes(result.finishReason ?? '') && options.retryEmpty?.();
+    if (!empty && (result.status === 'completed' || !attempts.canRetry(result.error, attempt))) return result;
+    if (attempt >= maxAttempts) return result;
+    const code = result.status === 'failed' ? result.error.code : 'empty_reply';
     const nextRetryMs = defaultRuntimeRetryDelayMs({ nextAttempt: attempt + 1, maxAttempts,
-      code: result.error.code, retryAfterMs: result.error.retryAfterMs });
-    options.onRetry?.({ attempt: attempt + 1, maxAttempts, nextRetryMs, code: result.error.code, createdAt: new Date().toISOString(), ...attempts.snapshot() });
+      code, retryAfterMs: result.status === 'failed' ? result.error.retryAfterMs : undefined });
+    options.onRetry?.({ attempt: attempt + 1, maxAttempts, nextRetryMs, code, createdAt: new Date().toISOString(), ...attempts.snapshot() });
     await wait(nextRetryMs, options.signal);
   }
 }

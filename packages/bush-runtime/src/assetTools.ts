@@ -1,23 +1,62 @@
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
 import { z } from 'zod';
-import { assetQuerySchema, assetRefSchema, assetSubmissionSchema } from '@cardbush/bush-protocol';
+import { PERSONAL_ASSISTANT_SESSION, assetQuerySchema, assetRefSchema, assetSubmissionSchema, type ModelRequest } from '@cardbush/bush-protocol';
 import { AssetLibrary, assetFailure, assetProjectScope, type AssetActor } from './assetLibrary.js';
 import type { ToolAdmissionContext, ToolRegistry } from './toolRegistry.js';
-import { isWithin } from './workspaceAccessPolicy.js';
+import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 import { executionWorkspace } from './workspaceExecutionMode.js';
+import { isAssistantAssignmentScope } from './assistantDelegationOrigins.js';
 
 const query = z.union([assetQuerySchema, assetRefSchema.partial({ version: true })]);
+const assignProject = z.object({
+  directory: z.string().trim().min(1).max(4096),
+  assets: z.array(assetRefSchema).max(256),
+}).strict().refine(input => new Set(input.assets.map(ref => ref.asset_id)).size === input.assets.length);
+export const assistantAssetTools = new Set(['asset_search', 'asset_submit', 'asset_checkout', 'asset_assign_project']);
 const libraries = new WeakMap<ToolRegistry,AssetLibrary>();
 type AssetContext = Pick<ToolAdmissionContext, 'turn'|'sessionId'>;
-function source(context: AssetContext) {
+function isLocalOwner(request?: ModelRequest) {
+  const meta = request?.metadata;
+  return request?.sessionId === PERSONAL_ASSISTANT_SESSION && meta?.agentRole !== 'child' &&
+    !meta?.remoteDelegation && !meta?.botSourceRef && !(Array.isArray(meta?.botSourceRefs) && meta.botSourceRefs.length) &&
+    !['web_restricted', 'none'].includes(String(meta?.toolExecutionPolicy));
+}
+function sessionScope(context: AssetContext) {
+  const meta = context.turn?.request.metadata;
+  return 'session:' + (meta?.agentRole === 'child' && typeof meta.parentSessionId === 'string' ? meta.parentSessionId : context.sessionId);
+}
+function source(context: AssetContext, library: AssetLibrary) {
   const meta = context.turn?.request.metadata ?? {};
   if (meta.toolExecutionPolicy === 'web_restricted' || meta.remoteDelegation && !meta.workspaceDir) throw assetFailure('asset_workspace_required');
-  const project = typeof meta.projectDir === 'string' ? meta.projectDir : '';
+  const scope = sessionScope(context);
+  const owner = isLocalOwner(context.turn?.request);
+  const assignment = meta.assistantAssignmentScope;
+  const project = (typeof meta.projectDir === 'string' ? meta.projectDir : '') ||
+    (owner && isAssistantAssignmentScope(assignment) ? library.boundProject(assignment) ?? '' : '');
   const directory = executionWorkspace(meta);
-  if (typeof directory !== 'string' || !isAbsolute(directory) || project && !isAbsolute(project)) throw assetFailure('asset_workspace_required');
-  const actor: AssetActor = { project, scope: project ? assetProjectScope(project) : 'session:'+String(meta.parentSessionId || context.sessionId),
+  if (directory && !isAbsolute(directory) || project && !isAbsolute(project)) throw assetFailure('asset_workspace_required');
+  const actor: AssetActor = { project, scope: project ? assetProjectScope(project) : scope,
+    ...(owner && project ? { unassignedScope: scope } : {}),
     creator: String(meta.registeredAgentId || meta.pluginAgentId || meta.agentId || context.sessionId), session: context.sessionId };
   return { actor,directory };
+}
+function fileSource(context: AssetContext, library: AssetLibrary) {
+  const { actor, directory } = source(context, library);
+  if (!directory) throw assetFailure('asset_workspace_required');
+  return { actor, directory };
+}
+
+async function projectDirectory(context: AssetContext, requested: string) {
+  if (!isLocalOwner(context.turn?.request) || context.turn?.request.metadata.assistantReportId) throw assetFailure('asset_project_unavailable');
+  const root = executionWorkspace(context.turn!.request.metadata);
+  if (!isAbsolute(requested) && (!root || !isAbsolute(root))) throw assetFailure('asset_workspace_required');
+  const directory = isAbsolute(requested) ? resolve(requested) : resolve(root!, requested);
+  const canonical = await realpath(directory).catch(() => undefined);
+  if (!canonical || normalizeIdentity(canonical) !== normalizeIdentity(directory) || !(await stat(canonical)).isDirectory()) {
+    throw assetFailure('asset_project_unavailable');
+  }
+  return { directory: canonical, withinWorkspace: Boolean(root && isWithin(root, canonical)) };
 }
 
 export function registerAssetTools(registry: ToolRegistry, library: AssetLibrary) {
@@ -28,7 +67,7 @@ export function registerAssetTools(registry: ToolRegistry, library: AssetLibrary
         ...z.toJSONSchema(assetRefSchema.partial({ version:true }),{io:'input'}).properties },additionalProperties:false } },
     manifest:{ effect_kind:'observation',operation:'asset.search',owner:'runtime',risk:'low',dispatch_scope:'session',mutating:false },
     visibleToChild:true, deferredSchema:true, parallelSafe:true, decodeInput:value => query.parse(value),
-    execute:ctx => { const { actor } = source(ctx); return 'asset_id' in ctx.input ? library.get(ctx.input.asset_id,ctx.input.version,actor) : library.search(ctx.input,actor); },
+    execute:ctx => { const { actor } = source(ctx, library); return 'asset_id' in ctx.input ? library.get(ctx.input.asset_id,ctx.input.version,actor) : library.search(ctx.input,actor); },
   });
   registry.register({
     definition:{ name:'asset_submit',description:'Publish an immutable asset version from exact workspace-relative files, preserving their relative paths. Include a short purpose and search tags. For an update supply base with the version you edited; for a derivative supply derived_from. Set shared only to publish to other projects on this host. Reuse submission_key when retrying the same submission.',
@@ -36,20 +75,42 @@ export function registerAssetTools(registry: ToolRegistry, library: AssetLibrary
     manifest:{ effect_kind:'mutation',operation:'asset.submit',owner:'runtime',risk:'medium',dispatch_scope:'session',mutating:true },
     visibleToChild:true, deferredSchema:true, decodeInput:value => assetSubmissionSchema.parse(value),
     authorize:ctx => {
-      const { actor, directory } = source(ctx);
+      const { actor, directory } = fileSource(ctx, library);
       const shared = ctx.input.shared ?? (ctx.input.base && library.get(ctx.input.base.asset_id,ctx.input.base.version,actor).shared);
       if (shared) return {kind:'ask',request:{reason:'Share these files with other projects in the local asset library.',actions:['asset.share'],
         targets:ctx.input.files.map(path => ({kind:'filesystem_path',value:resolve(directory,path)})),capabilityIds:['asset.share:'+actor.scope]}};
       return {kind:'allow'};
     },
-    execute:ctx => { const {actor,directory} = source(ctx); return library.submit(ctx.input,actor,directory,ctx.turnId+':'+ctx.toolCall.id,ctx.signal); },
+    execute:ctx => { const {actor,directory} = fileSource(ctx, library); return library.submit(ctx.input,actor,directory,ctx.turnId+':'+ctx.toolCall.id,ctx.signal); },
   });
   registry.register({
     definition:{ name:'asset_checkout',description:'Copy a specific accessible asset version and all declared dependencies into your current workspace. Returns the local entry path and records this project reference. Repeated checkouts preserve existing edits.',
       inputSchema:z.toJSONSchema(assetRefSchema) },
     manifest:{ effect_kind:'mutation',operation:'asset.checkout',owner:'runtime',risk:'low',dispatch_scope:'session',mutating:true },
     visibleToChild:true, deferredSchema:true, decodeInput:value => assetRefSchema.parse(value),
-    execute:ctx => { const {actor,directory} = source(ctx); return library.checkout(ctx.input,actor,directory,ctx.signal); },
+    execute:ctx => { const {actor,directory} = fileSource(ctx, library); return library.checkout(ctx.input,actor,directory,ctx.signal); },
+  });
+  registry.register<z.infer<typeof assignProject>>({
+    definition: { name: 'asset_assign_project',
+      description: 'Associate an existing local project with the current Assistant assignment and move selected unassigned session assets into its catalog. Supply exact asset IDs and versions; use an empty list to associate the project without moving assets. This does not switch the filesystem workspace, move source files, or publish assets to other projects.',
+      inputSchema: z.toJSONSchema(assignProject, { io: 'input' }) },
+    manifest: { effect_kind: 'mutation', operation: 'asset.assign_project', owner: 'runtime', risk: 'medium', dispatch_scope: 'session', mutating: true },
+    visibleToChild: false, modelAvailable: request => isLocalOwner(request) && !request.metadata.assistantReportId,
+    deferredSchema: true, decodeInput: value => assignProject.parse(value),
+    authorize: async ctx => {
+      const { directory, withinWorkspace } = await projectDirectory(ctx, ctx.input.directory);
+      if (withinWorkspace) return { kind: 'allow' };
+      return { kind: 'ask', request: { reason: 'Associate the Assistant asset library with this project outside the current workspace.',
+        actions: ['asset.assign_project'], targets: [{ kind: 'filesystem_path', value: directory }],
+        capabilityIds: ['asset.assign_project:' + normalizeIdentity(directory)], requiresHuman: true } };
+    },
+    execute: async ctx => {
+      const assignment = ctx.turn?.request.metadata.assistantAssignmentScope;
+      if (!isAssistantAssignmentScope(assignment)) throw assetFailure('asset_project_unavailable');
+      const { directory } = await projectDirectory(ctx, ctx.input.directory);
+      ctx.signal?.throwIfAborted();
+      return library.assignProject(sessionScope(ctx), assignment, directory, ctx.input.assets);
+    },
   });
 }
 
@@ -65,7 +126,7 @@ export async function collectAssetOutputs(registry: ToolRegistry, ctx: AssetCont
     const files = outputs.parse(meta['cardbush/asset_outputs']);
     const args = input as { output?:string; outputs?:string[] };
     const declared = new Set(Array.isArray(args.outputs) ? args.outputs : [args.output]);
-    const { actor,directory } = source(ctx);
+    const { actor,directory } = fileSource(ctx, library);
     for (const [i,file] of files.entries()) {
       if (!declared.has(file.path) || !isAbsolute(file.path) || !isWithin(directory,file.path)) throw assetFailure('asset_output_outside_workspace');
       const entry = basename(file.path);

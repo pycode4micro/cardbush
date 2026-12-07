@@ -7,11 +7,11 @@ import { assetQuerySchema, assetSubmissionSchema, type AssetDetail, type AssetFi
 import { openWorkspaceFile, withWorkspaceFileAccess, writeWorkspaceFile } from './workspaceFileAccess.js';
 import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 
-export interface AssetActor { scope: string; project: string; creator: string; session: string; originalAuthor?: string; libraryOwner?: true }
+export interface AssetActor { scope: string; unassignedScope?: string; project: string; creator: string; session: string; originalAuthor?: string; libraryOwner?: true }
 export const assetProjectScope = (project: string) => 'project:' + normalizeIdentity(project);
 export const assetFailure = (code: string) => Object.assign(new Error(code), { code });
 type Revision = { summary: AssetSummary; files: AssetFile[]; sourceSession: string; derived_from?: AssetRef };
-type Row = { id: string; scope: string; shared: number; current: number };
+type Row = { id: string; scope: string; shared: number; current: number; project: string };
 function searchText(s: AssetSummary) {
   return [s.name,s.entry,s.description,s.kind,s.project,s.creator,s.engine,...s.tags].join(' ').toLowerCase();
 }
@@ -46,13 +46,14 @@ export class AssetLibrary {
         CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY, scope TEXT NOT NULL, shared INTEGER NOT NULL, current INTEGER NOT NULL, summary TEXT NOT NULL, search TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS revisions(id TEXT NOT NULL, version INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(id,version));
         CREATE TABLE IF NOT EXISTS receipts(key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS uses(id TEXT NOT NULL, version INTEGER NOT NULL, scope TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY(id,version,scope));`);
+        CREATE TABLE IF NOT EXISTS uses(id TEXT NOT NULL, version INTEGER NOT NULL, scope TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY(id,version,scope));
+        CREATE TABLE IF NOT EXISTS project_bindings(scope TEXT PRIMARY KEY, project TEXT NOT NULL);`);
       return operation(db);
     } finally { db.close(); }
   }
   private row(db: DatabaseSync, id: string, actor?: AssetActor): Row {
-    const row = db.prepare('SELECT id,scope,shared,current FROM assets WHERE id=?').get(id) as Row | undefined;
-    if (!row || actor && !actor.libraryOwner && row.scope !== actor.scope && !row.shared) throw denied();
+    const row = db.prepare("SELECT id,scope,shared,current,json_extract(summary,'$.project') AS project FROM assets WHERE id=?").get(id) as Row | undefined;
+    if (!row || actor && !actor.libraryOwner && row.scope !== actor.scope && row.scope !== actor.unassignedScope && !row.shared) throw denied();
     return row;
   }
   private revision(db: DatabaseSync, ref: AssetRef): Revision {
@@ -62,7 +63,7 @@ export class AssetLibrary {
   }
   search(raw: unknown, actor?: AssetActor, projectMatch: 'text' | 'exact' = 'text'): AssetPage {
     const q = assetQuerySchema.parse(raw), where: string[] = [], args: (string | number)[] = [];
-    if (actor) { where.push('(scope=? OR shared=1)'); args.push(actor.scope); }
+    if (actor) { where.push('(scope IN (?,?) OR shared=1)'); args.push(actor.scope, actor.unassignedScope ?? actor.scope); }
     for (const term of q.query?.toLowerCase().trim().split(/\s+/).filter(Boolean) ?? []) {
       where.push('instr(search,?)>0'); args.push(term);
     }
@@ -83,14 +84,42 @@ export class AssetLibrary {
   get(id: string, version?: number, actor?: AssetActor): AssetDetail {
     return this.db(db => {
       const row = this.row(db, id, actor), record = this.revision(db, { asset_id: id, version: version ?? row.current });
-      const external = Boolean(actor && !actor.libraryOwner && actor.scope !== row.scope);
+      const external = Boolean(actor && !actor.libraryOwner && actor.scope !== row.scope && actor.unassignedScope !== row.scope);
       if (external && !record.summary.shared) throw denied();
-      return { ...record.summary, files: record.files, sourceSession: record.sourceSession,
+      return { ...record.summary, project: row.project, files: record.files, sourceSession: record.sourceSession,
         ...(record.derived_from ? {derived_from:record.derived_from} : {}),
         versions: db.prepare("SELECT version FROM revisions WHERE id=? AND (?=0 OR json_extract(record,'$.summary.shared')=1) ORDER BY version DESC")
           .all(id,Number(external)).map(r => Number(r.version)),
         usedBy: db.prepare('SELECT project,version FROM uses WHERE id=? AND (? IS NULL OR scope=?) ORDER BY project,version').all(id,actor?.scope ?? null,actor?.scope ?? null)
           .map(r => ({ project: String(r.project), version: Number(r.version) })) };
+    });
+  }
+  boundProject(scope: string) {
+    return this.db(db => db.prepare('SELECT project FROM project_bindings WHERE scope=?').get(scope)?.project as string | undefined);
+  }
+  assignProject(sourceScope: string, bindingScope: string, project: string, assets: AssetRef[]) {
+    const targetScope = assetProjectScope(project);
+    return this.db(db => {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const update = db.prepare('UPDATE assets SET scope=?,summary=?,search=? WHERE id=?');
+        for (const ref of assets) {
+          const row = this.row(db, ref.asset_id);
+          if (row.scope !== sourceScope && row.scope !== targetScope) throw denied();
+          if (row.current !== ref.version) throw assetFailure('asset_version_conflict');
+          if (row.scope === targetScope) continue;
+          const { summary } = this.revision(db, ref);
+          const assigned = { ...summary, project };
+          update.run(targetScope, JSON.stringify(assigned), searchText(assigned), ref.asset_id);
+        }
+        db.prepare('INSERT INTO project_bindings VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET project=excluded.project')
+          .run(bindingScope, project);
+        db.exec('COMMIT');
+        return { project, assets };
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     });
   }
   edit(ref: AssetRef, description: string, tags: string[], shared: boolean) {
@@ -100,7 +129,7 @@ export class AssetLibrary {
       if (row.current !== ref.version) throw assetFailure('asset_version_conflict');
       const revision = this.revision(db,ref);
       const version = ref.version + 1;
-      const summary = { ...revision.summary,version,description,tags,shared,submittedBy:'user',updatedAt:new Date().toISOString() };
+      const summary = { ...revision.summary,project:row.project,version,description,tags,shared,submittedBy:'user',updatedAt:new Date().toISOString() };
       db.prepare('UPDATE assets SET current=?,shared=?,summary=?,search=? WHERE id=?')
         .run(version,Number(shared),JSON.stringify(summary),searchText(summary),ref.asset_id);
       db.prepare('INSERT INTO revisions(id,version,record) VALUES(?,?,?)')

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   BUSH_TASK_PLAN_PROTOCOL,
+  PERSONAL_ASSISTANT_SESSION,
   taskPlanWaitingKindSchema,
   type TaskPlan,
 } from "@cardbush/bush-protocol";
@@ -9,6 +10,7 @@ import {
 import type { CoordinationStore } from "./coordinationStore.js";
 import type { ToolRegistry } from "./toolRegistry.js";
 import { actionFieldSchema, validateActionFields } from "./toolActionRules.js";
+import { isAssistantAssignmentScope } from "./assistantDelegationOrigins.js";
 
 export const UPDATE_TASK_PLAN_TOOL = "update_task_plan" as const;
 export const UPDATE_GOAL_TOOL = "update_goal" as const;
@@ -94,7 +96,9 @@ export function registerCoordinationTools(
       manifest: coordinationManifest("plan.update"),
       decodeInput: decodeTaskPlanInput,
       execute: (context) => {
-        const before = store.getPlan(context.sessionId);
+        const scope = context.turn?.request.metadata.assistantAssignmentScope;
+        const planSessionId = context.sessionId === PERSONAL_ASSISTANT_SESSION && isAssistantAssignmentScope(scope) ? scope : context.sessionId;
+        const before = store.getPlan(planSessionId);
         const input = context.input;
         if (input.action === 'get') return before ?? null;
         let nodes = input.nodes;
@@ -117,13 +121,13 @@ export function registerCoordinationTools(
         const plan: TaskPlan = {
           protocol: BUSH_TASK_PLAN_PROTOCOL,
           plan_id: before?.plan.plan_id ?? createPlanId(),
-          session_id: context.sessionId,
+          session_id: planSessionId,
           nodes,
           explanation: input.explanation ?? before?.plan.explanation ?? '',
           active: input.active ?? before?.plan.active ?? true,
         };
         const state = store.setPlan({
-          sessionId: context.sessionId,
+          sessionId: planSessionId,
           expectedRevision: input.expectedRevision ?? before?.revision ?? 0,
           plan,
           scopeChangeReason: context.input.scopeChangeReason,

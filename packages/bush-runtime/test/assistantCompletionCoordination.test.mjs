@@ -17,7 +17,7 @@ async function* answer(request, text) {
   yield {...event,sequence:0,kind:'text_delta',delta:text};
   yield {...event,sequence:1,kind:'response_completed',finishReason:'stop'};
 }
-function fixture(t, stream, terminal=false, delegate, resultDelivery) {
+function fixture(t, stream, terminal=false, delegate, resultDelivery, wait) {
   const root=mkdtempSync(join(tmpdir(),'assistant-completion-')), journal=new ConversationJournal(root), requests=[];
   const original={id:'request-a',role:'user',source:'text',visibility:'conversation',content:'Send my file',createdAt:new Date().toISOString(),botSourceRef:'webhook:a'};
   const other={...original,id:'request-b',botSourceRef:'webhook:b',content:'Unrelated sender'};
@@ -26,15 +26,61 @@ function fixture(t, stream, terminal=false, delegate, resultDelivery) {
     status:terminal?'completed':'running',finalResponse:'Child final report',originMessageIds:[original.id],resultWatched:true};
   const parent={protocol:'bush.session_turn_request.v1',requestId:'r',sessionId:id,turnId:'p',model:'fixture',permissionMode:'ask_for_approval',tools:[],prefixMessages:[],inputMessages:[],metadata:{}};
   if(delegate)parent.tools.push({name:'tasks',description:'Read execution facts',inputSchema:{type:'object'}});
-  const assistant=new AssistantConversation(journal,{exists:()=>true,tasks:()=>[task],checkpoint:()=>({}),delegate:delegate ?? (async()=>assert.fail('no forced actions')),resultDelivery,
+  const assistant=new AssistantConversation(journal,{exists:()=>true,tasks:()=>[task],checkpoint:()=>({}),delegate:delegate ?? (async()=>assert.fail('no forced actions')),resultDelivery,wait,
     ...(delegate ? { delegationTools:()=>[{name:'tasks',description:'Read execution facts',inputSchema:{type:'object'}}] } : {}),
     provider:{async *stream(request,options){requests.push(request);yield* stream(request,options,requests.length);}}});
   t.after(()=>{assistant.close();rmSync(root,{recursive:true,force:true});});
   const update=(source='a',serial=1)=>assistant.command({action:'delivery-update',sessionId:id,generation:0,sourceRef:`webhook:${source}`,
     result:{deliveryId:`00000000-0000-4000-8000-${String(serial).padStart(12,'0')}`,status:'delivered',deliveryConfirmed:true,filesSent:1,textPartsSent:0}});
-  return {assistant,journal,task,requests,update,start:()=>assistant.restore(parent,assistantProfileSchema.parse({})),read:()=>assistant.command({action:'read',sessionId:id}),
+  return {assistant,journal,task,requests,update,parent,root,start:()=>assistant.restore(parent,assistantProfileSchema.parse({})),read:()=>assistant.command({action:'read',sessionId:id}),
     replies:()=>journal.read(id).filter(e=>e.role==='assistant')};
 }
+test('empty reports retry without replaying tools and stay attached to the original task after new input', async t => {
+  let dispatches = 0, recovered = false, emptyAttempts = 0, execution;
+  const f = fixture(t, async function*(request, _options, round) {
+    if (!request.metadata.assistantReportId) { yield* answer(request, 'New request answered'); return; }
+    assert.ok(request.messages.some(message => message.name === 'background_task_result'));
+    assert.ok(!request.messages.some(message => message.content.includes('Unrelated sender') || message.content.includes('New unrelated request')));
+    assert.notEqual(request.turnId, 'p');
+    const event = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
+    if (round === 1) {
+      execution = request.turnId;
+      yield { ...event, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: 'lookup', nameDelta: 'tasks',
+        argumentsDelta: JSON.stringify({ action: 'list' }) };
+      yield { ...event, sequence: 1, kind: 'response_completed', finishReason: 'tool_calls' };
+      return;
+    }
+    assert.ok(request.messages.some(message => message.role === 'tool' && message.toolCallId === 'lookup'));
+    if (recovered) { assert.notEqual(request.turnId, execution); yield* answer(request, 'Original report recovered'); }
+    else {
+      assert.equal(request.turnId, execution);
+      emptyAttempts++;
+      yield { ...event, sequence: 0, kind: 'response_completed', finishReason: 'stop' };
+    }
+  }, true, async () => { dispatches++; return { status: 'recorded' }; }, undefined, async () => {});
+  f.start();
+  await until(() => f.read().reportIssues.length === 1);
+  const [issue] = f.read().reportIssues;
+  assert.equal(emptyAttempts, 3);
+  assert.equal(dispatches, 1);
+  assert.equal(f.read().error, '');
+  assert.deepEqual(issue.messageIds, ['request-a']);
+  assert.deepEqual(issue.taskIds, ['task-a']);
+  assert.equal(new ConversationJournal(f.root).modelHistory(id).pendingReports()[0].id, issue.id);
+  const profile = assistantProfileSchema.parse({});
+  f.assistant.command({ action: 'turn', sessionId: id, profile, parent: { ...f.parent, turnId: 'different', requestId: 'different',
+    inputMessages: [{ messageId: 'new', message: { role: 'user', content: 'New unrelated request' } }] },
+    entry: { id: 'new', source: 'text', role: 'user', content: 'New unrelated request', createdAt: new Date().toISOString() } });
+  await until(() => f.replies().some(entry => entry.content === 'New request answered') && !f.read().busy);
+  assert.equal(f.read().reportIssues[0].id, issue.id);
+  recovered = true;
+  f.assistant.command({ action: 'retry', sessionId: id, parent: { ...f.parent, inputMessages: [
+    { messageId: 'new', message: { role: 'user', content: 'New unrelated request' } }] }, profile, reportId: issue.id });
+  await until(() => f.replies().some(entry => entry.content === 'Original report recovered') && !f.read().busy);
+  assert.deepEqual(f.replies().at(-1).responseTo, ['request-a']);
+  assert.equal(dispatches, 1);
+  assert.deepEqual(f.read().reportIssues, []);
+});
 for(const first of ['delivery','task']) test(`${first} completion absorbs a related result before publishing; late stale drafts cannot escape`,async t=>{
   const gate=Promise.withResolvers();let draftSignal;
   const f=fixture(t,async function*(request,{signal},n){

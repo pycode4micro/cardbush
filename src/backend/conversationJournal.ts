@@ -1,9 +1,10 @@
 import { readUserPrompt, promptContextMetadata } from '@cardbush/bush-protocol';
-import { ASSISTANT_CONVERSATION_COMMAND, type ConversationEntry, type UserMessagePrediction, type AssistantManagementSnapshot, type AssistantActivitySnapshot } from '@cardbush/bush-protocol';
+import { ASSISTANT_CONVERSATION_COMMAND, type ConversationEntry, type UserMessagePrediction, type AssistantManagementSnapshot, type AssistantActivitySnapshot, type AssistantReportIssue } from '@cardbush/bush-protocol';
 import { createDesktopRuntimeSession } from '../runtime-client/ElectronRuntimeSession';
 import type { ChatMessage } from '../types';
 
 export interface ConversationJournalSnapshot extends Partial<AssistantActivitySnapshot> { entries: ConversationEntry[]; cursor: number; busy: boolean; error: string; canRetry?: boolean; workingTasks?: number; generation?: number;
+  reportIssues?: AssistantReportIssue[];
   pendingInputs?: Array<{ id: string; text: string; createdAt: string; delivery: 'insert' | 'queue' }>;
   reactions?: Record<string, import('@cardbush/bush-protocol').AssistantReaction>;
   eventNeedsResponse?: boolean;

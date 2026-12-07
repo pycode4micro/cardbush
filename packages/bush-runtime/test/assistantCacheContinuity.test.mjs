@@ -39,7 +39,8 @@ function fixture(t, provider, delegate = async () => ({ status: 'accepted' }), c
     const assistant = new AssistantConversation(journal, { provider, delegate, exists: () => true, tasks: () => [], checkpoint, environment, eventLog });
     instances.push(assistant);
     return { assistant, journal, send: (key, outputMode = 'text') => assistant.command({ action: 'turn', sessionId: id,
-      entry: { ...entry(key), source: outputMode }, parent: { ...parent, metadata: { ...parent.metadata, assistantOutputMode: outputMode } }, profile: assistantProfileSchema.parse({}) }),
+      entry: { ...entry(key), source: outputMode }, parent: { ...parent, turnId: 'turn-' + key,
+        metadata: { ...parent.metadata, assistantOutputMode: outputMode } }, profile: assistantProfileSchema.parse({}) }),
       read: () => assistant.command({ action: 'read', sessionId: id }) };
   };
   t.after(() => { instances.forEach(a => a.close()); assert.equal(dirname(resolve(root)), resolve(tmpdir())); rmSync(root, { recursive: true, force: true }); });
@@ -155,7 +156,7 @@ test('Assistant timestamps each input and task result once, preserving clocks ac
   assert.equal(clocks(requests.at(-1)).length, 2, 'retry must not replace a submitted timestamp or duplicate context');
   restarted.journal.append(id, { ...entry('task-result', 'Task finished.'), source: 'task', createdAt: '2026-11-04T04:51:01.000Z' });
   await retry();
-  assert.equal(clocks(requests.at(-1)).length, 3);
+  assert.equal(clocks(requests.at(-1)).length, 1, 'a report carries only its own submission clock');
   assert.match(clocks(requests.at(-1)).at(-1).content, /2026-11-04T04:51:01.000Z/);
   assert.equal(requests.at(-1).messages.at(-1).name, 'background_task_result');
   assert.ok(clocks(requests.at(-1)).every(m => m.visibility === 'internal'));
@@ -182,13 +183,16 @@ test('verification reuses its assignment brief and retains new corrections or a 
   const original = await finish('result');
   assert.equal(original.length, 1);
   assert.deepEqual(await finish('verification'), original);
-  app.send('correction'); await until(() => !app.read().busy);
+  app.send('separate-task'); await until(() => !app.read().busy);
+  app.assistant.command({ action: 'turn', sessionId: id, entry: { ...entry('correction'), replyTo: { messageId: 'assignment' } },
+    parent: { ...parent, turnId: 'correction-turn' }, profile: assistantProfileSchema.parse({}) });
+  await until(() => !app.read().busy);
   const corrected = await finish('revised-result');
-  assert.equal(corrected.length, 2);
-  assert.deepEqual(corrected[1].laterUserMessages.map(m => m.messageId), ['correction']);
+  assert.equal(corrected.length, 1);
+  assert.deepEqual(corrected[0].laterUserMessages.map(m => m.messageId), ['correction']);
   const history = app.journal.modelHistory(id);
   history.checkpoint(history.read().messages.length, 'Prior work');
-  assert.deepEqual(await finish('post-checkpoint'), [corrected[1]]);
+  assert.deepEqual(await finish('post-checkpoint'), corrected);
 });
 
 test('interrupted persisted tools receive an explicit unknown receipt without replaying side effects', async t => {

@@ -49,13 +49,24 @@ async function fixture(t, now) {
   const begin = async (name, args, patch = {}, nextCalls = []) => {
     sequence++; const callId = `call-${sequence}`; batch = [{ id: callId, name, args }];
     followups = nextCalls.map(({ name, args }, index) => [{ id: `${callId}-followup-${index}`, name, args }]);
-    await command({ action: 'turn', entry: { id: `input-${sequence}`, content: 'Manage the requested work.', role: 'user', source: 'text', visibility: 'conversation', createdAt: new Date().toISOString() },
-      parent: { ...parent(), ...patch }, profile: assistantProfileSchema.parse({}) }); return callId;
+    const { replyTo, ...parentPatch } = patch;
+    await command({ action: 'turn', entry: { id: `input-${sequence}`, content: 'Manage the requested work.', role: 'user', source: 'text',
+      visibility: 'conversation', createdAt: new Date().toISOString(), replyTo },
+      parent: { ...parent(), ...parentPatch }, profile: assistantProfileSchema.parse({}) }); return callId;
   };
   const complete = async callId => { await until(async () => !(await read()).busy); assert.equal((await read()).error, ''); return results.get(callId); };
+  const report = async (originId, name, args) => {
+    const callId = 'report-' + (++sequence);
+    await command({ action: 'append', entry: { id: callId, role: 'user', source: 'task', visibility: 'internal',
+      content: JSON.stringify({ type: 'background_task_result', taskId: 'task-a', status: 'completed' }),
+      responseTo: [originId], createdAt: new Date().toISOString() } });
+    batch = [{ id: callId, name, args }];
+    await command({ action: 'retry', parent: parent(), profile: assistantProfileSchema.parse({}) });
+    return complete(callId);
+  };
   t.after(async () => { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); await scheduler.close(); persistence.close?.();
     assert.ok(root.startsWith(join(tmpdir(), 'assistant-management-'))); await rm(root, { recursive: true, force: true }); });
-  return { root, registry, scheduler, runs, requests, results, hooks, faults, executions, coordination, persistence, read, command, begin, complete, parent, configureEvents,
+  return { root, registry, scheduler, runs, requests, results, hooks, faults, executions, coordination, persistence, read, command, begin, complete, parent, report, configureEvents,
     readEvents: () => events({ action: 'read' }),
     environment: () => host.readEnvironment(id),
     executed: () => executed, invoke: async (name, args, patch) => complete(await begin(name, args, patch)),
@@ -376,15 +387,14 @@ test('assistant registers and edits a local calendar rule through ordinary tool 
   assert.equal((await f.scheduler.list()).jobs.length, 0);
 });
 
-test('Assistant cannot search or invoke the child execution catalog even with an older saved tool list', async t => {
+test('Assistant discovers capabilities without acquiring the child execution catalog', async t => {
   const f = await fixture(t);
-  for (const [name, args] of [['search_plugins', { mode: 'skill', query: 'spreadsheet' }], ['list_plugin_commands', {}]]) {
-    assert.ok(f.parent().tools.some(tool => tool.name === name));
-    assert.equal((await f.invoke(name, args)).code, 'tool_unavailable');
-    assert.ok(f.requests.every(request => !request.tools.some(tool => tool.name === name)));
-    assert.equal((await f.invoke('get_tool_schema', { name })).code, 'tool_not_exposed');
-    assert.equal((await f.invoke('call_tool', { name, arguments: args })).code, 'tool_not_exposed');
-  }
+  const found = await f.invoke('search_plugins', { mode: 'skill', query: 'spreadsheet' });
+  assert.equal(found.total, 1);
+  assert.equal((await f.invoke('list_plugin_commands', {})).code, 'tool_unavailable');
+  assert.ok(f.requests.every(request => !request.tools.some(tool => tool.name === 'list_plugin_commands')));
+  assert.equal((await f.invoke('get_tool_schema', { name: 'list_plugin_commands' })).code, 'tool_not_exposed');
+  assert.equal((await f.invoke('call_tool', { name: 'list_plugin_commands', arguments: {} })).code, 'tool_not_exposed');
   assert.equal((await f.invoke('get_tool_schema', { name: 'mcp__fixture__report' })).code, 'tool_not_exposed');
   assert.equal((await f.invoke('call_tool', { name: 'mcp__fixture__report', arguments: {} })).code, 'tool_not_exposed');
   assert.equal(f.executed(), 0);
@@ -394,16 +404,28 @@ test('Assistant cannot search or invoke the child execution catalog even with an
   assert.equal((await f.scheduler.list()).jobs.length, 0);
 });
 
-test('overall plan uses revision checks and durable projection, then clears durably on assistant reset', async t => {
+test('Assistant plans use task-specific revision checks and clear durably on reset', async t => {
   const f = await fixture(t);
   const first = await f.invoke('update_task_plan', { nodes: [{ step: 'Prepare report', status: 'in_progress' }, { step: 'Deliver report', status: 'pending' }] });
   assert.equal(first.revision, 1);
   assert.equal((await f.read()).management.plan.plan.nodes.length, 2);
-  const updated = await f.invoke('update_task_plan', { action: 'patch', expected_revision: 1, updates: [{ id: first.plan.nodes[0].id, status: 'completed' }] });
-  assert.equal(updated.revision, 2);
-  assert.equal((await f.invoke('update_task_plan', { action: 'patch', expected_revision: 1, explanation: 'Stale' })).status, 'failed');
-  const reloaded = () => new CoordinationStore({ persistence: f.persistence }).getPlan(id);
-  assert.equal(reloaded().revision, 2);
+  const other = await f.invoke('update_task_plan', { nodes: [{ step: 'Unrelated work', status: 'pending' }] });
+  assert.notEqual(first.plan.plan_id, other.plan.plan_id);
+  const reported = await f.report('input-1', 'update_task_plan', { action: 'patch', expected_revision: 1,
+    updates: [{ id: first.plan.nodes[0].id, status: 'completed' }] });
+  assert.equal(reported.sessionId, first.sessionId);
+  assert.equal(reported.revision, 2);
+  const reportRequest = f.requests.find(request => request.metadata.assistantReportId);
+  assert.ok(f.executions.listTurn(id, reportRequest.turnId).some(record => record.toolCall.name === 'update_task_plan'));
+  assert.equal((await f.read()).management.plan.plan.plan_id, other.plan.plan_id);
+  const sameTask = { replyTo: { messageId: 'input-1' } };
+  const updated = await f.invoke('update_task_plan', { action: 'patch', expected_revision: 2, active: false,
+    updates: [{ id: first.plan.nodes[1].id, status: 'completed' }] }, sameTask);
+  assert.equal(updated.revision, 3, JSON.stringify(updated));
+  assert.equal((await f.invoke('update_task_plan', { action: 'patch', expected_revision: 1, explanation: 'Stale' }, sameTask)).status, 'failed');
+  const reloaded = () => new CoordinationStore({ persistence: f.persistence }).getPlan(first.sessionId);
+  assert.equal(reloaded().revision, 3);
+  assert.equal(f.coordination.getPlan(other.sessionId).revision, 1);
   await f.command({ action: 'reset' });
   assert.equal((await f.read()).management.plan, undefined); assert.equal(reloaded(), undefined);
   const replacement = await f.invoke('update_task_plan', { nodes: [{ step: 'New task', status: 'in_progress' }] });

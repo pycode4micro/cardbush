@@ -9,11 +9,15 @@ import { taskResultReferenceSchema, type TaskResultReference } from './taskResul
 import { blobCacheEntries, cacheFiles, temporaryCacheEntries } from './cacheMaintenance.js';
 
 const submissionSchema = z.object({ parent: runtimeSessionTurnRequestSchema, profile: assistantProfileSchema });
-const journalEntrySchema = conversationEntrySchema.extend({ submission: submissionSchema.optional(), taskResultReference: taskResultReferenceSchema.optional() });
+const originSchema = runtimeSessionTurnRequestSchema.omit({ tools: true, prefixMessages: true, inputMessages: true })
+  .extend({ toolNames: z.array(z.string()) });
+const journalEntrySchema = conversationEntrySchema.extend({
+  submission: submissionSchema.optional(), origin: originSchema.optional(), taskResultReference: taskResultReferenceSchema.optional(),
+});
 type JournalEntry = z.infer<typeof journalEntrySchema>;
 type QueuedSubmission = z.infer<typeof submissionSchema>;
 
-function visibleEntry({ submission: _submission, taskResultReference: _reference, ...entry }: JournalEntry): ConversationEntry { return entry; }
+function visibleEntry({ submission: _submission, origin: _origin, taskResultReference: _reference, ...entry }: JournalEntry): ConversationEntry { return entry; }
 
 /** External conversation messages never reserve or alter a foreground Turn sequence. */
 export class ConversationJournal {
@@ -86,6 +90,14 @@ export class ConversationJournal {
   hasQueuedSubmission(sessionId: string, entryId: string): boolean {
     return this.entries(sessionId).some(item => item.id === entryId && item.submission !== undefined);
   }
+  reportOrigin(sessionId: string, entryId: string, tools: QueuedSubmission['parent']['tools']) {
+    const entry = this.entries(sessionId).find(item => item.id === entryId);
+    const saved = entry?.origin ?? (entry?.submission && originSnapshot(entry.submission.parent));
+    if (!saved) return;
+    const { toolNames, ...parent } = structuredClone(saved);
+    const names = new Set(toolNames);
+    return { ...parent, tools: tools.filter(tool => names.has(tool.name)), prefixMessages: [], inputMessages: [] };
+  }
   private indexReply(sessionId: string, entry: ConversationEntry) {
     const positions = this.replyPositions.get(sessionId);
     if (!positions || entry.role !== 'assistant' || !isAssistantPageMessage(entry)) return;
@@ -109,8 +121,10 @@ export class ConversationJournal {
   resultReferences(sessionId: string): Map<string, TaskResultReference> {
     return new Map(this.entries(sessionId).flatMap(entry => entry.taskResultReference ? [[entry.id, entry.taskResultReference] as const] : []));
   }
-  append(sessionId: string, value: ConversationEntry, submission?: QueuedSubmission, taskResultReference?: TaskResultReference) {
-    const entry = journalEntrySchema.parse({ ...value, submission, taskResultReference }), entries = this.entries(sessionId);
+  append(sessionId: string, value: ConversationEntry, submission?: QueuedSubmission, taskResultReference?: TaskResultReference,
+    origin?: QueuedSubmission['parent']) {
+    const entry = journalEntrySchema.parse({ ...value, submission, taskResultReference,
+      origin: origin && originSnapshot(origin) }), entries = this.entries(sessionId);
     if (entry.replyTo && (entry.role !== 'user' || !entries.some(item => item.id === entry.replyTo!.messageId && isAssistantPageMessage(item) && item.source !== 'task'))) throw Error('assistant_quote_unavailable');
     const old = entries.find(item => item.id === entry.id);
     if (old) {
@@ -148,4 +162,8 @@ export class ConversationJournal {
     rmSync(this.file(sessionId) + '.reactions.json', { force: true }); this.reactions.delete(sessionId);
     rmSync(this.file(sessionId) + '.cache-chain.json', { force: true });
   }
+}
+
+function originSnapshot({ tools, prefixMessages: _prefix, inputMessages: _inputs, ...identity }: QueuedSubmission['parent']) {
+  return { ...identity, toolNames: tools.map(tool => tool.name) };
 }

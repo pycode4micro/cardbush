@@ -38,22 +38,24 @@ export const assistantBackend = {
     const { generation } = await assistantBackend.read();
     await conversationJournalCommand({ action: 'stop', sessionId, generation });
   },
-  async retry(config: ChatStreamRequest) {
+  async retry(config: ChatStreamRequest, reportId?: string) {
     if (resetting) throw Error(uiText()('assistantBackend.context_is_being_reset_try_again_shortly'));
     const version = contextVersion;
-    const { generation, entries } = await assistantBackend.read();
-    const entry = entries.filter(item => item.role === 'user' && ['text', 'voice'].includes(item.source)).at(-1);
-    if (!entry) throw Error(uiText()('assistantBackend.there_is_no_message_to_retry'));
+    const { generation, entries, reportIssues } = await assistantBackend.read();
+    const report = reportId && reportIssues?.find(item => item.id === reportId);
+    const entry = entries.filter(item => item.role === 'user' && ['text', 'voice'].includes(item.source) &&
+      (!reportId || report && report.messageIds.includes(item.id))).at(-1);
+    if (reportId ? !report : !entry) throw Error(uiText()('assistantBackend.there_is_no_message_to_retry'));
     const runtime = createDesktopRuntimeSession();
     try {
       const profile = readAssistantProfile();
-      const { runtimeRequest: parent } = await prepareRuntimeAgentRequest({ ...config, sessionId, userInput: entry.content }, runtime,
+      const { runtimeRequest: parent } = await prepareRuntimeAgentRequest({ ...config, sessionId, userInput: entry?.content ?? '' }, runtime,
         { turnId: `assistant_${crypto.randomUUID()}`, journalEntries: entries });
-      parent.metadata.assistantOutputMode = entry.source === 'voice' ? 'voice' : 'text';
+      parent.metadata.assistantOutputMode = entry?.source === 'voice' ? 'voice' : 'text';
       if (resetting || version !== contextVersion) throw Error(uiText()('assistantBackend.context_was_reset_send_the_message_again'));
       // Resume the authoritative model history and tool receipts; do not append
       // another user message or replay an already accepted execution task.
-      await conversationJournalCommand({ action: 'retry', sessionId, parent, profile, generation });
+      await conversationJournalCommand({ action: 'retry', sessionId, parent, profile, generation, reportId });
     } finally { runtime.dispose(); }
   },
   reset() {

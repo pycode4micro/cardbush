@@ -1,4 +1,5 @@
-import { delegatedRequestContext } from './assistantDelegationOrigins.js';
+import { assistantAssignmentScope, delegatedRequestContext } from './assistantDelegationOrigins.js';
+import { assistantAssetTools } from './assetTools.js';
 import { LiveToolPresentation } from './liveToolPresentation.js';
 import { ModelRequestInterruption, ModelRequestInterrupted } from './modelRequestInterruption.js';
 import type { RuntimeGuidanceRequest } from '@cardbush/bush-protocol';
@@ -28,7 +29,7 @@ import { completeContextUnits } from './contextCompactionTransaction.js';
 import type { AssistantMemory } from './assistantMemory.js';
 import type { AssistantManagement } from './assistantManagement.js';
 import { teamCompletionAlreadyRead, teamCompletionNotice, teamResultReference } from './teamResults.js';
-import { TaskResultDelivery, resultDelivery, taskReceiptDelivery, withAutomaticChildResult, type ResultLease, type TaskResultLease, type TaskResultReference } from './taskResultDelivery.js';
+import { TaskResultDelivery, resultDelivery, taskReceiptDelivery, taskResultKey, withAutomaticChildResult, type ResultLease, type TaskResultLease, type TaskResultReference } from './taskResultDelivery.js';
 import { childTaskReceipt } from './childExecutionReceipt.js';
 import { settleAtAbort } from './abortSettlement.js';
 import { DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS } from '@cardbush/bush-protocol';
@@ -45,10 +46,10 @@ const isAuthoredInput = (entry: ConversationEntry) => entry.role === 'user' && [
 const isChildInteraction = (entry: ConversationEntry) => entry.source === 'task' && entry.id.startsWith('child-interaction-');
 const childInteractionId = (taskId: string, interactionId: string) =>
   'child-interaction-' + createHash('sha256').update(JSON.stringify([taskId, interactionId])).digest('hex');
+const reportReplyId = (reportId: string) => 'text-report-' + createHash('sha256').update(reportId).digest('hex');
 // Correlation is host-owned identity, never inferred from the text of a result.
 const assignmentKey = (ids: string[] | undefined) => ids?.length ? JSON.stringify([...new Set(ids)].sort()) : undefined;
-const sameAssignment = (left: string | undefined, right: string | undefined) => Boolean(left && right &&
-  (JSON.parse(left) as string[]).some(id => (JSON.parse(right) as string[]).includes(id)));
+const sameAssignment = (left: string | undefined, right: string | undefined) => Boolean(left && left === right);
 
 function quotedMessageContext(entry: ConversationEntry, entries: ConversationEntry[]) {
   if (!entry.replyTo) return '';
@@ -99,6 +100,8 @@ export class AssistantConversation {
   private recovery = new AbortController();
   private configured?: { parent: RuntimeSessionTurnRequest; profile: AssistantProfile };
   private retryRequested = false;
+  private retryReportId?: string;
+  private activeReportId?: string;
   private readonly results: TaskResultDelivery;
   private notifications = new Map<string, ResultLease>();
   private completionTurn?: { key: string; assignment: string; dirty: boolean };
@@ -175,12 +178,31 @@ export class AssistantConversation {
         ? this.userMessagePrediction(input.sessionId, entries) : undefined;
       const workingTasks = this.runningTasks(input.sessionId);
       const eventNeedsResponse = input.sessionId === PERSONAL_ASSISTANT_SESSION && this.deps.eventNeedsResponse?.() === true;
+      const reportIssues = input.sessionId === PERSONAL_ASSISTANT_SESSION
+        ? this.journal.modelHistory(input.sessionId).pendingReports().filter(report =>
+          report.id !== this.activeReportId && !entries.some(entry => entry.id === reportReplyId(report.id))).map(report => {
+          const sources = entries.filter(entry => report.inputIds.includes(entry.id));
+          const taskIds = sources.flatMap(entry => {
+            try {
+              const fact = JSON.parse(entry.content);
+              return [fact?.taskId ?? fact?.run_id].filter((value): value is string => typeof value === 'string');
+            }
+            catch { return []; }
+          });
+          const key = report.failure === 'empty_reply' ? 'assistantRuntime.reportEmptyReply' :
+            report.failure === 'round_limit' ? 'assistantRuntime.reportRoundLimit' : 'assistantRuntime.reportFailed';
+          return { id: report.id, messageIds: [...new Set(sources.flatMap(entry => entry.responseTo ?? []))],
+            taskIds: [...new Set(taskIds)], error: uiText(language)(key) };
+        }) : [];
       return { entries: entries.slice(input.after), cursor: entries.length, generation: this.generation, pendingInputs,
+        reportIssues,
         contextMaintenance: this.maintenance.snapshot(),
         reactions: this.journal.readReactions(input.sessionId),
         eventNeedsResponse,
         ...(input.sessionId === PERSONAL_ASSISTANT_SESSION ? this.activitySnapshot(workingTasks, eventNeedsResponse) : {}),
-        ...(input.sessionId === PERSONAL_ASSISTANT_SESSION && this.deps.management ? { management: this.deps.management.snapshot() } : {}),
+        ...(input.sessionId === PERSONAL_ASSISTANT_SESSION && this.deps.management ? {
+          management: this.deps.management.snapshot(assistantAssignmentScope(entries.filter(isAuthoredInput).at(-1), entries)),
+        } : {}),
         ...(userMessagePrediction ? { userMessagePrediction } : {}),
         workingTasks,
         busy: input.sessionId === PERSONAL_ASSISTANT_SESSION && this.busy, error: input.sessionId === PERSONAL_ASSISTANT_SESSION ? error : '',
@@ -211,13 +233,17 @@ export class AssistantConversation {
       this.replyExpression = undefined;
       this.directTools.clear();
       this.paused = true; this.pending = false; this.retry = undefined; this.controller?.abort();
-      this.error = new RuntimeUiError('assistantRuntime.stopped', undefined, language);
+      if (!this.activeReportId) this.error = new RuntimeUiError('assistantRuntime.stopped', undefined, language);
       return { status: this.busy ? 'stopping' : 'stopped' };
     }
     if (input.action === 'retry') {
       if (this.busy) throw new RuntimeUiError('assistantRuntime.busy', undefined, language);
-      if (input.parent.sessionId !== input.sessionId || !this.journal.read(input.sessionId).some(entry => entry.role === 'user' && ['text', 'voice'].includes(entry.source))) throw new RuntimeUiError('assistantRuntime.noRetry', undefined, language);
+      const history = this.journal.modelHistory(input.sessionId);
+      if (input.parent.sessionId !== input.sessionId || (input.reportId
+        ? !history.pendingReports().some(report => report.id === input.reportId)
+        : !this.journal.read(input.sessionId).some(isAuthoredInput))) throw new RuntimeUiError('assistantRuntime.noRetry', undefined, language);
       this.configured = { parent: input.parent, profile: input.profile };
+      this.retryReportId = input.reportId;
       this.retryRequested = true; this.paused = false; this.pending = true; this.error = ''; void this.pump();
       return { status: 'accepted' };
     }
@@ -230,7 +256,7 @@ export class AssistantConversation {
     const incoming = this.journal.append(input.sessionId, isAuthoredInput(input.entry)
       ? { ...input.entry, originTurnId: insert ? active.turnId : input.parent.turnId,
         ...(this.busy ? { delivery: insert ? 'insert' as const : 'queue' as const } : {}) } : input.entry,
-      queued ? submission : undefined);
+      queued ? submission : undefined, undefined, !queued && !insert && isAuthoredInput(input.entry) ? input.parent : undefined);
     if (this.requestIds.has(input.entry.id)) return { status: 'accepted' };
     this.requestIds.add(input.entry.id);
     this.configured = submission;
@@ -266,7 +292,7 @@ export class AssistantConversation {
     const eventLog = this.deps.eventLog;
     if (!eventLog) return;
     const identity = { requestId, sessionId, turnId };
-    const tracker = this.cacheChain ??= new CacheChainTracker(this.journal.readCacheChain(sessionId));
+    let tracker = this.cacheChain ??= new CacheChainTracker(this.journal.readCacheChain(sessionId));
     let observed = false;
     const append = (draft: RuntimeEventDraft) => {
       try {
@@ -276,7 +302,7 @@ export class AssistantConversation {
         return event.sequence;
       } catch { return undefined; }
     };
-    return { tracker, append, finish: (status: 'completed' | 'stopped' | 'failed') => {
+    return { get tracker() { return tracker; }, isolate: () => { tracker = new CacheChainTracker(); }, append, finish: (status: 'completed' | 'stopped' | 'failed') => {
       if (!observed) return;
       append({ kind: 'turn_terminal', payload: { status, reason: 'assistant_cache_diagnostics', details: {} } });
       if (tracker !== this.cacheChain) return;
@@ -303,8 +329,9 @@ export class AssistantConversation {
     } catch (error) { this.pending = false; this.error = retainedRuntimeError(error); return; }
     this.maintenance.cancel();
     this.busy = true; this.pending = false; this.error = ''; this.retry = undefined;
-    const retryRequested = this.retryRequested;
+    const retryRequested = this.retryRequested, retryReportId = this.retryReportId;
     this.retryRequested = false;
+    this.retryReportId = undefined;
     const controller = this.controller = new AbortController();
     this.directTools = new LiveToolPresentation();
     this.replyExpression = undefined;
@@ -312,19 +339,29 @@ export class AssistantConversation {
       webhook: Boolean(configured.parent.metadata.botSourceRef && configured.parent.turnId.startsWith('webhook-')),
       initialIds: new Set(this.journal.read(configured.parent.sessionId).map(entry => entry.id)), entries: [] };
     const execution = { ...configured.parent, turnId: `assistant_${randomUUID()}`,
+      requestId: authored && !retryReportId ? configured.parent.requestId : randomUUID(),
       metadata: { ...configured.parent.metadata, personalAssistant: true } };
     const cacheTrace = this.cacheTrace(execution);
     this.deps.agents?.begin(execution, 'running');
     let status: 'completed' | 'stopped' | 'failed' = 'completed';
     try {
-      const interruption = await settleAtAbort(this.respond(configured, controller.signal, execution.turnId, retryRequested, cacheTrace), controller.signal, 'Assistant reply stopped.');
+      const interruption = await settleAtAbort(this.respond(configured, controller.signal, execution, retryRequested, retryReportId, cacheTrace), controller.signal, 'Assistant reply stopped.');
       if (interruption?.reason === 'tool_round_limit') {
         status = 'stopped';
-        if (interruption.reportUnavailable && !this.stopped && !controller.signal.aborted) this.error = new RuntimeUiError('assistantRuntime.roundLimit');
+        if (interruption.reportUnavailable && !this.stopped && !controller.signal.aborted) {
+          if (this.activeReportId) this.journal.modelHistory(execution.sessionId).settleReport(this.activeReportId, 'round_limit');
+          else this.error = new RuntimeUiError('assistantRuntime.roundLimit');
+        }
       }
-    } catch (error) { status = 'failed'; if (!this.stopped && !controller.signal.aborted) this.error = retainedRuntimeError(error); }
+    } catch (error) {
+      status = 'failed';
+      if (this.controller === controller && this.activeReportId) {
+        this.journal.modelHistory(execution.sessionId).settleReport(this.activeReportId, controller.signal.aborted ? 'interrupted' :
+          error instanceof RuntimeUiError && error.messageKey === 'assistantRuntime.emptyReply' ? 'empty_reply' : 'failed');
+      } else if (!this.stopped && !controller.signal.aborted) this.error = retainedRuntimeError(error);
+    }
     finally {
-      await this.deps.releaseTurnResources?.(configured.parent.sessionId, configured.parent.turnId);
+      await this.deps.releaseTurnResources?.(execution.sessionId, this.controller === controller && this.activeReportId ? execution.turnId : configured.parent.turnId);
       if (controller.signal.aborted) status = 'stopped';
       cacheTrace?.finish(status);
       this.deps.agents?.update(execution.sessionId, execution.turnId, status);
@@ -332,7 +369,7 @@ export class AssistantConversation {
       if (!configured.parent.metadata.botSourceRef && !(Array.isArray(sources) && sources.length))
         this.deps.observeOutcome?.({ nowMs: Date.now(), kind: 'turn_terminal', status }, execution.turnId);
       if (this.controller === controller) {
-      this.activeTurn = undefined; this.completionTurn = undefined; this.busy = false; this.retry = undefined; this.controller = undefined;
+      this.activeTurn = undefined; this.activeReportId = undefined; this.completionTurn = undefined; this.busy = false; this.retry = undefined; this.controller = undefined;
       for (const lease of this.notifications.values()) lease.release();
       this.notifications.clear();
        try { if (!controller.signal.aborted && !this.stopped) this.deps.memory?.schedule(configured.parent, authored && status === 'completed'); }
@@ -375,12 +412,14 @@ export class AssistantConversation {
   }
   private reserveCompletions(entries: ConversationEntry[], assignment?: string) {
     const id = PERSONAL_ASSISTANT_SESSION;
+    const persisted = new Set([...this.journal.resultReferences(id).values()].map(taskResultKey));
     for (const task of this.deps.tasks(id)) this.results.observe(id, task);
     for (const task of this.results.ready(id)) {
       const origins = this.taskOrigins(task, entries);
       if (assignment && !sameAssignment(assignmentKey(origins), assignment)) continue;
       const lease = this.results.reserve(id, task);
       if (!lease) continue;
+      if (persisted.has(taskResultKey(lease.reference))) { lease.release(); continue; }
       const entry: ConversationEntry = { id: `task-${task.taskId}-${randomUUID()}`, role: 'user', source: 'task', visibility: 'internal',
         responseTo: origins, createdAt: new Date().toISOString(), content: JSON.stringify({ type: 'background_task_result', taskId: task.taskId,
           status: task.status, result: task.finalResponse, error: task.errorMessage, ...childTaskReceipt(task) }) };
@@ -390,12 +429,17 @@ export class AssistantConversation {
       if (!assignment) break;
     }
   }
+  private persistCompletions(entries: ConversationEntry[]) {
+    for (const entry of entries) {
+      const lease = this.notifications.get(entry.id);
+      if (lease) this.journal.append(PERSONAL_ASSISTANT_SESSION, entry, undefined, lease.reference);
+    }
+  }
   private commitCompletions(entries: ConversationEntry[]) {
     for (const entry of entries) {
       const lease = this.notifications.get(entry.id);
       if (!lease) continue;
       lease.commit(); this.notifications.delete(entry.id);
-      this.journal.append(PERSONAL_ASSISTANT_SESSION, entry);
     }
   }
   private reserveJournalResults(entries: ConversationEntry[], references: Map<string, TaskResultReference>) {
@@ -435,14 +479,12 @@ export class AssistantConversation {
       return prediction && prediction.expiresAt > Date.now() ? { ...prediction, id: `${latest.id}:${prediction.id}` } : undefined;
     }
   }
-  private async respond({ parent, profile }: { parent: RuntimeSessionTurnRequest; profile: AssistantProfile }, signal: AbortSignal, executionId: string,
-    retryRequested: boolean, cacheTrace?: ReturnType<AssistantConversation['cacheTrace']>): Promise<void | AssistantRoundLimit> {
-    parent = await this.deps.prepareParent?.(parent, signal) ?? parent;
-    signal.throwIfAborted();
+  private async respond({ parent, profile }: { parent: RuntimeSessionTurnRequest; profile: AssistantProfile }, signal: AbortSignal,
+    execution: Pick<RuntimeSessionTurnRequest, 'turnId' | 'requestId'>, retryRequested: boolean, retryReportId?: string,
+    cacheTrace?: ReturnType<AssistantConversation['cacheTrace']>): Promise<void | AssistantRoundLimit> {
+    const executionId = execution.turnId;
     const id = PERSONAL_ASSISTANT_SESSION;
     const memoryTools = this.deps.memory?.definitions() ?? [];
-    const managementTools = this.deps.management?.definitions(parent) ?? [];
-    const spoken = parent.metadata.assistantOutputMode === 'voice';
     const entries = this.journal.read(id);
     const history = this.journal.modelHistory(id);
     // Foreground work owns its reply. Completion delivery is selected only once
@@ -451,17 +493,6 @@ export class AssistantConversation {
     if (!entries.some(entry => !readIds.has(entry.id) && entry.source !== 'task') && !retryRequested) {
       const notice = entries.find(entry => !readIds.has(entry.id));
       if (!notice || assignmentKey(notice.responseTo)) this.reserveCompletions(entries, assignmentKey(notice?.responseTo));
-    }
-    // Never redispatch a persisted call after a crash. Its side effect may have
-    // happened even if the receipt was not committed. Keep the protocol complete.
-    const prior = history.read().messages;
-    let lastCall = -1;
-    prior.forEach((item, index) => { if (item.role === 'assistant' && item.toolCalls.length) lastCall = index; });
-    const pendingCall = prior[lastCall];
-    if (pendingCall?.role === 'assistant') {
-      const returned = new Set(prior.slice(lastCall + 1).flatMap(item => item.role === 'tool' ? [item.toolCallId] : []));
-      history.append(pendingCall.toolCalls.filter(call => !returned.has(call.id)).map(call => ({ role: 'tool', toolCallId: call.id,
-        content: JSON.stringify({ status: 'unknown', code: 'interrupted_tool_execution', error: 'Execution was interrupted before its receipt was saved. Check current state; do not assume success or repeat side effects.' }) })));
     }
     const consumed = history.read().entryIds;
     const unconsumed = entries.filter(item => !consumed.has(item.id));
@@ -484,22 +515,17 @@ export class AssistantConversation {
       : foreground.length ? foreground.filter(item => !boundQueue(item) && (!sender || !isAuthoredInput(item) ||
         (!item.botSourceRef && !sender.botSourceRef) || (item.originTurnId === sender.originTurnId && item.botSourceRef === sender.botSourceRef)))
       : completionAssignment ? pending.filter(item => sameAssignment(assignmentKey(item.responseTo), completionAssignment)) : pending.slice(0, 1);
-    const remaining = this.reserveJournalResults(selected, references);
+    const pendingReport = retryReportId ? history.pendingReports().find(report => report.id === retryReportId) : undefined;
+    if (pendingReport && entries.some(entry => entry.id === reportReplyId(pendingReport.id))) {
+      history.settleReport(pendingReport.id, 'closed');
+      this.pending = pending.length > 0;
+      return;
+    }
+    const remaining = pendingReport ? [] : this.reserveJournalResults(selected, references);
     // A wait may finish while its completion notice is queued. Consuming that
     // notice must not start another model reply or discard concurrent user input.
-    if (!remaining.length && (!retryRequested || redundant.length > 0)) return;
+    if (!remaining.length && (!retryRequested || redundant.length > 0 && !pendingReport)) return;
     if (remaining.length < pending.length) this.pending = true;
-    const nativeDelegation = !profile.targetAgent && !spoken;
-    const interactionTurn = remaining.some(isChildInteraction);
-    // Spoken work ordinarily uses compact delegation. A reply to a child
-    // still needs the existing structured response and observation schemas.
-    const nativeTools = (this.deps.delegationTools?.() ?? []).filter(tool =>
-      (nativeDelegation || interactionTurn && ['subagent', 'tasks'].includes(tool.name)) &&
-      parent.tools.some(allowed => allowed.name === tool.name));
-    const delegation = this.deps.management?.delegationWithDisclosure(parent, nativeTools) ?? nativeTools;
-    const tools = [...(spoken ? [assistantPageTool] : []), ...conversationalSubagentTools.filter(tool => !nativeTools.some(native => native.name === tool.name)), ...delegation, ...memoryTools, ...managementTools];
-    const presentation = this.deps.management?.projectModelDefinitions(parent, tools);
-    const modelTools = presentation?.tools ?? tools;
     let authored = remaining.filter(isAuthoredInput).at(-1);
     const originalInputs = (item: ConversationEntry) => item.source === 'task'
       ? entries.filter(entry => item.responseTo?.includes(entry.id) && isAuthoredInput(entry))
@@ -516,25 +542,37 @@ export class AssistantConversation {
     // A retry resumes one unfinished reply, including every accepted correction.
     // These journal IDs are host state, not model-authored text or new user input.
     const resuming = retryRequested && !remaining.length;
-    const replyInputs = resuming ? history.replyInputs()?.flatMap(inputId => entries.filter(entry => entry.id === inputId)) ?? [] : [];
+    const replyInputs = resuming ? (pendingReport?.inputIds ?? history.replyInputs())?.flatMap(inputId => entries.filter(entry => entry.id === inputId)) ?? [] : [];
+    if (pendingReport && replyInputs.length !== pendingReport.inputIds.length) {
+      history.settleReport(pendingReport.id, 'failed');
+      return;
+    }
     const handledInputs = activeInputs.length ? activeInputs : replyInputs.length ? replyInputs : entries.filter(item => item.role === 'user').slice(-1);
     if (resuming) authored = handledInputs.filter(isAuthoredInput).at(-1);
     const activeSources = new Set(handledInputs
       .flatMap(sourceRefs).filter((ref): ref is string => typeof ref === 'string'));
     parent = { ...parent, metadata: { ...parent.metadata, environmentExecutionId: executionId } };
     const evidence = [...new Map(handledInputs.flatMap(originalInputs).filter(isAuthoredInput).map(item => [item.id, item])).values()];
-    parent.metadata.assistantEventEvidence = evidence.map(item => ({ id: item.id, sourceRef: item.botSourceRef }));
-    parent.metadata.assistantUserRequest = Boolean(authored);
     const completion = handledInputs.every(item => item.source === 'task') ? handledInputs[0] : undefined;
     const brief = completion ? delegatedRequestContext(evidence, entries) : undefined;
-    // A verification task can return to the same assignment. Reuse the latest
-    // retained brief unless the originating input or later corrections changed.
-    const previousBrief = brief && prior.slice().reverse().find(item => item.role === 'user' && item.name === 'delegated_user_request');
+    const reportId = completion ? (pendingReport?.id ?? completion.id) : undefined;
+    this.activeReportId = reportId;
     if (completion && brief) {
-      // Downstream delegation must not inherit the latest unrelated draft.
-      parent.inputMessages = [{ messageId: evidence[0]?.id ?? `origin-${completion.id}`, message: brief },
-        ...handledInputs.map(item => ({ messageId: item.id, message: { role: 'user' as const, name: 'background_task_result', visibility: 'internal' as const, content: item.content } }))];
+      cacheTrace?.isolate();
+      const original = evidence[0] && this.journal.reportOrigin(id, evidence[0].id, parent.tools);
+      const reportParent = original ?? parent;
+      const model = pendingReport ? { model: parent.model, providerBinding: parent.providerBinding,
+        reasoningEffort: parent.reasoningEffort, maxOutputTokens: parent.maxOutputTokens } : {};
+      parent = { ...reportParent, ...execution, ...model, prefixMessages: [], metadata: { ...reportParent.metadata,
+        environmentExecutionId: executionId, assistantReportId: reportId, assistantOutputMode: evidence[0]?.source === 'voice' ? 'voice' : 'text' },
+        inputMessages: [{ messageId: evidence[0]?.id ?? `origin-${completion.id}`, message: brief },
+          ...handledInputs.map(item => ({ messageId: item.id, message: { role: 'user' as const, name: 'background_task_result', visibility: 'internal' as const, content: item.content } }))] };
+      if (this.activeTurn?.entries.length) this.pending = true;
+      this.activeTurn = undefined;
     }
+    parent.metadata.assistantEventEvidence = evidence.map(item => ({ id: item.id, sourceRef: item.botSourceRef }));
+    parent.metadata.assistantUserRequest = Boolean(authored);
+    parent.metadata.assistantAssignmentScope = assistantAssignmentScope(evidence[0] ?? completion, entries);
     delete parent.metadata.botSourceRef;
     parent.metadata.botSourceRefs = [...activeSources];
     if (activeSources.size === 1 && activeSources.values().next().value) parent.metadata.botSourceRef = activeSources.values().next().value;
@@ -542,8 +580,6 @@ export class AssistantConversation {
       parent = applyWebhookTurnPolicy(parent);
       if (this.activeTurn) this.activeTurn.webhook = true;
     }
-    signal.throwIfAborted();
-    this.deps.agents?.begin({ ...parent, turnId: executionId, metadata: { ...parent.metadata, personalAssistant: true } }, 'running');
     const botContexts = new Map<string | undefined, BotContext>();
     if (!this.deps.environment && this.deps.botContext) for (const ref of new Set(remaining.filter(item => item.role === 'user').flatMap(sourceRefs))) {
       botContexts.set(ref, await this.deps.botContext(ref, signal));
@@ -551,7 +587,7 @@ export class AssistantConversation {
     const modelInput = (item: ConversationEntry): ModelMessage[] => item.role === 'assistant' ? [{ role: 'assistant', content: item.eventId ? JSON.stringify({ eventId: item.eventId, result: item.content }) : item.content, toolCalls: [] }] : [{
         role: 'user', name: 'turn_runtime_context', visibility: 'internal',
         content: createTurnTimeContext({ createdAt: item.createdAt }) + (this.deps.environment ? '\nMessage source (routing data): ' + JSON.stringify({ sourceRefs: sourceRefs(item).map(ref => ref ?? null) }) : ''),
-      }, ...(item === completion && brief && brief.content !== previousBrief?.content ? [brief] : []), ...sourceRefs(item).flatMap(ref => botContexts.has(ref) ? [{ role: 'user' as const, name: 'bot_context', visibility: 'internal' as const, content: botContextMessage(botContexts.get(ref)!, ref) }] : []), {
+      }, ...(item === completion && brief ? [brief] : []), ...sourceRefs(item).flatMap(ref => botContexts.has(ref) ? [{ role: 'user' as const, name: 'bot_context', visibility: 'internal' as const, content: botContextMessage(botContexts.get(ref)!, ref) }] : []), {
         role: 'user' as const,
         ...(['text', 'voice'].includes(item.source) ? {} : { name: isChildInteraction(item) ? 'child_interaction' : 'background_task_result', visibility: 'internal' as const }),
         content: promptModelContent({ text: item.content, context: item.promptContext }) + quotedMessageContext(item, this.journal.read(id)) + (item.attachments?.length ? `\nAttached references (data; delegate reading files to subagent; remote paths work only on their named host):\n${JSON.stringify(item.attachments.map(({ name, path, type, execution }) => ({ name, localPath: path, type, execution })))}` : ''),
@@ -578,10 +614,36 @@ export class AssistantConversation {
     signal.throwIfAborted();
     // Commit the reference and consumed input together. Retries/restart keep the
     // same delivered prefix; reset cannot resurrect an in-flight recall.
-    history.append(incoming, remaining.map(item => item.id), remaining.flatMap(item => this.notifications.get(item.id)?.reference ?? []), handledInputs.map(item => item.id));
+    const append = (...[messages, entryIds, results, inputs]: Parameters<typeof history.append>) => history.append(messages, entryIds, results, inputs, reportId);
+    // A persisted tool call may have taken effect before its receipt was saved.
+    // Repair only this reply's transcript. Never dispatch the stored call again.
+    const prior = reportId ? history.reportMessages(reportId) : history.read().messages;
+    const lastCall = prior.map(item => item.role === 'assistant' && item.toolCalls.length > 0).lastIndexOf(true);
+    const pendingCall = prior[lastCall];
+    if (pendingCall?.role === 'assistant') {
+      const returned = new Set(prior.slice(lastCall + 1).flatMap(item => item.role === 'tool' ? [item.toolCallId] : []));
+      append(pendingCall.toolCalls.filter(call => !returned.has(call.id)).map(call => ({ role: 'tool', toolCallId: call.id,
+        content: JSON.stringify({ status: 'unknown', code: 'interrupted_tool_execution', error: 'Execution was interrupted before its receipt was saved. Check current state; do not assume success or repeat side effects.' }) })));
+    }
+    this.persistCompletions(remaining);
+    if (!pendingReport) append(incoming, remaining.map(item => item.id), remaining.flatMap(item => this.notifications.get(item.id)?.reference ?? []), handledInputs.map(item => item.id));
     // The visible journal is a projection; the durable context owns delivery.
     this.commitCompletions(remaining);
     if (this.results.ready(id).length) this.pending = true;
+    parent = await this.deps.prepareParent?.(parent, signal) ?? parent;
+    signal.throwIfAborted();
+    const managementTools = this.deps.management?.definitions(parent) ?? [];
+    const spoken = parent.metadata.assistantOutputMode === 'voice';
+    const nativeDelegation = !profile.targetAgent && !spoken;
+    const interactionTurn = handledInputs.some(isChildInteraction);
+    const nativeTools = (this.deps.delegationTools?.() ?? []).filter(tool =>
+      (nativeDelegation || interactionTurn && ['subagent', 'tasks'].includes(tool.name)) &&
+      parent.tools.some(allowed => allowed.name === tool.name));
+    const delegation = this.deps.management?.delegationWithDisclosure(parent, nativeTools) ?? nativeTools;
+    const tools = [...(spoken ? [assistantPageTool] : []), ...conversationalSubagentTools.filter(tool => !nativeTools.some(native => native.name === tool.name)), ...delegation, ...memoryTools, ...managementTools];
+    const presentation = this.deps.management?.projectModelDefinitions(parent, tools);
+    const modelTools = presentation?.tools ?? tools;
+    this.deps.agents?.begin({ ...parent, turnId: executionId, metadata: { ...parent.metadata, personalAssistant: true } }, 'running');
     const preferences = this.deps.eventPreferences?.() ?? profile.proactive;
     const system: ModelMessage = { role: 'system', content: renderPromptTemplate('assistant-system', {
       name: profile.name, persona: profile.persona.trim() ? profile.persona : renderPromptTemplate('assistant-default-persona'),
@@ -604,10 +666,16 @@ export class AssistantConversation {
     system.content += renderPromptTemplate('assistant-execution');
     if (managementTools.length) system.content += renderPromptTemplate('assistant-management');
     if (tools.some(tool => tool.name === 'call_tool')) system.content += '\n' + renderPromptTemplate('assistant-tool-disclosure');
+    const assetTools = managementTools.filter(tool => assistantAssetTools.has(tool.name)).map(tool => tool.name);
+    if (assetTools.length) system.content += '\n' + renderPromptTemplate('assistant-assets', { tools: JSON.stringify(assetTools) });
     if (presentation?.hasDeferredProductPlugins && modelTools.some(tool => tool.name === 'call_tool')) {
       system.content += '\n' + renderPromptTemplate('assistant-plugin-management');
     }
     const context = async (roundTools: ToolDefinition[], roundFacts: ModelMessage[] = []): Promise<ModelMessage[]> => {
+      if (reportId) {
+        const messages = projectMemoryHistory(history.reportMessages(reportId), normalizeIndividuation(parent.metadata.individuation));
+        return [system, ...incomingPreferences, ...messages, ...roundFacts];
+      }
       if (this.deps.memory) {
         const changes = await this.deps.memory.changes(parent, history.read().messages, signal);
         signal.throwIfAborted();
@@ -691,9 +759,13 @@ export class AssistantConversation {
     };
     const publish = (entry: Parameters<ConversationJournal['append']>[1]) => {
       signal.throwIfAborted();
-      this.journal.append(id, { ...entry, responseTo: [...new Set(handledInputs.flatMap(item => item.role === 'user'
-        ? ['text', 'voice'].includes(item.source) ? [item.id] : item.responseTo ?? [] : []))].slice(-256) });
-      history.append([], [entry.id]);
+      const responseTo = [...new Set(handledInputs.flatMap(item => item.role === 'user'
+        ? ['text', 'voice'].includes(item.source) ? [item.id] : item.responseTo ?? [] : []))].slice(-256);
+      this.journal.append(id, { ...entry, responseTo });
+      history.append(reportId ? [
+        { role: 'user', name: 'published_report_reference', visibility: 'internal', content: JSON.stringify({ responseTo }) },
+        { role: 'assistant', content: entry.content, toolCalls: [] },
+      ] : [], [entry.id]);
     };
     if (this.activeTurn?.webhook && (!authored || authored.originTurnId !== parent.turnId)) {
       if (this.activeTurn?.entries.length) this.pending = true;
@@ -721,7 +793,8 @@ export class AssistantConversation {
       const messages = additions.flatMap(modelInput);
       await prepareImages(messages);
       signal.throwIfAborted();
-      history.append(messages, additions.map(item => item.id), additions.flatMap(item => this.notifications.get(item.id)?.reference ?? []), [...handledInputs, ...additions].map(item => item.id));
+      this.persistCompletions(additions);
+      append(messages, additions.map(item => item.id), additions.flatMap(item => this.notifications.get(item.id)?.reference ?? []), [...handledInputs, ...additions].map(item => item.id));
       this.commitCompletions(additions);
       entries.push(...additions); remaining.push(...additions); handledInputs.push(...additions);
       parent.inputMessages.push(...additions.map(item => ({ messageId: item.id, message: { role: 'user' as const, name: 'background_task_result', visibility: 'internal' as const, content: item.content } })));
@@ -784,6 +857,7 @@ export class AssistantConversation {
           if (cacheTrace) cacheTrace.append({ kind: 'cache_chain_observed', payload: cacheTrace.tracker.observe(request) });
           return executeBufferedModelRound(this.deps.provider, request, {
             signal: attempt, wait: this.deps.wait, reservedToolCallIds: history.toolCallIds(),
+            retryEmpty: () => !published,
             onRetry: status => { if (!attempt.aborted) this.retry = status; },
             ...(cacheTrace ? {
               onAttempt: number => { attemptNumber = number; providerInputSequence = undefined; },
@@ -822,18 +896,19 @@ export class AssistantConversation {
       if (!result.toolCalls.length && outputLimited) throw new RuntimeUiError('assistantRuntime.outputLimit');
       if (!result.toolCalls.length && !result.text.trim() && !published) throw new RuntimeUiError('assistantRuntime.emptyReply');
       const { toolCalls } = result;
-      history.append([{ role: 'assistant', content: result.text, toolCalls,
+      append([{ role: 'assistant', content: result.text, toolCalls,
         ...(result.reasoning ? { reasoningContent: result.reasoning } : {}), ...(result.providerReplay ? { providerReplay: result.providerReplay } : {}) }]);
       if (!toolCalls.length) {
         const text = result.text.trim() || (spoken && published ? uiText(resolveUiLanguage(parent.metadata.uiLanguage))('assistantRuntime.published') : '');
         this.activeTurn = undefined;
         this.completionTurn = undefined;
         if (text) {
-          const replyId = `text-${randomUUID()}`;
+          const replyId = reportId ? reportReplyId(reportId) : `text-${randomUUID()}`;
           publish({ id: replyId, role: 'assistant', content: text, createdAt: new Date().toISOString(), source: spoken ? 'voice' : 'text', visibility: 'conversation', ...(spoken ? { voiceMode: 'chained' as const } : {}) });
           this.replyExpression = expression ? { mood: expression, replyId, expiresAt: Date.now() + 6000 } : undefined;
         }
-        history.append([], [], [], []);
+        if (reportId) history.settleReport(reportId, 'closed');
+        else history.append([], [], [], []);
         return closing ? { reason: 'tool_round_limit' } : undefined;
       }
       // A new tool round supersedes an earlier final-display signal.
@@ -950,7 +1025,7 @@ export class AssistantConversation {
         signal.throwIfAborted();
         const deliveries = [...nativeResults].flatMap(([ordinal, output]) => resultDelivery(output)?.references(String(results[ordinal]?.content ?? '')) ?? []);
         const hooks = toolHookMessages([...outcomes].sort(([a], [b]) => a - b).map(([, outcome]) => outcome));
-        history.append([...results, ...hooks], [], deliveries);
+        append([...results, ...hooks], [], deliveries);
         for (const [ordinal, output] of nativeResults) await resultDelivery(output)?.commit(String(results[ordinal]?.content ?? ''));
         const approvals = toolCalls.map((_call, ordinal) => executedNames.get(ordinal) === 'subagent' ? silentChildApproval(nativeResults.get(ordinal)) : undefined);
         if (!hooks.length && !failures.size && approvals.every((id): id is string => id !== undefined)) {
@@ -970,7 +1045,8 @@ export class AssistantConversation {
       if (approvalBatch && !published && !live?.entries.length && finishedChildApprovals(
         handledInputs.map(item => isChildInteraction(item) ? childApprovalNoticeId(item.content) : undefined), approvedInteractions,
       )) {
-        history.append([], [], [], []);
+        if (reportId) history.settleReport(reportId, 'closed');
+        else history.append([], [], [], []);
         return;
       }
     }
@@ -1056,7 +1132,12 @@ export class AssistantConversation {
     this.deps.agents?.forget(sessionId);
     if (sessionId === PERSONAL_ASSISTANT_SESSION) { this.replyExpression = undefined; this.directTools.clear(); }
     if (sessionId === PERSONAL_ASSISTANT_SESSION) { this.activeTurn = undefined; this.completionTurn = undefined; this.generation++; this.controller?.abort(); this.controller = undefined; this.busy = false; this.error = ''; this.retry = undefined; this.pending = false; this.paused = false; this.configured = undefined; for (const lease of this.notifications.values()) lease.release(); this.notifications.clear(); this.results.forget(sessionId); this.requestIds.clear(); clearTimeout(this.timer); this.timer = undefined; }
-    if (sessionId === PERSONAL_ASSISTANT_SESSION) this.deps.management?.reset();
+    if (sessionId === PERSONAL_ASSISTANT_SESSION) {
+      this.activeReportId = this.retryReportId = undefined; this.retryRequested = false;
+      const entries = this.journal.read(sessionId);
+      this.deps.management?.reset(entries.filter(entry => isAuthoredInput(entry) || entry.source === 'task' && !entry.responseTo?.length)
+        .map(entry => assistantAssignmentScope(entry, entries)));
+    }
     this.journal.forget(sessionId);
   }
   close() { this.stopped = true; this.maintenance.cancel(); this.recovery.abort(); this.controller?.abort(); clearTimeout(this.timer); }

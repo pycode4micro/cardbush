@@ -191,10 +191,10 @@ test('task completion never recalls, observes or writes user memory and cannot r
   const count = f.observations.length;
   f.tasks[0].status = 'completed'; f.tasks[0].finalResponse = quote;
   await until(() => f.requests.length >= 4); await f.idle();
-  assert.equal(f.observations.length, count); assert.equal(refs(f.requests.at(-1)).length, 1);
+  assert.equal(f.observations.length, count); assert.equal(refs(f.requests.at(-1)).length, 0);
   const results = receipts(f.requests.at(-1));
-  assert.equal(results[1].code, 'memory_requires_user_input'); assert.equal(results[2].code, 'memory_requires_user_input');
-  assert.equal(results[3].status, 'ok'); assert.equal(results[4].final_response, true);
+  assert.equal(results[0].code, 'memory_requires_user_input'); assert.equal(results[1].code, 'memory_requires_user_input');
+  assert.equal(results[2].status, 'ok'); assert.equal(results[3].final_response, true);
   assert.equal(f.read().expression?.mood, 'caring');
   assert.ok(f.requests[2].messages.some(m => m.name === 'background_task_result' && m.visibility === 'internal'));
   assert.equal((await f.store.read({ ids: [memoryId] }, on)).memories[0].state, 'active');

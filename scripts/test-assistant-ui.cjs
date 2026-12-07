@@ -51,11 +51,11 @@ async function buildFixture(directory, scenario) {
         import {splitStreamAttachmentMentions} from ${file('src/shared/chatAttachments.ts')};
         import {assistantInputAttachments} from ${file('src/features/assistant/assistantTimeline.ts')};
         export const assistantBackend={ensure:async()=>({id:'personal-assistant',metadata:{task_dir:${JSON.stringify(directory)}}}),contextVersion:()=>fixture.generation??0,voice:()=>({list:async()=>[],execute:async()=>({})}),
-          read:async(after=0)=>{if(fixture.holdRead)await new Promise(resolve=>fixture.releaseRead=resolve);if(fixture.failRead)throw Error('fixture read failed');return {entries:fixture.entries.slice(after),pendingInputs:structuredClone(fixture.pendingInputs??[]),cursor:fixture.entries.length,reactions:structuredClone(fixture.reactions??{}),busy:fixture.busy,activity:fixture.activity,toolName:fixture.toolName,expression:fixture.expression,error:fixture.runtimeError??'',canRetry:!!fixture.runtimeError&&!fixture.busy,retry:fixture.retry??null,workingTasks:0,generation:fixture.generation??0,management:structuredClone(fixture.management),activeEvent:structuredClone(fixture.activeEvent),eventNeedsResponse:!!fixture.eventNeedsResponse};},
+          read:async(after=0)=>{if(fixture.holdRead)await new Promise(resolve=>fixture.releaseRead=resolve);if(fixture.failRead)throw Error('fixture read failed');return {entries:fixture.entries.slice(after),pendingInputs:structuredClone(fixture.pendingInputs??[]),reportIssues:structuredClone(fixture.reportIssues??[]),cursor:fixture.entries.length,reactions:structuredClone(fixture.reactions??{}),busy:fixture.busy,activity:fixture.activity,toolName:fixture.toolName,expression:fixture.expression,error:fixture.runtimeError??'',canRetry:!!fixture.runtimeError&&!fixture.busy,retry:fixture.retry??null,workingTasks:0,generation:fixture.generation??0,management:structuredClone(fixture.management),activeEvent:structuredClone(fixture.activeEvent),eventNeedsResponse:!!fixture.eventNeedsResponse};},
           react:async(messageId,reaction)=>{if(fixture.failReact)throw Error('fixture reaction failed');fixture.reactions??={};if(reaction)fixture.reactions[messageId]=reaction;else delete fixture.reactions[messageId];return {reactions:structuredClone(fixture.reactions)};},
           answerPermission:async(answer)=>{if(fixture.failPermission)throw Error('Approval connection failed');(fixture.permissionAnswers??=[]).push(answer);fixture.management.permissions=fixture.management.permissions.filter(item=>item.permissionId!==answer.permissionId);},
           stop:async()=>{fixture.stops=(fixture.stops??0)+1;fixture.busy=false;fixture.retry=null;fixture.runtimeError='已停止回复，可以稍后重试。';},
-          retry:async()=>{fixture.retries=(fixture.retries??0)+1;fixture.runtimeError='';fixture.busy=true;},
+          retry:async(config,reportId)=>{if(reportId){fixture.retriedReport=reportId;fixture.reportIssues=fixture.reportIssues.filter(item=>item.id!==reportId);}else{fixture.retries=(fixture.retries??0)+1;fixture.runtimeError='';fixture.busy=true;}},
           reset:async()=>{fixture.resetCount=(fixture.resetCount??0)+1;fixture.generation=(fixture.generation??0)+1;fixture.entries=[];fixture.reactions={};window.dispatchEvent(new Event('cardbush:assistant-reset'));},
           send:async(text,config,spoken,version,identity,onDispatch)=>{
             onDispatch?.();
@@ -274,6 +274,12 @@ runElectronFixture(app, async () => {
     await read('fixture.busy=false;fixture.retry=null;void 0');
     await until('!document.querySelector(".assistant-view .conversation-connection-notice")');
     await until('!document.querySelector(".assistant-typing-bubble")');
+    await read('fixture.reportIssues=[{id:"old-report",messageIds:["u"],taskIds:[],error:"模型返回了空汇报"}];void 0');
+    await until('document.querySelector(".assistant-messages [data-report-id=old-report] button")?.textContent==="重试汇报"');
+    assert.equal(await read('document.querySelector(".assistant-messages [data-report-id=old-report]").previousElementSibling?.dataset.messageId'), 'u');
+    assert.equal(await read('!!document.querySelector(".assistant-view > .runtime-status-banner")'), false);
+    await click('.assistant-messages [data-report-id=old-report] button');
+    await until('fixture.retriedReport==="old-report"&&!document.querySelector("[data-report-id=old-report]")');
     assert.equal(await read('!!document.querySelector(".assistant-composer-dock .composer-stack.simple")'), true);
     assert.equal(await read('!!document.querySelector(".assistant-composer-dock .permission-center-button")'), false);
     const openPermissions = async () => {

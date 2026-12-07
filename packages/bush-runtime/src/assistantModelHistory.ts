@@ -11,7 +11,8 @@ import { visibleHistoryMessage, type HistoryReadInput } from './conversationHist
 import { historyMemoryScope, isMemoryHistoryCall, memoryScope, projectMemoryEvidence, projectMemoryHistory } from './memoryHistoryProjection.js';
 
 const eventSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('append'), messages: z.array(modelMessageSchema), entryIds: z.array(z.string()), taskResults: z.array(taskResultReferenceSchema).default([]), replyInputs: z.array(z.string()).optional() }),
+  z.object({ type: z.literal('append'), messages: z.array(modelMessageSchema), entryIds: z.array(z.string()), taskResults: z.array(taskResultReferenceSchema).default([]), replyInputs: z.array(z.string()).optional(), reportId: z.string().optional() }),
+  z.object({ type: z.literal('report_state'), id: z.string(), state: z.enum(['empty_reply', 'round_limit', 'failed', 'interrupted', 'closed']) }),
   z.object({ type: z.literal('checkpoint'), through: z.number().int().nonnegative(), summary: z.string(), entryIds: z.array(z.string()).default([]),
     generation: z.string().uuid().optional(), memoryScope: z.number().int().min(0).max(3).optional(),
     evidence: z.array(z.object({ index: z.number().int().nonnegative(),
@@ -21,6 +22,8 @@ const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('idle_checkpoint_failed'), sourceDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
 ]);
 type HistoryEvent = z.infer<typeof eventSchema>;
+export type AssistantReportFailure = Exclude<Extract<HistoryEvent, { type: 'report_state' }>['state'], 'closed'>;
+type Report = { id: string; inputIds: string[]; messages: ModelMessage[]; failure?: AssistantReportFailure };
 
 /** Host-only, append-only model exchanges. UI/voice transcripts are a separate projection. */
 export class AssistantModelHistory {
@@ -31,6 +34,7 @@ export class AssistantModelHistory {
   private callIds = new Set<string>();
   private failedIdleCheckpoints = new Set<string>();
   private activeReplyInputs?: string[];
+  private reports = new Map<string, Report>();
   private through = 0;
   private summary = '';
   private summaryScope = 0;
@@ -42,7 +46,7 @@ export class AssistantModelHistory {
   read(settings?: IndividuationSettings) {
     if (!this.loaded) {
       this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = '';
-      this.hasArchiveLocator = false; this.evidence = [];
+      this.hasArchiveLocator = false; this.evidence = []; this.reports.clear();
       this.summaryScope = 0;
       if (existsSync(this.path)) {
         const raw = readFileSync(this.path, 'utf8'), lines = raw.split('\n');
@@ -97,9 +101,20 @@ export class AssistantModelHistory {
   recordFailedIdleCheckpoint(sourceDigest: string) {
     if (!this.hasFailedIdleCheckpoint(sourceDigest)) this.write({ type: 'idle_checkpoint_failed', sourceDigest });
   }
-  append(messages: ModelMessage[], entryIds: string[] = [], taskResults: TaskResultReference[] = [], replyInputs?: string[]) {
+  pendingReports() {
+    if (!this.loaded) this.read();
+    return [...this.reports.values()].map(({ id, inputIds, failure }) => ({ id, inputIds: [...inputIds], failure }));
+  }
+  reportMessages(id: string): ModelMessage[] {
+    if (!this.loaded) this.read();
+    return structuredClone(this.reports.get(id)?.messages ?? []);
+  }
+  settleReport(id: string, state: AssistantReportFailure | 'closed') {
+    if (this.reports.has(id)) this.write({ type: 'report_state', id, state });
+  }
+  append(messages: ModelMessage[], entryIds: string[] = [], taskResults: TaskResultReference[] = [], replyInputs?: string[], reportId?: string) {
     if (messages.length || entryIds.length || taskResults.length || replyInputs !== undefined)
-      this.write({ type: 'append', messages, entryIds, taskResults, ...(replyInputs !== undefined ? { replyInputs } : {}) });
+      this.write({ type: 'append', messages, entryIds, taskResults, replyInputs, reportId });
   }
   checkpoint(through: number, summary: string, entryIds: string[] = [], evidenceBudget = 0, scope?: number) {
     if (!this.loaded) this.read();
@@ -124,7 +139,7 @@ export class AssistantModelHistory {
       for await (const line of lines) {
         if (!line.trim()) continue;
         const event = JSON.parse(line);
-        if (event.type !== 'append') continue;
+        if (event.type !== 'append' || event.reportId) continue;
         for (const original of event.messages as ModelMessage[]) {
           const position = index++;
           if (position > last) break;
@@ -170,10 +185,23 @@ export class AssistantModelHistory {
   private apply(event: HistoryEvent) {
     this.validate(event);
     if (event.type === 'idle_checkpoint_failed') { this.failedIdleCheckpoints.add(event.sourceDigest); return; }
+    if (event.type === 'report_state') {
+      const report = this.reports.get(event.id);
+      if (event.state === 'closed') this.reports.delete(event.id);
+      else if (report) report.failure = event.state;
+      return;
+    }
     if (event.type === 'append') {
-      this.records.push(...event.messages);
       for (const id of modelToolCallIds(event.messages)) this.callIds.add(id);
-      if (event.replyInputs !== undefined) this.activeReplyInputs = [...event.replyInputs];
+      if (event.reportId) {
+        const report = this.reports.get(event.reportId) ?? { id: event.reportId, inputIds: [], messages: [] };
+        report.messages.push(...event.messages);
+        if (event.replyInputs) report.inputIds = [...event.replyInputs];
+        this.reports.set(event.reportId, report);
+      } else {
+        this.records.push(...event.messages);
+        if (event.replyInputs !== undefined) this.activeReplyInputs = [...event.replyInputs];
+      }
       for (const reference of event.taskResults) this.taskResults.set(taskResultKey(reference), reference);
     } else if (event.type === 'project') {
       this.generation = event.generation; this.hasArchiveLocator = true;
@@ -195,7 +223,7 @@ export class AssistantModelHistory {
   }
   clear() {
     rmSync(this.path, { force: true });
-    this.generation = randomUUID(); this.hasArchiveLocator = false; this.evidence = [];
+    this.generation = randomUUID(); this.hasArchiveLocator = false; this.evidence = []; this.reports.clear();
     this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = ''; this.summaryScope = 0; this.loaded = true;
   }
 }

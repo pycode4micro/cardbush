@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
-import { InMemoryRuntimeHost, SessionStore, ToolRegistry, SubagentTaskStore } from '../dist/index.js';
+import { AssetLibrary, InMemoryRuntimeHost, SessionStore, ToolRegistry, SubagentTaskStore } from '../dist/index.js';
 import { AssistantMemory } from '../dist/assistantMemory.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
 import { withToolDisplayTitle } from '../dist/toolDisplay.js';
@@ -25,13 +25,14 @@ async function* response(request, calls = [], text = 'Done.') {
   if (!calls.length) yield { ...base, sequence: sequence++, kind: 'text_delta', delta: text };
   yield { ...base, sequence, kind: 'response_completed', finishReason: calls.length ? 'tool_calls' : 'stop' };
 }
-async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, commands } = {}) {
+async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, commands, pluginSearch } = {}) {
   const root = existingRoot ?? await mkdtemp(join(tmpdir(), 'cardbush-assistant-disclosure-'));
   const registry = new ToolRegistry(), sessions = new SessionStore(), tasks = new SubagentTaskStore();
   sessions.ensureSession(sessionId);
   const requests = [], children = [], results = new Map(), executed = [], forbidden = [];
   let steps = [], round = 0, turns = 0;
   const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, sessionStore: sessions, subagentTaskStore: tasks, remoteAgents,
+    ...(pluginSearch ? { preparePluginSearch: (server, signal) => pluginSearch(registry, server, signal) } : {}),
     ...(hooks || commands ? { loadPluginExtensions: async () => ({ commands: commands ?? [], skills: [], agents: [], hooks: hooks ?? [] }) } : {}),
     provider: { async *stream(request) {
       if (request.metadata.agentRole === 'child') {
@@ -82,6 +83,99 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
     },
   };
 }
+
+test('local Assistant uses unassigned assets and moves selected immutable versions into a new project', async t => {
+  const f = await fixture(t);
+  const source = join(f.root, 'art.txt'), destination = join(f.root, 'created-project');
+  await mkdir(destination);
+  await writeFile(source, 'asset v1');
+  const input = { name: 'Concept art', entry: 'art.txt', files: ['art.txt'] };
+  const loadAssets = load('asset-schemas', ['asset_submit', 'asset_search', 'asset_assign_project', 'asset_checkout']);
+  await f.run([[loadAssets], [invoke('save-art', 'asset_submit', input)],
+    async () => {
+      const first = f.results.get('save-art');
+      assert.ok(first.asset_id);
+      await writeFile(source, 'asset v2');
+      return [invoke('save-revision', 'asset_submit', { ...input, base: first })];
+    },
+    [invoke('submit-other', 'asset_submit', { ...input, name: 'Still unassigned' })],
+    () => [invoke('stale-adoption', 'asset_assign_project', { directory: 'created-project',
+      assets: [f.results.get('submit-other'), f.results.get('save-art')] })],
+    () => [invoke('adopt-project', 'asset_assign_project', { directory: 'created-project', assets: [f.results.get('save-revision')] })],
+    () => [invoke('retrieve-original', 'asset_checkout', f.results.get('save-art'))],
+    [invoke('read-bound-project', 'asset_search', {})]]);
+  assert.equal(f.results.get('asset-schemas').matches.length, 4);
+  assert.equal(f.results.get('stale-adoption').code, 'asset_version_conflict');
+  assert.equal(f.results.get('adopt-project').project, destination);
+  assert.equal(await readFile(f.results.get('retrieve-original').entry, 'utf8'), 'asset v1');
+  assert.equal(await readFile(source, 'utf8'), 'asset v2');
+  const catalog = new AssetLibrary(join(f.root, 'asset-library'));
+  assert.equal(catalog.get(f.results.get('submit-other').asset_id).project, '');
+  assert.equal(catalog.get(f.results.get('save-art').asset_id, 1).project, destination);
+  assert.deepEqual(catalog.get(f.results.get('save-art').asset_id).versions, [2, 1]);
+  assert.equal(f.results.get('read-bound-project').items.length, 2);
+  await f.run([[load('read-without-workspace-schema', 'asset_search')], [invoke('read-without-workspace', 'asset_search', {})]],
+    { metadata: { ...f.parent().metadata, workspaceDir: undefined } });
+  assert.deepEqual(f.results.get('read-without-workspace').items.map(asset => asset.asset_id), [f.results.get('submit-other').asset_id]);
+  const external = await mkdtemp(join(tmpdir(), 'cardbush-external-asset-project-'));
+  t.after(() => rm(external, { recursive: true, force: true }));
+  const approval = f.run([[load('external-project-schema', 'asset_assign_project')],
+    [invoke('external-project', 'asset_assign_project', { directory: external, assets: [f.results.get('submit-other')] })]],
+    { permissionMode: 'all_free' });
+  await until(async () => (await f.read()).management.permissions.length > 0);
+  await f.answer((await f.read()).management.permissions[0], 'deny');
+  await approval;
+  assert.equal(f.results.get('external-project').code, 'permission_rejected');
+  assert.equal(catalog.get(f.results.get('submit-other').asset_id).project, '');
+});
+
+test('Assistant can pass a discovered plugin tool to a new child without widening its explicit allowlist', async t => {
+  const server = 'plugin_fixture_assets', readable = 'mcp__plugin_fixture_assets__read', mutating = 'mcp__plugin_fixture_assets__write';
+  const launched = [], runs = [];
+  const f = await fixture(t, {
+    pluginSearch(registry, selected) {
+      if (selected) {
+        launched.push(selected);
+        registry.replaceOwned('runtime_mcp', [readable, mutating].map(name => ({
+          definition: { name, description: name, inputSchema: { type: 'object' } },
+          manifest: { effect_kind: name === readable ? 'observation' : 'mutation', operation: 'fixture.asset', risk: 'low',
+            owner: 'fixture', dispatch_scope: 'session', mutating: name !== readable },
+          mcpHook: { server, tool: name, call: async () => ({ ok: true }) },
+          decodeInput: value => value,
+          execute: () => { runs.push(name); return { ok: true }; },
+        })));
+      }
+      return [{ server, description: 'Dormant asset plugin' }];
+    },
+    child(request) {
+      const results = request.messages.filter(message => message.role === 'tool');
+      if (!results.length) return [load('child-schema', [readable, mutating])];
+      if (results.length === 1) {
+        const receipt = JSON.parse(results[0].content);
+        assert.deepEqual(receipt.matches.map(tool => tool.name), [readable]);
+        assert.deepEqual(receipt.errors.map(tool => tool.name), [mutating]);
+        return [invoke('child-allowed', readable, {}), invoke('child-denied', mutating, {})];
+      }
+      assert.equal(JSON.parse(results.find(message => message.toolCallId === 'child-allowed').content).ok, true);
+      assert.equal(JSON.parse(results.find(message => message.toolCallId === 'child-denied').content).runtimeError.code, 'tool_not_exposed');
+    },
+  });
+  await f.run([
+    [call('browse-plugin', 'search_plugins', { mode: 'mcp', query: '*', server })],
+    [load('load-delegation', 'subagent')],
+    () => {
+      assert.equal(f.results.get('browse-plugin').total, 2);
+      return [invoke('delegate-plugin', 'subagent', { mode: 'clean', system_prompt: 'Read the asset catalog.', prompt: 'Read the asset catalog.',
+        allowed_tools: ['get_tool_schema', 'call_tool', readable] })];
+    },
+  ], { metadata: { ...f.parent().metadata, mcpCatalogUpdates: 'additions' }, permissionMode: 'all_free' });
+  assert.ok(f.results.get('delegate-plugin')?.taskId, JSON.stringify(f.results.get('delegate-plugin')));
+  await until(() => f.tasks.list(sessionId)[0]?.status !== 'running');
+  assert.equal(f.tasks.list(sessionId)[0]?.status, 'completed',
+    JSON.stringify(f.children.map(request => request.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content)))));
+  assert.deepEqual(launched, [server]);
+  assert.deepEqual(runs, [readable]);
+});
 
 test('Assistant projects the ordinary native definitions without changing memory or adding query rounds', async t => {
   const f = await fixture(t);
@@ -157,7 +251,8 @@ test('a capability lookup starts one child and only that child searches the cata
   await until(async () => f.requests.length === 3 && !(await f.read()).busy);
   assert.equal(f.tasks.list(sessionId)[0].status, 'completed');
   assert.equal(f.requests.filter(request => request.messages.some(message => message.name === 'background_task_result')).length, 1);
-  assert.ok(f.requests.every(request => request.tools.every(tool => !['search_plugins', 'list_plugin_commands'].includes(tool.name))));
+  assert.ok(f.requests.every(request => request.tools.some(tool => tool.name === 'search_plugins') &&
+    request.tools.every(tool => tool.name !== 'list_plugin_commands')));
   assert.equal(f.children.length, 2);
   assert.equal(f.forbidden.length, 0, 'catalog lookup did not execute the discovered tool');
 });
@@ -357,11 +452,12 @@ for (const decision of ['deny', 'allow_once']) test(`recalled management respect
   assert.equal(f.results.get('plan').status === 'failed', decision === 'deny');
 });
 
-test('voice keeps its existing conversational tool scope', async t => {
+test('voice keeps compact delegation while exposing schemas for Assistant-owned assets', async t => {
   const f = await fixture(t);
   const seen = await f.run([], { metadata: { ...f.parent().metadata, assistantOutputMode: 'voice' } });
   assert.equal(seen.length, 1);
-  assert.ok(!seen[0].tools.some(tool => ['get_tool_schema', 'call_tool', 'team'].includes(tool.name)));
+  assert.ok(!seen[0].tools.some(tool => tool.name === 'team'));
+  assert.ok(['get_tool_schema', 'call_tool'].every(name => seen[0].tools.some(tool => tool.name === name)));
   assert.equal(seen[0].tools.find(tool => tool.name === 'subagent').inputSchema.properties.system_prompt, undefined);
 });
 

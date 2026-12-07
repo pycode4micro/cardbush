@@ -114,6 +114,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   const draftRef = useRef(draft); draftRef.current = draft;
   const [runtimeError, setRuntimeError] = useState('');
   const [canRetry, setCanRetry] = useState(false);
+  const [reportIssues, setReportIssues] = useState<NonNullable<ConversationJournalSnapshot['reportIssues']>>([]);
   const [submission, setSubmission] = useState<'send' | 'retry'>();
   const submitting = submission !== undefined;
   const [userMessagePrediction, setUserMessagePrediction] = useState<ConversationJournalSnapshot['userMessagePrediction']>();
@@ -207,6 +208,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       setUserMessagePrediction(current => JSON.stringify(current) === JSON.stringify(result.userMessagePrediction) ? current : result.userMessagePrediction);
       setManagement(current => JSON.stringify(current) === JSON.stringify(result.management) ? current : result.management);
       setCanRetry(result.canRetry === true);
+      setReportIssues(current => JSON.stringify(current) === JSON.stringify(result.reportIssues ?? []) ? current : result.reportIssues ?? []);
     })().finally(() => { refreshing.current = undefined; });
     return refreshing.current;
   }, [animateEntries, closeMessageMenu, language]);
@@ -332,11 +334,14 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     } finally { reactionPending.current = false; setReacting(false); }
   };
   usePublishRegionConversation({ scope: localInspectorWorkspace('personal-assistant'), busy, error: error || runtimeError, messages: pageMessages, fill: setDraft, send }, active && !floating);
-  const retryReply = async () => {
-    viewport.prepareSend();
-    setSubmission('retry'); setError(''); setRuntimeError('');
-    try { await assistantBackend.retry(await prepareRef.current()); await refresh(); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+  const retryReply = async (reportId?: string) => {
+    if (!reportId) { viewport.prepareSend(); setError(''); setRuntimeError(''); }
+    setSubmission('retry');
+    try { await assistantBackend.retry(await prepareRef.current(), reportId); await refresh(); }
+    catch (failure) {
+      if (reportId) throw failure;
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
     finally { setSubmission(undefined); }
   };
   const voiceMessages = useMemo(() => assistantVoiceMessages(entries, sessionId), [entries]);
@@ -399,7 +404,19 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       if (row && 'tasks' in row && !separators.has(item.key)) row.tasks.push(item.task);
       else rows.push({ key: item.key, at: item.at, tasks: [item.task] });
     }
-    return rows.map(row => <Fragment key={row.key}>
+    const reportRows = new Map<string, typeof reportIssues>();
+    for (const issue of reportIssues) {
+      const row = rows.find(item => 'tasks' in item && item.tasks.some(task => task.taskId && issue.taskIds.includes(task.taskId))) ??
+        rows.filter(item => 'entry' in item && issue.messageIds.includes(item.entry.id)).at(-1);
+      const key = row?.key ?? '';
+      reportRows.set(key, [...reportRows.get(key) ?? [], issue]);
+    }
+    const renderReports = (key: string) => reportRows.get(key)?.map(issue => <div key={issue.id} className="message-list-item assistant-message-row" data-report-id={issue.id}>
+      <RuntimeStatusBanner language={language} tone="error" message={issue.error}
+        actionLabel={!busy && !submitting ? uiText(language)('assistantView.retryReport') : undefined}
+        onAction={!busy && !submitting ? () => retryReply(issue.id) : undefined}/>
+    </div>);
+    return <>{rows.map(row => <Fragment key={row.key}>
       {separators.has(row.key) && <div className="assistant-time-separator"><time dateTime={row.at}>{assistantTimeLabel(row.at, language)}</time></div>}
       {'tasks' in row
         ? <div className="message-list-item assistant-message-row">
@@ -408,7 +425,8 @@ export function AssistantView({ active, language, floating, prepare, observeActi
           </div>
         </div>
         : renderTimelineMessage(row.entry, quick)}
-    </Fragment>);
+      {renderReports(row.key)}
+    </Fragment>)}{renderReports('')}</>;
   };
   const typingBubble = replying && <div className="message-list-item assistant-message-row assistant-activity-row" data-message-role="status">
     <div className="assistant-typing-bubble" role="status" aria-label={uiText(language)('assistantView.replying')}>
@@ -447,7 +465,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
         closeMessageMenu(); void copyText(text).catch(() => setError(uiText(language)('assistantMessage.copyFailed')));
       }} onReact={reaction => void reactToMessage(messageMenu.entry.id, reactions[messageMenu.entry.id] === reaction ? null : reaction)}/>}
     {(error || runtimeError) && <RuntimeStatusBanner language={language} tone="error" message={assistantErrorText(error || runtimeError, language)}
-      actionLabel={canRetry ? uiText(language)('assistantView.retryReply') : undefined} onAction={canRetry ? retryReply : undefined}
+      actionLabel={canRetry ? uiText(language)('assistantView.retryReply') : undefined} onAction={canRetry ? () => retryReply() : undefined}
       onDismiss={() => { setError(''); setRuntimeError(''); }}/>}
     {eventNeedsResponse && <div className="assistant-event-response" role="status"><button type="button" onClick={() => setEventDialog({ eventId: activeEvent?.eventId })}>{uiText(language)('assistant.events.respond')}</button></div>}
     {retry && !error && !runtimeError && <ConversationConnectionNotice language={language}

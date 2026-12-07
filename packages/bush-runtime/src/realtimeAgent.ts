@@ -1,4 +1,4 @@
-import { BUSH_MODEL_REQUEST_PROTOCOL, BUSH_TOOL_CALL_PROTOCOL, modelRequestSchema,
+import { BUSH_MODEL_REQUEST_PROTOCOL, BUSH_TOOL_CALL_PROTOCOL, PERSONAL_ASSISTANT_SESSION, modelRequestSchema,
   realtimeAgentToolRequestSchema, type RealtimeAgentToolRequest, type ModelRequest } from '@cardbush/bush-protocol';
 import type { RuntimeSessionCoordinator } from './runtimeSessionCoordinator.js';
 import type { SubagentTaskStore } from './subagentTaskStore.js';
@@ -53,9 +53,11 @@ export class RealtimeAgentDispatcher {
     if (parent.metadata.agentRole === 'child') throw delegationError('realtime_parent_required', 'Only a parent conversation can delegate.');
     if (!parent.tools.some(tool => tool.name === input.action)) throw delegationError('realtime_subagent_disabled', 'The requested delegation tool is disabled for this parent. Enable it in the conversation tool settings; a spoken confirmation does not change this setting.');
     if (input.nativeArguments && (input.targetAgent || input.taskId || input.prompt)) throw Error('Native delegation arguments cannot be combined with the voice interface.');
-    const context = sessions.assemble({ sessionId: input.sessionId, prefix: parent.prefixMessages,
-      current: parent.inputMessages.map(item => item.message) });
-    const request = modelRequestSchema.parse({ ...parent, protocol: BUSH_MODEL_REQUEST_PROTOCOL, messages: context.messages });
+    const current = parent.inputMessages.map(item => item.message);
+    const messages = parent.sessionId === PERSONAL_ASSISTANT_SESSION && parent.metadata.assistantReportId
+      ? [...parent.prefixMessages, ...current]
+      : sessions.assemble({ sessionId: input.sessionId, prefix: parent.prefixMessages, current }).messages;
+    const request = modelRequestSchema.parse({ ...parent, protocol: BUSH_MODEL_REQUEST_PROTOCOL, messages });
     const coordinator = new ToolExecutionCoordinator({ registry, hooks: this.deps.hooks?.(request), permissions: { request: async () => {
       throw Error('Delegation cannot request extra permission; the child retains the configured execution policy.');
     } } });
@@ -66,7 +68,7 @@ export class RealtimeAgentDispatcher {
         : input.targetAgent ? { prompt: input.prompt, target_agent: input.targetAgent }
         : { prompt: input.prompt, run_in_background: true })) },
       { requestId: request.requestId, sessionId: request.sessionId, turnId: request.turnId, round: 1, ordinal: 0 },
-      signal, { request, contextMessages: context.messages });
+      signal, { request, contextMessages: messages });
     signal?.throwIfAborted();
     onOutcome?.(outcome);
     if (outcome.kind === 'returned' && (outcome.hookStopTurn || outcome.hookFeedback !== undefined || outcome.rejectToolResult)) resultDelivery(outcome.result)?.release();

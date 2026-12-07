@@ -284,8 +284,8 @@ test('assistant distinguishes malformed arguments, foreign tasks and disabled de
 
 test('a delayed result gets later corrections only from its originating bridge account and chat', () => {
   const original = { ...entry('original'), botSourceRef: 'webhook:1', botRecipientKey: 'account-room-A' };
-  const newer = { ...entry('correction', 'Cancel the check'), botSourceRef: 'webhook:2', botRecipientKey: 'account-room-A' };
-  const other = { ...entry('foreign'), botSourceRef: 'webhook:3', botRecipientKey: 'account-room-B' };
+  const newer = { ...entry('correction', 'Cancel the check'), botSourceRef: 'webhook:2', botRecipientKey: 'account-room-A', replyTo: { messageId: original.id } };
+  const other = { ...entry('foreign'), botSourceRef: 'webhook:3', botRecipientKey: 'account-room-B', replyTo: { messageId: original.id } };
   const journal = [original, other, entry('desktop'), newer];
   const brief = JSON.parse(delegatedRequestContext([original], journal).content);
   assert.deepEqual(brief.laterUserMessages.map(item => item.messageId), ['correction']);
@@ -431,7 +431,9 @@ test('text assistant dispatch reaches the actual child loop and reports completi
         assert.equal(original.role, 'user'); assert.equal(original.visibility, 'internal');
         assert.deepEqual(JSON.parse(original.content).requests.map(({ messageId, text }) => ({ messageId, text })),
           [{ messageId: 'actual-child', text: '请帮我检查文件' }]);
-        assert.deepEqual(JSON.parse(original.content).laterUserMessages.map(item => item.messageId), ['new-topic']);
+        assert.deepEqual(JSON.parse(original.content).laterUserMessages, []);
+        assert.ok(request.messages.every(message => !message.content.includes('换一个话题')));
+        assert.equal(request.metadata.fixtureSource, 'first');
         assert.deepEqual(request.metadata.assistantEventEvidence.map(item => item.id), ['actual-child']);
         assert.equal(request.metadata.assistantUserRequest, false);
         yield* response(request, { text: '后台已核实插件参数。' });
@@ -439,7 +441,9 @@ test('text assistant dispatch reaches the actual child loop and reports completi
     } } });
   const command = payload => host.sendCommand({ kind: 'runtime.assistant_conversation', payload: { sessionId: id, ...payload } });
   try {
-    await command({ action: 'turn', entry: entry('actual-child'), parent: parent(registry), profile: assistantProfileSchema.parse({}) });
+    const originalParent = parent(registry);
+    await command({ action: 'turn', entry: entry('actual-child'), parent: { ...originalParent,
+      metadata: { ...originalParent.metadata, fixtureSource: 'first' } }, profile: assistantProfileSchema.parse({}) });
     await until(() => childRequests.length > 0);
     await until(async () => !(await command({ action: 'read' })).busy);
     assert.equal(tasks.list(id).length, 1);
@@ -447,7 +451,8 @@ test('text assistant dispatch reaches the actual child loop and reports completi
     assert.equal(childRequests[0].model, 'fixture');
     assert.equal(childRequests[0].permissionMode, 'ask_for_approval');
     assert.ok(childRequests[0].messages.some(message => message.content.includes('Read only: inspect')));
-    await command({ action: 'turn', entry: entry('new-topic', '换一个话题'), parent: { ...parent(registry), turnId: 'second-turn' }, profile: assistantProfileSchema.parse({}) });
+    await command({ action: 'turn', entry: entry('new-topic', '换一个话题'), parent: { ...parent(registry), turnId: 'second-turn',
+      metadata: { ...originalParent.metadata, fixtureSource: 'second' } }, profile: assistantProfileSchema.parse({}) });
     await until(async () => (await command({ action: 'read' })).entries.some(item => item.content === '已了解新话题。'));
     childGate.resolve();
     await until(async () => (await command({ action: 'read' })).entries.some(item => item.content === '后台已核实插件参数。'));

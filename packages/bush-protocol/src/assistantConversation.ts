@@ -61,6 +61,7 @@ export const conversationEntrySchema = z.object({
   }).strict()).max(64).optional(),
 }).strict();
 export type ConversationEntry = z.infer<typeof conversationEntrySchema>;
+export type AssistantReportIssue = { id: string; messageIds: string[]; taskIds: string[]; error: string };
 /** Historical speech entries were private, including some saved with default visibility. */
 export function isAssistantPageMessage(entry: ConversationEntry) {
   return entry.visibility === 'conversation' && (entry.source !== 'voice' || entry.voiceMode !== undefined);
@@ -93,7 +94,8 @@ export const assistantConversationRequestSchema = z.discriminatedUnion('action',
     reaction: assistantReactionSchema.nullable(), generation: z.number().int().nonnegative() }).strict(),
   z.object({ action: z.literal('stop'), sessionId: z.literal(PERSONAL_ASSISTANT_SESSION), generation: z.number().int().nonnegative().optional() }).strict(),
   z.object({ action: z.literal('retry'), sessionId: z.literal(PERSONAL_ASSISTANT_SESSION),
-    parent: runtimeSessionTurnRequestSchema, profile: assistantProfileSchema, generation: z.number().int().nonnegative().optional() }).strict(),
+    parent: runtimeSessionTurnRequestSchema, profile: assistantProfileSchema, generation: z.number().int().nonnegative().optional(),
+    reportId: conversationEntrySchema.shape.id.optional() }).strict(),
   z.object({ action: z.literal('append'), sessionId: z.string().min(1), entry: conversationEntrySchema, generation: z.number().int().nonnegative().optional() }).strict(),
   z.object({ action: z.literal('turn'), sessionId: z.literal(PERSONAL_ASSISTANT_SESSION),
     entry: conversationEntrySchema, parent: runtimeSessionTurnRequestSchema, profile: assistantProfileSchema,

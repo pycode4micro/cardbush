@@ -45,7 +45,7 @@ export function RuntimeStatusBanner({
   message: string;
   actionLabel?: string;
   onAction?: () => Promise<void>;
-  onDismiss: () => void;
+  onDismiss?: () => void;
 }) {
   const [actionState, setActionState] = useState<'idle' | 'running' | 'failed'>('idle');
   const runAction = useCallback(async () => {
@@ -83,7 +83,7 @@ export function RuntimeStatusBanner({
           {statusLabel}
         </button>
       )}
-      <button
+      {onDismiss && <button
         className="runtime-status-dismiss"
         type="button"
         aria-label={uiText(language)('chatStatusViews.dismissNotification')}
@@ -91,7 +91,7 @@ export function RuntimeStatusBanner({
         onClick={onDismiss}
       >
         <X size={16} />
-      </button>
+      </button>}
     </div>
   );
 }

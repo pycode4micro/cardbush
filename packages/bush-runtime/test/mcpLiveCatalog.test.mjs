@@ -57,6 +57,23 @@ test('live additions remain opt-in, scoped and unloaded; provider definitions st
   assert.equal(mcpToolWasDiscovered(registry, request, 'mcp__added__echo'), false);
 });
 
+test('targeted plugin search reports a launch failure and distinguishes a fixed child scope', async () => {
+  const registry = new ToolRegistry();
+  const failure = { server: 'added', phase: 'transport', code: 'fixture_launch_failed', nextAction: 'reconnect' };
+  registerMcpDiscovery(registry, undefined, async () => [{ server: 'added', description: 'Asset plugin', failure }]);
+  const search = async metadata => {
+    const tool = registry.resolve('search_plugins');
+    return tool.execute({ input: tool.decodeInput({ query: '*', mode: 'mcp', server: 'added' }),
+      turn: { request: { sessionId: 's', turnId: 't', tools: registry.definitions(),
+        metadata: { mcpToolDiscovery: true, mcpCatalogUpdates: 'additions', ...metadata } } } });
+  };
+  assert.deepEqual((await search({})).unavailable_servers, [failure]);
+  const child = await search({ agentRole: 'child', childToolAllowlist: ['search_plugins'] });
+  assert.equal(child.mcp_scope, 'current_turn');
+  assert.equal(child.unavailable_servers, undefined);
+  assert.deepEqual(child.matches, []);
+});
+
 test('no-tools policy suppresses both fresh and saved provider definitions without changing the live scope', () => {
   const registry = new ToolRegistry(); registerMcpDiscovery(registry); registerBuiltinToolDisclosure(registry);
   const initial = registry.definitions();

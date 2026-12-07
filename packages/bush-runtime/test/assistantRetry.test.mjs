@@ -33,21 +33,21 @@ test('empty and reasoning-only truncated replies fail visibly and retry preserve
     const requests = [];
     const f = fixture(t, { async *stream(request) {
       requests.push(request);
-      if (requests.length === 1) {
+      if (requests.length <= (finishReason === 'stop' ? 3 : 1)) {
         yield event(request, 0, 'reasoning_delta', { delta: 'Private deliberation only' });
         yield event(request, 1, 'response_completed', { finishReason });
       } else {
         yield event(request, 0, 'text_delta', { delta: 'Recovered reply' });
         yield event(request, 1, 'response_completed', { finishReason: 'stop' });
       }
-    } });
+    } }, async () => {});
     f.send({ metadata: { uiLanguage: 'zh' } }); await until(() => !f.read().busy);
     assert.equal(requests[0].maxOutputTokens, 128000);
     assert.equal(f.read().canRetry, true);
     assert.match(f.read().error, finishReason === 'length' ? /输出达到上限/ : /未返回回复/);
     assert.equal(f.journal.modelHistory(id).read().messages.some(message => message.role === 'assistant'), false);
     f.retry({ maxOutputTokens: 200000 }); await until(() => !f.read().busy);
-    assert.equal(requests[1].maxOutputTokens, 200000, 'retry uses current model settings without a hidden cap');
+    assert.equal(requests.at(-1).maxOutputTokens, 200000, 'retry uses current model settings without a hidden cap');
     assert.equal(f.read().canRetry, false); assert.equal(f.read().error, '');
     assert.deepEqual(f.journal.read(id).map(entry => entry.content), ['Inspect the files', 'Recovered reply']);
   }
@@ -55,7 +55,7 @@ test('empty and reasoning-only truncated replies fail visibly and retry preserve
 
 test('retained assistant failures follow the reading locale without another model request', async t => {
   let calls = 0;
-  const f = fixture(t, { async *stream(request) { calls++; yield event(request, 0, 'response_completed', { finishReason: 'stop' }); } });
+  const f = fixture(t, { async *stream(request) { calls++; yield event(request, 0, 'response_completed', { finishReason: 'stop' }); } }, async () => {});
   f.send({ metadata: { uiLanguage: 'zh-CN' } }); await until(() => !f.read().busy);
   assert.match(f.read().error, /未返回回复/);
   const read = language => f.assistant.command({ action: 'read', sessionId: id, language });
@@ -64,7 +64,7 @@ test('retained assistant failures follow the reading locale without another mode
   assert.match(read('invalid_locale!').error, /returned no reply/);
   f.assistant.command({ action: 'stop', sessionId: id });
   assert.match(read('en').error, /Reply stopped/); assert.match(read('zh').error, /已停止回复/);
-  assert.equal(calls, 1); assert.equal(f.journal.read(id).length, 1);
+  assert.equal(calls, 3); assert.equal(f.journal.read(id).length, 1);
 });
 
 test('a reopened assistant reports unfinished input in the requested locale', t => {
