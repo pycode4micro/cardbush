@@ -110,10 +110,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.ok(Math.abs(wide.table.left + wide.table.width / 2 - wide.prose.left - wide.prose.width / 2) <= 1,
       theme + ': the necessary extension is balanced');
   }
-  await run(`showTableFixture({ sending: true, activeTurnId: 'table-turn', messages: [{ ...tableMessage, status: 'streaming', metadata: {}, content: ${JSON.stringify(dense(26))} }] })`);
+  await run(`showTableFixture({ sending: true, activeTurnId: 'table-turn', messages: [{ ...tableMessage, status: 'streaming', metadata: {}, content: ${JSON.stringify(dense(26) + '\n\n')} }] })`);
   await until("!!document.querySelector('.assistant-active-transcript .markdown-table-scroll')", 'dense streaming table');
   assert.ok((await run('tableGeometry()')).table.width > live.prose.width + 10, 'dense streaming tables can expand');
   await run(`showTableFixture({ messages: [{ ...tableMessage, status: 'streaming', metadata: {}, content: ${JSON.stringify(compact)} }] })`);
+  await until("!!document.querySelector('.rich-block-loading') && !document.querySelector('.markdown-table-scroll')", 'incomplete replacement table stays buffered');
+  await run(`showTableFixture({ messages: [{ ...tableMessage, status: 'streaming', metadata: {}, content: ${JSON.stringify(compact + '\n\n')} }] })`);
   await until("document.querySelectorAll('.markdown-table-scroll tbody tr').length === 6", 'dense table replaced with compact content');
   const restored = await run('tableGeometry()');
   assert.ok(Math.abs(restored.table.width - restored.prose.width) <= 1, 'replacing wide content immediately restores prose alignment');

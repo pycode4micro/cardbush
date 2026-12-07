@@ -84,6 +84,7 @@ import { UserMessageDisclosure } from './UserMessageDisclosure';
 import { MessageContentImage, MessageImageGalleryFrame, useImageGalleryFallback } from './MessageImageGalleryFrame';
 import { remarkImageGroups } from './remarkImageGroups';
 import { remarkStreamingTables } from './streamingTables';
+import { LiveReply, LiveReplyContext, rehypeRichBlockTails, useRichBlockReveal } from './richBlockReveal';
 import { remarkTableBreaks } from './remarkTableBreaks';
 import { captureMarkdownTableDiagnostic } from '../chat/windowScrollDiagnostics';
 import { modelFailurePresentation } from './modelFailurePresentation';
@@ -544,11 +545,14 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
         </h1>
       );
     },
-    table: ({ children, ...props }) => {
+    table: ({ children, node, ...props }) => {
       const ref = useRef<HTMLDivElement>(null);
-      useEffect(() => { if (ref.current) captureMarkdownTableDiagnostic(ref.current); }, [children]);
-      return <div className="markdown-table-scroll" ref={ref}>
-        <table {...props}>{children}</table>
+      const { language } = useContext(MarkdownRenderContext);
+      const pending = Boolean(node?.properties['data-rich-incomplete']);
+      const phase = useRichBlockReveal(ref, pending ? 'buffering' : 'ready');
+      useEffect(() => { if (!pending && ref.current) captureMarkdownTableDiagnostic(ref.current); }, [children, pending]);
+      return <div className={pending ? 'rich-block-loading' : 'markdown-table-scroll'} ref={ref} data-rich-block={phase}>
+        {pending ? <span role="status">{uiText(language)('messageBubble.receivingTable')}</span> : <table {...props}>{children}</table>}
       </div>;
     },
   };
@@ -569,14 +573,16 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
     const richFileReferences = useContext(RichFileReferencesContext);
     const presentedMedia = useContext(PresentedMediaContext);
     const sourceReferences = useSourceMemoReferences(content);
+    const live = useContext(LiveReplyContext);
     const { sourceReferences: legacySourceScope } = useContext(FileMemoScopeContext);
     const markdown = useMemo(() => skillMarkdownPresentation(normalizeMarkdownContentForDisplay(content), skillCommands), [content, skillCommands]);
     const settings = useMemo(() => ({ workspaceRoot, pathAliases, language, referenceMode, compactImages, imageLoading }),
       [workspaceRoot, pathAliases, language, referenceMode, compactImages, imageLoading]);
     const remarkPlugins = useMemo(() => {
       const plugins: NonNullable<MarkdownOptions['remarkPlugins']> = [remarkGfm, remarkCjkFriendly, remarkSectionLists];
+      plugins.push(remarkAutolinkBoundaries);
       if (streaming) plugins.push(remarkStreamingTables);
-      plugins.push(remarkAutolinkBoundaries, remarkTableBreaks);
+      plugins.push(remarkTableBreaks);
       // URL boundary repair can reparse the document. Enrich references only
       // after it finishes so generated Skill tokens survive that replacement.
       if (markdown.invocation) plugins.push([remarkSkillCommands, { invocation: markdown.invocation }]);
@@ -615,6 +621,7 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
       <MarkdownRenderContext.Provider value={settings}>
         <ReactMarkdown
           remarkPlugins={remarkPlugins}
+          rehypePlugins={live && markdown.content.includes('![') ? [rehypeRichBlockTails] : undefined}
           urlTransform={urlTransform}
           components={components}
         >
@@ -1315,6 +1322,7 @@ function MessageBubbleView({
     <McpAppReferencesContext.Provider value={{ sessionId: host?.sessionId ?? message.conversationId ?? '', enabled: !sending && finalAssistantRound }}>
       <div className={`message-row assistant${isActiveAssistantTurn ? ' streaming' : ''}`}>
         <div className="assistant-bubble">
+        <LiveReply key={activeMessageTurn || message.id} live={isActiveAssistantTurn || streamingFinalResponse}>
           {activations.map(target => <McpActivationStatus key={target.serverId}
             target={target} isActive={isActiveAssistantTurn} language={language} />)}
           {showAssistantProgress && showActiveProcess && (
@@ -1409,6 +1417,7 @@ function MessageBubbleView({
               </div>
             </div>
           )}
+        </LiveReply>
         </div>
         {showAssistantActions && <div className={`message-actions${keepActionsVisible ? ' latest' : ''}`}>
             <button
@@ -1744,7 +1753,8 @@ function AssistantMessageContent({
   const tail = displayContent.slice(cursor);
   if (tail.trim()) {
     blocks.push(
-      <MessageInlineMediaContent key={`text-${cursor}`} content={tail.trim()} language={language} />,
+      <MessageInlineMediaContent key={`text-${cursor}`} content={tail} language={language}
+        streaming={active && message.status === 'streaming'} />,
     );
   }
   if (showThinkingPlaceholder) {
@@ -2868,8 +2878,8 @@ const MessageInlineMediaContent = memo(function MessageInlineMediaContent({
               // eslint-disable-next-line react/no-array-index-key
               key={`text-${index}`}
               // Media splitting trims blank boundaries. Preserve a streamed
-              // tail's newline so the table parser can commit its final row.
-              content={block.content + (streaming && index === blocks.length - 1 && /[\r\n][ \t]*$/.test(content) ? '\n' : '')}
+              // actual line endings so GFM can distinguish a row from a block boundary.
+              content={block.content + (streaming && index === blocks.length - 1 ? content.match(/(?:\r?\n[ \t]*)+$/)?.[0] ?? '' : '')}
               language={language}
               streaming={streaming && index === blocks.length - 1}
             />
@@ -2918,9 +2928,10 @@ export const MarkdownContent = memo(function MarkdownContent({
   const host = useContext(ConversationHostContext);
   const workspaceRoot = useContext(FileReferenceWorkspaceContext);
   const pathAliases = useContext(FileReferencePathAliasesContext);
+  const live = useContext(LiveReplyContext);
   return (
     <div className="markdown-content">
-      <Suspense fallback={<p className="markdown-fallback"><SkillPromptFallback content={content} commands={skillCommands}/></p>}>
+      <Suspense fallback={streaming || live ? null : <p className="markdown-fallback"><SkillPromptFallback content={content} commands={skillCommands}/></p>}>
         <LazyMarkdownContent
           content={content}
           workspaceRoot={workspaceRoot}

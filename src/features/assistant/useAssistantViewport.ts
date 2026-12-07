@@ -5,6 +5,7 @@ import { conversationWheelWasRouted } from '../chat/conversationWheelScrolling';
 import { scrollDebug, scrollDebugEnabled } from '../chat/scrollDebug';
 import { windowScrollDiagnosticsActive } from '../chat/windowScrollDiagnostics';
 import { suspendScrollAnchoring } from '../scrollAnchoring';
+import { watchRichBlockOpening } from '../chatMessages/richBlockReveal';
 import { PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
 
 /** Keep assistant's bubble renderer on the same composer geometry and scroll controls. */
@@ -96,6 +97,9 @@ export function useAssistantViewport({ active, bodyRef, dockRef, scrollerRef, re
       }
     };
     const detach = (reason: string) => { motion.cancel(); releaseAnchoring(); following.current = false; trace(reason); };
+    const stopWatchingBlocks = watchRichBlockOpening(scroller, () => {
+      if (following.current && !motion.isActive()) detach('rich-block-opening');
+    });
     const atBottom = () => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 2;
     const wheel = (event: WheelEvent) => {
       if ((!event.defaultPrevented || conversationWheelWasRouted(event)) && !event.ctrlKey && event.deltaY &&
@@ -129,6 +133,7 @@ export function useAssistantViewport({ active, bodyRef, dockRef, scrollerRef, re
     window.addEventListener('blur', up);
     scroller.addEventListener('keydown', key);
     return () => {
+      stopWatchingBlocks();
       motion.cancel(); scroller.removeEventListener('scroll', scroll); scroller.removeEventListener('wheel', wheel);
       scroller.removeEventListener('pointerdown', down); scroller.removeEventListener('keydown', key);
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);

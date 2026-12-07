@@ -90,8 +90,15 @@ window.appendParentGuidance=(id,applied=false)=>{
   if(!history(id).some(item=>item.id===message.id))history(id).push({...message,status:'sent',metadata:{...message.metadata,guidance_delivery:'sent'}});
   request.onExecution?.({...guidanceAppliedUpdate({...event,eventId:'applied-'+id,sequence:11,kind:'guidance_applied',payload:{messageId:message.id,queueDepth:0,afterRound:1,previousAssistantMessageId:'live-'+turnId}}),guidanceMessage:message});
 };
+const remoteChart='/project/remote-child-chart.html';
+window.remoteChartReads=[];
+const remoteHost={id:'rich-remote',sessionId:'rich-remote',environmentId:'fixture-remote',runtime,
+  fileReferencePath:path=>path===remoteChart?path:undefined, openFile:()=>{},
+  previewFile:async path=>{window.remoteChartReads.push(path);
+    if(path!==remoteChart)throw Error('Unexpected remote preview: '+path);
+    return {source:'data:text/html,'+encodeURIComponent('<!doctype html><main>Remote child chart</main>'),dispose(){}};}};
 window.show=(id,lang='zh',mode='dark')=>{current=id;language=lang;theme=mode;taskFor(id);render();};
-render=()=>root.render(<div className={'app theme-'+theme} style={{height:'100vh',width:'100%',display:'flex'}}><main style={{flex:1,padding:32}}>主会话保持在这里</main><aside style={{width:620,height:'100%',borderLeft:'1px solid var(--border)'}}><SubagentConversationView key={current} task={selectedTasks[current]??taskFor(current)} parentSessionId="parent" language={language} active theme={theme} refresh={async()=>render()} refreshing={refreshing} error="" runtime={runtime} base={base} call={call} readTasks={readTasks}/></aside></div>);
+render=()=>root.render(<div className={'app theme-'+theme} style={{height:'100vh',width:'100%',display:'flex'}}><main style={{flex:1,padding:32}}>主会话保持在这里</main><aside style={{width:620,height:'100%',borderLeft:'1px solid var(--border)'}}><SubagentConversationView key={current} task={selectedTasks[current]??taskFor(current)} parentSessionId="parent" language={language} active theme={theme} refresh={async()=>render()} refreshing={refreshing} error="" runtime={runtime} base={base} host={current===remoteHost.id?remoteHost:undefined} call={call} readTasks={readTasks}/></aside></div>);
 window.show('a');
 `;
 const result = await build({ configFile:false,logLevel:'warn',esbuild:{jsx:'automatic'},define:{'process.env.NODE_ENV':'"development"'},plugins:[{name:'subagent-conversation-fixture',resolveId(id){if(id.endsWith('__child_fixture__.tsx'))return '\0child-fixture.tsx';},load(id){if(id==='\0child-fixture.tsx')return source;}}],build:{outDir:directory,emptyOutDir:false,minify:false,lib:{entry:resolve('__child_fixture__.tsx'),formats:['es'],fileName:()=> 'fixture.js'}}});

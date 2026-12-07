@@ -1,29 +1,27 @@
-type MarkdownNode = {
-  type: string;
-  children?: MarkdownNode[];
-  position?: { start: { offset?: number } };
-};
+import type { Root, RootContent } from 'mdast';
 
-/** Commit streamed table rows at a line boundary. A half-written path/link
- * otherwise alternates between ordinary text, an autolink and inline code,
- * changing the entire table's column widths and starting partial-path IPCs. */
+/** GFM can keep consuming body rows until a block boundary or the end of
+ * the message. A single newline only finishes a row. */
 export function remarkStreamingTables() {
-  return (tree: MarkdownNode, file: { value: unknown }) => {
-    const content = String(file.value);
-    if (/[\r\n]$/.test(content)) return;
-    const lineStart = content.lastIndexOf('\n') + 1;
-    const visit = (node: MarkdownNode) => {
-      if (node.type === 'table' && (node.children?.length ?? 0) > 1) {
-        const lastRow = node.children!.at(-1)!;
-        const start = lastRow.position?.start.offset;
-        if (start !== undefined && start >= lineStart) {
-          node.children!.pop();
-          // Later prose-boundary plugins may reparse the file. They must see
-          // the same committed rows, rather than bringing the unfinished one back.
-          file.value = content.slice(0, lineStart);
-        }
-      } else node.children?.forEach(visit);
+  return (tree: Root, file: { value: unknown }) => {
+    const source = String(file.value);
+    if (/\n[ \t]*\r?\n[ \t]*$/.test(source)) return;
+    let children: RootContent[] = tree.children;
+    let last = children.at(-1);
+    while (last?.type === 'blockquote' || last?.type === 'list' || last?.type === 'listItem') {
+      children = last.children;
+      last = children.at(-1);
+    }
+    if (!last) return;
+    if (last.type !== 'table') {
+      // An explicitly piped header can arrive before its separator. Keep
+      // code and ordinary paragraphs in the parser's normal rendering path.
+      if (last.type !== 'paragraph' || last.position?.start.offset === undefined) return;
+      const tail = source.slice(last.position.start.offset).trimEnd();
+      if (!/^\|[^\n]*(?:\n[\t |:\-]*)?$/.test(tail)) return;
+    }
+    children[children.length - 1] = {
+      type: 'table', children: [], data: { hProperties: { 'data-rich-incomplete': true } },
     };
-    visit(tree);
   };
 }

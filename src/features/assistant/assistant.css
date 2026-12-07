@@ -89,6 +89,7 @@
 }
 .assistant-message-user.assistant-message-arriving>:is(.assistant-text-bubble,.user-message-attachments) { animation:assistant-bubble-send .36s cubic-bezier(.22,1,.36,1) both; }
 .assistant-message-assistant.assistant-message-arriving>div { transform-origin:bottom left; animation:assistant-bubble-receive .4s cubic-bezier(.22,1,.36,1) both; }
+.assistant-message-assistant.assistant-message-arriving>div:has(.markdown-table-scroll,.inline-html-preview) { animation:none; }
 @keyframes assistant-bubble-send { from { opacity:0; } to { opacity:1; } }
 @keyframes assistant-bubble-receive { from { opacity:0; transform:translate3d(0,9px,0) scale(.985); } to { opacity:1; transform:none; } }
 @media (prefers-reduced-motion:reduce) { .assistant-message-arriving>:is(div,section),.assistant-settings-dialog[open] { animation:none!important; transition:none; } }

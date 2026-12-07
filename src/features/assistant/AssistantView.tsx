@@ -13,6 +13,7 @@ import { assistantErrorText } from './assistantError';
 import { VoiceConversation, applicationVoiceSession } from '../voice/VoiceConversation';
 import type { VoiceTarget } from '../voice/voiceSession';
 import { MarkdownContent, MessageFileAttachmentStrip, MessageFileReferenceScope, MessageImageStrip } from '../chatMessages/MessageBubble';
+import { LiveReply } from '../chatMessages/richBlockReveal';
 import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { FileMemoScope } from '../chatMessages/FileMemoScope';
 import { AssistantComposer, type AssistantComposerControls } from './AssistantComposer';
@@ -375,7 +376,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       <MessageFileAttachmentStrip attachments={(entry.attachments ?? []).filter(file => file.type !== 'image')} language={language}/>
     </section>}
     {entry.content && <div className="assistant-text-bubble">{entry.role === 'assistant'
-      ? <FileMemoScope sessionId={sessionId}><MarkdownContent content={entry.content} language={language} sourceFootnotes/></FileMemoScope>
+      ? <LiveReply live={arriving.has(entry.id)}><FileMemoScope sessionId={sessionId}><MarkdownContent content={entry.content} language={language} sourceFootnotes/></FileMemoScope></LiveReply>
       : <p><PromptReferenceFallback content={entry.content}/></p>}</div>}
     {reaction && <button type="button" className="assistant-message-reaction" disabled={reacting}
       title={uiText(language)('assistantMessage.removeReaction', { reaction: reactionName(language, reaction) })}

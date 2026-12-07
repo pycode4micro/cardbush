@@ -1185,6 +1185,8 @@
     "inlineHtmlPreview.previewCouldNotLoad": "预览暂时无法加载",
     "inlineHtmlPreview.previewSuspended": "预览已暂停",
     "inlineHtmlPreview.htmlPreview": "HTML 预览",
+    "inlineHtmlPreview.loadingPreview": "正在加载预览…",
+    "messageBubble.receivingTable": "正在接收表格…",
     "inlineHtmlPreview.expand": "展开",
     "inlineMedia.mediaAddressUnavailable": "媒体地址不可用",
     "markdownReference.referenceUnavailable": "引用不可用",

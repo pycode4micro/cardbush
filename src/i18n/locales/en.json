@@ -1186,6 +1186,8 @@
     "inlineHtmlPreview.previewCouldNotLoad": "Preview could not load",
     "inlineHtmlPreview.previewSuspended": "Preview suspended",
     "inlineHtmlPreview.htmlPreview": "HTML preview",
+    "inlineHtmlPreview.loadingPreview": "Loading preview…",
+    "messageBubble.receivingTable": "Receiving table…",
     "inlineHtmlPreview.expand": "Expand",
     "inlineMedia.mediaAddressUnavailable": "Media address unavailable",
     "markdownReference.referenceUnavailable": "Reference unavailable",

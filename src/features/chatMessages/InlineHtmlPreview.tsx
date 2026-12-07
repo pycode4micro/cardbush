@@ -1,5 +1,5 @@
 import { uiText } from '../../i18n';
-import { createElement, memo, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { createElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Maximize2, MoreHorizontal, Play, RotateCw, X } from 'lucide-react';
 import type { AppLanguage } from '../../types';
 import { basename } from '../../shared/localPaths';
@@ -9,6 +9,7 @@ import { openInspector } from '../inspector/inspectorEvents';
 import { LocalFileReferenceLink } from './LocalFileReferenceLink';
 import { connectInlineHtmlPresentation, foldedHtmlHeight, type InlineHtmlLayout } from './inlineHtmlPresentation';
 import { useInlineHtmlFileVersion } from './inlineHtmlFileVersions';
+import { useRichBlockReveal } from './richBlockReveal';
 import { captureInlineHtmlReadingPosition } from './inlineHtmlReadingPosition';
 import { preserveScrollPositionForToggle } from '../preserveScrollPosition';
 import { ConversationHostContext } from '../conversationHost';
@@ -31,7 +32,8 @@ export const InlineHtmlPreview = memo(function InlineHtmlPreview({ path, title, 
   const frame = useRef<HTMLElement>(null);
   const expansionButton = useRef<HTMLButtonElement>(null);
   const viewportId = useId();
-  const [inViewport, setInViewport] = useState(false);
+  const [intersection, setIntersection] = useState<'outside' | 'visible' | 'above'>('outside');
+  const inViewport = intersection === 'visible';
   const [nearViewport, setNearViewport] = useState(false);
   const [activated, setActivated] = useState(false);
   const [retained, setRetained] = useState(false);
@@ -51,6 +53,9 @@ export const InlineHtmlPreview = memo(function InlineHtmlPreview({ path, title, 
   const [visualization, setVisualization] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const reveal = useRichBlockReveal(container,
+    closed || state === 'failed' || !pageVisible || intersection === 'above'
+      ? 'skip' : state === 'ready' ? 'ready' : 'waiting');
   const stateRef = useRef(state);
   stateRef.current = state;
   const lastVersion = useRef(fileVersion);
@@ -197,7 +202,10 @@ export const InlineHtmlPreview = memo(function InlineHtmlPreview({ path, title, 
     // A placeholder retains layout outside the buffer; guests and scripts do not.
     const observer = new IntersectionObserver(entries => {
       diagnostics.current?.record('intersection', { ratio: entries[0]?.intersectionRatio, intersecting: entries[0]?.isIntersecting });
-      setInViewport(entries.some(entry => entry.isIntersecting && entry.intersectionRatio > 0));
+      const entry = entries.at(-1);
+      if (!entry) return;
+      if (entry.isIntersecting && entry.intersectionRatio > 0) setIntersection('visible');
+      else setIntersection(entry.boundingClientRect.bottom <= (scroller?.getBoundingClientRect().top ?? 0) ? 'above' : 'outside');
     });
     observer.observe(host);
     let bufferObserver: IntersectionObserver | undefined;
@@ -230,7 +238,7 @@ export const InlineHtmlPreview = memo(function InlineHtmlPreview({ path, title, 
     return unwatchVisibility;
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const webview = frame.current;
     if (!visible || !webview) return;
     let settled = false;
@@ -327,7 +335,7 @@ export const InlineHtmlPreview = memo(function InlineHtmlPreview({ path, title, 
   </span>;
 
   // Phrasing elements keep ![] valid inside Markdown paragraphs and memo links.
-  return <span ref={container} className={`inline-html-preview${visualization ? ' is-visualization' : ''}${folded ? ' is-folded' : ''}${folded && viewportHeight < previewLimit ? ' is-section-folded' : ''}`} aria-label={label}>
+  return <span ref={container} data-rich-block={reveal} className={`inline-html-preview${visualization ? ' is-visualization' : ''}${folded ? ' is-folded' : ''}${folded && viewportHeight < previewLimit ? ' is-section-folded' : ''}`} aria-label={label}>
     {visualization && <span className="inline-html-heading">
       {canExpand && expanded && <button className="inline-html-collapse-top" type="button" aria-expanded={true} aria-controls={viewportId}
         onClick={event => toggleExpansion(event.currentTarget)}><ChevronUp size={14} />{uiText(language)('shadowTemporaryChat.collapse')}</button>}
@@ -361,7 +369,8 @@ export const InlineHtmlPreview = memo(function InlineHtmlPreview({ path, title, 
         {state === 'failed' ? <>
           <span>{uiText(language)('inlineHtmlPreview.previewCouldNotLoad')}</span>
           <button type="button" onClick={() => void reload()}>{uiText(language)('common.retry')}</button>
-        </> : <span>{!visible ? (uiText(language)('inlineHtmlPreview.previewSuspended')) : (uiText(language)('inlineHtmlPreview.htmlPreview'))}</span>}
+        </> : <span>{uiText(language)(reveal === 'waiting' ? 'inlineHtmlPreview.loadingPreview'
+          : visible ? 'inlineHtmlPreview.htmlPreview' : 'inlineHtmlPreview.previewSuspended')}</span>}
       </span>}
     </span>
     {canExpand && <span className="inline-html-footer">

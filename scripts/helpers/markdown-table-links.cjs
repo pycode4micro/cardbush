@@ -157,7 +157,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     fileTableMessage = { ...fileTableMessage, content: fileTableStreamContent.split('\\n').slice(0, -2).join('\\n') };
     showFileTable({ sending: true, activeTurnId: 'file-table-turn', activeAssistantMessageId: 'file-table-answer' });
   `);
-  await until("document.querySelectorAll('.markdown-table-scroll tbody tr').length === 9", 'unfinished tail is withheld while streaming');
+  await until("!!document.querySelector('.rich-block-loading') && !document.querySelector('.markdown-content table')", 'unfinished table is withheld while streaming');
   await run("fileTableMessage = { ...fileTableMessage, status: 'completed' }; showFileTable();");
   await until("document.querySelectorAll('.markdown-table-scroll tbody tr').length === 10", 'completion commits the last row without a final newline');
   assert.equal(await run('fileTableStreamInspections.length'), 10, 'completion reuses the complete-path cache');
@@ -166,17 +166,20 @@ module.exports = async ({ run, until, pause, window, root }) => {
     fileTableMessage = { ...fileTableMessage, status: 'streaming', content: finishedTableContent + '\\n' };
     showFileTable({ sending: true, activeTurnId: 'file-table-turn', activeAssistantMessageId: 'file-table-answer' });
   `);
-  await until("document.querySelectorAll('.markdown-table-scroll tbody tr').length === 10", 'newline commits the last row before completion');
+  await until("!!document.querySelector('.rich-block-loading') && !document.querySelector('.markdown-content table')", 'one newline finishes a row, not the table');
   await run(`fileTableMessage = { ...fileTableMessage, content: finishedTableContent + '\\n   ' };
     showFileTable({ sending: true, activeTurnId: 'file-table-turn', activeAssistantMessageId: 'file-table-answer' });`);
   await pause(40);
-  assert.equal(await run("document.querySelectorAll('.markdown-table-scroll tbody tr').length"), 10, 'trailing spaces never uncommit an already-rendered row');
+  assert.equal(await run("document.querySelectorAll('.markdown-table-scroll tbody tr').length"), 0, 'an unfinished blank line keeps the whole table buffered');
+  await run(`fileTableMessage = { ...fileTableMessage, content: finishedTableContent + '\\n   \\n' };
+    showFileTable({ sending: true, activeTurnId: 'file-table-turn', activeAssistantMessageId: 'file-table-answer' });`);
+  await until("document.querySelectorAll('.markdown-table-scroll tbody tr').length === 10", 'a terminated blank line commits the complete table before more prose arrives');
   await run(`
     fileTableMessage = { ...fileTableMessage, content: '| 项目 | 文档 |\\n| --- | --- |\\n| 示例 | [访问](https://example.invalid/docs' };
     showFileTable({ sending: true, activeTurnId: 'file-table-turn', activeAssistantMessageId: 'file-table-answer' });
   `);
   await until("document.querySelectorAll('.markdown-table-scroll tbody tr').length === 0", 'unfinished web link row is buffered too');
-  await run(`fileTableMessage = { ...fileTableMessage, content: fileTableMessage.content + ') |\\n' };
+  await run(`fileTableMessage = { ...fileTableMessage, content: fileTableMessage.content + ') |\\n\\n' };
     showFileTable({ sending: true, activeTurnId: 'file-table-turn', activeAssistantMessageId: 'file-table-answer' });`);
   await until("document.querySelector('.markdown-table-scroll a')?.getAttribute('href') === 'https://example.invalid/docs'", 'complete web links retain their exact destinations');
   await run(`
@@ -184,6 +187,30 @@ module.exports = async ({ run, until, pause, window, root }) => {
     showFileTable({ sending: true, activeTurnId: 'file-table-turn', activeAssistantMessageId: 'file-table-answer' });
   `);
   await until("document.querySelector('pre code')?.textContent.includes('| 保留 | https://example.invalid/path')", 'table-looking code remains literal while streaming');
+  await run(`
+    window.previousRichMotion = document.documentElement.dataset.motionPreference;
+    document.documentElement.dataset.motionPreference='off';
+    window.longTable = ['| A | B |', '| --- | --- |', '| one | two |'].join('\\n') + '\\n| row | value |'.repeat(60);
+    window.deliverRichTable = suffix => showFileTable({loading:false,historyLoading:false,
+      activeConversationId:'long-table-session',sending:true,activeTurnId:'long-turn',messages:[
+        {id:'long-question',turnId:'long-turn',role:'user',content:'查看数据'},
+        {id:'long-answer',turnId:'long-turn',role:'assistant',status:'streaming',metadata:{transcript_kind:'assistant_final'},
+          content:'请看下表。\\n\\n'+longTable+suffix}]});
+    deliverRichTable('');
+  `);
+  await until("!!document.querySelector('.message-list .rich-block-loading')", 'reading a live table in the conversation');
+  await run(`window.longAnchor=document.querySelector('.rich-block-loading').getBoundingClientRect().top;
+    window.openTrace=[];
+    document.querySelector('.message-list').addEventListener('cardbush:rich-block-opening', e=>{
+      const r=e.target.getBoundingClientRect(), s=e.currentTarget;
+      openTrace.push({top:r.top,bottom:r.bottom,scroll:s.scrollTop,viewport:s.getBoundingClientRect().toJSON()});
+    },{once:true});
+    deliverRichTable('\\n\\n后文')`);
+  await until("document.querySelectorAll('.message-list .markdown-table-scroll tbody tr').length===61 && !document.querySelector('[data-rich-block]')", 'large table fully revealed');
+  const anchor = await run("({ before:longAnchor, after:document.querySelector('.markdown-table-scroll').getBoundingClientRect().top, openTrace })");
+  assert.ok(Math.abs(anchor.after-anchor.before)<=1,
+    'a table taller than the conversation opens at its placeholder: '+JSON.stringify(anchor));
+  await run("if(previousRichMotion===undefined) delete document.documentElement.dataset.motionPreference; else document.documentElement.dataset.motionPreference=previousRichMotion");
   await run("renderView(null)");
   await pause(40);
   const logs = await run('fileTableDebugBatches');

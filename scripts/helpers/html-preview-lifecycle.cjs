@@ -24,7 +24,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       window.lifecycleIds=()=>[...document.querySelectorAll('.inline-html-webview')].flatMap(view=>{try{return [view.getWebContentsId()]}catch{return []}});
       lifecycleRender();
     `);
-    const ready = index => until(`lifecycleCard(${index}).querySelector('.inline-html-viewport.is-ready')!==null`, 'visible preview '+index);
+    const ready = index => until(`Boolean(lifecycleCard(${index})?.querySelector('.inline-html-viewport.is-ready'))`, 'visible preview '+index);
     const idAt = index => run(`lifecycleCard(${index}).querySelector('webview').getWebContentsId()`);
     const openIds = new Set();
     await ready(0);

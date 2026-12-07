@@ -257,7 +257,7 @@ runElectronFixture(app, async () => {
     } : {}),
     webPreferences: {
       nodeIntegration: true, contextIsolation: false, backgroundThrottling: false,
-      webviewTag: ['shadow-state', 'agent-file-preview', 'html-references', 'html-lifecycle', 'html-diagnostics', 'html-wheel', 'media-reveal', 'review-preview', 'inspector-cover', 'inspector-sessions'].includes(process.env.CARDBUSH_APP_VIEWS_CASE),
+      webviewTag: ['shadow-state', 'agent-file-preview', 'html-references', 'html-lifecycle', 'rich-block-reveal', 'html-diagnostics', 'html-wheel', 'media-reveal', 'review-preview', 'inspector-cover', 'inspector-sessions'].includes(process.env.CARDBUSH_APP_VIEWS_CASE),
       offscreen: true, partition: 'cardbush-app-view-test',
     },
   });
@@ -422,6 +422,20 @@ runElectronFixture(app, async () => {
       await require('./helpers/conversation-search.cjs')({ run, until, pause, window, root });
       assert.deepEqual(await run('failures'), [], 'no conversation search renderer errors');
       assert.deepEqual(errors, []);
+      return;
+    }
+    if (process.env.CARDBUSH_APP_VIEWS_CASE === 'rich-block-reveal') {
+      const directory = fs.mkdtempSync(path.join(app.getPath('temp'), 'rich-reveal-'));
+      const file = path.join(directory, 'chart.html');
+      try {
+        fs.writeFileSync(file, '<!doctype html><meta charset="utf-8"><main style="height:140px">Ready</main>');
+        await require('./helpers/rich-block-reveal.cjs')({ run, until, file: file.replaceAll('\\','/') });
+        assert.deepEqual(await run('failures'), [], 'no rich block renderer errors');
+        assert.deepEqual(errors, []);
+      } finally {
+        fs.unlinkSync(file);
+        fs.rmdirSync(directory);
+      }
       return;
     }
     if (process.env.CARDBUSH_APP_VIEWS_CASE === 'html-lifecycle') {

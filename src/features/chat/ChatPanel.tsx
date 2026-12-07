@@ -69,6 +69,7 @@ import { QuickContextRail } from './QuickContextRail';
 import { createChatScrollMotion } from './chatScrollMotion';
 import { scrollConversationByWheel } from './conversationWheelScrolling';
 import { observeConversationReflow } from './conversationReflow';
+import { watchRichBlockOpening } from '../chatMessages/richBlockReveal';
 import { reconcileResponseLayout, releaseResponseSpacer, responseFollowScrollTop, submittedUserReadingOffset, updateResponseSpacer } from './responseSpacer';
 import {
   captureConversationScrollPosition,
@@ -924,6 +925,15 @@ export function ChatPanel({
     setScrollBottomVisible,
     shouldShowScrollBottomForScroller,
   ]);
+
+  const retainRichBlock = useRef(markUserDetachedFromBottom);
+  useLayoutEffect(() => { retainRichBlock.current = markUserDetachedFromBottom; }, [markUserDetachedFromBottom]);
+  useLayoutEffect(() => {
+    const scroller = listScrollerRef.current;
+    if (scroller) return watchRichBlockOpening(scroller, () => {
+      if (autoFollowStreamRef.current && !scrollMotion.isActive()) retainRichBlock.current('rich-block-opening');
+    });
+  }, [scrollMountRevision, scrollMotion]);
 
   const handleListWheelCapture = useCallback(
     (event: WheelEvent<HTMLElement>) => {

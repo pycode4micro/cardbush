@@ -969,3 +969,31 @@
   font-size: calc(10.5px * var(--ui-font-scale, 1));
   font-variant-numeric: tabular-nums;
 }
+.rich-block-loading {
+  color: var(--text-muted);
+  font-size: .92em;
+  line-height: 1.65;
+}
+
+/* Keep final line boxes throughout the reveal. Only the pixels fade; later
+ * blocks retain their space and start in document order. */
+@keyframes chat-rich-block-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.markdown-content [data-rich-block="entering"] {
+  animation: chat-rich-block-appear 520ms cubic-bezier(.3, 0, .35, 1) both;
+  animation-play-state: var(--chat-rich-play-state, running);
+}
+:where(.message-inline-media-content, .markdown-content, .markdown-content :is(p, li, ol, ul, blockquote, strong, em, del, a, td, th, h1, h2, h3, h4, h5, h6))
+  > :is([data-rich-block], :has([data-rich-block])) ~ * {
+  visibility: hidden;
+  --chat-rich-play-state: paused;
+}
+.markdown-content .inline-html-preview[data-rich-block="waiting"] > :is(.inline-html-heading,.inline-html-toolbar,.inline-html-footer) {
+  display: none;
+}
+:root[data-motion-preference="on"] .markdown-content [data-rich-block="entering"] { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-preference="off"]) .markdown-content [data-rich-block="entering"] { animation: none; }
+}

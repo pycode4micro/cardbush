@@ -6,7 +6,7 @@ app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('force-prefers-no-reduced-motion');
 app.setPath('userData', join(resolve(process.argv[2]), 'profile'));
 app.whenReady().then(async () => {
-  const window = new BrowserWindow({ show: false, width: 1160, height: 840, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true } });
+  const window = new BrowserWindow({ show: false, width: 1160, height: 840, webPreferences: { webviewTag: true, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true } });
   const errors=[]; window.webContents.on('console-message',event=>{if(event.level==='error')errors.push(event.message);});
   const read=script=>window.webContents.executeJavaScript(script);
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -170,6 +170,11 @@ app.whenReady().then(async () => {
     window.setSize(700,650);await read(`Object.assign(document.querySelector('aside').style,{width:'360px',flex:'0 0 360px'})`);await wait(300);
     assert.ok(await read(`(()=>{const input=document.querySelector('[data-composer-input]').getBoundingClientRect(), panel=document.querySelector('aside').getBoundingClientRect();return input.width>0&&input.left>=panel.left&&input.right<=panel.right&&input.bottom<=innerHeight})()`),'composer stays inside narrow inspector');
     writeFileSync(resolve('tmp/subagent-conversation-bright.png'),(await window.webContents.capturePage()).toPNG());
+    window.setSize(1160,840);
+    await read("Object.assign(document.querySelector('aside').style,{width:'620px',flex:'0 0 620px'})");
+    const chart=join(process.argv[2],'local-child-chart.html');
+    writeFileSync(chart,'<!doctype html><main>Local child chart</main>');
+    await require('./helpers/subagent-rich-blocks.cjs')({read,until,chart});
     assert.deepEqual(errors,[]);
     console.log('Subagent conversation UI passed: actual inherited model, stale default repair, next-turn selection, executing thought branding, shared transcript/composer, queue/guidance, parent follow-ups, polling, isolated sibling models, retained draft, both languages and themes.');
     window.destroy();app.exit(0);

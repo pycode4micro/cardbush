@@ -77,5 +77,14 @@ module.exports = async ({ read, until, win }) => {
     debuggerClient.detach();
   }
   win.setBounds(bounds);
+  await read(`
+    document.documentElement.dataset.motionPreference='off';
+    fixture.entries.push({id:'table-delivery',role:'assistant',source:'page',visibility:'conversation',
+      createdAt:new Date().toISOString(),content:'| A | B |\\n| --- | --- |\\n| C | D |\\n\\nFollowing paragraph'});
+  `);
+  const delivered = '[data-message-id="table-delivery"] .markdown-content';
+  await until(`!!document.querySelector('${delivered} [data-rich-block="entering"]')`);
+  assert.equal(await read(`getComputedStyle(document.querySelector('${delivered} p')).visibility`),'hidden','personal Assistant holds subsequent prose');
+  await until(`!document.querySelector('${delivered} [data-rich-block]') && getComputedStyle(document.querySelector('${delivered} p')).visibility==='visible'`);
   console.log('Assistant Markdown passed: visible controls, local scroll, exact copy, wrapping and transcript focus.');
 };
