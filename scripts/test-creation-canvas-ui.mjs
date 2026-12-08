@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 import { build } from 'vite';
 import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';

@@ -88,6 +88,6 @@ test('Reapplying appearance preserves the main window caption and backdrop', () 
   const appearance = resolveWindowAppearance(input);
   const initial = controller.apply(appearance, '#181818');
   assert.equal(controller.apply(appearance, '#181818'), initial);
-  assert.deepEqual(captions.map(caption => caption.height), [44]);
+  assert.deepEqual(captions.map(caption => caption.height), [32]);
   assert.equal(calls.length, 3);
 });

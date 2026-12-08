@@ -1,3 +1,4 @@
+// @desktop-test {"runner":"electron","feature":[""]}
 const assert = require('node:assert/strict');
 const { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { rm } = require('node:fs/promises');

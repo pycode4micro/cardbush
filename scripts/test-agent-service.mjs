@@ -17,6 +17,7 @@ import { AgentService } from '../dist-electron/agentService.mjs';
 import { serveAgentHttp } from '../dist-electron/agentServer.mjs';
 import { AgentConnectionManager } from '../dist-electron/agentConnections.mjs';
 import { runRemoteSubagent } from '../dist-electron/remoteSubagent.mjs';
+import { runDelegatedRoomRelay } from '../dist-electron/delegatedRoomRelay.mjs';
 import { callRemoteWorker } from '../dist-electron/remoteWorkers.mjs';
 import { InMemoryRuntimeHost, ToolRegistry, SubagentTaskStore } from '../packages/bush-runtime/dist/index.js';
 import { createProductAgentTurnRequest, createTurnTimeContext } from '../packages/bush-product-agent/dist/index.js';
@@ -292,9 +293,29 @@ test('new clients and configuration archives keep the strict Agent v1 permission
   assert.equal(JSON.parse(gunzipSync(archive.data)).subagents.childPermissionMode, 'task_free');
 });
 
+test('a rejected remote relay poll reports a transport failure and detaches both ends', async t => {
+  const waiting = Promise.withResolvers(), localActions = [], remoteActions = [];
+  const local = async (_kind, { action }) => {
+    localActions.push(action);
+    if (action === 'poll') return waiting.promise;
+    if (action === 'detach') waiting.resolve([]);
+  };
+  const manager = { async call(_id, _operation, { packet }) {
+    remoteActions.push(packet.action);
+    if (packet.action === 'poll') throw new AgentHttpError('Relay access revoked.', 403, 'forbidden');
+  } };
+  const onFailure = t.mock.fn();
+  await runDelegatedRoomRelay(manager, workerInput('revoked-relay', { connectionId: 'worker' }), local,
+    new AbortController().signal, { link_id: randomUUID(), peer_runtime_id: randomUUID() }, randomUUID(), onFailure);
+  assert.equal(onFailure.mock.callCount(), 1);
+  assert.deepEqual(localActions, ['attach', 'poll', 'detach']);
+  assert.deepEqual(remoteActions, ['poll', 'detach']);
+});
+
 test('a delegated Agent exchanges files and messages in either creator Runtime through the real Agent Service',
   { skip: process.platform !== 'win32' && !process.env.CARDBUSH_BWRAP_PATH }, async t => {
   const plan = Promise.withResolvers(), fileReady = Promise.withResolvers(), cloudOffered = Promise.withResolvers(), done = Promise.withResolvers();
+  const relayDetached = Promise.withResolvers();
   void cloudOffered.promise.catch(() => {});
   const guard = AbortSignal.timeout(25000);
   const wait = promise => Promise.race([promise, new Promise((_, reject) => {
@@ -378,7 +399,10 @@ test('a delegated Agent exchanges files and messages in either creator Runtime t
     let cloudSends = 0, link_id;
     run = runRemoteSubagent({ connect: async () => info, call: async (_id, operation, value, signal) => {
       if (operation === 'delegation.submit') link_id = value.room_relay?.link_id;
+      // Deliver final history after the active relay observes the end of its link.
+      if (operation === 'sessions.get') await wait(relayDetached.promise);
       const result = await client.call(operation, value, signal);
+      if (operation === 'delegation.room_relay' && value.packet.action === 'detach') relayDetached.resolve();
       if (operation === 'delegation.room_relay' && value.packet.action === 'dispatch' && value.packet.packet.input.action === 'send' && ++cloudSends === 1)
         throw new AgentNetworkError('The fixture lost the acknowledgement after the host committed the message.');
       return result;

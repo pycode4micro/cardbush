@@ -169,7 +169,7 @@ async function buildViews() {
       'src/features/chatMessages/InlineMedia.tsx',
     ] : []),
     ...(process.env.CARDBUSH_APP_VIEWS_CASE === 'loop-previews' ? [
-      'src/backend/runtimeSessionMessageProjection.ts', 'src/features/chatMessages/transcript/messageProjection.ts',
+      'src/backend/runtimeSessionMessageProjection.ts',
       'src/backend/runtimeHistoryToolExecution.ts', 'src/backend/runtimeChat.ts',
     ] : []),
     'src/features/tools/WorkspaceChangeStateContext.ts',
@@ -198,6 +198,7 @@ async function buildViews() {
     'src/features/shortcuts/usePreviousConversationShortcut.ts',
     'src/features/search/ConversationSearchDialog.tsx',
     'src/features/search/useConversationSearch.ts',
+    'src/features/chatMessages/transcript/messageProjection.ts',
     'src/features/chatMessages/transcript/liveMessageUpdates.ts']
     .map(file => `export * from ${JSON.stringify(path.join(root, file))};`).join('\n');
   const result = await build({
@@ -845,6 +846,14 @@ runElectronFixture(app, async () => {
       assert.deepEqual(await run('failures'), [], 'no context rail renderer errors');
       assert.deepEqual(errors, []);
       return;
+    }
+    if (!process.env.CARDBUSH_APP_VIEWS_CASE || process.env.CARDBUSH_APP_VIEWS_CASE === 'paced-answer') {
+      await require('./helpers/paced-answer.cjs')({ run, until });
+      assert.deepEqual(await run('failures'), [], 'no paced answer renderer errors');
+      if (process.env.CARDBUSH_APP_VIEWS_CASE) {
+        assert.deepEqual(errors, []);
+        return;
+      }
     }
     if (!process.env.CARDBUSH_APP_VIEWS_CASE || process.env.CARDBUSH_APP_VIEWS_CASE === 'markdown-table-links') {
       await require('./helpers/markdown-table-links.cjs')({ run, until, pause, window, root });

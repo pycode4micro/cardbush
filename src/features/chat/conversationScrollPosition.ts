@@ -7,8 +7,7 @@ export type ConversationScrollPosition = {
   followLatest: boolean;
   responseAnchorKey: string;
   responseSpace?: ReturnType<typeof captureResponseSpacer>;
-  submittedUserReadingAnchor: string;
-  anchor: { messageId: string; offset: number } | null;
+  anchor: { messageId: string; renderKey?: string; offset: number } | null;
 };
 
 // Survives switching between local and remote views without retaining their DOM.
@@ -38,13 +37,13 @@ export function captureConversationScrollPosition(
   const viewportTop = scroller.getBoundingClientRect().top;
   const item = firstMessageBelow(scroller.querySelectorAll<HTMLElement>('.message-list-item'), viewportTop);
   const anchor = item?.dataset.messageId
-    ? { messageId: item.dataset.messageId, offset: item.getBoundingClientRect().top - viewportTop } : null;
+    ? { messageId: item.dataset.messageId, renderKey: item.dataset.messageRenderKey,
+        offset: item.getBoundingClientRect().top - viewportTop } : null;
   return {
     scrollTop: scroller.scrollTop,
     followLatest,
     responseAnchorKey: scroller.querySelector<HTMLElement>('.assistant-response-spacer')?.dataset.anchorKey ?? '',
     responseSpace: captureResponseSpacer(scroller),
-    submittedUserReadingAnchor: scroller.style.getPropertyValue('--submitted-user-reading-anchor'),
     anchor,
   };
 }
@@ -62,8 +61,10 @@ export function restoreConversationScrollPosition(
   if (!position) {
     top = maximum;
   } else {
-    const anchor = position.anchor && scroller.querySelector<HTMLElement>(
-      `[data-message-id="${cssEscape(position.anchor.messageId)}"]`,
+    const saved = position.anchor;
+    const anchor = saved && (
+      (saved.renderKey && scroller.querySelector<HTMLElement>(`[data-message-render-key="${cssEscape(saved.renderKey)}"]`))
+      || scroller.querySelector<HTMLElement>(`[data-message-id="${cssEscape(saved.messageId)}"]`)
     );
     const viewport = scroller.getBoundingClientRect();
     if (anchor && position.anchor) {

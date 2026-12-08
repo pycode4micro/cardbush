@@ -1,3 +1,4 @@
+// @desktop-test {"layer":"application","release":[""]}
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -68,8 +69,36 @@ function exerciseApp() {
       window.webContents.reload();
       await loaded;
     };
+    const readCaption = () => evaluate(`(() => {
+      const frame = document.querySelector('.window-frame');
+      const edge = getComputedStyle(frame, '::before');
+      return { height:frame.getBoundingClientRect().height, fill:edge.backgroundColor, mask:edge.maskImage,
+        edgeHeight:parseFloat(edge.height), shadow:edge.boxShadow, hitTesting:edge.pointerEvents };
+    })()`);
+    const openAssetsFromAssistant = async () => {
+      await click('[data-nav-section="assistant"]');
+      await waitFor('[data-conversation-titlebar=assistant] .assistant-view');
+      const assistant = await readCaption();
+      await click('[data-nav-section="assets"]');
+      await waitFor('.asset-tools');
+      const assets = await readCaption();
+      assert.deepEqual(assets, assistant, 'the asset library and Assistant share the entire caption surface');
+      assert.equal(assets.height, 32, 'compact desktop caption at default zoom');
+      assert.equal(assets.shadow, 'none');
+      assert.equal(assets.hitTesting, 'none');
+      if (await evaluate("matchMedia('(prefers-reduced-transparency: reduce), (forced-colors: active)').matches")) {
+        assert.equal(assets.mask, 'none');
+      } else {
+        assert.match(assets.mask, /linear-gradient/);
+        assert.ok(assets.edgeHeight > assets.height, 'only the paint extends into the page');
+      }
+      assert.ok(await evaluate(`(() => {
+        const page=document.querySelector('.asset-library'), rect=page.getBoundingClientRect();
+        return page.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + 2));
+      })()`), 'the faded edge leaves the top of the asset page interactive');
+    };
     await reload();
-    await click('[data-nav-section="assets"]');
+    await openAssetsFromAssistant();
     const filter = '.asset-filters [role=combobox]', menu = '.asset-filters [role=listbox]:popover-open';
     const key = key => evaluate(`document.querySelector('${filter}').dispatchEvent(new KeyboardEvent('keydown',
       {key:${JSON.stringify(key)},bubbles:true,cancelable:true}))`);
@@ -140,17 +169,72 @@ function exerciseApp() {
     const empty = require('../src/i18n/locales/zh.json').messages['assets.empty'];
     await until(()=>evaluate(`document.querySelector('.asset-empty strong')?.textContent===${JSON.stringify(empty)}`),'other project has no results');
     await click(filter);
+    await click(menu+' [role=option][data-index="2"]');
+    const pack = require('../src/i18n/locales/zh.json').messages;
+    const setInput = (selector,value)=>evaluate(`{
+      const field=document.querySelector(${JSON.stringify(selector)});
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,${JSON.stringify(value)});
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    }`);
+    const categoryButton = key=>'.asset-category-actions button[aria-label="'+pack[key]+'"]';
+    const currentCategory = () => evaluate("document.querySelector('.asset-category-trail [aria-current]')?.textContent");
+    const makeCategory = async name=>{
+      await click(categoryButton('assets.newCategory'));
+      await waitFor('.asset-category-form input');
+      await setInput('.asset-category-form input',name);
+      await click('.asset-category-form button[type=submit]:not(:disabled)');
+      await until(async()=>(await currentCategory())===name,'created category '+name);
+    };
+    await makeCategory('游戏美术');
+    await makeCategory('场景道具');
+    // Import a second copy as an independent asset directly into the open category.
+    await click('.asset-tools .asset-primary:not(:disabled)');
+    await waitFor('form.asset-inspector input[required]');
+    await setInput('form.asset-inspector input[required]','Lamp');
+    await click('form.asset-inspector button[type=submit]:not(:disabled)');
+    await until(()=>evaluate("document.querySelector('aside.asset-inspector h2')?.textContent==='Lamp'"),'categorized import');
+    assert.ok(await evaluate("document.querySelector('aside.asset-inspector dl').textContent.includes('游戏美术 / 场景道具')"));
+    await click('aside.asset-inspector header button');
+    await click('.asset-category-trail button');
+    await until(()=>evaluate("document.querySelectorAll('.asset-table button.asset-row').length===2"),'root includes both assets');
+    await click('.asset-category-actions button[aria-pressed=false]');
+    await click('.asset-table button[aria-pressed=false]');
+    await click('.asset-table button[aria-pressed=false]');
+    await click('.asset-batch-actions [role=combobox]');
+    const categories = await evaluate(`window.cardbushDesktop.assetLibrary({action:'categories',project:${JSON.stringify(projects[1].rootPath)}})`);
+    const leaf = categories.find(c=>c.name==='场景道具');
+    await click('.asset-batch-actions [role=option][value="'+leaf.id+'"]');
+    await click('.asset-batch-actions > button:not(:disabled)');
+    await until(()=>evaluate("!document.querySelector('.asset-batch-actions')"),'committed batch');
+    await click('.asset-category-children button:last-child');
+    await until(()=>evaluate("document.querySelectorAll('.asset-table button.asset-row').length===2"),'ancestor contains both classified assets');
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('button.asset-row > span:nth-child(2)'),e=>e.textContent)"),
+      ['游戏美术 / 场景道具','游戏美术 / 场景道具']);
+    await click('.asset-category-children button');
+    await click(categoryButton('assets.editCategory'));
+    await setInput('.asset-category-form input','关卡道具');
+    await click('.asset-category-form [role=combobox]');
+    await click('.asset-category-form [role=option][value=""]');
+    await click('.asset-category-form button[type=submit]:not(:disabled)');
+    await until(async()=>(await currentCategory())==='关卡道具','renamed and moved category');
+    const moved = await evaluate(`window.cardbushDesktop.assetLibrary({action:'inspect',asset_id:${JSON.stringify(id)},version:1})`);
+    assert.deepEqual(moved.category_path,['关卡道具']);
+    assert.deepEqual(moved.versions,[2,1]);
+    await click(filter);
+    await click(menu+' [role=option][data-index="1"]');
+    await until(()=>evaluate("document.querySelector('.asset-category-children')?.children.length===1"),'switching projects clears branches');
+    await click(filter);
     await click(menu+' [role=option][value=""]');
     await waitFor('.asset-row .asset-name strong');
     await evaluate("localStorage.setItem('cardbush_theme_mode','light'); localStorage.setItem('cardbush_language_mode','en')");
     await reload();
-    await click('[data-nav-section="assets"]');
+    await openAssetsFromAssistant();
     await click(filter);
     await waitFor(menu);
     assert.notEqual(await menuColor(),darkMenu,'the project menu follows the theme');
     assert.equal(await evaluate(`document.querySelector('${menu} [aria-selected=true]').textContent`),
       require('../src/i18n/locales/en.json').messages['assets.allProjects']);
-    console.log('Asset library desktop passed: project menu, keyboard selection, filtered results, native import, versioned edits, checkout and narrow layout.');
+    console.log('Asset library desktop passed: project menu, hierarchical browsing, categorized import, batch filing, subtree moves, versioned references, checkout and narrow layout.');
     app.quit();
   }).catch(error => { console.error(error); app.exit(1); });
 }

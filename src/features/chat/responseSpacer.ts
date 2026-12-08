@@ -1,11 +1,11 @@
 import { cssEscape } from '../../shared/cssEscape';
 
-type ResponseSpaceMeasurement = { anchorKey: string; contentHeight: number; height: number };
+type ResponseSpaceMeasurement = { anchorKey: string; readingAnchor: number; contentHeight: number; height: number };
 const measurements = new WeakMap<HTMLElement, ResponseSpaceMeasurement>();
 
 // scrollTop/clientHeight are layout pixels; bounding rects include CSS zoom.
-const viewportScale = (scroller: HTMLElement) =>
-  scroller.getBoundingClientRect().height / scroller.offsetHeight || 1;
+const viewportScale = (scroller: HTMLElement, bounds = scroller.getBoundingClientRect()) =>
+  bounds.height / scroller.offsetHeight || 1;
 
 export function captureResponseSpacer(scroller: HTMLElement) {
   const spacer = scroller.querySelector<HTMLElement>('.assistant-response-spacer');
@@ -37,15 +37,8 @@ export function rememberConversationMessageSizes(scroller: HTMLElement, selector
   }
 }
 
-export function submittedUserReadingOffset(availableHeight: number, messageHeight: number) {
-  // Keep context above the new bubble. Like Codex's bounded response spacer,
-  // leave at least 240px for the turn instead of reserving almost a whole page.
-  const replySpace = Math.max(0, Math.min(availableHeight * 2 / 3, availableHeight - 240));
-  return Math.max(24, Math.round(availableHeight - replySpace - messageHeight));
-}
-
 /** Reserve only the unfilled tail of a submitted turn, never a message row. */
-export function updateResponseSpacer(scroller: HTMLElement, anchorKey: string, mode: 'place' | 'consume' = 'place') {
+export function updateResponseSpacer(scroller: HTMLElement, anchorKey: string, mode: 'place' | 'consume' | { preserveTop: number } = 'place') {
   const spacer = scroller.querySelector<HTMLElement>('.assistant-response-spacer');
   if (!spacer) return;
   const setHeight = (height: number) => {
@@ -62,15 +55,28 @@ export function updateResponseSpacer(scroller: HTMLElement, anchorKey: string, m
     return;
   }
   const footer = scroller.querySelector<HTMLElement>('.message-list-footer');
-  const scale = viewportScale(scroller);
+  const viewport = scroller.getBoundingClientRect();
+  const scale = viewportScale(scroller, viewport);
   const availableHeight = Math.max(0, scroller.clientHeight - (footer?.getBoundingClientRect().height ?? 0) / scale);
   const anchorBounds = anchor.getBoundingClientRect();
-  const readingAnchor = submittedUserReadingOffset(availableHeight, anchorBounds.height / scale);
+  const previous = measurements.get(spacer);
+  const naturalTop = (anchorBounds.top - viewport.top) / scale;
+  // Place a new question where it landed, scrolling only to reveal the start
+  // of the reply. Keep that offset through streaming, completion and restore.
+  let readingAnchor = previous?.anchorKey === anchorKey ? previous.readingAnchor : undefined;
+  if (typeof mode === 'object') {
+    // Closing a disclosure can clamp scrollTop during the DOM commit. Reserve
+    // enough space for the reader's position immediately before that click.
+    readingAnchor = naturalTop + scroller.scrollTop - mode.preserveTop;
+  } else if (readingAnchor === undefined) {
+    const replyOpening = parseFloat(getComputedStyle(spacer).scrollMarginBlockEnd);
+    readingAnchor = Math.min(naturalTop, availableHeight - anchorBounds.height / scale - replyOpening);
+  }
+  const targetTop = mode === 'place' ? scroller.scrollTop + Math.max(0, naturalTop - readingAnchor) : undefined;
   // The spacer's top excludes its own height. Growing replies, guidance and
   // async media therefore consume this space without creating internal gaps.
   const contentHeight = (spacer.getBoundingClientRect().top - anchorBounds.top) / scale;
   const availableSpace = Math.max(0, Math.ceil(availableHeight - readingAnchor - contentHeight));
-  const previous = measurements.get(spacer);
   // Keep the reserved turn's footprint while it still has space. A status
   // disappearing returns its occupied pixels to that same reservation.
   // Once spent, it cannot reappear on a later shrink or viewport resize.
@@ -81,12 +87,9 @@ export function updateResponseSpacer(scroller: HTMLElement, anchorKey: string, m
       : 0
     : availableSpace;
   setHeight(height);
-  measurements.set(spacer, { anchorKey, contentHeight, height });
+  measurements.set(spacer, { anchorKey, readingAnchor, contentHeight, height });
   if (spacer.dataset.anchorKey !== anchorKey) spacer.dataset.anchorKey = anchorKey;
-  const offset = `${readingAnchor}px`;
-  if (scroller.style.getPropertyValue('--submitted-user-reading-anchor') !== offset) {
-    scroller.style.setProperty('--submitted-user-reading-anchor', offset);
-  }
+  return targetTop;
 }
 
 /** A submitted turn keeps its reading position while it has reserved space.

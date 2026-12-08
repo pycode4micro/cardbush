@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 // Isolated Electron renderer + real preload, AudioWorklet and loopback WebSocket.
 // No real microphone, external speech service, account or user profile is used.
 const assert = require('node:assert/strict');

@@ -1,3 +1,4 @@
+// @desktop-test {"feature":["","--sidebar-layout","--management","--attachments","--submission","--shortcuts","--timeline","--message-actions","--character","--markdown"]}
 // Production React controls/theme in an isolated hidden Electron renderer. No accounts or real microphone.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), electron = require('electron');
 const { launchElectronFixture, runElectronFixture } = require('./helpers/electron-test-lifecycle.cjs');

@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';

@@ -67,6 +67,19 @@ HTTP transport and allow deterministic adversarial tests without live credential
 or charges. A live provider check is only needed for a provider-specific behavior
 that those fixtures cannot reproduce.
 
+### Desktop regression discovery and execution
+
+Place a standalone desktop test in `scripts/` as `name.desktop.test.mjs` or `name.desktop.test.cjs` to include it in the release gate on every platform. Give private Electron workers ordinary filenames. Their parent entrypoint owns setup, launch and cleanup.
+
+For platform restrictions, multiple tiers or existing filenames, declare the cases on the entrypoint's first line. For example, `// @desktop-test {"platforms":["win32"],"release":[""],"feature":["--details"]}` runs the default case on Windows releases and the details case in the feature tier. An empty string means no arguments. Use a string array for a multi-argument case. Node launches tests by default. Standalone Electron main scripts declare `"runner":"electron"`.
+
+- `node scripts/run-desktop-regressions.mjs --list --platform=linux` lists the Linux release plan. Omit the platform for the current host. Discovery only reads declarations.
+- After building, `npm run test:release` runs the core checks followed by the host platform's desktop release cases in series. To run just the desktop gate, use `node scripts/run-desktop-regressions.mjs`. Use `xvfb-run -a` on headless Linux as in CI.
+- Use `--keep-going` on the desktop runner to finish the remaining cases after a failure and retain a nonzero exit status with the failing case names.
+- CI reports core and desktop results in separate steps. After core regressions start, a failing core test still allows the desktop checks to run. Either step can block packaging.
+- Select feature regressions with `--level=feature` and filter by entrypoint with `--suite=filename`. The opt-in `manual` tier requires an explicit suite for execution. Unknown tiers, empty selections, duplicate cases and child failures return a nonzero exit code.
+- Execution proceeds from isolated Electron fixtures (`layer: "fixture"`, the default), to production app startup (`"application"`), then OS integration (`"native"`). Use `--layer=application` to run full-app cases such as the asset library. A case with narrower requirements can declare its own `args`, `platforms` and `layer`.
+
 ## Preparing and publishing a version
 
 1. Start from the intended, reviewed commit and preserve unrelated working changes.

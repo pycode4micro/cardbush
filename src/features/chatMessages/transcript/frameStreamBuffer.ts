@@ -34,7 +34,8 @@ type Segment = {
   release?: AssistantStreamBufferRelease;
   completed: boolean;
 };
-type Message = { route: AssistantStreamRoute; seed: string; segments: Map<string, Segment> };
+type Message = { route: AssistantStreamRoute; seed: string; segments: Map<string, Segment>; nextFinalPaint?: number };
+const finalPaintIntervalMs = 80;
 export interface FrameStreamCheckpoint {
   messages: Array<{ route: AssistantStreamRoute; seed: string; segments: Array<[string, Segment]> }>;
   eventIds: string[];
@@ -98,13 +99,25 @@ export function createFrameStreamBuffers(
     if (disposed) return;
     for (const [key, message] of messages) {
       if (key === exceptKey || (onlyKey && key !== onlyKey)) continue;
-      const remaining = [...message.segments.values()].reduce((sum, segment) =>
-        sum + Array.from(segment.text.slice(segment.emitted)).length, 0);
-      let budget = all ? Infinity : Math.max(24, drainFrames ? Math.ceil(remaining / drainFrames) : 24);
+      const final = message.route.finalResponse === true;
+      const now = final && !all ? performance.now() : 0;
+      // Markdown gets a small batch at a time; its foreground reveal is paint-only.
+      if (!all && !drainFrames && final && (message.nextFinalPaint ?? 0) > now) continue;
+      let budget = all ? Infinity : final ? 64 : 24;
+      if (!all && drainFrames) {
+        const remaining = [...message.segments.values()].reduce((sum, segment) =>
+          sum + Array.from(segment.text.slice(segment.emitted)).length, 0);
+        budget = Math.max(budget, Math.ceil(remaining / drainFrames));
+      }
       for (const segment of message.segments.values()) {
-        const delta = Array.from(segment.text.slice(segment.emitted)).slice(0, budget).join('');
-        segment.emitted += delta.length;
-        budget -= Array.from(delta).length;
+        const start = segment.emitted;
+        if (all) segment.emitted = segment.text.length;
+        else while (budget > 0 && segment.emitted < segment.text.length) {
+          segment.emitted += segment.text.codePointAt(segment.emitted)! > 0xffff ? 2 : 1;
+          budget--;
+        }
+        const delta = segment.text.slice(start, segment.emitted);
+        if (!all && final && delta) message.nextFinalPaint = now + finalPaintIntervalMs;
         const release = segment.emitted === segment.text.length ? segment.release : undefined;
         // A completion with no remaining text must still carry segment metadata.
         if (delta || release) append(delta, segment.route, release);

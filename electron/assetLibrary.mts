@@ -11,6 +11,9 @@ export class DesktopAssetLibrary {
   async command(input: DesktopAssetRequest, pick: (folder:boolean) => Promise<string[]>) {
     switch (input.action) {
       case 'search': { const {action:_,...query} = input; return this.library.search(query, undefined, 'exact'); }
+      case 'categories': return this.library.categories(z.string().min(1).max(4096).parse(input.project));
+      case 'saveCategory': { const {action:_,...fields} = input; return this.library.saveCategory(fields); }
+      case 'categorize': { const {action:_,...fields} = input; return this.library.categorize(fields); }
       case 'inspect': {
         const ref = assetRefSchema.partial({version:true}).parse({asset_id:input.asset_id,version:input.version});
         return this.library.get(ref.asset_id,ref.version);
@@ -37,7 +40,7 @@ export class DesktopAssetLibrary {
         const project = z.string().max(4096).parse(input.project);
         const originalAuthor = z.string().trim().max(300).default('').parse(input.originalAuthor);
         const result = await this.library.submit({name:input.name,description:input.description,entry:input.entry,
-          files:files.names,shared:input.shared},{scope: project ? assetProjectScope(project) : 'desktop',project,creator:'user',originalAuthor,session:'desktop'},
+          files:files.names,shared:input.shared,category_id:input.category_id},{scope: project ? assetProjectScope(project) : 'desktop',project,creator:'user',originalAuthor,session:'desktop'},
         files.root,files.token);
         return result;
       }

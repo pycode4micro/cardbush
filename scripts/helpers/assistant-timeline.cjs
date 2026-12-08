@@ -49,18 +49,49 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
     assert.equal(await read(`document.querySelector('${surface}').innerText.includes('Private assignment')`), false);
   }
   assert.equal(await read('document.documentElement.scrollWidth <= innerWidth'), true);
+  win.setContentSize(910, 760);
+  await read(`document.querySelector('.sidebar').style.flex = '0 0 48px';
+    document.querySelector('.main-stage').style.flex = '0 0 345px'; void 0`);
+  await until("Math.abs(document.querySelector('.sidebar').getBoundingClientRect().width - 48) <= 1");
   await click('[data-work-summary-toggle]');
   await until('document.querySelector(".work-summary-subagent-list")');
   const overview = '.work-summary-subagents > .work-summary-subagent-list';
   assert.equal(await read(`document.querySelectorAll('${overview} button').length`), 1);
   assert.equal(await read(`document.querySelector('${overview} strong').textContent`), 'B');
-  await click('.work-summary-subagents .work-summary-history-more');
+  const openHistory = async (group, side) => {
+    const frames = await read(`new Promise(resolve => requestAnimationFrame(() => {
+      const group = document.querySelector(${JSON.stringify(group)});
+      const summary = group.closest('.conversation-work-summary'), list = group.querySelector('[popover]');
+      group.querySelector('.work-summary-history-more').click();
+      const frames = [];
+      function sample() {
+        const box = summary.getBoundingClientRect(), menu = list.getBoundingClientRect();
+        if (list.matches(':popover-open')) frames.push({
+          left: menu.left, right: menu.right, summaryLeft: box.left, summaryRight: box.right,
+          inside: menu.left >= 0 && menu.right <= innerWidth && menu.top >= 0 && menu.bottom <= innerHeight,
+          rows: list.querySelectorAll('.work-summary-subagent-task').length,
+        });
+      }
+      sample();
+      requestAnimationFrame(() => { sample(); requestAnimationFrame(() => { sample(); resolve(frames); }); });
+    }))`);
+    assert.ok(frames.length, 'the history opens within the next two frames');
+    for (const frame of frames) {
+      assert.ok(frame.inside, 'every visible frame fits the viewport: ' + JSON.stringify(frame));
+      if (side) assert.ok(side === 'right' ? frame.left >= frame.summaryRight : frame.right <= frame.summaryLeft,
+        'every visible frame opens on the free side: ' + JSON.stringify(frame));
+      assert.equal(frame.rows, 10, 'the first visible frame includes the history');
+    }
+  };
+  await openHistory('.work-summary-subagents', 'right');
   const history = '.work-summary-subagents .work-summary-task-history:popover-open';
   const names = `Array.from(document.querySelectorAll('${history} .work-summary-subagent-task strong'), node => node.textContent)`;
   await until(`${names}.length === 10`);
   assert.ok(await read(`${names}.includes("VeryLongUnbrokenSubagentName") && !${names}.includes("B")`));
   const fits = `(() => {const r=document.querySelector('${history}').getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;})()`;
   assert.ok(await read(fits), 'history stays inside the viewport: ' + JSON.stringify(await read(`({r:document.querySelector('${history}').getBoundingClientRect().toJSON(), a:document.querySelector('.work-summary-subagents .work-summary-history-more').getBoundingClientRect().toJSON(), width:innerWidth,height:innerHeight,left:getComputedStyle(document.querySelector('${history}')).left})`)));
+  await read("document.querySelector('.main-stage').style.flex = '1 1 auto'; void 0");
+  await until(`document.querySelector('${history}').getBoundingClientRect().right <= document.querySelector('.conversation-work-summary').getBoundingClientRect().left`);
   await read('fixture.language("en");void 0');
   await until(`${names}.includes("Task task-2")`);
   await click(history + ' header button');
@@ -69,13 +100,17 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
   const employees = '.work-summary-employee-runs';
   await until(`document.querySelector('${employees} .work-summary-subagent-main strong')?.textContent === 'B'`);
   assert.equal(await read(`document.querySelectorAll('${employees} .work-summary-subagent-task').length`), 1);
-  await click(employees + ' .work-summary-history-more');
+  await openHistory(employees, 'left');
   await until(`document.querySelectorAll('${employees} :popover-open .work-summary-subagent-task').length === 10`);
   await read(`fixture.tasks.push({...fixture.tasks[0], taskId:'follow-up', createdAt:new Date(Date.parse(fixture.tasks.at(-1).createdAt)+1000).toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
   await until(`document.querySelector('${employees} > .work-summary-subagent-list strong')?.textContent === 'A0'`);
   assert.equal(await read(`document.querySelector('${employees} :popover-open .work-summary-subagent-main strong').textContent`), 'B');
   assert.equal(await read(`document.querySelectorAll('${employees} :popover-open .work-summary-subagent-task').length`), 10);
+  await click(employees + ' :popover-open header button');
+  win.setContentSize(370, 490);
+  await until(`innerWidth === 370 && !document.querySelector('${employees} :popover-open')`);
+  await openHistory(employees);
   await read(`fixture.tasks = [fixture.tasks[0]];window.dispatchEvent(new Event('fixture-tasks'));void 0`);
   await until(`document.querySelector('${employees} .work-summary-subagent-task') && !document.querySelector('${employees} .work-summary-history-more')`);
-  console.log('Assistant timeline passed: no per-message timestamps, long-gap/midnight separators, centered responsive themes and quick transcript grouping. Screenshots: '+directory);
+  console.log('Assistant timeline passed: timestamps, quick transcript grouping, first-frame task history placement, split-pane resizing and narrow-window reopening. Screenshots: '+directory);
 };

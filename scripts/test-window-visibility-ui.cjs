@@ -1,3 +1,4 @@
+// @desktop-test {"release":[""]}
 // Actual renderer animations and streaming, isolated from the product profile.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
 const electron = require('electron');

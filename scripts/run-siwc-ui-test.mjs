@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;

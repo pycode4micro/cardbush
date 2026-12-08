@@ -1,6 +1,6 @@
-import { useId, useState } from 'react';
-import { ArrowDownToLine, ChevronRight, Copy, Folder, FolderInput, Folders, LibraryBig, Plus, RefreshCw, Search, X } from 'lucide-react';
-import type { AssetDetail, AssetPage, AssetRef, AssetSelection } from '@cardbush/bush-protocol';
+import { useId, useState, type ReactNode } from 'react';
+import { ArrowDownToLine, ChevronRight, Copy, Folder, FolderInput, Folders, LibraryBig, Plus, RefreshCw, Search, Square, SquareCheck, X } from 'lucide-react';
+import type { AssetDetail, AssetPage, AssetRef, AssetSelection, AssetSummary } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ProjectItem } from '../../types';
 import { FileTypeIcon } from '../chatMessages/FileTypeIcon';
@@ -8,7 +8,7 @@ import { SettingsDropdown } from '../settings/SettingsDropdown';
 
 type Text = ReturnType<typeof uiText>;
 type ProjectProps = { t:Text; projects:ProjectItem[] };
-function ProjectSelect({t,projects,value,onChange,all}:ProjectProps & {value:string;onChange:(v:string)=>void;all?:boolean}) {
+function ProjectSelect({t,projects,value,onChange,all,disabled}:ProjectProps & {value:string;onChange:(v:string)=>void;all?:boolean;disabled?:boolean}) {
   const id = useId(), label = t('assets.project');
   const options = [
     {value:'', label:t(all ? 'assets.allProjects' : 'assets.unassigned'), icon:<Folders aria-hidden="true"/>},
@@ -18,14 +18,15 @@ function ProjectSelect({t,projects,value,onChange,all}:ProjectProps & {value:str
   ];
   return <div className="asset-project-select">
     {!all && <label htmlFor={id}>{label}</label>}
-    <SettingsDropdown id={id} label={label} value={value} options={options} onChange={onChange} align="start"/>
+    <SettingsDropdown id={id} label={label} value={value} options={options} onChange={onChange} disabled={disabled} align="start"/>
   </div>;
 }
 export function AssetDirectoryView(p:ProjectProps & {
-  language:AppLanguage; projectName:(v:string)=>string; label:(v:string)=>string;
+  language:AppLanguage; projectName:(v:string)=>string; categoryName:(id?:string|null)=>string; label:(v:string)=>string;
   query:string; setQuery:(v:string)=>void; project:string; setProject:(v:string)=>void;
   creator:string; setCreator:(v:string)=>void; kind:string; setKind:(v:string)=>void;
   busy:boolean; loading:boolean; page:AssetPage; pick:()=>void; select:(r:AssetRef)=>void; more:()=>void; refresh:()=>void;
+  children?:ReactNode; organizing:boolean; checked:ReadonlyMap<string,AssetSummary>; toggle:(row:AssetSummary)=>void;
 }) {
   const {t} = p;
   return <section className="asset-directory" aria-label={t('assets.title')}>
@@ -34,17 +35,23 @@ export function AssetDirectoryView(p:ProjectProps & {
       <button aria-label={t('assets.refresh')} onClick={p.refresh}><RefreshCw/></button>
       <button className="asset-primary" disabled={p.busy} onClick={p.pick}><Plus/>{t('assets.add')}</button>
     </header>
-    <div className="asset-filters"><ProjectSelect {...p} value={p.project} onChange={p.setProject} all/>
+    <div className="asset-filters"><ProjectSelect {...p} value={p.project} onChange={p.setProject} disabled={p.busy} all/>
       <input aria-label={t('assets.creator')} placeholder={t('assets.anyCreator')} value={p.creator} onChange={e=>p.setCreator(e.target.value)}/>
       <input aria-label={t('assets.kind')} placeholder={t('assets.anyKind')} value={p.kind} onChange={e=>p.setKind(e.target.value)}/>
     </div>
+    {p.children}
+    {!p.project && p.projects.length > 0 && <p className="asset-category-hint">{t('assets.chooseCategoryProject')}</p>}
     <div className="asset-table">
-      <div className="asset-row asset-row-heading" aria-hidden="true"><span>{t('assets.name')}</span><span>{t('assets.project')}</span><span>{t('assets.creator')}</span><span>{t('assets.updated')}</span></div>
-      {p.page.items.map(row=><button className="asset-row" key={row.asset_id} onClick={()=>p.select(row)} aria-label={t('assets.open',{name:row.name})}>
-        <span className="asset-name"><FileTypeIcon path={row.entry}/><span><strong>{row.name}</strong><small>{row.description || row.kind}</small></span></span>
-        <span>{p.projectName(row.project)}</span><span>{p.label(row.creator)}</span>
+      <div className="asset-row asset-row-heading" aria-hidden="true"><span>{t('assets.name')}</span><span>{t(p.project ? 'assets.categoryPath' : 'assets.project')}</span><span>{t('assets.creator')}</span><span>{t('assets.updated')}</span></div>
+      {p.page.items.map(row=>{
+        const location = p.project ? p.categoryName(row.category_id) : p.projectName(row.project);
+        return <button className="asset-row" key={row.asset_id} disabled={p.organizing && p.busy}
+        onClick={()=>p.organizing ? p.toggle(row) : p.select(row)} aria-pressed={p.organizing ? p.checked.has(row.asset_id) : undefined}
+        aria-label={t(p.organizing ? 'assets.selectAsset' : 'assets.open',{name:row.name})}>
+        <span className="asset-name">{p.organizing && (p.checked.has(row.asset_id) ? <SquareCheck/> : <Square/>)}<FileTypeIcon path={row.entry}/><span><strong>{row.name}</strong><small>{row.description || row.kind}</small></span></span>
+        <span title={location}>{location}</span><span>{p.label(row.creator)}</span>
         <span>{new Intl.DateTimeFormat(p.language,{month:'short',day:'numeric',year:'numeric'}).format(new Date(row.updatedAt))}</span>
-      </button>)}
+      </button>;})}
       {!p.page.items.length && <div className="asset-empty" role="status"><LibraryBig/><strong>{t(p.loading?'assets.loading':'assets.empty')}</strong>
         {!p.loading && <span>{t('assets.emptyHint')}</span>}</div>}
       {p.page.nextOffset !== null && <button disabled={p.busy} onClick={p.more}>{t('assets.more')}</button>}
@@ -52,7 +59,7 @@ export function AssetDirectoryView(p:ProjectProps & {
   </section>;
 }
 type ImportFields = {entry:string;name:string;description:string;originalAuthor:string;project:string;shared:boolean};
-export function AssetImportView(p:ProjectProps & {selection:AssetSelection;busy:boolean;project:string;pick:()=>void;close:()=>void;submit:(v:ImportFields)=>void}) {
+export function AssetImportView(p:ProjectProps & {selection:AssetSelection;busy:boolean;project:string;categoryPath:string;pick:()=>void;close:()=>void;submit:(v:ImportFields)=>void}) {
   const {t,selection} = p;
   const [entryIndex,setEntryIndex] = useState(0), [name,setName] = useState(selection.files[0].split('/').at(-1) || '');
   const [description,setDescription] = useState(''), [project,setProject] = useState(p.project), [shared,setShared] = useState(true);
@@ -66,6 +73,7 @@ export function AssetImportView(p:ProjectProps & {selection:AssetSelection;busy:
     <label>{t('assets.description')}<textarea value={description} maxLength={2000} onChange={e=>setDescription(e.target.value)}/></label>
     <label>{t('assets.creator')}<input value={originalAuthor} maxLength={300} onChange={e=>setOriginalAuthor(e.target.value)}/></label>
     <ProjectSelect {...p} value={project} onChange={setProject}/>
+    {project && <p>{t('assets.importCategory',{name:project === p.project && p.categoryPath || t('assets.uncategorized')})}</p>}
     <label className="asset-check"><input type="checkbox" checked={shared} onChange={e=>setShared(e.target.checked)}/>{t('assets.shared')}</label>
     <button className="asset-primary" type="submit" disabled={p.busy || !name.trim()}><FolderInput/>{t('assets.import')}</button>
   </form>;
@@ -83,7 +91,7 @@ export function AssetDetailView(p:{
     {p.preview && <img className="asset-preview" src={p.preview} alt={d.name}/>}
     <div className="asset-actions"><button className="asset-primary" disabled={p.busy} onClick={p.checkout}><ArrowDownToLine/>{t('assets.checkout')}</button>
       <button disabled={p.busy} onClick={p.copy}><Copy/>{t('assets.copy')}</button></div>
-    <dl>{[[t('assets.project'),p.projectName(d.project)],[t('assets.creator'),p.label(d.creator)],[t('assets.submitter'),p.label(d.submittedBy)],
+    <dl>{[[t('assets.project'),p.projectName(d.project)],[t('assets.categoryPath'),d.category_path.join(' / ') || t('assets.uncategorized')],[t('assets.creator'),p.label(d.creator)],[t('assets.submitter'),p.label(d.submittedBy)],
       [t('assets.source'),d.sourceSession],[t('assets.entry'),d.entry],[t('assets.engine'),d.engine]].filter(([,v])=>v).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     <label>{t('assets.version')}<select value={d.version} onChange={e=>p.select({asset_id:d.asset_id,version:Number(e.target.value)})}>
       {d.versions.map(v=><option key={v} value={v}>{t('assets.versionNumber',{version:v})}</option>)}</select></label>

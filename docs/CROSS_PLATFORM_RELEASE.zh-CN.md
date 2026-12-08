@@ -31,6 +31,19 @@ Windows Store MSIX 使用 [MSIX 流程](MSIX_STORE_RELEASE.zh-CN.md)及准确包
 
 工作流为 `.github/workflows/desktop.yml`。模拟 Provider 经过真实 HTTP，提供无需费用/凭据的确定性异常测试；仅对无法模拟的 Provider 专有行为补真实调用。
 
+### 桌面回归的发现与执行
+
+新建独立桌面测试时，在 `scripts/` 下使用 `名称.desktop.test.mjs` 或 `名称.desktop.test.cjs`。发现器会自动将其纳入各平台的发布回归。由父测试启动的 Electron worker 使用普通文件名，父测试负责准备临时配置、启动和回收子进程。
+
+需要限制平台、区分层级或保留既有文件名时，在入口首行声明用例。例如 `// @desktop-test {"platforms":["win32"],"release":[""],"feature":["--details"]}` 表示 Windows 发布时执行无参数用例，专项回归执行 `--details`。`""` 代表无参数，多个参数用字符串数组。默认由 Node 启动；直接使用 Electron 运行的独立入口声明 `"runner":"electron"`。
+
+- `node scripts/run-desktop-regressions.mjs --list --platform=linux` 显示 Linux 发布计划。省略 `--platform` 查看当前平台。预览只读取声明。
+- 构建后运行 `npm run test:release`，先执行核心回归，再串行执行当前平台的 `release` 桌面用例。单跑桌面层用 `node scripts/run-desktop-regressions.mjs`。Linux 无图形会话时使用 CI 的 `xvfb-run -a`。
+- 单跑桌面层时加 `--keep-going` 可在某项失败后继续执行余下用例，最终列出失败项并返回非零状态。
+- CI 分别报告核心回归和桌面回归。核心回归已开始执行时，即使它有失败，桌面用例也会跑完。任一步骤失败都会阻止打包。
+- `--level=feature` 运行专项回归，`--suite=文件名` 可筛选入口。需要外部服务或交互的 `manual` 层必须指定入口。未知层级、无匹配、重复声明或子进程失败都会返回非零退出码。
+- 执行顺序为独立 Electron 夹具（默认 `layer: "fixture"`）、完整应用启动（`"application"`）、操作系统集成（`"native"`）。例如 `--layer=application` 可只跑资产库等完整应用用例。个别用例可通过 `args`、`platforms` 和 `layer` 指定自己的参数与适用范围。
+
 ## 准备和发布版本
 
 1. 从已审查目标提交开始，保留无关改动。使用 `npm version VERSION --no-git-tag-version --ignore-scripts` 同步根 `package.json` 与 lock 两处根版本。Workspace 包版本独立，不批量升级。

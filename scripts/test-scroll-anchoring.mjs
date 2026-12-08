@@ -110,6 +110,7 @@ for (const initial of ['', 'auto', 'none']) {
   assert.equal(frames.size, 0);
 }
 const { updateResponseSpacer, reconcileResponseLayout, releaseResponseSpacer, captureResponseSpacer, restoreResponseSpacer } = load('src/features/chat/responseSpacer.ts');
+globalThis.getComputedStyle = () => ({ scrollMarginBlockEnd: '90px' });
 {
   let contentHeight = 100, currentTop = 300, writes = 0;
   const spacer = { style: { height: '0px' }, dataset: {},
@@ -189,7 +190,15 @@ for (const scale of [0.8, 1, 1.25]) {
         : { getBoundingClientRect: () => ({ top: (500 - top) * scale, height: 40 * scale }) },
   };
   const layout = () => reconcileResponseLayout(scroller, { anchorKey: 'user', follow: true, navigationActive: false });
-  updateResponseSpacer(scroller, 'user');
+  // 532 usable pixels minus a 40px question and 90px opening leaves y=402.
+  top = 0;
+  assert.equal(updateResponseSpacer(scroller, 'near-bottom'), 98,
+    'an overflowing question advances only by the 98px deficit at zoom ' + scale);
+  // A previous turn's still-visible tail makes the current offset reachable.
+  spacer.style.height = '240px';
+  top = 300;
+  assert.equal(updateResponseSpacer(scroller, 'user'), 300,
+    'a visible question and reply opening do not move the viewport at zoom ' + scale);
   const reserved = parseFloat(spacer.style.height);
   contentHeight += 40; layout();
   assert.ok(Math.abs(parseFloat(spacer.style.height) - (reserved - 40)) <= 1, 'reserve consumption uses layout pixels at zoom ' + scale);
@@ -202,4 +211,5 @@ for (const scale of [0.8, 1, 1.25]) {
   }
 }
 delete globalThis.window;
+delete globalThis.getComputedStyle;
 console.log('Scroll anchoring passed: navigation ownership, atomic reserve consumption, synchronous follow and manual reading.');

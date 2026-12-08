@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 // Real Utility Process, Product model store and Assistant journal; only the remote model is a fixture.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
 const { randomUUID } = require('node:crypto'), { createServer } = require('node:http'), electron = require('electron');

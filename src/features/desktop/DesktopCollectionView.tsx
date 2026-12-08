@@ -1,4 +1,4 @@
-import { Suspense, type KeyboardEvent, type ReactNode, type UIEvent } from 'react';
+import { Suspense, type KeyboardEvent, type ReactNode } from 'react';
 import { Blocks, ChevronRight, MessageSquare, Plus, Waves } from 'lucide-react';
 import type { EventPresentation, FriendsSnapshot, FriendsWorkEvent } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
@@ -27,13 +27,6 @@ function EventCalendar({language, reading, snapshot}: {language: AppLanguage; re
       <AutomationCalendar language={language} snapshot={snapshot} initialDay={reading.calendarDay} onSelectDay={day => { reading.calendarDay = day; }}/>
     </Suspense>}
   </details>;
-}
-
-function trackHeaderUnderlap(event: UIEvent<HTMLElement>) {
-  const page = event.currentTarget;
-  if (page.hasAttribute('data-header-underlap') !== (page.scrollTop > 0)) {
-    page.toggleAttribute('data-header-underlap', page.scrollTop > 0);
-  }
 }
 
 type MenuHandler = (trigger: SidebarMenuEvent) => void;
@@ -83,7 +76,7 @@ export function DesktopHomeView(p: HomeProps) {
   const eventRows = (items: FriendsWorkEvent[]) => items.map(item => <Row key={item.id} title={item.title} detail={t(`yourFriends.status.${item.status}`)}
     icon={<Waves/>} open={() => onPage({kind:'event', id:item.id})} openMenu={trigger => p.onEventMenu(trigger, item)}/>);
   return <section key={pageKey} className="desktop-library" aria-label={heading} data-desktop-page={page.kind}
-    data-page-visible={p.visible} aria-hidden={!p.visible || undefined} inert={!p.visible} ref={scroll} onScroll={trackHeaderUnderlap}>
+    data-page-visible={p.visible} aria-hidden={!p.visible || undefined} inert={!p.visible} ref={scroll}>
     <nav className="desktop-crumbs" aria-label={t('desktop.breadcrumb')}>
       <button onClick={p.onAssistant}>{p.assistantName}</button>
       {page.kind === 'event' && <><ChevronRight/><button onClick={() => onPage({kind:'events'})}>{eventLabel}</button></>}

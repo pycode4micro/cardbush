@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { AssetLibrary, ToolExecutionCoordinator, ToolRegistry } from '../dist/index.js';
@@ -85,4 +86,70 @@ test('only explicit, matching output receipts capture files; ordinary previews a
   const receipt=await capture(result);
   assert.equal(receipt.assets.length,1); assert.deepEqual(await capture(result),receipt);
   assert.equal(store.search({}).items.length,1);
+});
+
+test('legacy entries remain unclassified; catalog placement is atomic and independent of versions, paths and checkout',async t=>{
+  const {root,a,b,store,call}=await fixture(t);
+  await writeFile(join(a,'report.txt'),'original');
+  const input={name:'经营分析',entry:'report.txt',files:['report.txt']};
+  const old=await call(a,'asset_submit',input), second=await call(a,'asset_submit',{...input,name:'核对底稿'});
+  // Reopen the catalog with only the pre-category tables on disk.
+  const db=new DatabaseSync(join(root,'library','catalog.sqlite'));
+  try { db.exec('DROP TABLE asset_placement; DROP TABLE asset_categories'); } finally { db.close(); }
+  const library=new AssetLibrary(join(root,'library'));
+  assert.deepEqual(new Set(library.search({category_id:null}).items.map(r=>r.asset_id)),new Set([old.asset_id,second.asset_id]));
+  const category=(name,parent_id=null,project=a)=>library.saveCategory({project,name,parent_id});
+  const ops=category('运营'), reports=category('报表',ops.id), sales=category('销售',reports.id), archive=category('归档');
+  const other=category('运营',null,b);
+  assert.throws(()=>category('运营'),/asset_category_duplicate/);
+  assert.throws(()=>category('外部',other.id),/asset_category_unavailable/);
+  assert.throws(()=>library.saveCategory({...ops,project:a,parent_id:sales.id}),/asset_category_cycle/);
+  assert.throws(()=>library.categorize({project:b,category_id:other.id,assets:[{...old,category_id:null}]}),/asset_unavailable/);
+  const batch=(assets,id)=>library.categorize({project:a,category_id:id,assets});
+  const unplaced=[old,second].map(ref=>({...ref,category_id:null}));
+  batch(unplaced,sales.id);
+  assert.deepEqual(library.search({category_id:null}).items,[]);
+  assert.deepEqual(new Set(library.search({category_id:ops.id}).items.map(r=>r.asset_id)),new Set([old.asset_id,second.asset_id]));
+  assert.throws(()=>batch([{...old,category_id:sales.id},{...second,category_id:archive.id}],null),/asset_placement_conflict/);
+  assert.equal(store.get(old.asset_id).category_id,sales.id,'a later stale selection rolls back the whole batch');
+  library.saveCategory({...reports,project:a,parent_id:archive.id,name:'历年报表'});
+  assert.equal(library.search({category_id:ops.id}).items.length,0);
+  assert.deepEqual(store.get(old.asset_id,1).category_path,['归档','历年报表','销售']);
+  assert.deepEqual(store.get(old.asset_id).versions,[1]);
+  await writeFile(join(a,'report.txt'),'next revision');
+  const revised=await call(a,'asset_submit',{...input,base:old});
+  assert.equal(store.get(old.asset_id).category_id,sales.id);
+  assert.throws(()=>batch([{...old,category_id:sales.id}],null),/asset_version_conflict/);
+  batch([{...revised,category_id:sales.id}],null);
+  assert.equal(store.get(old.asset_id,1).category_id,null);
+  assert.deepEqual(store.get(old.asset_id).versions,[2,1]);
+  const checked=await call(a,'asset_checkout',old);
+  assert.equal(await readFile(checked.entry,'utf8'),'original');
+});
+
+test('Agents browse direct children, submit to their own category, and discover only shared branches of other projects',async t=>{
+  const {a,b,store,call}=await fixture(t);
+  const make=(name,parent_id=null)=>store.saveCategory({project:a,parent_id,name});
+  const art=make('美术'), scene=make('场景',art.id), prop=make('道具',scene.id), hidden=make('未公开',art.id);
+  make('概念',null);
+  const browse=(dir,fields={})=>call(dir,'asset_search',{action:'categories',...fields});
+  const first=await browse(a,{limit:1}), next=await browse(a,{limit:1,offset:first.nextOffset});
+  assert.equal(first.nextOffset,1); assert.equal(next.nextOffset,null);
+  assert.notEqual(first.items[0].id,next.items[0].id);
+  assert.deepEqual(new Set((await browse(a,{parent_id:art.id})).items.map(c=>c.id)),new Set([scene.id,hidden.id]));
+  assert.deepEqual((await browse(b,{project:a})).items,[]);
+  await writeFile(join(a,'lamp.obj'),'lamp');
+  const input={name:'灯',entry:'lamp.obj',files:['lamp.obj']};
+  const shared=await call(a,'asset_submit',{...input,category_id:prop.id,shared:true});
+  await call(a,'asset_submit',{...input,category_id:hidden.id});
+  await call(a,'asset_submit',{...input,category_id:prop.id});
+  assert.deepEqual((await browse(b,{project:a})).items.map(c=>c.id),[art.id]);
+  assert.deepEqual((await browse(b,{project:a,parent_id:art.id})).items.map(c=>c.id),[scene.id]);
+  assert.deepEqual((await browse(b,{project:a,parent_id:scene.id})).items.map(c=>c.id),[prop.id]);
+  assert.deepEqual((await call(b,'asset_search',{category_id:art.id,query:'灯'})).items.map(r=>r.asset_id),[shared.asset_id]);
+  assert.deepEqual((await call(b,'asset_search',{asset_id:shared.asset_id})).category_path,['美术','场景','道具']);
+  await writeFile(join(b,'lamp.obj'),'other lamp');
+  await assert.rejects(call(b,'asset_submit',{...input,category_id:prop.id}),/asset_category_unavailable/);
+  store.edit(shared,'',[],false);
+  assert.deepEqual((await browse(b,{project:a})).items,[]);
 });

@@ -65,8 +65,15 @@ export class RoomLink {
     if (!this.requests.size) {
       this.available = pending<void>();
       const stop = new AbortController();
-      try { await Promise.race([this.available.promise, delay(10000, undefined, { signal: AbortSignal.any([stop.signal, this.signal]) })]); }
-      finally { stop.abort(); }
+      try {
+        await Promise.race([this.available.promise, delay(10000, undefined, { signal: AbortSignal.any([stop.signal, this.signal]) })]);
+      } catch (error) {
+        // The timer wraps the link's close reason in a generic AbortError.
+        this.signal.throwIfAborted();
+        throw error;
+      } finally {
+        stop.abort();
+      }
     }
     return [...this.requests.values()].map(entry => entry.packet);
   }

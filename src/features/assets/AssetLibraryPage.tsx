@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import type { AssetDetail, AssetPage, AssetRef, AssetSelection, AssetSummary, DesktopAssetApi } from '@cardbush/bush-protocol';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AssetCategory, AssetDetail, AssetPage, AssetRef, AssetSelection, AssetSummary, DesktopAssetApi } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ProjectItem } from '../../types';
 import { copyText } from '../messageFeedback';
 import { AssetDirectoryView, AssetDetailView, AssetImportView } from './AssetLibraryViews';
+import { AssetCategoryBrowser, categoryTrail, type CategoryFilter } from './AssetCategoryBrowser';
 import './asset-library.css';
 
 const emptyPage: AssetPage = {items:[],nextOffset:null};
@@ -13,26 +14,38 @@ export function AssetLibraryPage({language,projects}: {language:AppLanguage;proj
   const [page,setPage] = useState(emptyPage), [refresh,setRefresh] = useState(0), [loading,setLoading] = useState(true);
   const [selected,setSelected] = useState<AssetRef>(), [detail,setDetail] = useState<AssetDetail>(), [preview,setPreview] = useState<string|null>(null);
   const [selection,setSelection] = useState<AssetSelection>(), [busy,setBusy] = useState(false);
+  const [category,setCategory] = useState<CategoryFilter>(), [categories,setCategories] = useState<AssetCategory[]>([]);
+  const [organizing,setOrganizing] = useState(false), [checked,setChecked] = useState(new Map<string,AssetSummary>());
+  const byId = useMemo(()=>new Map(categories.map(c=>[c.id,c])),[categories]);
+  const categoryName = (id?:string|null) => id ? categoryTrail(byId,id).map(c=>c.name).join(' / ') || t('assets.loading') : t('assets.uncategorized');
   const [notice,setNotice] = useState(''), [error,setError] = useState('');
   const generation = useRef(0);
   const report = (e:unknown) => {
     const reason = e instanceof Error ? e.message : String(e);
     const messages = { asset_version_conflict:'assets.versionConflict',asset_checkout_modified:'assets.modified',asset_source_changed:'assets.sourceChanged',
-      asset_invalid_manifest:'assets.invalidManifest',asset_selection_expired:'assets.expired' } as const;
+      asset_invalid_manifest:'assets.invalidManifest',asset_selection_expired:'assets.expired',asset_category_duplicate:'assets.categoryDuplicate',
+      asset_category_cycle:'assets.categoryCycle',asset_category_unavailable:'assets.categoryUnavailable',asset_placement_conflict:'assets.placementConflict',
+      asset_category_invalid_name:'assets.invalidCategoryName' } as const;
     const code = Object.keys(messages).find(key => reason.includes(key)) as keyof typeof messages | undefined;
     setError(code ? t(messages[code]) : t('assets.error',{reason}));
   };
+  useEffect(()=>{
+    let active = true;
+    if (api && project) void api({action:'categories',project}).then(items=>{if (active) setCategories(items);})
+      .catch(e=>{if (active) report(e);});
+    return ()=>{active=false;};
+  },[api,project,refresh,language]);
   useEffect(() => {
     const current = ++generation.current;
     if (!api) { setLoading(false); return; }
     setPage(emptyPage); setLoading(true);
     const timer = window.setTimeout(() => {
-      void api({action:'search',query,project,creator,kind}).then(value => {
+      void api({action:'search',query,project,creator,kind,category_id:category}).then(value => {
         if (generation.current === current) setPage(value);
       }).catch(e => { if (generation.current === current) report(e); }).finally(() => { if (generation.current === current) setLoading(false); });
     },120);
     return () => { window.clearTimeout(timer); ++generation.current; };
-  },[api,query,project,creator,kind,refresh,language]);
+  },[api,query,project,creator,kind,category,refresh,language]);
   useEffect(() => {
     let active = true;
     setDetail(undefined); setPreview(null);
@@ -45,9 +58,9 @@ export function AssetLibraryPage({language,projects}: {language:AppLanguage;proj
     return () => { active=false; };
   },[api,selected,refresh,language]);
   const perform = async (work: (command:DesktopAssetApi)=>Promise<void>) => {
-    if (busy || !api) return;
+    if (busy || !api) return false;
     setBusy(true); setError(''); setNotice('');
-    try { await work(api); } catch(e) { report(e); } finally { setBusy(false); }
+    try { await work(api); return true; } catch(e) { report(e); return false; } finally { setBusy(false); }
   };
   const pick = () => perform(async command => {
     const files = await command({action:'select',selection:selection?.selection});
@@ -59,18 +72,42 @@ export function AssetLibraryPage({language,projects}: {language:AppLanguage;proj
   const more = () => perform(async command => {
     const current = generation.current;
     if (page.nextOffset === null) return;
-    const next = await command({action:'search',query,project,creator,kind,offset:page.nextOffset});
+    const next = await command({action:'search',query,project,creator,kind,category_id:category,offset:page.nextOffset});
     if (current === generation.current) setPage(previous => {
       const items = new Map<string,AssetSummary>(previous.items.map(row => [row.asset_id,row]));
       next.items.forEach(row => items.set(row.asset_id,row)); return {...next,items:[...items.values()]};
     });
   });
+  const clearSelection = () => {setChecked(new Map()); setOrganizing(false);};
+  const navigate = (next:CategoryFilter) => {setCategory(next); clearSelection(); setError(''); setNotice('');};
+  const switchProject = (next:string) => {
+    navigate(undefined); setCategories([]); setProject(next); setSelection(undefined); setSelected(undefined);
+  };
+  const toggle = (row:AssetSummary) => setChecked(previous=>{
+    const next = new Map(previous);
+    if (next.has(row.asset_id)) next.delete(row.asset_id); else next.set(row.asset_id,row);
+    return next;
+  });
+  useEffect(()=>{setChecked(new Map());},[query,creator,kind]);
   return <div className="asset-library">
-    <AssetDirectoryView {...{t,language,projects,projectName,label,query,setQuery,project,setProject,creator,setCreator,kind,setKind,page,loading,
-      busy:busy || !api,pick,select,more,refresh:()=>setRefresh(n=>n+1)}}/>
+    <AssetDirectoryView {...{t,language,projects,projectName,categoryName,label,query,setQuery,project,setProject:switchProject,creator,setCreator,kind,setKind,page,loading,
+      organizing,checked,toggle,busy:busy || !api,pick,select,more,refresh:()=>{clearSelection(); setRefresh(n=>n+1);}}}>
+      {project && <AssetCategoryBrowser key={project+':'+String(category)} t={t} current={category} categories={categories} navigate={navigate}
+        busy={busy || !api} organizing={organizing} count={checked.size} toggleOrganizing={()=>{setChecked(new Map()); setOrganizing(!organizing);}}
+        save={(name,parent_id,id)=>perform(async command=>{
+          const item = await command({action:'saveCategory',project,id,name,parent_id});
+          setCategories(previous=>[...previous.filter(c=>c.id!==item.id),item]);
+          navigate(item.id); setRefresh(n=>n+1);
+        })}
+        move={category_id=>perform(async command=>{
+          const assets = [...checked.values()].map(row=>({asset_id:row.asset_id,version:row.version,category_id:row.category_id ?? null}));
+          await command({action:'categorize',project,category_id,assets});
+          clearSelection(); setRefresh(n=>n+1); setNotice(t('assets.categorized',{count:assets.length}));
+        })}/>}
+    </AssetDirectoryView>
     {(!api || error || notice) && <p role={error ? 'alert':'status'} className="asset-feedback">{!api ? t('assets.unavailable') : error || notice}</p>}
-    {selection && <AssetImportView {...{t,projects,selection,busy,pick,project,close:()=>setSelection(undefined)}} submit={fields=>perform(async command=>{
-      const ref = await command({action:'import',selection:selection.selection,...fields});
+    {selection && <AssetImportView {...{t,projects,selection,busy,pick,project,categoryPath:categoryName(category),close:()=>setSelection(undefined)}} submit={fields=>perform(async command=>{
+      const ref = await command({action:'import',selection:selection.selection,...fields,category_id:fields.project === project ? category : undefined});
       select(ref); setRefresh(n=>n+1); setNotice(t('assets.added'));
     })}/>}
     {detail && <AssetDetailView key={detail.asset_id+':'+detail.version+':'+refresh} {...{t,detail,preview,busy,projectName,label,select,close:()=>setSelected(undefined)}}

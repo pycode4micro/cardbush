@@ -1,3 +1,4 @@
+// @desktop-test {"layer":"application","feature":[""]}
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, cp, mkdir, rm, access } from 'node:fs/promises';

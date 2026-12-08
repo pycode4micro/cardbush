@@ -19,6 +19,7 @@ function run(args) {
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
+run(['--test', 'scripts/test-desktop-discovery.mjs']);
 const tests = packages.flatMap(name => readdirSync(path.join(root, 'packages', name, 'test'))
   .filter(file => file.endsWith('.test.mjs')).map(file => `packages/${name}/test/${file}`));
 run(['scripts/build-chrome-native-host.mjs', '--test']);
@@ -41,14 +42,13 @@ run(['--test', 'scripts/test-resource-coordination.mjs']);
 run(['--test', 'scripts/test-notification-sound.mjs', 'scripts/test-session-attention-delivery.mjs']);
 run(['--test', 'scripts/test-user-message-prediction.mjs']);
 run(['--test', 'scripts/test-tool-result-presentation.mjs']);
-run(['--test', 'scripts/test-window-visibility.mjs']);
+run(['--test', 'scripts/test-window-visibility.mjs', 'scripts/test-main-window-placement.mjs']);
 run(['--test', 'scripts/test-dialog-events.mjs']);
 run(['--test', 'scripts/test-browser-site-icons.mjs']);
 run(['--test', 'scripts/test-browser-tab-references.mjs']);
 run(['--test', 'scripts/test-renderer-boundaries.mjs', 'scripts/test-preload-state.mjs']);
 run(['--test', 'scripts/test-appearance-preferences.mjs', 'scripts/test-conversation-styles.mjs', 'scripts/test-app-preferences.mjs']);
 run(['--test', 'scripts/test-app-center.mjs', 'scripts/test-local-applications.mjs', 'scripts/test-calendar-import.mjs']);
-run(['scripts/test-local-applications-native.mjs']);
 run(['scripts/test-automation-calendar.mjs']);
 run(['--test', 'scripts/test-file-preview-registry.mjs']);
 run(['--test', 'scripts/test-source-memo-shorthand.mjs']);
@@ -71,33 +71,4 @@ for (const script of ['test-background-startup.mjs', 'test-first-message.mjs', '
   'test-release-cleanup-contract.mjs', 'test-visual-theme-context.mjs',
   'test-history-tool-contract.mjs', 'test-turn-guidance-contract.mjs', 'test-assistant-timing-contract.mjs',
   'test-message-media-contract.mjs', 'test-product-skills-contract.mjs']) run(['scripts/' + script]);
-if (!process.argv.includes('--no-ui')) {
-  run(['scripts/test-renderer-windows.cjs']);
-  run(['scripts/test-runtime-host-env.cjs']);
-  run(['scripts/run-settings-context-ui-test.mjs', 'sandbox']);
-  run(['scripts/run-settings-context-ui-test.mjs', 'agents']);
-  run(['scripts/run-settings-context-ui-test.mjs', 'notification-sound']);
-  run(['scripts/run-settings-context-ui-test.mjs', 'appearance']);
-  run(['scripts/run-settings-context-ui-test.mjs', 'models']);
-  run(['scripts/run-settings-context-ui-test.mjs', 'layout']);
-  run(['scripts/run-settings-context-ui-test.mjs', 'styles']);
-  run(['scripts/run-agents-ui-test.mjs']);
-  run(['scripts/run-welcome-ui.mjs']);
-  run(['scripts/test-voice-composer-ui.cjs']);
-  for (const script of ['run-app-views-test.mjs', 'test-source-memo-ui.mjs', 'test-subagent-conversation-ui.mjs', 'test-plugin-connections-ui.mjs', 'test-plugin-appearance.mjs',
-    'run-image-preview-test.mjs', 'test-inspector-navigation-ui.mjs']) run(['scripts/' + script]);
-  for (const view of ['html-references', 'html-wheel', 'code-rendering', 'markdown-tables', 'rich-block-reveal', 'status-indicators', 'loop-previews', 'startup-presentation', 'composer-resize', 'pasted-text', 'sidebar-menu', 'more-apps']) run(['scripts/run-app-views-test.mjs', view]);
-  for (const view of ['html-components', 'inspector-cover', 'composer-presentation', 'composer-layout', 'first-submission', 'ssh', 'composer-prediction', 'page-navigation']) run(['scripts/run-app-views-test.mjs', view]);
-  run(['scripts/test-standalone-html-preview.cjs']);
-  run(['scripts/test-inspector-browser-navigation.mjs']);
-  run(['scripts/test-inspector-browser-navigation.mjs', '--browser-use']);
-  run(['scripts/run-chrome-capture-test.mjs']);
-  run(['scripts/test-inspector-browser-navigation.mjs', '--browser-ui']);
-  run(['scripts/test-inspector-browser-navigation.mjs', '--browser-chrome']);
-  run(['scripts/test-inspector-browser-navigation.mjs', '--browser-audio']);
-  run(['scripts/test-inspector-browser-navigation.mjs', '--web-apps']);
-  run(['scripts/test-automations-ui.mjs']);
-  run(['scripts/test-plugin-uninstall-worker.cjs']);
-  run(['scripts/test-window-menu.mjs']);
-  run(['scripts/test-window-visibility-ui.cjs']);
-}
+if (!process.argv.includes('--no-ui')) run(['scripts/run-desktop-regressions.mjs']);

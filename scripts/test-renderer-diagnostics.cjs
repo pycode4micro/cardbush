@@ -1,3 +1,4 @@
+// @desktop-test {"layer":"application","feature":[""]}
 // Exercise the production preload and IPC handler without touching workspace or user logs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

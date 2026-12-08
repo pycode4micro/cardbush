@@ -1,3 +1,4 @@
+// @desktop-test {"layer":"application","feature":[""]}
 // Exercise the real main process, renderer, worker and tray with an isolated profile.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

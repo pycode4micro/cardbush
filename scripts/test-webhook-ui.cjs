@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 // Real controls with isolated desktop transport/model-policy preparation; no user configuration or network.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict'), electron = require('electron');
 if (typeof electron === 'string') {

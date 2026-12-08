@@ -1,3 +1,4 @@
+// @desktop-test {"layer":"application","feature":[""]}
 // Exercise the shipped renderer, worker, navigation and native chrome against an isolated desktop profile.
 const fs = require('node:fs');
 const path = require('node:path');

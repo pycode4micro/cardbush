@@ -70,7 +70,7 @@ import { createChatScrollMotion } from './chatScrollMotion';
 import { scrollConversationByWheel } from './conversationWheelScrolling';
 import { observeConversationReflow } from './conversationReflow';
 import { watchRichBlockOpening } from '../chatMessages/richBlockReveal';
-import { reconcileResponseLayout, releaseResponseSpacer, responseFollowScrollTop, submittedUserReadingOffset, updateResponseSpacer } from './responseSpacer';
+import { reconcileResponseLayout, releaseResponseSpacer, responseFollowScrollTop, updateResponseSpacer } from './responseSpacer';
 import {
   captureConversationScrollPosition,
   restoreConversationScrollPosition,
@@ -544,9 +544,9 @@ export function ChatPanel({
     const timer = window.setTimeout(onClearNotice, 4200);
     return () => window.clearTimeout(timer);
   }, [notice, onClearNotice]);
-  const messageSnapshotRef = useRef<{ conversationId: string; ids: string[] }>({
+  const messageSnapshotRef = useRef<{ conversationId: string; rowKeys: string[] }>({
     conversationId: '',
-    ids: [],
+    rowKeys: [],
   });
   const reconcileTranscriptRef = useRef<() => void>(() => {});
   const outerResizeSizesRef = useRef(new WeakMap<Element, string>());
@@ -561,12 +561,12 @@ export function ChatPanel({
   const pendingSubmittedUserEntryMessageId = (() => {
     if (Date.now() > pendingSubmittedUserEntryUntilRef.current) return '';
     const previous = messageSnapshotRef.current;
-    const previousIds = previous.conversationId === activeConversationId
-      ? new Set(previous.ids)
+    const previousKeys = previous.conversationId === activeConversationId
+      ? new Set(previous.rowKeys)
       : new Set<string>();
     for (let index = renderMessages.length - 1; index >= 0; index -= 1) {
       const message = renderMessages[index];
-      if (message?.role === 'user' && !isTurnGuidanceMessage(message) && !previousIds.has(message.id)) {
+      if (message?.role === 'user' && !isTurnGuidanceMessage(message) && !previousKeys.has(message.renderKey ?? message.id)) {
         return message.id;
       }
     }
@@ -784,61 +784,8 @@ export function ChatPanel({
     [],
   );
 
-  const positionMessageAtReadingAnchor = useCallback(
-    (messageId: string) => {
-      const scroller = listScrollerRef.current;
-      if (!scroller) {
-        return;
-      }
-      const item = scroller.querySelector(
-        `[data-message-id="${cssEscape(messageId)}"]`,
-      );
-      if (!(item instanceof HTMLElement)) {
-        return;
-      }
-      const scrollerRect = scroller.getBoundingClientRect();
-      const itemRect = item.getBoundingClientRect();
-      const footer = scroller.querySelector<HTMLElement>('.message-list-footer');
-      const desiredTop = submittedUserReadingOffset(
-        Math.max(0, scroller.clientHeight - (footer?.getBoundingClientRect().height ?? 0)),
-        itemRect.height,
-      );
-      scroller.style.setProperty(
-        '--submitted-user-reading-anchor',
-        `${desiredTop}px`,
-      );
-      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      const nextTop = Math.max(
-        0,
-        Math.min(
-          maxTop,
-          scroller.scrollTop + itemRect.top - scrollerRect.top - desiredTop,
-        ),
-      );
-      if (
-        import.meta.env.DEV &&
-        nextTop === 0 &&
-        itemRect.top - scrollerRect.top < desiredTop - 8
-      ) {
-        console.debug('[cardbush:message-anchor]', {
-          messageId,
-          currentScrollTop: Math.round(scroller.scrollTop),
-          nextTop,
-          maxTop,
-          desiredTop,
-          itemTop: Math.round(itemRect.top - scrollerRect.top),
-          itemHeight: Math.round(itemRect.height),
-          scrollerHeight: scroller.clientHeight,
-          scrollHeight: scroller.scrollHeight,
-        });
-      }
-      scrollMotion.move(scroller, nextTop, 'submission', () => reconcileTranscriptRef.current());
-    },
-    [scrollMotion],
-  );
-
   const focusSubmittedUserMessage = useCallback(
-    (_index: number, messageId: string) => {
+    (rowKey: string) => {
       const scroller = listScrollerRef.current;
       if (!scroller) return;
       pendingSubmittedUserFocusRef.current = false;
@@ -849,9 +796,11 @@ export function ChatPanel({
       setScrollBottomVisible(false);
       // Set geometry and scroll ownership in the same layout commit as the
       // optimistic message. Waiting two frames lets stream following jump first.
-      positionMessageAtReadingAnchor(messageId);
+      assistantStageAnchorRef.current = rowKey;
+      const nextTop = updateResponseSpacer(scroller, rowKey);
+      if (nextTop !== undefined) scrollMotion.move(scroller, nextTop, 'submission', () => reconcileTranscriptRef.current());
     },
-    [positionMessageAtReadingAnchor, setScrollBottomVisible],
+    [scrollMotion, setScrollBottomVisible],
   );
 
   const reconcileTranscriptLayout = useCallback(
@@ -1505,14 +1454,14 @@ export function ChatPanel({
 
   useLayoutEffect(() => {
     const previous = messageSnapshotRef.current;
-    const ids = renderMessages.map((message) => message.id);
-    const previousIds = previous.conversationId === activeConversationId
-      ? new Set(previous.ids)
+    const rowKeys = renderMessages.map((message) => message.renderKey ?? message.id);
+    const previousKeys = previous.conversationId === activeConversationId
+      ? new Set(previous.rowKeys)
       : new Set<string>();
     let submittedUserIndex = -1;
     for (let index = renderMessages.length - 1; index >= 0; index -= 1) {
       const message = renderMessages[index];
-      if (message?.role === 'user' && !previousIds.has(message.id)) {
+      if (message?.role === 'user' && !previousKeys.has(rowKeys[index])) {
         submittedUserIndex = index;
         break;
       }
@@ -1544,7 +1493,7 @@ export function ChatPanel({
     if (previous.conversationId !== activeConversationId) {
       pendingSubmittedUserFocusRef.current = false;
       pendingSubmittedUserEntryUntilRef.current = 0;
-      messageSnapshotRef.current = { conversationId: activeConversationId, ids };
+      messageSnapshotRef.current = { conversationId: activeConversationId, rowKeys };
       return;
     }
     if (
@@ -1553,22 +1502,19 @@ export function ChatPanel({
       submittedUserIndex >= 0 &&
       (pendingSubmittedUserFocusRef.current ||
         (sending &&
-          renderMessages.length > previous.ids.length &&
+          renderMessages.length > previous.rowKeys.length &&
           !userDetachedFromBottomRef.current))
     ) {
       const message = renderMessages[submittedUserIndex];
-      const scroller = listScrollerRef.current;
       if (isTurnGuidanceMessage(message)) {
         // Guidance extends this turn. Keep its reading position and consume the
         // existing tail reservation, revealing the new bubble only if needed.
         reconcileTranscriptLayout();
       } else {
-        assistantStageAnchorRef.current = message.renderKey ?? message.id;
-        if (scroller) updateResponseSpacer(scroller, assistantStageAnchorRef.current);
-        focusSubmittedUserMessage(submittedUserIndex, message.id);
+        focusSubmittedUserMessage(message.renderKey ?? message.id);
       }
     }
-    messageSnapshotRef.current = { conversationId: activeConversationId, ids };
+    messageSnapshotRef.current = { conversationId: activeConversationId, rowKeys };
   }, [
     activeConversationId,
     reconcileTranscriptLayout,
@@ -1724,9 +1670,6 @@ export function ChatPanel({
         pendingSubmittedUserFocusRef.current = false;
         pendingSubmittedUserEntryUntilRef.current = 0;
         assistantStageAnchorRef.current = position?.responseAnchorKey ?? '';
-        if (position?.submittedUserReadingAnchor) {
-          scroller.style.setProperty('--submitted-user-reading-anchor', position.submittedUserReadingAnchor);
-        }
       }
       setScrollBottomVisible(false);
     };

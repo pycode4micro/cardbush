@@ -46,23 +46,49 @@ import {
   isGoalSelfCheckMessage,
 } from '../../../shared/goalState';
 
+// Admission adds the durable messageId to the optimistic row. Later snapshots
+// use that id as their own id. Carry the mounted row across that handoff using
+// identity only: guidance and repeated prompts can share both a Turn and text.
+function createUserRowLookup(messages: ChatMessage[], incoming: ChatMessage[]) {
+  if (!incoming.some(message => message.role === 'user')) return () => undefined;
+  const byId = new Map<string, ChatMessage>();
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    byId.set(message.id, message);
+    if (message.messageId) byId.set(message.messageId, message);
+    const clientId = chatMessageClientMessageId(message);
+    if (clientId) byId.set(clientId, message);
+  }
+  return (message: ChatMessage) => message.role === 'user'
+    ? byId.get(message.id) ?? byId.get(message.messageId ?? '') ?? byId.get(chatMessageClientMessageId(message))
+    : undefined;
+}
+
+function retainUserRow(message: ChatMessage, source?: ChatMessage) {
+  const key = source?.renderKey ?? source?.id;
+  return key && key !== (message.renderKey ?? message.id) ? { ...message, renderKey: key } : message;
+}
+
 export function mergeMessages(
   current: Record<string, ChatMessage[]>,
   sessionId: string,
   incoming: ChatMessage[],
 ) {
-  const byId = new Map((current[sessionId] ?? []).map((item) => [item.id, item]));
-  for (const message of incoming) {
+  const previous = current[sessionId] ?? [];
+  const byId = new Map(previous.map((item) => [item.id, item]));
+  const findUser = createUserRowLookup(previous, incoming);
+  for (const entry of incoming) {
+    const user = findUser(entry);
+    const message = retainUserRow(entry, user);
     const clientMessageId = chatMessageClientMessageId(message);
-    const clientEntry = clientMessageId
+    const clientEntry = !user && clientMessageId
       ? [...byId.entries()].find(([, item]) =>
           chatMessageClientMessageId(item) === clientMessageId,
         )
       : undefined;
-    const existing = byId.get(message.id) ?? clientEntry?.[1];
-    if (clientEntry && clientEntry[0] !== message.id) {
-      byId.delete(clientEntry[0]);
-    }
+    const existing = byId.get(message.id) ?? user ?? clientEntry?.[1];
+    if (user && user.id !== message.id) byId.delete(user.id);
+    if (clientEntry && clientEntry[0] !== message.id) byId.delete(clientEntry[0]);
     const nextToolExecutions =
       (message.toolExecutions?.length ?? 0) > 0
         ? message.toolExecutions
@@ -117,14 +143,17 @@ export function mergeFinalStreamMessages(
     : undefined;
   const localToolExecutions = toolSource?.toolExecutions ?? [];
   const completedAt = new Date().toISOString();
+  const findUser = createUserRowLookup(existing, incoming);
 
   const mergedIncoming = attachLocalToolExecutionsToTranscriptMessages(incoming.map((message) => {
+    const user = findUser(message);
     const exactExistingMessage = existingById.get(message.id);
     const hasSegmentedAssistantSnapshot =
       message.role === 'assistant' &&
       countMessagesInSameRoleTurn(incoming, message) > 1;
     const existingMessage =
       exactExistingMessage ??
+      user ??
       findStreamReplacementSource(existing, message, {
         targetTurnId,
         temporaryIds,
@@ -134,7 +163,7 @@ export function mergeFinalStreamMessages(
         ? existingMessage.toolExecutions
         : undefined;
     return {
-      ...message,
+      ...retainUserRow(message, user),
       createdAt: existingMessage?.createdAt ?? message.createdAt,
       attachments: message.attachments ?? existingMessage?.attachments,
       metadata: mergeFinalAssistantTimingMetadata(
@@ -328,8 +357,10 @@ export function mergeLoadedMessagesPreservingLocalState(
   if (loaded.length === 0) {
     return collapseLoopTranscriptMessages(existing);
   }
+  const findUser = createUserRowLookup(existing, loaded);
   const merged = loaded.map((message) => {
-    const source = findLocalMessageStateSource(existing, message);
+    const user = findUser(message);
+    const source = user ?? findLocalMessageStateSource(existing, message);
     if (!source) {
       return message;
     }
@@ -348,7 +379,7 @@ export function mergeLoadedMessagesPreservingLocalState(
           ? sourceToolExecutions
           : [];
     return {
-      ...message,
+      ...retainUserRow(message, user),
       // A terminal refresh may persist the user/assistant rows at slightly
       // different wall-clock times than the optimistic transcript. Keep the
       // established local timestamp so Stop cannot move the user bubble below

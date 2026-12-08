@@ -1,3 +1,4 @@
+// @desktop-test {"release":[""],"feature":["--live-dictation"]}
 // Real shared Composer in both presentations, with fake-device audio and isolated settings.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),electron=require('electron');
 if(typeof electron==='string'){

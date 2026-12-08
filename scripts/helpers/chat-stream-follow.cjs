@@ -162,8 +162,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
       } });
     window.readReserve = () => {
       const list = document.querySelector('.message-list'), tail = list.querySelector('.message-list-item:last-child');
+      const spacer = list.querySelector('.assistant-response-spacer'), question = list.querySelector('[data-message-id="reserve-user"]').getBoundingClientRect();
+      const scale = list.getBoundingClientRect().height / list.offsetHeight;
+      const replyOpening = parseFloat(getComputedStyle(spacer).scrollMarginBlockEnd);
       return { top: list.scrollTop, height: list.scrollHeight,
-        space: parseFloat(list.querySelector('.assistant-response-spacer').style.height),
+        space: parseFloat(spacer.style.height),
+        expectedSpace: replyOpening - (spacer.getBoundingClientRect().top - question.bottom) / scale,
         contentHeight: list.querySelector('.message-list-content').getBoundingClientRect().height,
         userHeight: list.querySelector('[data-message-id="reserve-user"]').getBoundingClientRect().height,
         tailHeight: tail.getBoundingClientRect().height,
@@ -183,11 +187,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until("!!document.querySelector('[data-message-id=reserve-user]')", 'reservation submitted');
   await pause(650);
   const reserved = await run('readReserve()');
-  assert.ok(reserved.space > 80, 'submission provides actual response space');
+  assert.ok(reserved.space > 0 && Math.abs(reserved.space - reserved.expectedSpace) < 2,
+    'submission reserves exactly the unfilled part of the reply opening: ' + JSON.stringify(reserved));
   await run("setReserveText('在预留空间内自然显示的第一段。')");
   await pause(220);
   const filled = await run('readReserve()');
-  assert.ok(filled.space < reserved.space, 'content consumes the existing response space');
+  assert.ok(filled.space < reserved.space, 'content consumes the existing response space: ' + JSON.stringify({reserved, filled}));
   assert.ok(Math.abs(filled.top - reserved.top) < 2 && Math.abs(filled.height - reserved.height) < 2,
     'filled space keeps scroll geometry constant: ' + JSON.stringify({reserved, filled}));
   assert.ok(Math.abs(filled.userY - reserved.userY) < 2, 'the submitted reading position stays fixed');

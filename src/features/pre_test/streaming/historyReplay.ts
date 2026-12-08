@@ -1,6 +1,6 @@
 import type { RuntimeEvent, SessionSnapshot, ToolExecutionRecord } from '@cardbush/bush-protocol';
 import { toolExecutionError } from '@cardbush/bush-protocol';
-import { toolLifecycle } from '../../../backend/runtimeTranscriptEvents';
+import { assistantStreamChunk, toolLifecycle } from '../../../backend/runtimeTranscriptEvents';
 import type { ChatMessage, ChatToolExecution } from '../../../types';
 import { projectRuntimeTurnMessages } from '../../../backend/runtimeSessionMessageProjection';
 import { toolArtifactsFromPayload } from '../../../backend/toolArtifacts';
@@ -72,8 +72,7 @@ export function historyReplay(events: RuntimeEvent[], records: ToolExecutionReco
         completed ? source.segments++ : source.deltas++;
         result.events.push({ at, event: { kind: completed ? 'segment' : 'delta',
           content: event.kind === 'assistant_segment_delta' ? event.payload.delta : event.payload.content,
-          route: { ...route, messageId: event.payload.messageId, segmentId: event.payload.segmentId,
-            segmentOrdinal: event.payload.ordinal } } });
+          route: assistantStreamChunk(event) } });
         break;
       }
       case 'tool_queued': case 'tool_running': case 'tool_returned': case 'tool_failed': case 'tool_cancelled': {

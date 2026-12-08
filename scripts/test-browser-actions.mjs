@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { resolve, join, sep } from 'node:path';

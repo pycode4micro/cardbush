@@ -1,10 +1,20 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { CheckCircle2, ChevronRight, CircleStop, LoaderCircle, TriangleAlert, X } from 'lucide-react';
 import { uiText } from '../../i18n';
 import type { AppLanguage, SubagentTaskSnapshot } from '../../types';
 import { subagentTaskPresentation } from '../subagents/subagentTaskPresentation';
 import { EmployeeIcon, employeeTaskTitle } from '../team/employeePresentation';
 import './workSummaryTaskGroup.css';
+
+function placeTaskHistory(list: HTMLElement, summary: Element) {
+  const box = summary.getBoundingClientRect();
+  const leftRoom = box.left, rightRoom = window.innerWidth - box.right;
+  const right = rightRoom > leftRoom;
+  list.style.setProperty('--side-room', Math.max(leftRoom, rightRoom) + 'px');
+  list.style.setProperty('--side-edge', (right ? box.right : box.left) + 'px');
+  list.dataset.side = right ? 'right' : 'left';
+}
 
 export function WorkSummaryTaskGroup({ tasks, employees = false, language, onOpen }: {
   tasks: SubagentTaskSnapshot[]; employees?: boolean; language: AppLanguage;
@@ -13,7 +23,6 @@ export function WorkSummaryTaskGroup({ tasks, employees = false, language, onOpe
   const t = uiText(language);
   const id = useId();
   const history = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [latest, ...earlier] = tasks;
   const hasHistory = earlier.length > 0;
@@ -22,20 +31,13 @@ export function WorkSummaryTaskGroup({ tasks, employees = false, language, onOpe
       setOpen(false);
       return;
     }
-    const list = history.current, button = trigger.current;
-    const summary = button?.closest('.conversation-work-summary');
-    if (!open || !list || !button || !summary) return;
-    const place = () => {
-      const box = summary.getBoundingClientRect();
-      const leftRoom = box.left, rightRoom = window.innerWidth - box.right;
-      const right = rightRoom > leftRoom;
-      list.style.setProperty('--side-room', Math.max(leftRoom, rightRoom) + 'px');
-      list.style.setProperty('--side-edge', (right ? box.right : box.left) + 'px');
-      list.dataset.side = right ? 'right' : 'left';
-    };
-    place();
+    const list = history.current, summary = list?.closest('.conversation-work-summary');
+    if (!open || !list || !summary) return;
+    const place = () => placeTaskHistory(list, summary);
     const observer = new ResizeObserver(place);
     observer.observe(summary);
+    const pane = summary.closest('.chat-body');
+    if (pane) observer.observe(pane);
     window.addEventListener('resize', place);
     summary.addEventListener('transitionend', place);
     return () => {
@@ -70,12 +72,19 @@ export function WorkSummaryTaskGroup({ tasks, employees = false, language, onOpe
     <div className="work-summary-section-title"><strong>{title}</strong><span>{tasks.length}</span></div>
     <div className="work-summary-subagent-list">{row(latest)}</div>
     {hasHistory && <>
-      <button type="button" ref={trigger} className="work-summary-history-more" popoverTarget={id} aria-haspopup="dialog"
+      <button type="button" className="work-summary-history-more" popoverTarget={id} aria-haspopup="dialog"
         aria-controls={id} aria-label={t('conversationWorkSummary.moreRuns', { group: title, count: earlier.length })}>
         {t('common.more')}<ChevronRight size={13} aria-hidden="true"/>
       </button>
       <div ref={history} id={id} className="work-summary-task-history" role="dialog" popover="auto" aria-label={title}
-        onToggle={event => setOpen(event.newState === 'open')}
+        onBeforeToggle={event => {
+          if (event.newState === 'closed') { setOpen(false); return; }
+          const list = event.currentTarget, summary = list.closest('.conversation-work-summary');
+          if (!summary) return;
+          placeTaskHistory(list, summary);
+          // Commit the lazy rows before the native popover becomes visible and takes focus.
+          flushSync(() => setOpen(true));
+        }}
         onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); history.current?.hidePopover(); } }}>
         <header><strong>{title}</strong><button type="button" popoverTarget={id} popoverTargetAction="hide" autoFocus
           aria-label={t('common.close')}><X aria-hidden="true"/></button></header>

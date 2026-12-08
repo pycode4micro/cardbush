@@ -23,7 +23,7 @@ export const labTool = (name: string, owner = 'lab-first', state: ChatToolExecut
   contentOffset: 0, createdAt: at, sequence: 100,
   metadata: name === 'apply_patch' ? { kind: 'file_change', files: [{
     path: 'streaming-demo.ts', diff: '@@ -1 +1 @@\n-old\n+new', lines: ['-old', '+new'],
-  }] } : {},
+  }] } : name === 'subagent' ? { nativeResult: { taskId: 'lab-child', status: 'running' } } : {},
 });
 
 export function streamingFixture(scenario: Scenario) {

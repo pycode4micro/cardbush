@@ -54,7 +54,7 @@ export function preserveScrollPositionForToggle(
   // temporarily shorter document and paint a jump before the space returns.
   const spacer = scroller.querySelector<HTMLElement>('.assistant-response-spacer');
   if (spacer?.dataset.anchorKey) {
-    updateResponseSpacer(scroller, spacer.dataset.anchorKey);
+    updateResponseSpacer(scroller, spacer.dataset.anchorKey, { preserveTop: beforeScrollTop });
   }
   const target = anchorElement.isConnected
     ? anchorElement
@@ -69,7 +69,8 @@ export function preserveScrollPositionForToggle(
   const nextScrollerRect = scroller.getBoundingClientRect();
   const nextTop = target.getBoundingClientRect().top;
   const nextOffset = nextTop - nextScrollerRect.top;
-  const delta = nextOffset - beforeOffset;
+  const scale = nextScrollerRect.height / scroller.offsetHeight || 1;
+  const delta = (nextOffset - beforeOffset) / scale;
   if (Math.abs(delta) > 0.5) {
     const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     scroller.scrollTop = Math.max(

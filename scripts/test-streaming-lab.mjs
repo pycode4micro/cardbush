@@ -65,6 +65,22 @@ await buffer.completeRoute('权威快照更正', route);
 assert.equal(text, '权威快照更正', 'a non-prefix snapshot replaces, rather than appends');
 buffer.dispose();
 
+const finalFrames = [];
+const finalRoute = { ...route, finalResponse: true };
+const finalBuffer = api.createFrameStreamBuffers(delta => finalFrames.push({ at: time, delta }), {
+  scheduler, replace() { assert.fail('append-only reply requires no replacement'); },
+});
+for (let index = 0; index < 21; index++) {
+  finalBuffer.push('好🧪', finalRoute);
+  await advance(16);
+}
+assert.equal(finalFrames.length, 5, '21 streamed updates need only five Markdown commits');
+assert.deepEqual(finalFrames.slice(1).map((frame, index) => frame.at - finalFrames[index].at), [80, 80, 80, 80]);
+finalBuffer.push('末尾', finalRoute);
+await finalBuffer.releaseTerminal();
+assert.equal(finalFrames.map(frame => frame.delta).join(''), '好🧪'.repeat(21) + '末尾');
+finalBuffer.dispose();
+
 let burst = '';
 let commits = 0;
 const fast = api.createFrameStreamBuffers(delta => { burst += delta; commits++; }, { scheduler, replace: content => { burst = content; } });

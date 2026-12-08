@@ -1,3 +1,4 @@
+// @desktop-test {"release":["","--browser-use","--browser-ui","--browser-chrome","--browser-audio","--web-apps"],"feature":["--browser-favicons","--browser-popups"]}
 import assert from 'node:assert/strict';
 import { build } from 'vite';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';

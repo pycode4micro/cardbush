@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 import assert from 'node:assert/strict';
 import { build } from 'vite';
 import { mkdir, mkdtemp, writeFile, rm, symlink } from 'node:fs/promises';

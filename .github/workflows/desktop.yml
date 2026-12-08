@@ -18,8 +18,10 @@ jobs:
         include:
           - os: windows-2022
             platform: windows
+            display_runner: ''
           - os: ubuntu-22.04
             platform: linux
+            display_runner: xvfb-run -a
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:
@@ -55,12 +57,12 @@ jobs:
           if-no-files-found: ignore
       - name: Native command sandbox boundaries
         run: node --test --test-concurrency=1 packages/bush-runtime/test/commandSandboxPolicy.test.mjs packages/bush-runtime/test/commandPermission.test.mjs packages/bush-runtime/test/commandSandboxLive.test.mjs packages/bush-runtime/test/executionSandbox.test.mjs packages/bush-runtime/test/windowsSandboxScope.test.mjs packages/bush-runtime/test/workspaceSandbox.test.mjs packages/bush-runtime/test/workspaceAuthorization.test.mjs packages/bush-runtime/test/workspaceSearch.test.mjs packages/bush-runtime/test/fileBoundaryRegression.test.mjs packages/bush-runtime/test/sandboxArchitectureReplay.test.mjs packages/bush-runtime/test/processAdmission.test.mjs
-      - name: Windows regression and adversarial tests
-        if: runner.os == 'Windows'
-        run: npm run test:release
-      - name: Linux regression and adversarial tests
-        if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:release
+      - name: Core release regressions
+        id: core_regressions
+        run: ${{ matrix.display_runner }} npm run test:release -- --no-ui
+      - name: Desktop release regressions
+        if: ${{ !cancelled() && (steps.core_regressions.outcome == 'success' || steps.core_regressions.outcome == 'failure') }}
+        run: ${{ matrix.display_runner }} node scripts/run-desktop-regressions.mjs --keep-going
       - name: Windows development installer (unsigned, not for public distribution)
         if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/v')
         run: npx electron-builder --win nsis --x64 --publish never

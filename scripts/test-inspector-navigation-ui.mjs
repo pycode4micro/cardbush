@@ -1,3 +1,4 @@
+// @desktop-test {"release":[""]}
 import assert from 'node:assert/strict';
 import * as i18n from '@cardbush/platform/i18n';
 import { build } from 'vite';

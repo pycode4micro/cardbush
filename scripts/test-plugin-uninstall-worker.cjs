@@ -1,3 +1,4 @@
+// @desktop-test {"release":[""]}
 const assert = require('node:assert/strict');
 const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, cpSync } = require('node:fs');
 const { resolve, join, sep } = require('node:path');

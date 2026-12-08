@@ -99,16 +99,7 @@ export function LocalFileReferenceLink({
     };
   }, [path, key, knownFileName, fileTarget]);
 
-  if (fileTarget && !inspectionComplete) {
-    return (
-      <span className="local-file-reference-pending" title={path}>
-        <FileTypeIcon path={path} />
-        <span>{label}</span>
-      </span>
-    );
-  }
-
-  if (!fileTarget || !inspectionComplete || !metadata) {
+  if (!fileTarget || (inspectionComplete && !metadata)) {
     return (
       <span className="local-file-reference-unavailable" title={path}>
         {unavailableLabel ?? children ?? pathLabel}
@@ -135,12 +126,12 @@ export function LocalFileReferenceLink({
   return (
     <>
     <a
-      className={`local-file-reference${applicationLike ? ' local-application-reference' : ''}${className ? ` ${className}` : ''}`}
-      href={fileUrl(path)}
+      className={`${inspectionComplete ? 'local-file-reference' : 'local-file-reference-pending'}${applicationLike ? ' local-application-reference' : ''}${className ? ` ${className}` : ''}`}
+      href={inspectionComplete ? fileUrl(path) : undefined}
       title={path}
-      aria-disabled={disabled || undefined}
-      onClick={openInCardbush}
-      onContextMenu={openContextMenu}
+      aria-disabled={disabled || !inspectionComplete || undefined}
+      onClick={inspectionComplete ? openInCardbush : undefined}
+      onContextMenu={inspectionComplete ? openContextMenu : undefined}
     >
       {applicationLike && metadata?.icon
         ? <img src={metadata.icon} alt="" aria-hidden="true" />

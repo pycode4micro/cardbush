@@ -1,3 +1,4 @@
+// @desktop-test {"release":[""]}
 const assert = require('node:assert/strict');
 const { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } = require('node:fs');
 const { spawnSync } = require('node:child_process');

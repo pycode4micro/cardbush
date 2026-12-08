@@ -250,7 +250,8 @@ for (const assistant of [true, false]) test(`${assistant ? 'Assistant' : 'ordina
             args: { task_id: taskId, response: { kind: 'answer', interactionId: guidance.interactionId, text: correction } } };
         } else call = { id: 'guide-chrome', name: 'subagent', args: { task_id: taskId, prompt: correction } };
       } else if (hasCompletion) reply = '子任务已完成。';
-      else if (!assistant) reply = '已派出 Gemini 子任务。';
+      else if (request.messages.some(message => message.name === 'child_interaction')) reply = '子 Agent 正在等待选择浏览器。';
+      else if (resultOf(request, 'delegate-gemini')) reply = '已派出 Gemini 子任务。';
       if (call) yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: call.id, nameDelta: call.name, argumentsDelta: JSON.stringify(call.args) };
       else if (reply) yield { ...base, sequence: 0, kind: 'text_delta', delta: reply };
       yield { ...base, sequence: 1, kind: 'response_completed', finishReason: call ? 'tool_calls' : 'stop' };

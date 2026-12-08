@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 import assert from 'node:assert/strict';
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';

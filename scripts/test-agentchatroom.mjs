@@ -564,6 +564,19 @@ test('only intended room members can see and receive a verified binary attachmen
   assert.equal(await readFile(copied.path, 'utf8'), 'changed');
 });
 
+test('detaching a link gives waiting and subsequent polls the same link lifecycle error', async t => {
+  const f = await fixture(t);
+  const command = f.plugin.commands['plugin.agentchatroom.relay'];
+  const { runtime_id } = await command({ action: 'identity' });
+  const link_id = randomUUID();
+  await command({ action: 'attach', link_id, local_runtime_id: runtime_id, local_agent_id: 'parent',
+    peer: { runtime_id: randomUUID(), agent_id: 'worker' } });
+  const pending = assert.rejects(command({ action: 'poll', link_id }), { code: 'room_link_unavailable' });
+  await command({ action: 'detach', link_id });
+  await pending;
+  await assert.rejects(command({ action: 'poll', link_id }), { code: 'room_link_unavailable' });
+});
+
 test('two remote Agents with the same session ID join a creator room as distinct origins and retain the correct cursor after reconnect',
   { skip: process.platform !== 'win32' && !process.env.CARDBUSH_BWRAP_PATH }, async t => {
   const host = await fixture(t), first = await fixture(t), second = await fixture(t);
@@ -938,6 +951,7 @@ for (const sameParent of [true, false]) {
               const other = name === 'A' ? 'B' : 'A';
               assert.ok(labels.includes(name));
               if (round === 1) {
+                assert.ok(!children.has(name), `editor ${name} was dispatched twice`);
                 children.set(name, request.sessionId);
                 if (children.size === 2) started.resolve();
                 calls = [call('read_file', { path: part(name) }), call('read_file', { path: log })];
@@ -979,7 +993,7 @@ for (const sameParent of [true, false]) {
                 assert.match(await readFile(log, 'utf8'), new RegExp(`${name} received ${other}`));
                 if (name === 'A') firstLogged.resolve();
               }
-            } else if (round === 1) {
+            } else if (round === 1 && (sameParent ? request.metadata.assistantUserRequest === true : request.turnId === `turn-${request.sessionId}`)) {
               calls = (sameParent ? labels : [request.sessionId === 'parent-A' ? 'A' : 'B']).map(childCall);
             }
             for (const [index, item] of calls.entries()) yield event(request, index, 'tool_call_delta', {

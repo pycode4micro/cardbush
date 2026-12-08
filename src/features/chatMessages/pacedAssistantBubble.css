@@ -1,0 +1,8 @@
+::highlight(cardbush-pending-answer) {
+  color: transparent;
+  text-shadow: none;
+}
+
+.assistant-bubble [data-paced-link-pending] {
+  visibility: hidden;
+}

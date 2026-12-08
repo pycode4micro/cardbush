@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""],"manual":[{"args":["--system-picker"],"platforms":["win32"],"layer":"native"}]}
 import assert from 'node:assert/strict';
 import { build } from 'vite';
 import { mkdtemp, mkdir, rm, writeFile, copyFile } from 'node:fs/promises';

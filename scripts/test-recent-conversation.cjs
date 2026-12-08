@@ -1,3 +1,4 @@
+// @desktop-test {"layer":"application","feature":["","--sidebar-material","--conversation-titlebars","--scroll-input","--notifications","--pdf-navigation","--home-components","--workspace-headings","--workspace-selection","--personal-tab-isolation","--quick-access","--conversation-title"]}
 // Production window and real paged Runtime history, using an isolated desktop profile.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

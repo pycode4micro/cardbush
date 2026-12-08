@@ -2,6 +2,7 @@ import { uiText } from '../../i18n';
 import { useConversationFileSource } from '../conversationFileSource';
 import { modelActivityForTurn, modelActivityLabel, subscribeModelActivity } from '../../runtime-client/modelActivity';
 import { AutomationReminderCard } from '../automations/AutomationReminderCard';
+import { PacedAssistantBubble } from './PacedAssistantBubble';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import { WorkspaceRevertAvailability } from '../tools/workspaceRevertAvailability';
 import {
@@ -85,6 +86,7 @@ import { MessageContentImage, MessageImageGalleryFrame, useImageGalleryFallback 
 import { remarkImageGroups } from './remarkImageGroups';
 import { remarkStreamingTables } from './streamingTables';
 import { LiveReply, LiveReplyContext, rehypeRichBlockTails, useRichBlockReveal } from './richBlockReveal';
+import { remarkStreamingLinks } from './streamingLinks';
 import { remarkTableBreaks } from './remarkTableBreaks';
 import { captureMarkdownTableDiagnostic } from '../chat/windowScrollDiagnostics';
 import { modelFailurePresentation } from './modelFailurePresentation';
@@ -580,6 +582,7 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
       [workspaceRoot, pathAliases, language, referenceMode, compactImages, imageLoading]);
     const remarkPlugins = useMemo(() => {
       const plugins: NonNullable<MarkdownOptions['remarkPlugins']> = [remarkGfm, remarkCjkFriendly, remarkSectionLists];
+      if (streaming) plugins.push(remarkStreamingLinks);
       plugins.push(remarkAutolinkBoundaries);
       if (streaming) plugins.push(remarkStreamingTables);
       plugins.push(remarkTableBreaks);
@@ -1321,8 +1324,8 @@ function MessageBubbleView({
     <ToolMediaContext.Provider value={outputPresentation.mediaByExecution}>
     <McpAppReferencesContext.Provider value={{ sessionId: host?.sessionId ?? message.conversationId ?? '', enabled: !sending && finalAssistantRound }}>
       <div className={`message-row assistant${isActiveAssistantTurn ? ' streaming' : ''}`}>
-        <div className="assistant-bubble">
         <LiveReply key={activeMessageTurn || message.id} live={isActiveAssistantTurn || streamingFinalResponse}>
+        <PacedAssistantBubble streaming={isActiveAssistantTurn || streamingFinalResponse}>
           {activations.map(target => <McpActivationStatus key={target.serverId}
             target={target} isActive={isActiveAssistantTurn} language={language} />)}
           {showAssistantProgress && showActiveProcess && (
@@ -1417,8 +1420,8 @@ function MessageBubbleView({
               </div>
             </div>
           )}
+        </PacedAssistantBubble>
         </LiveReply>
-        </div>
         {showAssistantActions && <div className={`message-actions${keepActionsVisible ? ' latest' : ''}`}>
             <button
               type="button"

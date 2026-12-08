@@ -6631,6 +6631,9 @@ var RoomLink = class {
 			const stop = new AbortController();
 			try {
 				await Promise.race([this.available.promise, setTimeout$1(1e4, void 0, { signal: AbortSignal.any([stop.signal, this.signal]) })]);
+			} catch (error) {
+				this.signal.throwIfAborted();
+				throw error;
 			} finally {
 				stop.abort();
 			}

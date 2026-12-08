@@ -176,7 +176,11 @@ module.exports = async ({ run, until, pause, theme = 'theme-dark' }) => {
   await until("!!document.querySelector('[data-message-id=scroll-submitted-user]')", 'fresh submitted user');
   await pause(600);
   const submittedOffset = await run("document.querySelector('[data-message-id=scroll-submitted-user]').getBoundingClientRect().top - scrollList().getBoundingClientRect().top");
-  const desiredOffset = await run("parseFloat(scrollList().style.getPropertyValue('--submitted-user-reading-anchor'))");
+  const desiredOffset = await run(`(() => {
+    const list = scrollList(), row = list.querySelector('[data-message-id=scroll-submitted-user]');
+    return list.clientHeight - list.querySelector('.message-list-footer').getBoundingClientRect().height
+      - row.getBoundingClientRect().height - parseFloat(getComputedStyle(list.querySelector('.assistant-response-spacer')).scrollMarginBlockEnd);
+  })()`);
   assert.ok(desiredOffset > 80 && Math.abs(submittedOffset - desiredOffset) < 2,
     'new requests settle below the top edge with room for previous context: ' + JSON.stringify({ submittedOffset, desiredOffset }));
   assert.ok(submittedOffset >= 0 && submittedOffset < await run("document.querySelector('.composer-dock').getBoundingClientRect().top - scrollList().getBoundingClientRect().top"),

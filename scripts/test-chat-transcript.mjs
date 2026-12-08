@@ -157,6 +157,33 @@ assert.equal(history[1].metadata, undefined);
 assert.deepEqual(plain(normalized.map(m => [m.id, m.content])), plain(history.map(m => [m.id, m.content])));
 assert.strictEqual(api.normalizeActiveTurnTranscriptForDisplay(history, ''), history);
 
+// The same text can be the initial question and a later guidance message.
+// Each keeps its own DOM identity across both incremental and terminal history.
+{
+  const input = { role: 'user', content: '继续', turnId: 'shared-turn' };
+  const local = freeze([
+    { ...input, id: 'user-local', messageId: 'message_input', messageIndex: 0 },
+    { ...input, id: 'guide-local', clientMessageId: 'guide-local', messageIndex: 2 },
+  ]);
+  const stored = freeze([
+    { ...input, id: 'message_input', messageIndex: 0 },
+    { ...input, id: 'message_guide', metadata: { client_message_id: 'guide-local' }, messageIndex: 2 },
+    { ...input, id: 'message_other', messageIndex: 3 },
+  ]);
+  for (const merged of [
+    api.mergeMessages({ s: local }, 's', stored).s,
+    api.mergeFinalStreamMessages({ s: local }, 's', stored, { turnId: input.turnId }).s,
+    api.mergeLoadedMessagesPreservingLocalState(local, stored),
+    api.normalizeChatMessagesForDisplay(api.mergePolledMessagesPreservingLocalState(local, stored)),
+  ]) {
+    const refreshed = api.mergeLoadedMessagesPreservingLocalState(merged, stored);
+    for (const rows of [merged, refreshed]) {
+      assert.deepEqual(plain(rows.map(row => row.renderKey ?? row.id)), ['user-local', 'guide-local', 'message_other']);
+    }
+    assert.deepEqual(plain(refreshed.map(row => row.id)), stored.map(row => row.id));
+  }
+}
+
 // Both explicit live segments and older unlabelled snapshots retain the first
 // row key without replacing the latest segment's actual identity.
 for (const metadata of [undefined, { transcript_kind: 'assistant_segment' }]) {

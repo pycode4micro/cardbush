@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 const assert = require('node:assert/strict');
 const { mkdtempSync, readFileSync, writeFileSync, rmSync } = require('node:fs');
 const { join, resolve, dirname } = require('node:path');

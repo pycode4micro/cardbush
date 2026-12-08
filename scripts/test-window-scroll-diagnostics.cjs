@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 const electron = require('electron');
 if (typeof electron === 'string') {
   const env = { ...process.env };

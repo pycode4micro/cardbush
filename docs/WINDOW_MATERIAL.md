@@ -7,8 +7,9 @@ light and dark themes. The default is enabled; **Settings â†’ Personalization â†
 Window glass effect** switches between native material and an opaque surface
 without recreating the window or reloading a conversation.
 
-The title bar and navigation sidebar expose the same DWM backdrop with a small
-neutral tint. The conversation and settings reading surfaces remain opaque.
+The desktop title bar uses the same surface color across pages. Its lower edge
+fades into the content while the caption buttons stay sharp. Reduced transparency
+and forced colors use a solid edge. The conversation and settings reading surfaces remain opaque.
 No desktop screenshot, wallpaper copy, CSS distortion, or extra animation loop
 is used to produce the effect. The existing wallpaper accent remains available
 to other themes, but is not painted over Mica.

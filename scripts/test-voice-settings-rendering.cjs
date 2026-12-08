@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 // Real renderer controls and production theme CSS, with no microphone, network or user profile access.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

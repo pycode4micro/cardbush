@@ -1,14 +1,14 @@
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { z } from 'zod';
-import { PERSONAL_ASSISTANT_SESSION, assetQuerySchema, assetRefSchema, assetSubmissionSchema, type ModelRequest } from '@cardbush/bush-protocol';
+import { PERSONAL_ASSISTANT_SESSION, assetCategoryBrowseSchema, assetQuerySchema, assetRefSchema, assetSubmissionSchema, type ModelRequest } from '@cardbush/bush-protocol';
 import { AssetLibrary, assetFailure, assetProjectScope, type AssetActor } from './assetLibrary.js';
 import type { ToolAdmissionContext, ToolRegistry } from './toolRegistry.js';
 import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 import { executionWorkspace } from './workspaceExecutionMode.js';
 import { isAssistantAssignmentScope } from './assistantDelegationOrigins.js';
 
-const query = z.union([assetQuerySchema, assetRefSchema.partial({ version: true })]);
+const query = z.union([assetQuerySchema, assetRefSchema.partial({ version: true }), assetCategoryBrowseSchema]);
 const assignProject = z.object({
   directory: z.string().trim().min(1).max(4096),
   assets: z.array(assetRefSchema).max(256),
@@ -62,15 +62,21 @@ async function projectDirectory(context: AssetContext, requested: string) {
 export function registerAssetTools(registry: ToolRegistry, library: AssetLibrary) {
   libraries.set(registry,library);
   registry.register({
-    definition: { name:'asset_search', description:'Find reusable files and engine projects in the current project and shared asset library by purpose, name, creator, project or tags. Use asset_id and optional version for a manifest. Use concise search terms.',
+    definition: { name:'asset_search', description:'Find reusable assets by purpose, name, creator, project or tags. To browse categories use action="categories" with optional parent_id and exact project path (defaults to your project). To find assets in a subtree pass category_id, or null for unclassified. Use asset_id and optional version for a manifest.',
       inputSchema: { type:'object', properties: { ...z.toJSONSchema(assetQuerySchema,{io:'input'}).properties,
-        ...z.toJSONSchema(assetRefSchema.partial({ version:true }),{io:'input'}).properties },additionalProperties:false } },
+        ...z.toJSONSchema(assetRefSchema.partial({ version:true }),{io:'input'}).properties,
+        ...z.toJSONSchema(assetCategoryBrowseSchema.pick({action:true,parent_id:true}),{io:'input'}).properties },additionalProperties:false } },
     manifest:{ effect_kind:'observation',operation:'asset.search',owner:'runtime',risk:'low',dispatch_scope:'session',mutating:false },
     visibleToChild:true, deferredSchema:true, parallelSafe:true, decodeInput:value => query.parse(value),
-    execute:ctx => { const { actor } = source(ctx, library); return 'asset_id' in ctx.input ? library.get(ctx.input.asset_id,ctx.input.version,actor) : library.search(ctx.input,actor); },
+    execute:ctx => {
+      const { actor } = source(ctx, library);
+      if ('action' in ctx.input) return library.browseCategories(ctx.input,actor);
+      if ('asset_id' in ctx.input) return library.get(ctx.input.asset_id,ctx.input.version,actor);
+      return library.search(ctx.input,actor);
+    },
   });
   registry.register({
-    definition:{ name:'asset_submit',description:'Publish an immutable asset version from exact workspace-relative files, preserving their relative paths. Include a short purpose and search tags. For an update supply base with the version you edited; for a derivative supply derived_from. Set shared only to publish to other projects on this host. Reuse submission_key when retrying the same submission.',
+    definition:{ name:'asset_submit',description:'Publish an immutable asset version from exact workspace-relative files, preserving their relative paths. Include a short purpose and search tags. Use category_id from your project to file the asset. For an update supply base with the version you edited; omitting category_id preserves its placement. For a derivative supply derived_from. Set shared only to publish to other projects on this host. Reuse submission_key when retrying the same submission.',
       inputSchema:z.toJSONSchema(assetSubmissionSchema,{io:'input'}) },
     manifest:{ effect_kind:'mutation',operation:'asset.submit',owner:'runtime',risk:'medium',dispatch_scope:'session',mutating:true },
     visibleToChild:true, deferredSchema:true, decodeInput:value => assetSubmissionSchema.parse(value),

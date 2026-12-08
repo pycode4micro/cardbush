@@ -1,3 +1,4 @@
+// @desktop-test {"layer":"native","platforms":["win32"],"manual":[""]}
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

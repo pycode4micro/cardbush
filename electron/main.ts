@@ -18,6 +18,7 @@ import { registerBrowserUiIpc } from './browserUi';
 import { registerVoiceIpc } from './voiceIpc';
 import { installAppSessionPermissions } from './appSessionPermissions';
 import { installWindowResizeEvents } from './windowResize';
+import { createMainWindowWithPlacement } from './mainWindowPlacement';
 import { installWindowVisibilityEvents, isWindowVisible } from './windowVisibility';
 import { showWindowPopupMenu } from './windowPopupMenu';
 import { McpDesktopHost } from './mcpDesktopHost';
@@ -600,7 +601,7 @@ function createWindow(options: { reveal?: boolean; workspace?: 'team' | 'home' |
   }
   const loadedWindowIcon = loadCardbushIconWithSource(256);
   const windowIcon = loadedWindowIcon.image;
-  const window = new BrowserWindow({
+  const window = createMainWindowWithPlacement({
     width: 1180, height: 760, minWidth: 480, minHeight: 480,
     ...(process.platform === 'darwin' ? { transparent: true } : {}),
     ...mainWindowFrameOptions(process.platform),
@@ -608,7 +609,6 @@ function createWindow(options: { reveal?: boolean; workspace?: 'team' | 'home' |
     icon: windowIcon,
     backgroundColor: mainWindowThemeBackgrounds.dark,
     backgroundMaterial: 'none',
-    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

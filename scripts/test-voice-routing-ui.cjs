@@ -1,3 +1,4 @@
+// @desktop-test {"feature":[""]}
 // Application-level voice ownership with mounted but hidden chat surfaces.
 // Real pointer gestures and fake-device capture; no external service or user profile.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),electron=require('electron');

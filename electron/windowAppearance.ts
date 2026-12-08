@@ -1,7 +1,7 @@
 import type { BrowserWindow, BrowserWindowConstructorOptions } from 'electron';
 
 function mainWindowCaption(symbolColor: string) {
-  return { color: '#00000000', symbolColor, height: 44 };
+  return { color: '#00000000', symbolColor, height: 32 };
 }
 
 // Keep the menu in the existing title bar, with Windows owning caption controls

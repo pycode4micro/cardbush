@@ -27,6 +27,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
             userOpacity: user ? +getComputedStyle(user.querySelector('.user-bubble')).opacity : null,
             guideGap: guide && reply ? guide.getBoundingClientRect().top - reply.querySelector('.message-row').getBoundingClientRect().bottom : null,
             spacer: list.querySelector('.assistant-response-spacer')?.getBoundingClientRect().height ?? 0,
+            maxScroll: list.scrollHeight - list.clientHeight,
             motion: list.dataset.scrollAnimating ?? null });
           window.submissionFrame = requestAnimationFrame(sampleSubmission);
         };
@@ -97,8 +98,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
       assert.ok(guidance.length > 0);
       assert.ok(guidance.every(frame => frame.guideGap >= 0 && frame.guideGap < 80),
         'guidance has normal message spacing in every frame, including pending delivery');
-      assert.ok(guidance.every(frame => Math.abs(frame.top - beforeGuidance) < 3),
-        'a visible guidance message does not create a new top-aligned turn: ' + JSON.stringify({ beforeGuidance, guidance: guidance.slice(0, 5) }));
+      assert.ok(guidance.every(frame => Math.abs(frame.top - Math.max(beforeGuidance, frame.maxScroll - frame.spacer)) < 2),
+        'guidance scrolls only by the overflow past the available reply space: ' + JSON.stringify({ beforeGuidance, guidance: guidance.slice(0, 5) }));
       assert.ok(guidance.every(frame => frame.motion !== 'submission'), 'guidance never starts submission positioning');
 
       await run(`updateChat({ messages: [...chatProps.messages,
@@ -167,8 +168,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       return {top:user.top-list.top,bottom:user.bottom,composer:document.querySelector('.composer-surface').getBoundingClientRect().top,
         scrollTop:scroller.scrollTop,clientHeight:scroller.clientHeight,scrollHeight:scroller.scrollHeight,
         padding:getComputedStyle(scroller.querySelector('.message-list-content')).paddingTop,
-        spacer:scroller.querySelector('.assistant-response-spacer').getBoundingClientRect().height,
-        readingAnchor:scroller.style.getPropertyValue('--submitted-user-reading-anchor')};
+        spacer:scroller.querySelector('.assistant-response-spacer').getBoundingClientRect().height};
     })()`);
     assert.ok(firstPosition.top > 100 && firstPosition.bottom < firstPosition.composer,
       'the first bubble also settles below the top, with no history needed: '+JSON.stringify(firstPosition));
@@ -198,10 +198,85 @@ module.exports = async ({ run, until, pause, window, root }) => {
     const originalSize = window.getSize();
     const responsiveStyle = await window.webContents.insertCSS('.app {width:100vw!important;height:100vh!important}');
     try {
+      window.setSize(911, 760);
+      await run(`
+        submissionHistory = [
+          {id:'submit-history-7',role:'assistant',content:'你好，我在。',turnId:'roomy-prior'}
+        ];
+        updateChat({activeConversationId:'natural-roomy',messages:submissionHistory,sending:false,
+          activeTurnId:'',draft:'你是谁？',onSend:submissionAnimatedSend});
+      `);
+      await until('document.querySelector("[data-message-id=submit-history-7]")?.textContent.includes("你好，我在。")', 'short prior reply');
+      await pause(120);
+      await run('submissionFrames=[]; sampleSubmission(); submitFromComposer();');
+      await until('!!document.querySelector("[data-message-id=submit-reply]")', 'short reply fits');
+      await pause(550);
+      const roomyFrames = await run('cancelAnimationFrame(submissionFrame); submissionFrames');
+      assert.ok(roomyFrames.some(frame => frame.userTop != null), 'frames include the appended question');
+      assert.ok(roomyFrames.every(frame => Math.abs(frame.top - roomyFrames[0].top) < 1 && frame.motion !== 'submission'),
+        'enough room for the reply means zero submission scroll, including the first paint');
+      const roomyGuidanceTop = await run('document.querySelector(".message-list").scrollTop');
+      await run('updateChat({draft:"Use the same data"})');
+      await until('document.querySelector("textarea[data-composer-input]")?.value === "Use the same data"', 'roomy guidance ready');
+      await run('submissionFrames=[]; sampleSubmission(); submitFromComposer();');
+      await until('!!document.querySelector("[data-message-id=submit-guide]")', 'roomy guidance appended');
+      await pause(180);
+      const roomyGuidance = await run('cancelAnimationFrame(submissionFrame); submissionFrames');
+      assert.ok(roomyGuidance.every(f => Math.abs(f.top - roomyGuidanceTop) < 2),
+        'visible guidance keeps the reading position on every frame: ' + JSON.stringify([roomyGuidanceTop,roomyGuidance[0],roomyGuidance.at(-1)]));
+      await run(`
+        window.shortHistory = Array.from({ length: 18 }, (_, i) => ({
+          id: 'prior-' + i, role: i % 2 ? 'assistant' : 'user',
+          content: i % 2 ? '你好，我在。' : '你是谁？', turnId: 'prior-turn-' + Math.floor(i / 2),
+        }));
+        updateChat({ activeConversationId: 'short-snapshot', messages: shortHistory, sending: false,
+          activeTurnId: '', draft: '你是谁？', onSend: async text => {
+            updateChat({ sending: true, messages: [...shortHistory,
+              { id: 'user-local', clientMessageId: 'user-local', role: 'user', content: text, status: 'pending' },
+              { id: 'assistant-local', role: 'assistant', content: '', metadata: { optimistic_request_id: 'user-local' } }] });
+          } });
+      `);
+      await until('document.querySelector("textarea[data-composer-input]")?.value === "你是谁？"', 'short follow-up ready');
+      await run('submitFromComposer()');
+      await until('!!document.querySelector("[data-message-id=user-local] .user-bubble")', 'local question mounted');
+      await run(`
+        window.acceptedShort = views.assignTurnToLocalMessages({ short: chatProps.messages }, 'short', 'short-turn',
+          ['user-local','assistant-local'], undefined, 'message_question').short;
+        updateChat({ activeTurnId: 'short-turn', messages: acceptedShort });
+      `);
+      await until('!document.querySelector(".message-list").dataset.scrollAnimating', 'question settles before reply');
+      await run(`
+        window.localQuestionRow = document.querySelector('[data-message-id=user-local]');
+        window.measureReading = () => {
+          const user = document.querySelector('[data-message-id=user-local], [data-message-id=message_question]');
+          return [user?.getBoundingClientRect().top, document.querySelector('[data-message-id=prior-17]').getBoundingClientRect().top,
+            document.querySelector('.composer-surface').getBoundingClientRect().top];
+        };
+        window.readingFrames = [];
+        window.sampleReading = () => { readingFrames.push(measureReading()); window.readingFrame = requestAnimationFrame(sampleReading); };
+        sampleReading();
+        window.savedShort = [
+          { id: 'message_question', messageId: 'message_question', role: 'user', content: '你是谁？', turnId: 'short-turn', messageIndex: 0 },
+          { id: 'message_reply', messageId: 'message_reply', role: 'assistant', content: '我是 CardBush 的 AI 助手。', turnId: 'short-turn',
+            status: 'completed', messageIndex: 1, metadata: { transcript_kind: 'assistant_final' } },
+        ];
+        const committed = views.mergeFinalStreamMessages({short: chatProps.messages}, 'short', savedShort, {
+          turnId: 'short-turn', temporaryMessageIds: ['user-local','assistant-local'] });
+        updateChat({ messages: committed.short, sending: false, activeTurnId: '' });
+      `);
+      await until('!!document.querySelector("[data-message-id=message_reply]")', 'committed short reply');
+      await run('updateChat({messages:views.mergeLoadedMessagesPreservingLocalState(chatProps.messages,[...shortHistory,...savedShort])});');
+      await pause(450);
+      const travel = await run(`cancelAnimationFrame(readingFrame);
+        readingFrames[0].map((_, i) => Math.max(...readingFrames.map(f => f[i])) - Math.min(...readingFrames.map(f => f[i])))`);
+      console.log('Short reply frame ranges (question, previous reply, composer) in px:', travel);
+      assert.ok(travel.every(px => px < 2), 'committing and refreshing a short reply keeps the reading position: ' + travel);
+      assert.equal(await run('localQuestionRow === document.querySelector("[data-message-id=message_question]")'), true,
+        'persisted user id takes over the original visible row');
       window.setSize(500, 620);
       for (const [name, text] of [['narrow', 'Small window request'], ['long', ('Detailed request, with readable context.\n\n').repeat(12)]]) {
         await run(`submissionHistory=[{id:'submit-history-7',role:'assistant',content:'Earlier context'}];
-          updateChat({activeConversationId:${JSON.stringify('submission-'+name)},messages:submissionHistory,sending:false,activeTurnId:'',draft:${JSON.stringify(text)}});`);
+          updateChat({activeConversationId:${JSON.stringify('submission-'+name)},messages:submissionHistory,sending:false,activeTurnId:'',draft:${JSON.stringify(text)},onSend:submissionAnimatedSend});`);
         await until('!!document.querySelector("[data-message-id=submit-history-7]")', name+' history');
         await pause(120);
         await run('submitFromComposer()');

@@ -1,3 +1,4 @@
+// @desktop-test {"release":[""]}
 import { build } from 'vite';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';

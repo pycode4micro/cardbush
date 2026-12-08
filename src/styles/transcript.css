@@ -151,6 +151,8 @@
 
 .assistant-response-spacer {
   height: 0;
+  /* Reveal the activity line and the first few lines of the reply on send. */
+  scroll-margin-block-end: calc(3lh + 3.5rem);
   flex-shrink: 0;
   overflow-anchor: none;
   pointer-events: none;

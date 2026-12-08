@@ -28,6 +28,21 @@
 .asset-search { display: flex; align-items: center; gap: 6px; flex: 1 1 140px; padding-left: 10px; border: 1px solid var(--asset-line); border-radius: 8px; }
 .asset-search input { flex: 1; border: 0; }
 .asset-filters { margin-bottom: 22px; }
+.asset-category-hint { color: var(--text-mid); font-size: .9em; margin: -8px 0 12px; }
+.asset-categories { margin-block: -4px 16px; padding-block-end: 12px; border-block-end: 1px solid var(--asset-line); }
+.asset-category-bar, .asset-category-actions, .asset-category-trail, .asset-category-trail > span,
+.asset-category-children, .asset-category-form, .asset-batch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.asset-category-bar { justify-content: space-between; }
+.asset-category-trail, .asset-category-trail > span { min-width: 0; color: var(--text-mid); }
+.asset-library .asset-category-trail button, .asset-library .asset-category-actions button { border-color: transparent; padding: 4px 6px; }
+.asset-category-trail button[aria-current], .asset-category-actions button[aria-pressed=true] { color: var(--accent); }
+.asset-category-trail > span > svg, .asset-name > svg { width: 15px; height: 15px; flex: none; }
+.asset-category-children:not(:empty), .asset-category-form, .asset-batch-actions { margin-block-start: 10px; }
+.asset-category-children button, .asset-category-trail button { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+.asset-category-form { align-items: end; }
+.asset-category-form label { display: grid; gap: 4px; min-width: 0; }
+.asset-category-form .settings-dropdown, .asset-batch-actions .settings-dropdown { min-width: 100px; max-width: min(280px, 100%); }
+.asset-row[aria-pressed=true] { background: color-mix(in srgb,var(--accent) 10%,var(--surface)); }
 .asset-filters > :is(input, .asset-project-select) { width: min(145px, 100%); }
 .asset-project-select { min-width: 0; display: grid; gap: 4px; }
 .asset-project-select .settings-dropdown-trigger { min-height: 34px; gap: 8px; border-radius: 7px; }

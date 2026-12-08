@@ -1,3 +1,27 @@
+/* @desktop-test
+{
+  "release": [
+    "sandbox",
+    "agents",
+    "notification-sound",
+    "appearance",
+    "models",
+    "layout",
+    "styles"
+  ],
+  "feature": [
+    "",
+    "archives",
+    "individuation",
+    "maintenance",
+    "mcp-dialog",
+    "navigation",
+    "network",
+    "plugin-runtimes",
+    "version"
+  ]
+}
+*/
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 const env = { ...process.env };

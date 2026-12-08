@@ -112,8 +112,8 @@ assert.match(
 );
 assert.match(
   appSource,
-  /const desiredTop = submittedUserReadingOffset\([\s\S]*?itemRect.height[\s\S]*?--submitted-user-reading-anchor[\s\S]*?scrollMotion\.move\(scroller, nextTop, 'submission',/,
-  'Submission positioning uses available viewport and bubble height, preserving context above it',
+  /const nextTop = updateResponseSpacer\(scroller, rowKey\);[\s\S]*?scrollMotion\.move\(scroller, nextTop, 'submission',/,
+  'Submission motion uses the same measured destination that reserves space for the reply',
 );
 assert.match(
   styles,
@@ -122,7 +122,7 @@ assert.match(
 );
 assert.match(
   appSource,
-  /isTurnGuidanceMessage\(message\)[\s\S]*?reconcileTranscriptLayout\(\)[\s\S]*?else \{\s*assistantStageAnchorRef.current = message.renderKey \?\? message.id/,
+  /isTurnGuidanceMessage\(message\)[\s\S]*?reconcileTranscriptLayout\(\)[\s\S]*?else \{\s*focusSubmittedUserMessage\(message.renderKey \?\? message.id\)/,
   'Only a normal submission establishes a new reading anchor; guidance extends the current turn',
 );
 assert.match(

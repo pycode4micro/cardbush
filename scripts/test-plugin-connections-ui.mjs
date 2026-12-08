@@ -1,3 +1,4 @@
+// @desktop-test {"release":[""],"feature":["--background-approval-only","--core-settings","--localization","--marketplace-only","--network-only","--settings-only"]}
 import assert from 'node:assert/strict';
 import { build } from 'vite';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';

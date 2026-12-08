@@ -1,3 +1,4 @@
+// @desktop-test {"layer":"native","platforms":["win32"],"manual":["","--edge"]}
 // Real Chromium network throttling with isolated App/extension profiles only.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

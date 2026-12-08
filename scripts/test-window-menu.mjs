@@ -1,3 +1,4 @@
+// @desktop-test {"release":[""]}
 import assert from 'node:assert/strict';
 import { build } from 'vite';
 import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';

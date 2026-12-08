@@ -1,3 +1,4 @@
+// @desktop-test {"layer":"native","platforms":["win32"],"release":[""]}
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 if (process.platform !== 'win32') {

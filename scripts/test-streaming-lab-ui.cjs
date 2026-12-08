@@ -27,6 +27,8 @@ app.whenReady().then(async () => {
   const results = [];
   try {
     await window.loadFile(join(process.argv[2], 'index.html'), { query: { synthetic: '1' } });
+    // Exercise foreground frame delivery at the desktop refresh rate.
+    window.showInactive();
     await until('Boolean(window.streamingLab)');
     await until('document.querySelectorAll(".message-list").length === 2');
     await read('window.streamingLab.step(); void 0');
@@ -49,6 +51,7 @@ app.whenReady().then(async () => {
       if (scenario === 'guidance') {
         await read(`while(window.streamingLab.state().nextEvent !== 'terminal') window.streamingLab.step(); void 0`);
         await until(`document.querySelectorAll('${lane('frame')} .loop-subagent-preview').length === 1`);
+        assert.equal(await read(`document.querySelector('${lane('frame')} .loop-subagent-preview').dataset.taskId`), 'lab-child');
         assert.equal(await read(`document.querySelectorAll('${lane('frame')} .loop-image-status').length`), 1,
           'the image tool without an attached artifact keeps its no-preview status');
         assert.equal(await read(`document.querySelectorAll('${lane('frame')} .turn-artifacts-trigger').length`), 0,

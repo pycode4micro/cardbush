@@ -3,7 +3,8 @@ import { createReadStream, existsSync, linkSync, mkdirSync, unlinkSync, type Big
 import { lstat, mkdir, mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { assetQuerySchema, assetSubmissionSchema, type AssetDetail, type AssetFile, type AssetPage, type AssetRef, type AssetSubmission, type AssetSummary } from '@cardbush/bush-protocol';
+import { assetCategoryBrowseSchema, assetCategoryChangeSchema, assetCategorizeSchema, assetQuerySchema, assetSubmissionSchema, type AssetDetail, type AssetFile, type AssetPage, type AssetRef, type AssetSubmission, type AssetSummary } from '@cardbush/bush-protocol';
+import { categoryPath, categorySubtree, categoryTables, listCategories, placeAsset, requireCategory, saveCategory } from './assetCategories.js';
 import { openWorkspaceFile, withWorkspaceFileAccess, writeWorkspaceFile } from './workspaceFileAccess.js';
 import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 
@@ -11,7 +12,7 @@ export interface AssetActor { scope: string; unassignedScope?: string; project: 
 export const assetProjectScope = (project: string) => 'project:' + normalizeIdentity(project);
 export const assetFailure = (code: string) => Object.assign(new Error(code), { code });
 type Revision = { summary: AssetSummary; files: AssetFile[]; sourceSession: string; derived_from?: AssetRef };
-type Row = { id: string; scope: string; shared: number; current: number; project: string };
+type Row = { id: string; scope: string; shared: number; current: number; project: string; category_id:string|null };
 function searchText(s: AssetSummary) {
   return [s.name,s.entry,s.description,s.kind,s.project,s.creator,s.engine,...s.tags].join(' ').toLowerCase();
 }
@@ -42,17 +43,18 @@ export class AssetLibrary {
     mkdirSync(this.root, { recursive: true, mode: 0o700 });
     const db = new DatabaseSync(join(this.root, 'catalog.sqlite'));
     try {
-      db.exec(`PRAGMA busy_timeout=5000;
+      db.exec(`PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY, scope TEXT NOT NULL, shared INTEGER NOT NULL, current INTEGER NOT NULL, summary TEXT NOT NULL, search TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS revisions(id TEXT NOT NULL, version INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(id,version));
         CREATE TABLE IF NOT EXISTS receipts(key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS uses(id TEXT NOT NULL, version INTEGER NOT NULL, scope TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY(id,version,scope));
-        CREATE TABLE IF NOT EXISTS project_bindings(scope TEXT PRIMARY KEY, project TEXT NOT NULL);`);
+        CREATE TABLE IF NOT EXISTS project_bindings(scope TEXT PRIMARY KEY, project TEXT NOT NULL);
+        ${categoryTables}`);
       return operation(db);
     } finally { db.close(); }
   }
   private row(db: DatabaseSync, id: string, actor?: AssetActor): Row {
-    const row = db.prepare("SELECT id,scope,shared,current,json_extract(summary,'$.project') AS project FROM assets WHERE id=?").get(id) as Row | undefined;
+    const row = db.prepare("SELECT id,scope,shared,current,category_id,json_extract(summary,'$.project') AS project FROM assets LEFT JOIN asset_placement ON asset_id=id WHERE id=?").get(id) as Row | undefined;
     if (!row || actor && !actor.libraryOwner && row.scope !== actor.scope && row.scope !== actor.unassignedScope && !row.shared) throw denied();
     return row;
   }
@@ -61,9 +63,53 @@ export class AssetLibrary {
     if (!row) throw denied();
     return JSON.parse(String(row.record));
   }
+  categories(project:string) {
+    return this.db(db=>listCategories(db,assetProjectScope(project)));
+  }
+  browseCategories(raw:unknown, actor:AssetActor) {
+    const q = assetCategoryBrowseSchema.parse(raw);
+    const scope = q.project ? assetProjectScope(q.project) : actor.scope;
+    return this.db(db=>{
+      const rows = listCategories(db,scope,q,scope !== actor.scope);
+      return {items:rows.slice(0,q.limit), nextOffset:rows.length>q.limit ? q.offset+q.limit : null};
+    });
+  }
+  saveCategory(raw:unknown) {
+    const parsed = assetCategoryChangeSchema.safeParse(raw);
+    if (!parsed.success) {
+      if (parsed.error.issues.some(issue=>issue.path[0]==='name')) throw assetFailure('asset_category_invalid_name');
+      throw parsed.error;
+    }
+    const input = parsed.data;
+    return this.db(db=>{
+      db.exec('BEGIN IMMEDIATE');
+      const category = saveCategory(db,assetProjectScope(input.project),input);
+      db.exec('COMMIT');
+      return category;
+    });
+  }
+  categorize(raw:unknown) {
+    const {project,category_id,assets} = assetCategorizeSchema.parse(raw);
+    const scope = assetProjectScope(project);
+    this.db(db=>{
+      db.exec('BEGIN IMMEDIATE');
+      if (category_id) requireCategory(db,scope,category_id);
+      for (const ref of assets) {
+        const row = this.row(db,ref.asset_id);
+        if (row.scope !== scope) throw denied();
+        if (ref.version !== row.current) throw assetFailure('asset_version_conflict');
+        if (row.category_id === category_id) continue;
+        if (row.category_id !== ref.category_id) throw assetFailure('asset_placement_conflict');
+        placeAsset(db,ref.asset_id,category_id);
+      }
+      db.exec('COMMIT');
+    });
+  }
   search(raw: unknown, actor?: AssetActor, projectMatch: 'text' | 'exact' = 'text'): AssetPage {
     const q = assetQuerySchema.parse(raw), where: string[] = [], args: (string | number)[] = [];
     if (actor) { where.push('(scope IN (?,?) OR shared=1)'); args.push(actor.scope, actor.unassignedScope ?? actor.scope); }
+    if (q.category_id === null) where.push('category_id IS NULL');
+    else if (q.category_id) { where.push('category_id IN ('+categorySubtree+')'); args.push(q.category_id); }
     for (const term of q.query?.toLowerCase().trim().split(/\s+/).filter(Boolean) ?? []) {
       where.push('instr(search,?)>0'); args.push(term);
     }
@@ -75,9 +121,9 @@ export class AssetLibrary {
       }
     }
     return this.db(db => {
-      const rows = db.prepare('SELECT summary,shared FROM assets ' + (where.length ? 'WHERE ' + where.join(' AND ') : '') +
+      const rows = db.prepare('SELECT summary,shared,category_id FROM assets LEFT JOIN asset_placement ON asset_id=id ' + (where.length ? 'WHERE ' + where.join(' AND ') : '') +
         " ORDER BY json_extract(summary,'$.updatedAt') DESC,id LIMIT ? OFFSET ?").all(...args,q.limit+1,q.offset);
-      return { items: rows.slice(0,q.limit).map(row => ({ ...JSON.parse(String(row.summary)), shared: !!row.shared })),
+      return { items: rows.slice(0,q.limit).map(row => ({ ...JSON.parse(String(row.summary)), shared: !!row.shared, category_id:row.category_id })),
         nextOffset: rows.length > q.limit ? q.offset + q.limit : null };
     });
   }
@@ -86,7 +132,7 @@ export class AssetLibrary {
       const row = this.row(db, id, actor), record = this.revision(db, { asset_id: id, version: version ?? row.current });
       const external = Boolean(actor && !actor.libraryOwner && actor.scope !== row.scope && actor.unassignedScope !== row.scope);
       if (external && !record.summary.shared) throw denied();
-      return { ...record.summary, project: row.project, files: record.files, sourceSession: record.sourceSession,
+      return { ...record.summary, project: row.project, category_id:row.category_id, category_path:row.category_id ? categoryPath(db,row.category_id) : [], files: record.files, sourceSession: record.sourceSession,
         ...(record.derived_from ? {derived_from:record.derived_from} : {}),
         versions: db.prepare("SELECT version FROM revisions WHERE id=? AND (?=0 OR json_extract(record,'$.summary.shared')=1) ORDER BY version DESC")
           .all(id,Number(external)).map(r => Number(r.version)),
@@ -108,6 +154,7 @@ export class AssetLibrary {
           if (row.scope !== sourceScope && row.scope !== targetScope) throw denied();
           if (row.current !== ref.version) throw assetFailure('asset_version_conflict');
           if (row.scope === targetScope) continue;
+          placeAsset(db,ref.asset_id,null);
           const { summary } = this.revision(db, ref);
           const assigned = { ...summary, project };
           update.run(targetScope, JSON.stringify(assigned), searchText(assigned), ref.asset_id);
@@ -191,6 +238,7 @@ export class AssetLibrary {
           const saved = previous(db);
           if (saved) { db.exec('COMMIT'); return saved; }
           signal?.throwIfAborted();
+          if (input.category_id) requireCategory(db,actor.scope,input.category_id);
           const id = input.base?.asset_id ?? randomUUID(), version = (input.base?.version ?? 0) + 1;
           let prior: AssetSummary | undefined;
           if (input.base) {
@@ -212,6 +260,7 @@ export class AssetLibrary {
           const search = searchText(summary);
           db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET shared=excluded.shared,current=excluded.current,summary=excluded.summary,search=excluded.search')
             .run(id,actor.scope,Number(summary.shared),version,JSON.stringify(summary),search);
+          if (input.category_id !== undefined) placeAsset(db,id,input.category_id);
           db.prepare('INSERT INTO revisions VALUES(?,?,?)').run(id,version,JSON.stringify({ summary,files,sourceSession: actor.session,derived_from: input.derived_from }));
           db.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run(key,fingerprint,id,version);
           for (const [i,file] of files.entries()) {

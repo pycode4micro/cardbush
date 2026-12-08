@@ -188,7 +188,11 @@ assert.match(
 assert.match(localReferenceLinkSource, /inspectLocalReference/);
 assert.match(localReferenceLinkSource, /applicationLike[\s\S]*?openPath\?\.\(path\)/);
 assert.match(localReferenceLinkSource, /<FileTypeIcon path=\{path\} \/>/);
-assert.match(localReferenceLinkSource, /if \(!fileTarget \|\| !inspectionComplete \|\| !metadata\)/);
+assert.match(localReferenceLinkSource, /if \(!fileTarget \|\| \(inspectionComplete && !metadata\)\) \{\s*return \(\s*<span className="local-file-reference-unavailable"/);
+assert.match(localReferenceLinkSource, /href=\{inspectionComplete \? fileUrl\(path\) : undefined\}/);
+assert.match(localReferenceLinkSource, /onClick=\{inspectionComplete \? openInCardbush : undefined\}/);
+assert.match(localReferenceLinkSource, /onContextMenu=\{inspectionComplete \? openContextMenu : undefined\}/);
+assert.match(localReferenceLinkSource, /aria-disabled=\{disabled \|\| !inspectionComplete \|\| undefined\}/);
 assert.doesNotMatch(localReferenceLinkSource, /fallbackDirectoryLike/);
 
 const fileTypeIconSource = readSourceFile(

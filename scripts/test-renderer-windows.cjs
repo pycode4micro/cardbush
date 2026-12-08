@@ -1,3 +1,4 @@
+// @desktop-test {"release":[""]}
 // Mount the actual split production entry, isolated from the product profile.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
