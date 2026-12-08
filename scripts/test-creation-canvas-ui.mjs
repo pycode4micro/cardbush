@@ -10,6 +10,8 @@ await mkdir('tmp', { recursive: true }); const directory = await mkdtemp(resolve
 const fixture = `
 import React,{useState}from 'react';import{createRoot}from'react-dom/client';
 import{CreationCanvasApp}from'${local('src/features/creationCanvas/CreationCanvasApp.tsx')}';
+import { AssistantStageButton } from '${local('src/features/desktop/AssistantStageButton.tsx')}';
+import { WorkspaceChatNavigation } from '${local('src/features/sidebar/WorkspaceChatNavigation.tsx')}';
 import{CanvasSidebar}from'${local('src/features/creationCanvas/CanvasSidebar.tsx')}';
 import*as store from'${local('src/features/creationCanvas/canvasStore.ts')}';
 import*as pages from'${local('src/features/mdPresentation/bushItPageStore.ts')}';
@@ -28,7 +30,9 @@ window.cardbushDesktop={...window.testBridge,getPathForFile:()=>'',creationCanva
 window.canvasPages=pages;window.refreshCreationFile=refreshCreationFile;window.canvasOpenDocument=openBushItDocument;
 window.canvasTeamMarkdown=teamToMarkdown;
 if(!localStorage.getItem('fixture-seeded')){localStorage.setItem('fixture-seeded','true');localStorage.setItem('cardbush.bush-it.pages.v1',JSON.stringify({pages:[{id:'legacy',source:'# Legacy note\\n\\nPreserve my writing',updatedAt:1}],selectedId:'legacy'}));}
-function Fixture(){const[language,setLanguage]=useState("zh"),[theme,setTheme]=useState("dark");window.canvasAppearance=(language,theme)=>{setLanguage(language);setTheme(theme);};return <div className={"app theme-"+theme} style={{height:'100vh',display:'flex'}}><div style={{position:"fixed",top:0,left:0}}><WindowBackButton language={language}/></div><CanvasSidebar language={language}/><CreationCanvasApp language={language}/></div>;}createRoot(document.getElementById('root')).render(<Fixture/>);
+function Fixture(){const[language,setLanguage]=useState("zh"),[theme,setTheme]=useState("dark");window.canvasAppearance=(language,theme)=>{setLanguage(language);setTheme(theme);};return <div className={"app theme-"+theme} style={{height:'100vh',display:'flex'}}><div style={{position:"fixed",top:0,left:0}}><WindowBackButton language={language}/></div><CanvasSidebar language={language}
+    assistantEntry={<AssistantStageButton language={language} active={false} unread={2} onOpen={()=>{window.openedAssistant=true}}/>}
+    workspaceNavigation={<WorkspaceChatNavigation language={language} projectsActive={false} onProjects={()=>{}} onNewChat={()=>{}}/>}/><CreationCanvasApp language={language}/></div>;}createRoot(document.getElementById('root')).render(<Fixture/>);
 `;
 const chat = `import React,{useEffect,useRef}from'react';export function CreationConversation(props){const latest=useRef(props);latest.current=props;window.canvasSend=async input=>{const prompt=await latest.current.beforeSend(input);window.lastCanvasPrompt=prompt;latest.current.preparation?.onCreated?.({id:props.sessionId});return true;};useEffect(()=>{props.onInspectorContext?.({sessionId:props.sessionId,root:props.root,messages:[],busy:false,appendDraft:text=>{window.canvasDraft=text;},send:input=>window.canvasSend(input)});return()=>props.onInspectorContext?.(null);},[props.sessionId,props.onInspectorContext]);return null;}`;
 try {

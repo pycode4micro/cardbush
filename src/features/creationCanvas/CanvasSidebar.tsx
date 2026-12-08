@@ -14,6 +14,7 @@ export function CanvasSidebar({ language, onSelect, softVisible = true, workspac
   const open = async () => { try { if (await openCanvasFile()) { setArchived(false); onSelect?.(); } setError(''); } catch (error) { setError(String((error as Error).message)); } };
   return <aside className={`sidebar bush-it-sidebar canvas-sidebar soft-panel-motion ${softVisible ? 'soft-panel-visible' : 'soft-panel-hidden'}`} aria-label={uiText(language)('appCenterModel.create')}>
     <div className="sidebar-panel-content bush-pages-sidebar-content">
+      {assistantEntry}
       {workspaceNavigation}
       <header className="creation-sidebar-heading"><h2>{uiText(language)('appCenterModel.create')}</h2><button aria-label={uiText(language)('canvasSidebar.searchCanvases')} aria-expanded={search} onClick={() => setSearch(!search)}><Search size={16}/></button></header>
       <button className="bush-new-page" onClick={() => { createCanvas(); setArchived(false); setQuery(''); onSelect?.(); }}><Plus size={16}/>{uiText(language)('creationCanvasApp.newCanvas')}</button>
@@ -30,7 +31,7 @@ export function CanvasSidebar({ language, onSelect, softVisible = true, workspac
         <button onClick={() => void open()}><FolderOpen size={16}/>{uiText(language)('canvasSidebar.openCanvas')}</button>
         {!archived && <button onClick={() => setArchived(true)}><Archive size={15}/>{uiText(language)('canvasSidebar.archived')}</button>}
       </details>
-      <div className="sidebar-footer">{assistantEntry}<ProfileMenu language={language}/></div>
+      <div className="sidebar-footer"><ProfileMenu language={language}/></div>
     </div>
   </aside>;
 }

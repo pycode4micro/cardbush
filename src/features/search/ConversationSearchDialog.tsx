@@ -1,5 +1,6 @@
 import { uiText } from '../../i18n';
 import { dialogEventHandler } from '../../shared/dialogEvents';
+import { PanelSearchField } from '../../components/PanelSearchField';
 import { Edit3, FolderOpen, LoaderCircle, MessageSquare, Search } from 'lucide-react';
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
@@ -157,10 +158,9 @@ export const ConversationSearchDialog = memo(function ConversationSearchDialog({
     onPointerDown={event => { pointerStartedOutside.current = event.target === event.currentTarget && outside(event); }}
     onClick={event => { if (pointerStartedOutside.current && event.target === event.currentTarget && outside(event)) finish(); }}>
     <header className="conversation-search-header">
-      <Search size={17} aria-hidden="true" />
-      <input ref={inputRef} role="combobox" aria-autocomplete="list" aria-expanded="true"
+      <PanelSearchField ref={inputRef} role="combobox" aria-autocomplete="list" aria-expanded="true"
         aria-controls={`${id}-list`} aria-activedescendant={activeOptionId}
-        aria-label={uiText(language)('conversationSearchDialog.searchChats')} placeholder={uiText(language)('conversationSearchDialog.searchChats')}
+        label={uiText(language)('conversationSearchDialog.searchChats')}
         value={query} onChange={event => { setQuery(event.target.value); setSelectedKey(''); }} />
       <button type="button" className="conversation-search-close" aria-label={uiText(language)('conversationSearchDialog.closeSearch')} onClick={() => finish()}><kbd>{uiText(language)('conversationSearchDialog.esc')}</kbd></button>
     </header>

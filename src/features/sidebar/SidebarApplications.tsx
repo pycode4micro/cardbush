@@ -1,6 +1,7 @@
-import { Ellipsis, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { Ellipsis, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { HoverPreview, useHoverPreview } from '../../components/HoverPreview';
+import { PanelSearchField } from '../../components/PanelSearchField';
 import { uiText } from '../../i18n';
 import { showUiError } from '../../shared/showUiError';
 import { ApplicationIcon } from '../appCenter/ApplicationIcon';
@@ -105,8 +106,8 @@ export function SidebarApplications({ language }: { language: string }) {
           (index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length;
         buttons[next]?.focus();
       }}>
-        <label className="sidebar-app-search"><Search aria-hidden="true"/><input aria-label={t('appCenter.searchApps')} placeholder={t('appCenter.searchApps')}
-          value={query} onChange={event => setQuery(event.target.value)}/></label>
+        <PanelSearchField className="sidebar-app-search" label={t('appCenter.searchApps')}
+          value={query} onChange={event => setQuery(event.target.value)} />
         {filtered.map(app => <div className="sidebar-app-row" key={app.id}>
           <button type="button" data-sidebar-app={app.id} onClick={() => {
             preview.dismiss(); requestApplication(app.id, host?.environmentId, applicationReference(app));

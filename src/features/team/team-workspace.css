@@ -65,9 +65,6 @@
 .native-team-workspace .md-node-list button[aria-pressed="true"] { background: color-mix(in srgb, var(--md-accent) 12%, transparent); }
 @media (max-width: 800px) { .native-team-columns { grid-template-columns: 1fr; } .native-team-list { flex-direction: row; flex-wrap: wrap; } .native-team-management { padding: 24px; } .team-graph-welcome { padding: 64px 26px 32px; } .team-draft-notice { margin: 8px 16px; } }
 
-.team-sidebar-manage { color:var(--text-mid); padding:4px 0; }
-.team-sidebar-manage > summary { cursor:pointer; padding:7px 10px; font-size:12px; }
-.team-sidebar-manage button { width:100%; }
 .team-sidebar-document > small { margin-left:auto; color:var(--text-soft); white-space:nowrap; font-size:11px; }
 .team-flow-workspace { position:relative; display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; }
 .team-flow-header { display:flex; align-items:flex-start; justify-content:space-between; gap:18px; flex-shrink:0; padding:24px 28px 12px; }

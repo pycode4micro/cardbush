@@ -7,6 +7,12 @@ import { requestTeamDocument, showTeamWorkspaceTab, useTeamWorkspaceNavigation }
 import { ProfileMenu } from '../profile/ProfileMenu';
 import './team-workspace.css';
 
+const sidebarTabs = [
+  { tab: 'library', icon: Files, label: 'teamWorkflowLibrary.allWorkflows' },
+  { tab: 'agents', icon: UsersRound, label: 'teamSidebar.manageAgents' },
+  { tab: 'runs', icon: History, label: 'teamSidebar.runs' },
+] as const;
+
 export function NativeTeamSidebar({ language, onSelect, softVisible = true, workspaceNavigation, assistantEntry }: { language: AppLanguage; onSelect?: () => void; onOpenSettings?: () => void; softVisible?: boolean; workspaceNavigation?: ReactNode; assistantEntry?: ReactNode }) {
   const state = useTeamWorkspace(), navigation = useTeamWorkspaceNavigation();
   const [searchOpen, setSearchOpen] = useState(false), [query, setQuery] = useState('');
@@ -21,14 +27,16 @@ export function NativeTeamSidebar({ language, onSelect, softVisible = true, work
   const visibleDocuments = documents.filter(item => !search || `${item.name} ${item.id}`.toLocaleLowerCase().includes(search));
   return <aside className={`sidebar native-team-sidebar soft-panel-motion ${softVisible ? 'soft-panel-visible' : 'soft-panel-hidden'}`} aria-label={uiText(language)('creationCanvasApp.team')}>
     <div className="sidebar-panel-content team-sidebar-content">
+      {assistantEntry}
       {workspaceNavigation}
       <header className="team-sidebar-heading"><h2>{uiText(language)('appCenterModel.workflows')}</h2>
         <button type="button" aria-label={uiText(language)('teamSidebar.searchWorkflows')} aria-expanded={searchOpen} onClick={() => { setSearchOpen(value => !value); setQuery(''); }}><Search size={16}/></button>
       </header>
       <button type="button" className="team-new-document" disabled={navigation.busy} onClick={() => { setQuery(''); requestTeamDocument({ kind: 'create' }); onSelect?.(); }}><Plus size={16}/>{uiText(language)('teamWorkflowLibrary.newWorkflow')}</button>
       <nav className="team-sidebar-nav" aria-label={uiText(language)('teamSidebar.teamManagement')}>
-        {([{ tab: 'library', icon: Files, label: uiText(language)('teamWorkflowLibrary.allWorkflows') }, { tab: 'runs', icon: History, label: uiText(language)('teamSidebar.runs') }] as const).map(({ tab, icon: Icon, label }) =>
-          <button type="button" key={tab} aria-current={navigation.tab === tab ? 'page' : undefined} onClick={() => { showTeamWorkspaceTab(tab); onSelect?.(); }}><Icon size={16}/>{label}</button>)}
+        {sidebarTabs.map(({ tab, icon: Icon, label }) =>
+          <button type="button" key={tab} aria-current={navigation.tab === tab ? 'page' : undefined} onClick={() => { showTeamWorkspaceTab(tab); onSelect?.(); }}><Icon size={16}/>{uiText(language)(label)}</button>)}
+        <button type="button" disabled={navigation.busy} onClick={() => { setQuery(''); requestTeamDocument({ kind: 'open' }); onSelect?.(); }}><FolderOpen size={16}/>{uiText(language)('teamSidebar.importMarkdown')}</button>
       </nav>
       {searchOpen && <label className="team-sidebar-search"><Search size={14}/><input ref={searchRef} aria-label={uiText(language)('teamSidebar.filterWorkflows')} placeholder={uiText(language)('teamSidebar.searchWorkflows_a7e5b14')} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }}/></label>}
       <section className="team-sidebar-library" aria-label={uiText(language)('canvasSidebar.recentlyUpdated')}>
@@ -40,11 +48,7 @@ export function NativeTeamSidebar({ language, onSelect, softVisible = true, work
         }}><GitBranch size={15}/><span>{item.name}</span>{!state.teams.some(record => record.definition.id === item.id) && <small>{state.runs.some(run => run.teamId === item.id) ? uiText(language)('teamSidebar.history') : uiText(language)('teamSidebar.draft')}</small>}</button>)}
         {!visibleDocuments.length && <p>{state.loading ? uiText(language)('common.loading') : search ? uiText(language)('teamSidebar.noMatchingWorkflows') : uiText(language)('teamSidebar.noWorkflows')}</p>}
       </section>
-      <details className="team-sidebar-manage"><summary>{uiText(language)('canvasSidebar.more')}</summary>
-        <button type="button" aria-current={navigation.tab === 'agents' ? 'page' : undefined} onClick={() => { showTeamWorkspaceTab('agents'); onSelect?.(); }}><UsersRound size={16}/>{uiText(language)('teamSidebar.manageAgents')}</button>
-        <button type="button" disabled={navigation.busy} onClick={() => { setQuery(''); requestTeamDocument({ kind: 'open' }); onSelect?.(); }}><FolderOpen size={16}/>{uiText(language)('teamSidebar.importMarkdown')}</button>
-      </details>
-      <div className="sidebar-footer">{assistantEntry}<ProfileMenu language={language}/></div>
+      <div className="sidebar-footer"><ProfileMenu language={language}/></div>
     </div>
   </aside>;
 }

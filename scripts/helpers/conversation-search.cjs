@@ -79,6 +79,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     window.searchTranscriptNode = document.querySelector('#search-fixture-transcript'); searchTranscriptNode.scrollTop = 210;`);
   await open();
   assert.equal(await run("document.activeElement.matches('[data-conversation-search] input')"), true);
+  await require('./check-panel-search-field.cjs')({ run, until, window, root }, '[data-conversation-search] input');
   assert.equal(await run("document.querySelectorAll('[data-search-conversation]').length"), 9, 'bounded recent list');
   assert.equal(await run("document.querySelector('[data-search-conversation=three] .conversation-search-title').textContent"), 'video-face-stylizer');
   await key('Tab'); await key('Tab');

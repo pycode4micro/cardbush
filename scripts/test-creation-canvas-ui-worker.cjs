@@ -3,6 +3,7 @@ const { readFile, writeFile, rename, mkdir } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const assert = require('node:assert/strict');
+const { messages } = require('../src/i18n/locales/zh.json');
 const { captureInspectorRegion } = require('../dist-electron/inspectorRegionCapture.js');
 const { renderOfficePreview } = require('../dist-electron/officePreview.js');
 const directory = process.argv[2], delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -102,7 +103,7 @@ app.whenReady().then(async () => {
     })()`);
     win.setContentSize(...launchSize);
     await until(`innerWidth === ${launchSize[0]}`);
-    await require('./helpers/sidebar-profile.cjs')({read:run,frame:()=>run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'),win,sidebar:'.canvas-sidebar'});
+    await require('./helpers/sidebar-profile.cjs')({read:run,frame:()=>run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'),win,sidebar:'.canvas-sidebar',disclosure:'.canvas-sidebar-manage'});
     assert.equal(await run(`canvasFileTarget('图 #1%25.png','C:/root #1/space.canvas.json')`), 'C:/root #1/图 #1%25.png');
     await clickText('新建画板'); await until('!!document.querySelector(".canvas-empty") && !!canvasStore.getCanvases().canvases.find(c=>c.id===canvasStore.getCanvases().selectedId)?.path');
     assert.equal(await run('document.querySelector(".creation-canvas-app").textContent.includes("项目")'), false);
@@ -342,7 +343,9 @@ app.whenReady().then(async () => {
     assert.equal((await selected()).path, entry.path);
     await run(`canvasStore.createCanvas(${JSON.stringify({ format: 'cardbush-canvas', version: 1, title: 'Home component', width: 1440, height: 960, background: '#181818', items: [html] })})`);
     await until('document.querySelector("[data-canvas-item=interactive]") && document.querySelector("[aria-label=画板名称]").value==="Home component"');
-    await run('document.querySelector(".canvas-menu-wrap > button[aria-haspopup=menu]").click()'); await clickText('添加到主页'); await until('document.body.textContent.includes("已添加到主页")');
+    await run('document.querySelector(".canvas-menu-wrap > button[aria-haspopup=menu]").click()');
+    await clickText(messages['homeComponents.placeCanvas']);
+    await until(`document.body.textContent.includes(${JSON.stringify(messages['homeComponents.placed'])})`);
     const library = await run('JSON.parse(localStorage.getItem("cardbush.html_components.v1"))');
     assert.equal(library.items.length, components.items.length + 1);
     assert.deepEqual(library.items.filter(item => item.home).map(item => item.html), [html.html]);

@@ -14,6 +14,8 @@ const source = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { TeamWorkspace } from '${local('src/features/team/TeamWorkspace.tsx')}';
+import { AssistantStageButton } from '${local('src/features/desktop/AssistantStageButton.tsx')}';
+import { WorkspaceChatNavigation } from '${local('src/features/sidebar/WorkspaceChatNavigation.tsx')}';
 import { NativeTeamSidebar } from '${local('src/features/team/TeamSidebar.tsx')}';
 import { takeBushItDocumentRequest } from '${local('src/features/mdPresentation/bushItDocuments.ts')}';
 import * as pages from '${local('src/features/mdPresentation/bushItPageStore.ts')}';
@@ -49,7 +51,9 @@ function Fixture(){ window.teamState=useTeamWorkspace();
   const [inspector,setInspector]=React.useState(null);
   const inspectorContext=React.useCallback(value=>{window.creationInspector=value;setInspector(value);},[]);
   const changed=React.useCallback(()=>{window.conversationRefreshes=(window.conversationRefreshes||0)+1},[]);
-  return <div className="app theme-dark" data-inspector-session={inspector?.sessionId} style={{display:'flex',height:'100vh',background:'var(--surface)',overflow:'hidden','--sidebar-width':'240px'}}><TeamChoiceProbe/><NativeTeamSidebar language="zh" onBack={()=>{}}/><TeamWorkspace language="zh" chatOptions={{onInspectorContext:inspectorContext,composerPortalTarget:portal,onConversationChanged:changed}} onOpenConversation={id=>window.openedConversation=id}/></div>; }
+  return <div className="app theme-dark" data-inspector-session={inspector?.sessionId} style={{display:'flex',height:'100vh',background:'var(--surface)',overflow:'hidden','--sidebar-width':'240px'}}><TeamChoiceProbe/><NativeTeamSidebar language="zh"
+    assistantEntry={<AssistantStageButton language="zh" active={false} unread={2} onOpen={()=>{window.openedAssistant=true}}/>}
+    workspaceNavigation={<WorkspaceChatNavigation language="zh" projectsActive={false} onProjects={()=>{}} onNewChat={()=>{}}/>}/><TeamWorkspace language="zh" chatOptions={{onInspectorContext:inspectorContext,composerPortalTarget:portal,onConversationChanged:changed}} onOpenConversation={id=>window.openedConversation=id}/></div>; }
 createRoot(document.getElementById('root')).render(<Fixture/>);
 `;
 try {

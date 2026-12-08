@@ -60,6 +60,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.deepEqual(await run("Array.from(document.querySelectorAll('[data-sidebar-app]'),node=>node.dataset.sidebarApp).sort()"),
     ['builtin:components','builtin:md-presentation','builtin:plugins','builtin:team','plugin:demo:canvas']);
   assert.equal(await run('document.activeElement.dataset.sidebarApp'), 'builtin:plugins', 'keyboard opening focuses the first app');
+  await require('./check-panel-search-field.cjs')({ run, until, window, root }, search);
+  assert.equal(await run(`getComputedStyle(document.querySelector('${search}')).outlineStyle`), 'none', 'the focused input has no nested outline');
+  await close();
+  assert.ok(await run(`document.activeElement.matches('${trigger}')`), 'Escape from search restores focus to More apps');
+  await open();
   await click(row('builtin:team'));
   await until("appEvents.some(event=>event[1]==='builtin:team') && !document.querySelector('.sidebar-app-flyout')", 'Team opens and dismisses the list');
   await open(); await fill(search, 'xyz-no-match');

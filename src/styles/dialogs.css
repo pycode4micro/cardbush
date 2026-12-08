@@ -1,5 +1,36 @@
 
 
+.panel-search-field {
+  --search-icon-size: 17px;
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  color: var(--text-mid);
+}
+.panel-search-field > svg {
+  position: absolute;
+  inset-inline-start: var(--search-field-inset, 10px);
+  width: var(--search-icon-size);
+  height: var(--search-icon-size);
+  pointer-events: none;
+}
+.panel-search-field > input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 0;
+  padding-inline: calc(var(--search-field-inset, 10px) + var(--search-icon-size) + 8px) 8px;
+  border: 0;
+  outline: none;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  cursor: text;
+}
+.panel-search-field > input::placeholder { color: var(--text-mid); }
+
 .modal-backdrop {
   position: fixed;
   inset: 32px 0 0;
