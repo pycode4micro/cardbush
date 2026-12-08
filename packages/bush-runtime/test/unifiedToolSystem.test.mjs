@@ -235,10 +235,13 @@ test('stopped scripts keep cancelled receipts and completed children remain reco
     waiting.resolve();
   }));
   const start = await f.run('run_tools', { code: 'await tools.write_file({path:"before-stop.md",content:"saved"}); return await tools.wait_for_stop({});' });
-  await waiting.promise;
+  const delivery = f.deliveries.find(item => item.id === start.result.task_id).message;
+  await Promise.race([waiting.promise, delivery.then(message => {
+    throw Error(`Script finished before reaching wait_for_stop: ${message.content}`);
+  })]);
   const stopped = await f.run('tasks', { action: 'stop', task_ids: [start.result.task_id] });
   assert.equal(stopped.result.controls[0].result.stop_requested, true);
-  const completion = JSON.parse((await f.deliveries.find(item => item.id === start.result.task_id).message).content);
+  const completion = JSON.parse((await delivery).content);
   assert.equal(completion.status, 'cancelled');
   assert.equal(completion.result.value.error.code, 'async_task_cancelled');
   const record = f.store.get('s', 't', start.result.task_id);

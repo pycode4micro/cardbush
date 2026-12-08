@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { delegatedRequestContext } from '../dist/assistantDelegationOrigins.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
+import { validateConversation } from '../dist/sessionStore.js';
 import { AssistantConversation } from '../dist/assistantConversation.js';
 import { InMemoryRuntimeEventLog, InMemoryRuntimeHost, SessionStore, ToolRegistry, SubagentTaskStore } from '../dist/index.js';
-import { assistantProfileSchema, conversationalSubagentTools, PERSONAL_ASSISTANT_SESSION as id, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import { assistantProfileSchema, conversationalSubagentTools, isAssistantPageMessage, PERSONAL_ASSISTANT_SESSION as id, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import { withToolDisplayTitle } from '../dist/toolDisplay.js';
 
 const temporary = () => mkdtempSync(join(tmpdir(), 'assistant-conversation-'));
@@ -297,7 +298,8 @@ for (const native of [false, true]) for (const scenario of [
   { status: 'running', asynchronous: true },
   { status: 'message_queued', asynchronous: true },
   { status: 'running', asynchronous: true, finishedBeforeReceipt: true },
-]) test(`assistant ${native ? 'native' : 'conversational'} delegation receipt ${scenario.status}${scenario.finishedBeforeReceipt ? ' with an already finished task' : ''} only requests undelivered results`, async t => {
+  { status: 'running', asynchronous: true, finishesDuringFinal: true },
+]) test(`assistant ${native ? 'native' : 'conversational'} delegation receipt ${scenario.status}${scenario.finishedBeforeReceipt ? ' with an already finished task' : scenario.finishesDuringFinal ? ' with a result during generation' : ''} only requests undelivered results`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const journal = new ConversationJournal(temporary()), requests = [], delegated = [], tasks = [];
   const replyStarted = gate(), releaseReply = gate();
@@ -318,7 +320,8 @@ for (const native of [false, true]) for (const scenario of [
       if (index === 0) yield* response(request, { calls: [{ id: 'probe', name: 'subagent', args: { prompt: 'Read-only probe' } }] });
       else if (index === 1) {
         replyStarted.resolve(); await releaseReply.promise;
-        yield* response(request, { text: 'Initial receipt reported.' });
+        const ready = request.messages.some(message => message.name === 'background_task_result');
+        yield* response(request, { text: ready ? 'Background result reported.' : 'Initial receipt reported.' });
       } else yield* response(request, { text: 'Background result reported.' });
     } } });
   t.after(() => { releaseReply.resolve(); assistant.close(); });
@@ -336,27 +339,107 @@ for (const native of [false, true]) for (const scenario of [
   assert.equal(Boolean(delegated[0].nativeArguments), native);
   const receipt = JSON.parse(requests[1].messages.find(message => message.toolCallId === 'probe').content);
   assert.equal(receipt.status, scenario.status);
+  validateConversation(requests[1].messages);
+  if (!scenario.asynchronous) assert.equal(receipt.finalResponse, task.finalResponse);
   // Let completion observation run while the initial reply is still in flight.
+  if (scenario.finishesDuringFinal) finish();
   t.mock.timers.tick(1200);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 2, 'a completion must not start a competing local reply');
   releaseReply.resolve(); await settle();
-  if (scenario.asynchronous && !scenario.finishedBeforeReceipt) {
+  if (scenario.asynchronous && !scenario.finishedBeforeReceipt && !scenario.finishesDuringFinal) {
     assert.equal(requests.length, 2, 'a running task must not trigger a completion request');
     finish(); t.mock.timers.tick(1200); await settle();
   }
   t.mock.timers.tick(3600);
-  const state = await settle(), expectedReplies = scenario.asynchronous ? 2 : 1;
+  const state = await settle(), laterWake = scenario.asynchronous && !scenario.finishedBeforeReceipt;
+  const expectedReplies = laterWake ? 2 : 1;
   assert.equal(requests.length, expectedReplies + 1, 'only dispatch, its reply and a genuinely pending completion may request the model');
   assert.equal(new Set(requests.map(request => request.requestId)).size, requests.length);
   assert.equal(delegated.length, 1, 'completion notification must not dispatch the task again');
   assert.deepEqual(state.entries.filter(item => item.role === 'assistant').map(item => item.content),
-    scenario.asynchronous ? ['Initial receipt reported.', 'Background result reported.'] : ['Initial receipt reported.']);
+    laterWake ? ['Initial receipt reported.', 'Background result reported.'] :
+      [scenario.finishedBeforeReceipt ? 'Background result reported.' : 'Initial receipt reported.']);
   const notices = state.entries.filter(item => item.source === 'task');
   assert.equal(notices.length, scenario.asynchronous ? 1 : 0);
   if (scenario.asynchronous) {
+    const payload = requests.at(-1).messages.find(message => message.name === 'background_task_result');
+    const wakeMessages = requests.at(-1).messages;
+    validateConversation(wakeMessages);
+    assert.throws(() => validateConversation(wakeMessages.map(m => m === payload ?
+      { role: 'tool', toolCallId: 'probe', content: m.content } : m)), /Tool result probe has no pending call/);
+    assert.equal(payload.role, 'user');
+    assert.equal(payload.visibility, 'internal');
+    assert.equal(JSON.parse(payload.content).taskId, task.taskId);
     assert.equal(requests.at(-1).messages.filter(message => message.name === 'background_task_result').length, 1);
+    if (laterWake) assert.ok(requests.at(-1).messages.some(message => message.role === 'assistant' && message.content === 'Initial receipt reported.'));
     assert.equal(JSON.parse(notices[0].content).result, task.finalResponse);
     assert.deepEqual(state.entries.at(-1).responseTo, ['receipt-input']);
   }
+});
+
+test('research then file verification continues the same Assistant transcript across a restart', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const root = temporary(), requests = [], tasks = [], profile = assistantProfileSchema.parse({});
+  const tool = conversationalSubagentTools.find(tool => tool.name === 'subagent');
+  const configured = { ...parent(), tools: [tool] };
+  const finding = '已找到可玩的 Game Jam 作品。报告链接待核验。';
+  const link = '[核查报告](./verification/game-jam.md)';
+  const start = () => {
+    const journal = new ConversationJournal(root);
+    const assistant = new AssistantConversation(journal, {
+      exists: () => true, checkpoint: () => ({}), tasks: () => tasks,
+      delegate: async () => {
+        const taskId = ['research', 'verify'][tasks.length];
+        assert.ok(taskId, 'verification must not dispatch another researcher');
+        tasks.push({ taskId, parentSessionId: id, parentTurnId: configured.turnId, originMessageIds: ['ue'],
+          childSessionId: taskId, childTurnId: taskId + '-turn', createdAt: new Date().toISOString(),
+          status: 'running', resultWatched: true });
+        return { taskId, status: 'running' };
+      },
+      provider: { async *stream(request) {
+        requests.push(request);
+        const round = requests.length;
+        if (round === 1 || round === 3) yield* response(request, { calls: [{ id: 'call-' + round,
+          name: 'subagent', args: { prompt: round === 1 ? 'Research playable examples' : 'Verify the report file' } }] });
+        else yield* response(request, { text: round === 2 ? '正在核查。' : round === 4 ? finding : link });
+      } },
+    });
+    t.after(() => assistant.close());
+    return { journal, assistant };
+  };
+  const tick = async () => { t.mock.timers.tick(1200); await new Promise(resolve => setImmediate(resolve)); };
+  let app = start();
+  app.assistant.command({ action: 'turn', sessionId: id, parent: configured, profile, entry: entry('ue', '核查 UE 游戏并给我报告') });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  Object.assign(tasks[0], { status: 'completed', finalResponse: 'Found a playable Game Jam game.' });
+  await tick();
+  assert.equal(requests.length, 4);
+  assert.equal(app.journal.read(id).at(-1).content, finding);
+  app.assistant.close();
+  Object.assign(tasks[1], { status: 'completed', finalResponse: 'File verified. ' + link });
+  app = start();
+  app.assistant.restore(configured, profile);
+  await tick();
+  const messages = requests[4].messages;
+  const facts = messages.filter(m => m.name === 'background_task_result');
+  assert.deepEqual(facts.map(m => JSON.parse(m.content).taskId), ['research', 'verify']);
+  assert.ok(facts.every(m => m.role === 'user' && m.visibility === 'internal'));
+  assert.ok(messages.indexOf(facts[0]) < messages.findIndex(m => m.content === finding));
+  assert.ok(messages.findIndex(m => m.content === finding) < messages.indexOf(facts[1]));
+  assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.toolCallId), ['call-1', 'call-3']);
+  assert.deepEqual(app.journal.read(id).filter(isAssistantPageMessage).map(e => e.content),
+    ['核查 UE 游戏并给我报告', '正在核查。', finding, link]);
+  assert.equal(app.journal.modelHistory(id).read().taskResults.length, 2);
+  app.assistant.close();
+  app = start();
+  app.assistant.restore(configured, profile);
+  await tick();
+  assert.equal(requests.length, 5);
+  assert.equal(tasks.length, 2);
+  assert.deepEqual(app.journal.modelHistory(id).read().messages.filter(m => m.role === 'assistant' && !m.toolCalls.length)
+    .map(m => m.content), ['正在核查。', finding, link]);
 });
 
 for (const native of [false, true]) for (const summaryIndex of [0, 2, 3])
@@ -432,7 +515,9 @@ test('text assistant dispatch reaches the actual child loop and reports completi
         assert.deepEqual(JSON.parse(original.content).requests.map(({ messageId, text }) => ({ messageId, text })),
           [{ messageId: 'actual-child', text: '请帮我检查文件' }]);
         assert.deepEqual(JSON.parse(original.content).laterUserMessages, []);
-        assert.ok(request.messages.every(message => !message.content.includes('换一个话题')));
+        assert.deepEqual(request.messages.filter(message => message.role === 'assistant' && !message.toolCalls.length)
+          .map(message => message.content), ['已交给后台处理。', '已了解新话题。']);
+        assert.ok(request.messages.some(message => message.role === 'user' && message.content === '换一个话题'));
         assert.equal(request.metadata.fixtureSource, 'first');
         assert.deepEqual(request.metadata.assistantEventEvidence.map(item => item.id), ['actual-child']);
         assert.equal(request.metadata.assistantUserRequest, false);

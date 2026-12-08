@@ -44,7 +44,7 @@ export function toChatCompletionsParams(request: ModelRequest, baseURL?: string)
       const content = namedMessageContent(message.name, message.content);
       messages.push(message.role === 'user' && message.images?.length
         ? { role: 'user', content: [{ type: 'text', text: content }, ...message.images.map(image => ({ type: 'image_url' as const, image_url: { url: image.url, detail: image.detail ?? 'auto' as const } }))] }
-        : { role: message.role === 'developer' ? 'system' : message.role, content });
+        : { role: message.role === 'developer' ? message.fallbackRole ?? 'system' : message.role, content });
     }
   }
   flush();

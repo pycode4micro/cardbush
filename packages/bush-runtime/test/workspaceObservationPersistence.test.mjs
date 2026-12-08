@@ -57,6 +57,101 @@ test('concurrent file scopes and sessions keep every completed observation on re
   assert.ok(!(await fs.readdir(root)).some(name => name.includes('.tmp-')));
 });
 
+test('a Windows observation rename holds back only overlapping admissions, including cancelled readers', { skip: process.platform !== 'win32' }, async t => {
+  const { root } = await fixture(t);
+  const directory = join(root, 'state'), other = join(root, 'state-sibling.txt');
+  const nested = join(directory, 'nested');
+  await fs.mkdir(nested, { recursive: true });
+  const path = join(directory, 'project-cognition.json');
+  const store = new WorkspaceObservationStore({ persistencePath: path });
+  const files = Array.from({ length: 6 }, (_, i) => join(i % 2 ? directory : nested, `file-${i}.txt`));
+  await Promise.all([...files, other].map((file, i) => fs.writeFile(file, String(i))));
+
+  const renaming = Promise.withResolvers(), release = Promise.withResolvers();
+  const originalRename = fs.rename;
+  let publishes = 0, holdingRename = false;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === path && ++publishes === 1) {
+      holdingRename = true;
+      renaming.resolve();
+      await release.promise;
+      try { return await originalRename(from, to); }
+      finally { holdingRename = false; }
+    }
+    return originalRename(from, to);
+  });
+  const pin = WorkspacePathGuard.prototype.pin;
+  t.mock.method(WorkspacePathGuard.prototype, 'pin', function (dir) {
+    if (dir === directory || dir === nested) assert.equal(holdingRename, false, 'reader attempted to pin during publication');
+    return pin.call(this, dir);
+  });
+  syncBuiltinESMExports();
+  const publishing = store.record('first', other, 'first-hash', root);
+  await Promise.race([renaming.promise, publishing.then(() => assert.fail('publication skipped rename'))]);
+  const reads = files.map((file, i) => withWorkspaceFileAccess([file], false, async () => {
+    const handle = await openWorkspaceFile(file), buffer = Buffer.alloc(1);
+    try { assert.equal((await handle.read(buffer, 0, 1, 0)).bytesRead, 1); }
+    finally { await handle.close(); }
+    assert.equal(buffer.toString(), String(i));
+    await store.record(`reader-${i}`, file, `hash-${i}`, root);
+  }));
+  const finished = Promise.allSettled([publishing, ...reads]);
+  try {
+    const controller = new AbortController(), reason = new Error('reader stopped');
+    const stopped = assert.rejects(withWorkspaceFileAccess([files[0]], false, async () => assert.fail('cancelled read was dispatched'),
+      { signal: controller.signal }), error => error === reason);
+    const independent = withWorkspaceFileAccess([other], false,
+      async () => assert.ok(holdingRename, 'sibling read remained independent'));
+    await Promise.all([stopped, independent.finally(() => controller.abort(reason))]);
+  } finally { release.resolve(); await finished; }
+  await Promise.all([publishing, ...reads]);
+  assert.equal(publishes, 7, 'one successful rename per save, without a sharing retry');
+  const restored = new WorkspaceObservationStore({ persistencePath: path });
+  for (const [i, file] of files.entries()) assert.ok(restored.matches('resumed', file, `hash-${i}`, undefined, root));
+  assert.ok(!(await fs.readdir(directory)).some(name => name.includes('.tmp-')));
+});
+
+test('Windows observation publication waits for the last overlapping scope to close', { skip: process.platform !== 'win32' }, async t => {
+  const { root, path, store } = await fixture(t);
+  const files = [join(root, 'a.txt'), join(root, 'b.txt')];
+  await Promise.all(files.map(file => fs.writeFile(file, 'verified')));
+  const entered = files.map(() => Promise.withResolvers()), released = files.map(() => Promise.withResolvers());
+  const readers = files.map((file, i) => withWorkspaceFileAccess([file], false, async () => {
+    entered[i].resolve();
+    await released[i].promise;
+  }));
+  const staged = Promise.withResolvers();
+  const write = fs.writeFile, rename = fs.rename;
+  let closed = 0, attempts = 0;
+  t.mock.method(fs, 'writeFile', async (...args) => {
+    const result = await write(...args);
+    if (String(args[0]).startsWith(path + '.tmp-')) staged.resolve();
+    return result;
+  });
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === path) { attempts++; assert.equal(closed, 2, 'tried publishing while a reader still pinned the directory'); }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  let publication;
+  try {
+    await Promise.all(entered.map((entry, i) => Promise.race([entry.promise, readers[i]])));
+    publication = store.record('writer', files[0], 'saved', root);
+    await Promise.race([staged.promise, publication]);
+    released[0].resolve();
+    await readers[0];
+    closed++;
+    assert.equal(attempts, 0);
+  } finally {
+    closed = 2;
+    for (const release of released) release.resolve();
+    await Promise.allSettled(readers);
+  }
+  await Promise.all([...readers, publication]);
+  assert.equal(attempts, 1);
+  assert.ok(new WorkspaceObservationStore({ persistencePath: path }).matches('restored', files[0], 'saved', undefined, root));
+});
+
 test('failed atomic publication preserves the old state and does not poison the next save', async t => {
   const { root, path, store } = await fixture(t);
   const source = join(root, 'source.txt');

@@ -1,5 +1,5 @@
 import { parseSshWorkspace as parseSshIdentity, sshWorkspace } from '@cardbush/bush-protocol';
-import { basename, isAbsoluteLocalPath, stripWrappingQuotes } from '../../shared/localPaths';
+import { basename, isAbsoluteLocalPath, resourceTargetKind, stripWrappingQuotes } from '../../shared/localPaths';
 
 function parseSshWorkspace(value: string) {
   try { return parseSshIdentity(value); } catch { return undefined; }
@@ -139,6 +139,7 @@ function markdownNativeBoundary(type: string) {
 
 function localFileMarkdownNodes(value: string, workspaceRoot: string): MarkdownNode[] | null {
   const matches = [
+    ...value.matchAll(/\bfile:\/\/[^\s<>()（）\[\]【】`，。；、]+/gi),
     ...value.matchAll(/ssh:\/\/[^\s<>()（）\[\]【】`]+/g),
     ...value.matchAll(windowsFilePattern),
     ...value.matchAll(relativeFilePattern),
@@ -149,15 +150,21 @@ function localFileMarkdownNodes(value: string, workspaceRoot: string): MarkdownN
   if (matches.length === 0) {
     return null;
   }
-  let cursor = 0;
+  let cursor = 0, fileUriEnd = 0;
   const result: MarkdownNode[] = [];
   for (const match of matches) {
     const index = match.index ?? 0;
-    if (index < cursor) {
+    if (index < cursor || index < fileUriEnd) {
       continue;
     }
     if (isInsideWebUrl(value, index)) {
       continue;
+    }
+    // Consume a complete URI. Its scheme and its embedded drive must never
+    // become independent path candidates, even when the URI is invalid.
+    if (/^file:\/\//i.test(match[0])) {
+      fileUriEnd = index + match[0].length;
+      if (resourceTargetKind(match[0]) !== 'local-file') continue;
     }
     const reference = localFileReference(match[0], workspaceRoot);
     if (!reference) {
@@ -236,7 +243,7 @@ function localPathFromFileUrl(value: string) {
     if (parsed.hostname) {
       return `\\\\${parsed.hostname}${pathname.replaceAll('/', '\\')}`;
     }
-    return pathname.replace(/^\/([a-zA-Z]:)/, '$1').replaceAll('/', '\\');
+    return /^\/[a-zA-Z]:\//.test(pathname) ? pathname.slice(1).replaceAll('/', '\\') : pathname;
   } catch {
     return decodeFileReference(value.replace(/^file:\/\//i, ''));
   }

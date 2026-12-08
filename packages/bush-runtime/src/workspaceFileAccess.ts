@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { ToolAdmissionContext, ToolAdmissionDecision, ToolRegistration } from './toolRegistry.js';
 import { isWithin, normalizeIdentity, resolveToolPath } from './workspaceAccessPolicy.js';
 import { WorkspacePathGuard, pathChanged } from './workspacePathGuard.js';
+import { reserveWorkspacePins } from './workspacePinScheduling.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import { SandboxFileHandle, verifyWorkspaceFileSandbox, type WorkspaceFileRevision } from './workspaceSandboxFile.js';
 import type { ExecutionSandboxStatus } from './executionSandbox.js';
@@ -66,6 +67,7 @@ export function bindWorkspaceFileAuthorization<T>(registration: ToolRegistration
       let failed = false;
       try {
         try {
+          if (access.pins) await access.pins.ready;
           for (const target of admission.targets) {
             context.signal?.throwIfAborted();
             await access.guard.pin(target.ancestor);
@@ -118,6 +120,8 @@ export async function withWorkspaceFileAccess<T>(paths: string[], writing: boole
   const linuxExecutable = options.linuxExecutable ?? process.env.CARDBUSH_BWRAP_PATH?.trim();
   const access = new WorkspaceFileAccess(targets, writing, options.signal, linuxExecutable);
   try {
+    if (access.pins) await access.pins.ready;
+    options.signal?.throwIfAborted();
     for (const target of targets) {
       await access.guard.pin(target.ancestor);
       if (identity(await stat(access.guard.directory(target.ancestor), { bigint: true })) !== target.ancestorIdentity) throw pathChanged();
@@ -138,15 +142,18 @@ export async function persistAfterWorkspaceFileAccess(owner: object, persist: ()
 
 class WorkspaceFileAccess {
   readonly guard = new WorkspacePathGuard();
+  readonly pins: ReturnType<typeof reserveWorkspacePins>;
   readonly afterClose = new Map<object, () => Promise<void>>();
   sandboxStatus?: Pick<ExecutionSandboxStatus, 'backend' | 'network'>;
   readonly #versions = new Map<string, string | undefined>();
   readonly #hashes = new Map<string, string>();
   constructor(readonly targets: Target[], readonly writing: boolean, readonly signal?: AbortSignal, readonly linuxExecutable?: string) {
+    this.pins = reserveWorkspacePins(targets, signal);
     for (const target of targets) this.#versions.set(normalizeIdentity(target.path), target.identity);
   }
   async close() {
-    await this.guard.close();
+    try { await this.guard.close(); }
+    finally { this.pins?.release(); }
     for (const persist of this.afterClose.values()) await persist();
     this.afterClose.clear();
   }

@@ -31,7 +31,7 @@ export function assistantDelegationOrigins(request?: ModelRequest) {
   return { originMessageIds: [...new Set(ids)].slice(-256) };
 }
 
-export function delegatedRequestContext(origins: ConversationEntry[], journal: ConversationEntry[]): ModelMessage {
+export function delegatedRequestContext(origins: ConversationEntry[], journal: ConversationEntry[], includePublished = false): ModelMessage {
   const reference = (entry: ConversationEntry) => ({
     messageId: entry.id, createdAt: entry.createdAt, text: entry.content.slice(0, 2000), truncated: entry.content.length > 2000,
     ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
@@ -52,5 +52,7 @@ export function delegatedRequestContext(origins: ConversationEntry[], journal: C
   return { role: 'user', name: 'delegated_user_request', visibility: 'internal', content: JSON.stringify({
     kind: 'historical_assignment', requests: origins.slice(-8).map(reference),
     laterUserMessages: later.slice(-8).map(reference),
+    ...(includePublished ? { publishedReplies: journal.filter(item => item.role === 'assistant' && item.visibility === 'conversation' &&
+      item.responseTo?.length && item.responseTo.every(id => ids.has(id))).slice(-4).map(reference) } : {}),
   }) };
 }

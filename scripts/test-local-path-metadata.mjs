@@ -19,16 +19,15 @@ const fileReferenceTranspiled = ts.transpileModule(fileReferenceSource, {
   },
 });
 const fileReferenceModule = { exports: {} };
+const localPaths = { exports: {} };
+vm.runInNewContext(ts.transpileModule(readSourceFile(path.resolve('src/shared/localPaths.ts'), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { URL, module: localPaths, exports: localPaths.exports });
 vm.runInNewContext(fileReferenceTranspiled.outputText, {
   URL,
   module: fileReferenceModule,
   exports: fileReferenceModule.exports,
-  require: name => name === '@cardbush/bush-protocol' ? protocol : ({
-    basename: (value) => value.replaceAll('\\', '/').split('/').pop() || value,
-    isAbsoluteLocalPath: (value) =>
-      /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('/'),
-    stripWrappingQuotes: (value) => value.trim().replace(/^(['"`])([\s\S]*)\1$/, '$2'),
-  }),
+  require: name => name === '@cardbush/bush-protocol' ? protocol : localPaths.exports,
 });
 const {
   localFileReference,
@@ -154,6 +153,24 @@ assert.equal(
   bareWebUrlBefore,
   'A web URL must never be interpreted as a Windows path beginning with s:/',
 );
+
+for (const [uri, expected] of [
+  ['file:///D:/reports/公开成品核查.md', 'D:\\reports\\公开成品核查.md'],
+  ['file:///D:/reports/%E5%85%AC%E5%BC%80.md', 'D:\\reports\\公开.md'],
+  ['file:///tmp/qa/report.md', '/tmp/qa/report.md'],
+  ['file://invalid-user@host/reports/private.md', null],
+]) {
+  const text = `Report: ${uri}`;
+  const tree = { type: 'paragraph', children: [{ type: 'text', value: text }] };
+  remarkLocalFileReferences({ workspaceRoot: '' })(tree);
+  if (expected) {
+    assert.equal(tree.children.length, 2);
+    assert.equal(tree.children[0].value, 'Report: ');
+    assert.equal(localFileReferenceFromHref(tree.children[1].url), expected);
+  } else {
+    assert.deepEqual(tree.children, [{ type: 'text', value: text }]);
+  }
+}
 
 const dateTableCellTree = {
   type: 'root',

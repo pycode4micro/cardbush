@@ -8,6 +8,7 @@ import type { ToolHandlerContext } from './toolRegistry.js';
 import { normalizeIdentity } from './workspaceAccessPolicy.js';
 import { workspaceEditRecoveryError } from './workspaceEditRecovery.js';
 import { persistAfterWorkspaceFileAccess } from './workspaceFileAccess.js';
+import { publishWorkspaceObservation } from './workspacePinScheduling.js';
 import { readFileBounded } from './workspaceFileRead.js';
 import { workspaceWriteFailure } from './workspaceWriteFailure.js';
 import { codedError } from './workspaceToolSupport.js';
@@ -111,10 +112,9 @@ export class WorkspaceObservationStore {
     try {
       await writeState(temporary, JSON.stringify(value), { encoding: 'utf8', flag: 'wx', mode: 0o600, flush: true });
       for (let attempt = 0; ; attempt++) {
-        try { await rename(temporary, path); break; }
+        try { await publishWorkspaceObservation(dirname(path), () => rename(temporary, path)); break; }
         catch (error) {
-          // Another concurrent file scope can still pin this directory. Retry
-          // only state publication, never the tool or its external effects.
+          // An external holder can still block the rename after local pins close.
           if (attempt >= 50 || !['EBUSY', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
           await delay(100);
         }

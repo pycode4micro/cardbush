@@ -15,6 +15,7 @@ import { ToolRegistry } from '../dist/toolRegistry.js';
 import { registerContextCompactionTool } from '../dist/contextCompaction.js';
 import { toChatCompletionsParams } from '../../bush-provider-openai/dist/chatCompletions.js';
 import { toResponsesCreateParams } from '../../bush-provider-openai/dist/responses.js';
+import { toAnthropicMessagesParams } from '../../bush-provider-openai/dist/anthropicMessages.js';
 
 const entry = (key, content = key) => ({ id: key, role: 'user', content, source: 'text', visibility: 'conversation', createdAt: new Date().toISOString() });
 const parent = { protocol: 'bush.session_turn_request.v1', requestId: 'request', sessionId: id, turnId: 'turn', model: 'fixture',
@@ -181,18 +182,87 @@ test('verification reuses its assignment brief and retains new corrections or a 
     return messages.filter(m => m.name === 'delegated_user_request').map(m => JSON.parse(m.content));
   };
   const original = await finish('result');
-  assert.equal(original.length, 1);
+  assert.deepEqual(original, [], 'a receipt for the current, uncompacted input must not reissue the user request');
+  assert.equal(requests.at(-1).messages.filter(m => m.role === 'user' && !m.name && m.content === 'assignment').length, 1);
+  const request = requests.at(-1), wake = request.messages.at(-2), fact = request.messages.at(-1);
+  assert.equal(wake.name, 'async_task_delivery');
+  assert.match(wake.content, /shown to the user = true/);
+  assert.equal(wake.role, 'developer');
+  assert.equal(fact.role, 'user');
+  assert.equal(fact.visibility, 'internal');
+  for (const [wire, noticeRole] of [[toResponsesCreateParams(request).input, 'developer'],
+    [toChatCompletionsParams(request).messages, 'user']]) {
+    assert.deepEqual(wire.slice(-2).map(m => m.role), [noticeRole, 'user']);
+    const content = wire.at(-2).content;
+    const blocks = typeof content === 'string' ? [content] : content.map(block => block.text);
+    assert.ok(blocks.some(text => text?.includes(wake.content)), 'the wire carries the complete notice with its original line breaks');
+    assert.ok(JSON.stringify(wire.at(-1).content).includes('background_task_result'));
+  }
+  const anthropic = toAnthropicMessagesParams(request);
+  assert.ok(!JSON.stringify(anthropic.system).includes(wake.content));
+  const last = anthropic.messages.at(-1);
+  assert.equal(last.role, 'user');
+  const parts = last.content.map(part => part.text);
+  assert.ok(parts.findIndex(text => text.includes(wake.content)) >= 0);
+  assert.ok(parts.findIndex(text => text.includes(wake.content)) < parts.findIndex(text => text.includes('background_task_result')));
   assert.deepEqual(await finish('verification'), original);
   app.send('separate-task'); await until(() => !app.read().busy);
   app.assistant.command({ action: 'turn', sessionId: id, entry: { ...entry('correction'), replyTo: { messageId: 'assignment' } },
     parent: { ...parent, turnId: 'correction-turn' }, profile: assistantProfileSchema.parse({}) });
   await until(() => !app.read().busy);
   const corrected = await finish('revised-result');
-  assert.equal(corrected.length, 1);
-  assert.deepEqual(corrected[0].laterUserMessages.map(m => m.messageId), ['correction']);
+  assert.deepEqual(corrected.slice(0, -1), original, 'the original published context remains in order');
+  assert.deepEqual(corrected.at(-1).laterUserMessages.map(m => m.messageId), ['correction']);
   const history = app.journal.modelHistory(id);
   history.checkpoint(history.read().messages.length, 'Prior work');
-  assert.deepEqual(await finish('post-checkpoint'), corrected);
+  assert.deepEqual(await finish('post-checkpoint'), [corrected.at(-1)]);
+});
+
+test('an identical user prompt in a later assignment cannot claim an earlier file verification', async t => {
+  const requests = [];
+  const f = fixture(t, { async *stream(request) {
+    requests.push(request); yield* reply(request, { text: 'Acknowledged.' });
+  } });
+  let app = f.create();
+  for (const key of ['first-file', 'second-file']) {
+    app.assistant.command({ action: 'turn', sessionId: id, entry: entry(key, 'Verify the file'),
+      parent: { ...parent, turnId: key }, profile: assistantProfileSchema.parse({}) });
+    await until(() => !app.read().busy);
+  }
+  app.assistant.close();
+  app = f.create();
+  app.journal.append(id, { ...entry('first-file-result'), source: 'task', visibility: 'internal', responseTo: ['first-file'] });
+  app.assistant.command({ action: 'retry', sessionId: id, parent, profile: assistantProfileSchema.parse({}) });
+  await until(() => !app.read().busy);
+  assert.equal(app.read().error, '');
+  const messages = requests.at(-1).messages;
+  assert.equal(messages.filter(m => m.role === 'user' && !m.name && m.content === 'Verify the file').length, 2);
+  const brief = JSON.parse(messages.findLast(m => m.name === 'delegated_user_request').content);
+  assert.deepEqual(brief.requests.map(m => m.messageId), ['first-file']);
+  assert.equal(messages.at(-1).content, 'first-file-result');
+});
+
+test('restart consumes a journaled result even after its worker has been removed', async t => {
+  const requests = [];
+  const f = fixture(t, { async *stream(request) {
+    requests.push(request); yield* reply(request, { text: requests.length === 1 ? 'I will check.' : 'File verified.' });
+  } });
+  let app = f.create();
+  app.send('assignment'); await until(() => !app.read().busy);
+  const receipt = { ...entry('journaled-result'), source: 'task', visibility: 'internal', responseTo: ['assignment'],
+    content: JSON.stringify({ taskId: 'verify', status: 'completed', result: 'File verified.' }) };
+  const ref = { sessionId: id, taskId: 'verify', attempt: 'original-attempt' };
+  app.journal.append(id, receipt, undefined, ref);
+  app.assistant.close();
+  for (let restart = 0; restart < 2; restart++) {
+    app = f.create(); app.assistant.restore(parent, assistantProfileSchema.parse({}));
+    await until(() => !app.read().busy);
+    assert.deepEqual(app.journal.modelHistory(id).read().taskResults, [ref]);
+    assert.equal(app.read().entries.filter(e => e.role === 'assistant' && e.content === 'File verified.').length, 1);
+    app.assistant.close();
+  }
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].messages.filter(m => m.name === 'background_task_result').map(m => m.content), [receipt.content]);
 });
 
 test('interrupted persisted tools receive an explicit unknown receipt without replaying side effects', async t => {

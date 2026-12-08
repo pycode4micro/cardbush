@@ -19,6 +19,9 @@ const instructionModelMessageSchema = z.object({
   role: z.enum(["system", "developer"]),
   content: z.string(),
   name: z.string().optional(),
+  // An in-band runtime notice can stay at its chronological position on
+  // providers without a developer role. Ordinary policy keeps its default.
+  fallbackRole: z.literal("user").optional(),
 });
 
 const userModelMessageSchema = z.object({

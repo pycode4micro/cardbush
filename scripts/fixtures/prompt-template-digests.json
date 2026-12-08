@@ -103,7 +103,14 @@
   {
     "name": "assistant-report",
     "slots": [],
-    "sha256": "592a5978129197e7f168a5eb558f0c7a8734429c3a37f9ffa3a9866d61e404f7"
+    "sha256": "9e6eb7aa83c134231d935f52d5ffd2cc3829c0bf5adbce98daff8a3ba9ac1ea1"
+  },
+  {
+    "name": "assistant-task-delivery",
+    "slots": [
+      "previouslyPublished"
+    ],
+    "sha256": "90f1cc98668e4169a64a5c28d416b6fcacd92931cf1689ce95a801f9ee964bee"
   },
   {
     "name": "outcome-verification",
@@ -165,7 +172,7 @@
     "slots": [
       "language"
     ],
-    "sha256": "198c15642f8354f6c2d802027f71c36c9d6da65de0c5fb1724a67c9db3a5d1b9"
+    "sha256": "823af6e5b28df4bf3d15a1343254173a7c05d382adc97b9679366ff732f3c093"
   },
   {
     "name": "assistant-default-persona",
@@ -200,7 +207,7 @@
     "slots": [
       "reportConversationPolicy"
     ],
-    "sha256": "cc349ec26a3fde4f5c34aaa184fd1252b6469575788c3b1fc971e6696eab1377"
+    "sha256": "484dafab83515f0148f1dfbcd4059bbca64002ec5825902dc0ad9482b0b07c9d"
   },
   {
     "name": "subagent-name-description",
@@ -242,7 +249,7 @@
   {
     "name": "assistant-tool-disclosure",
     "slots": [],
-    "sha256": "24aa92c2757c86a109cc0a151a9603acacaea7a106ccaf3b7827bf88359dc6a9"
+    "sha256": "423b7268b70ee08b430ba725900175d04ad6f3974eb6bd5e518d42c7b2449398"
   },
   {
     "name": "assistant-plugin-management",

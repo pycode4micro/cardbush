@@ -17,9 +17,10 @@ async function* answer(request, text) {
   yield {...event,sequence:0,kind:'text_delta',delta:text};
   yield {...event,sequence:1,kind:'response_completed',finishReason:'stop'};
 }
-function fixture(t, stream, terminal=false, delegate, resultDelivery, wait) {
+function fixture(t, stream, terminal=false, delegate, resultDelivery, wait, local=false) {
   const root=mkdtempSync(join(tmpdir(),'assistant-completion-')), journal=new ConversationJournal(root), requests=[];
-  const original={id:'request-a',role:'user',source:'text',visibility:'conversation',content:'Send my file',createdAt:new Date().toISOString(),botSourceRef:'webhook:a'};
+  const original={id:'request-a',role:'user',source:'text',visibility:'conversation',content:'Send my file',createdAt:new Date().toISOString(),
+    ...(!local && {botSourceRef:'webhook:a'})};
   const other={...original,id:'request-b',botSourceRef:'webhook:b',content:'Unrelated sender'};
   journal.append(id,original); journal.append(id,other); journal.modelHistory(id).append([], [original.id,other.id]);
   const task={taskId:'task-a',parentSessionId:id,parentTurnId:'p',childSessionId:'c',childTurnId:'t',createdAt:original.createdAt,
@@ -35,12 +36,17 @@ function fixture(t, stream, terminal=false, delegate, resultDelivery, wait) {
   return {assistant,journal,task,requests,update,parent,root,start:()=>assistant.restore(parent,assistantProfileSchema.parse({})),read:()=>assistant.command({action:'read',sessionId:id}),
     replies:()=>journal.read(id).filter(e=>e.role==='assistant')};
 }
-test('empty reports retry without replaying tools and stay attached to the original task after new input', async t => {
+for (const local of [false, true]) test(`${local ? 'local' : 'bridge'} empty reports retry without replaying tools and stay attached to the original task after new input`, async t => {
   let dispatches = 0, recovered = false, emptyAttempts = 0, execution;
   const f = fixture(t, async function*(request, _options, round) {
     if (!request.metadata.assistantReportId) { yield* answer(request, 'New request answered'); return; }
     assert.ok(request.messages.some(message => message.name === 'background_task_result'));
-    assert.ok(!request.messages.some(message => message.content.includes('Unrelated sender') || message.content.includes('New unrelated request')));
+    assert.ok(!request.messages.some(message => message.content.includes('Unrelated sender')));
+    assert.equal(request.messages.some(message => message.content.includes('New unrelated request')), local && recovered);
+    if (local && recovered) {
+      assert.equal(request.messages.filter(m => m.name === 'background_task_result').length, 1);
+      assert.deepEqual(JSON.parse(request.messages.at(-1).content), { results: [{ taskId: 'task-a' }] });
+    }
     assert.notEqual(request.turnId, 'p');
     const event = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
     if (round === 1) {
@@ -57,7 +63,7 @@ test('empty reports retry without replaying tools and stay attached to the origi
       emptyAttempts++;
       yield { ...event, sequence: 0, kind: 'response_completed', finishReason: 'stop' };
     }
-  }, true, async () => { dispatches++; return { status: 'recorded' }; }, undefined, async () => {});
+  }, true, async () => { dispatches++; return { status: 'recorded' }; }, undefined, async () => {}, local);
   f.start();
   await until(() => f.read().reportIssues.length === 1);
   const [issue] = f.read().reportIssues;
@@ -104,6 +110,8 @@ test('a result after publication is a legitimate later update, not text deduplic
   await until(()=>f.replies().length===1&&!f.read().busy);f.update();
   await until(()=>f.replies().length===2&&!f.read().busy);
   assert.deepEqual(f.replies().map(e=>e.content),['Same words','Same words']);
+  const brief = JSON.parse(f.requests[1].messages.find(m => m.name === 'delegated_user_request').content);
+  assert.deepEqual(brief.publishedReplies.map(reply => reply.messageId), [f.replies()[0].id]);
 });
 test('different recipients never merge into or invalidate another assignment',async t=>{
   const gate=Promise.withResolvers();let firstSignal;
@@ -113,6 +121,7 @@ test('different recipients never merge into or invalidate another assignment',as
   await until(()=>f.replies().length===2&&!f.read().busy);
   assert.deepEqual(f.replies().map(e=>e.responseTo),[['request-a'],['request-b']]);
   assert.ok(!f.requests[0].messages.some(m=>m.content.includes('bridge_delivery_result')));
+  assert.ok(!f.requests[1].messages.some(m=>m.content.includes('Reply 1') || m.content.includes('Child final report')));
 });
 test('restored related facts and terminal tasks enter one durable context commit',async t=>{
   const f=fixture(t,async function*(request){yield*answer(request,'Joined');},true);
@@ -132,6 +141,7 @@ test('Assistant receives one report policy and the verified child result in the 
     const result = request.messages.filter(message => message.name === 'background_task_result');
     assert.equal(result.length, 1);
     assert.equal(JSON.parse(result[0].content).result, receipt);
+    assert.match(request.messages.find(message => message.name === 'async_task_delivery').content, /shown to the user = false/);
     yield* answer(request, '已发送。');
   }, true);
   f.task.finalResponse = receipt;

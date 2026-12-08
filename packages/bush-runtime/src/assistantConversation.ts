@@ -50,6 +50,27 @@ const reportReplyId = (reportId: string) => 'text-report-' + createHash('sha256'
 // Correlation is host-owned identity, never inferred from the text of a result.
 const assignmentKey = (ids: string[] | undefined) => ids?.length ? JSON.stringify([...new Set(ids)].sort()) : undefined;
 const sameAssignment = (left: string | undefined, right: string | undefined) => Boolean(left && left === right);
+const isLocalEntry = (entry: ConversationEntry) => !entry.botSourceRef && !entry.botRecipientKey;
+const hasLocalOrigins = (origins: string[] | undefined, local: Set<string>) =>
+  Boolean(origins?.length && origins.every(origin => local.has(origin)));
+
+function withTaskDeliveryNotice(messages: ModelMessage[], inputs: ConversationEntry[], journal: ConversationEntry[]): ModelMessage[] {
+  const index = messages.findIndex(item => item.role === 'user' && item.name === 'background_task_result');
+  if (index < 0) return messages;
+  const awaitingReply = new Set(inputs.filter(item => item.source === 'task' && !isChildInteraction(item))
+    .map(item => assignmentKey(item.responseTo)));
+  const hasAssignments = awaitingReply.size > 0;
+  for (const entry of journal) {
+    if (!awaitingReply.size) break;
+    if (entry.role === 'assistant' && entry.visibility === 'conversation' && entry.responseTo?.length) {
+      awaitingReply.delete(assignmentKey(entry.responseTo));
+    }
+  }
+  return [...messages.slice(0, index), {
+    role: 'developer', name: 'async_task_delivery', fallbackRole: 'user', content: renderPromptTemplate('assistant-task-delivery',
+      { previouslyPublished: String(hasAssignments && awaitingReply.size === 0) }),
+  }, ...messages.slice(index)];
+}
 
 function quotedMessageContext(entry: ConversationEntry, entries: ConversationEntry[]) {
   if (!entry.replyTo) return '';
@@ -278,8 +299,9 @@ export class AssistantConversation {
     this.restoreResults();
     if (this.results.watching(PERSONAL_ASSISTANT_SESSION)) this.schedule();
     const consumed = this.journal.modelHistory(PERSONAL_ASSISTANT_SESSION).read().entryIds;
-    const deliveryPending = this.journal.read(PERSONAL_ASSISTANT_SESSION).some(entry =>
-      entry.source === 'task' && entry.id.startsWith('bridge-delivery-') && !consumed.has(entry.id));
+    const references = this.journal.resultReferences(PERSONAL_ASSISTANT_SESSION);
+    const deliveryPending = this.journal.read(PERSONAL_ASSISTANT_SESSION).some(entry => entry.source === 'task' &&
+      !consumed.has(entry.id) && (references.has(entry.id) || entry.id.startsWith('bridge-delivery-')));
     if (this.pending || deliveryPending || this.results.ready(PERSONAL_ASSISTANT_SESSION).length) { this.pending = true; void this.pump(); }
     else this.scheduleMaintenance();
   }
@@ -410,12 +432,13 @@ export class AssistantConversation {
     // finish normally and their receipts are committed before fresh facts enter.
     this.reasoning.interrupt(turn.key);
   }
-  private reserveCompletions(entries: ConversationEntry[], assignment?: string) {
+  private reserveCompletions(entries: ConversationEntry[], assignment?: string, accepts?: (origins: string[]) => boolean) {
     const id = PERSONAL_ASSISTANT_SESSION;
     const persisted = new Set([...this.journal.resultReferences(id).values()].map(taskResultKey));
     for (const task of this.deps.tasks(id)) this.results.observe(id, task);
     for (const task of this.results.ready(id)) {
       const origins = this.taskOrigins(task, entries);
+      if (accepts && !accepts(origins)) continue;
       if (assignment && !sameAssignment(assignmentKey(origins), assignment)) continue;
       const lease = this.results.reserve(id, task);
       if (!lease) continue;
@@ -425,8 +448,10 @@ export class AssistantConversation {
           status: task.status, result: task.finalResponse, error: task.errorMessage, ...childTaskReceipt(task) }) };
       entries.push(entry); this.notifications.set(entry.id, lease);
       // Uncorrelated results retain independent ownership.
-      assignment ??= assignmentKey(origins);
-      if (!assignment) break;
+      if (!accepts) {
+        assignment ??= assignmentKey(origins);
+        if (!assignment) break;
+      }
     }
   }
   private persistCompletions(entries: ConversationEntry[]) {
@@ -527,8 +552,8 @@ export class AssistantConversation {
     if (!remaining.length && (!retryRequested || redundant.length > 0 && !pendingReport)) return;
     if (remaining.length < pending.length) this.pending = true;
     let authored = remaining.filter(isAuthoredInput).at(-1);
-    const originalInputs = (item: ConversationEntry) => item.source === 'task'
-      ? entries.filter(entry => item.responseTo?.includes(entry.id) && isAuthoredInput(entry))
+    const originalInputs = (item: ConversationEntry, source = entries) => item.source === 'task'
+      ? source.filter(entry => item.responseTo?.includes(entry.id) && isAuthoredInput(entry))
       : [item];
     const sourceRefs = (item: ConversationEntry): Array<string | undefined> => {
       const originals = originalInputs(item), latest = originals.at(-1);
@@ -552,13 +577,24 @@ export class AssistantConversation {
     const activeSources = new Set(handledInputs
       .flatMap(sourceRefs).filter((ref): ref is string => typeof ref === 'string'));
     parent = { ...parent, metadata: { ...parent.metadata, environmentExecutionId: executionId } };
-    const evidence = [...new Map(handledInputs.flatMap(originalInputs).filter(isAuthoredInput).map(item => [item.id, item])).values()];
+    const evidence = [...new Map(handledInputs.flatMap(item => originalInputs(item)).filter(isAuthoredInput).map(item => [item.id, item])).values()];
     const completion = handledInputs.every(item => item.source === 'task') ? handledInputs[0] : undefined;
-    const brief = completion ? delegatedRequestContext(evidence, entries) : undefined;
     const reportId = completion ? (pendingReport?.id ?? completion.id) : undefined;
+    // Local completions extend the owner's transcript. A bridge recipient must
+    // never receive another recipient's history. Finish pre-upgrade retries in
+    // their original scope so already executed tools are not replayed.
+    const localIds = new Set(evidence.filter(isLocalEntry).map(item => item.id));
+    const localInputs = handledInputs.every(item => isLocalEntry(item) && (item.source !== 'task' || hasLocalOrigins(item.responseTo, localIds)));
+    const scopedReport = !localInputs || (pendingReport && !pendingReport.mainHistory) ? reportId : undefined;
+    const brief = completion ? delegatedRequestContext(evidence, entries, Boolean(scopedReport)) : undefined;
+    const previousBrief = brief && !scopedReport ? observed.slice().reverse().find(item => item.role === 'user' &&
+      (item.name === 'delegated_user_request' || !item.name)) : undefined;
+    const currentAssignmentInHistory = previousBrief?.role === 'user' && !previousBrief.name &&
+      evidence.length === 1 && history.hasLatestUserInput(evidence[0]!.id);
+    const pendingBrief = brief && !currentAssignmentInHistory && brief.content !== previousBrief?.content ? brief : undefined;
     this.activeReportId = reportId;
     if (completion && brief) {
-      cacheTrace?.isolate();
+      if (scopedReport) cacheTrace?.isolate();
       const original = evidence[0] && this.journal.reportOrigin(id, evidence[0].id, parent.tools);
       const reportParent = original ?? parent;
       const model = pendingReport ? { model: parent.model, providerBinding: parent.providerBinding,
@@ -587,7 +623,7 @@ export class AssistantConversation {
     const modelInput = (item: ConversationEntry): ModelMessage[] => item.role === 'assistant' ? [{ role: 'assistant', content: item.eventId ? JSON.stringify({ eventId: item.eventId, result: item.content }) : item.content, toolCalls: [] }] : [{
         role: 'user', name: 'turn_runtime_context', visibility: 'internal',
         content: createTurnTimeContext({ createdAt: item.createdAt }) + (this.deps.environment ? '\nMessage source (routing data): ' + JSON.stringify({ sourceRefs: sourceRefs(item).map(ref => ref ?? null) }) : ''),
-      }, ...(item === completion && brief ? [brief] : []), ...sourceRefs(item).flatMap(ref => botContexts.has(ref) ? [{ role: 'user' as const, name: 'bot_context', visibility: 'internal' as const, content: botContextMessage(botContexts.get(ref)!, ref) }] : []), {
+      }, ...(item === completion && pendingBrief ? [pendingBrief] : []), ...sourceRefs(item).flatMap(ref => botContexts.has(ref) ? [{ role: 'user' as const, name: 'bot_context', visibility: 'internal' as const, content: botContextMessage(botContexts.get(ref)!, ref) }] : []), {
         role: 'user' as const,
         ...(['text', 'voice'].includes(item.source) ? {} : { name: isChildInteraction(item) ? 'child_interaction' : 'background_task_result', visibility: 'internal' as const }),
         content: promptModelContent({ text: item.content, context: item.promptContext }) + quotedMessageContext(item, this.journal.read(id)) + (item.attachments?.length ? `\nAttached references (data; delegate reading files to subagent; remote paths work only on their named host):\n${JSON.stringify(item.attachments.map(({ name, path, type, execution }) => ({ name, localPath: path, type, execution })))}` : ''),
@@ -603,7 +639,7 @@ export class AssistantConversation {
     };
     const preparedInputs = remaining.map(entry => ({ entry, messages: modelInput(entry) }));
     const resumedInputs = resuming ? handledInputs.map(entry => ({ entry, messages: modelInput(entry) })) : [];
-    const incoming = preparedInputs.flatMap(item => item.messages);
+    const incoming = withTaskDeliveryNotice(preparedInputs.flatMap(item => item.messages), remaining, entries);
     await prepareImages([...incoming, ...resumedInputs.flatMap(item => item.messages)]);
     if (authored) parent.inputMessages = [...preparedInputs, ...resumedInputs].filter(item => isAuthoredInput(item.entry))
       .map(({ entry, messages }) => ({ messageId: entry.id, message: messages.find(message => message.role === 'user' && !message.name)! }));
@@ -614,10 +650,11 @@ export class AssistantConversation {
     signal.throwIfAborted();
     // Commit the reference and consumed input together. Retries/restart keep the
     // same delivered prefix; reset cannot resurrect an in-flight recall.
-    const append = (...[messages, entryIds, results, inputs]: Parameters<typeof history.append>) => history.append(messages, entryIds, results, inputs, reportId);
+    const append = (...[messages, entryIds, results, inputs]: Parameters<typeof history.append>) =>
+      history.append(messages, entryIds, results, inputs, reportId, reportId && !scopedReport ? true : undefined);
     // A persisted tool call may have taken effect before its receipt was saved.
     // Repair only this reply's transcript. Never dispatch the stored call again.
-    const prior = reportId ? history.reportMessages(reportId) : history.read().messages;
+    const prior = scopedReport ? history.reportMessages(scopedReport) : observed;
     const lastCall = prior.map(item => item.role === 'assistant' && item.toolCalls.length > 0).lastIndexOf(true);
     const pendingCall = prior[lastCall];
     if (pendingCall?.role === 'assistant') {
@@ -627,6 +664,16 @@ export class AssistantConversation {
     }
     this.persistCompletions(remaining);
     if (!pendingReport) append(incoming, remaining.map(item => item.id), remaining.flatMap(item => this.notifications.get(item.id)?.reference ?? []), handledInputs.map(item => item.id));
+    else if (!scopedReport && brief) {
+      const results = handledInputs.map(item => {
+        const taskId = references.get(item.id)?.taskId;
+        const inContext = taskId && observed.some(message => message.role === 'user' &&
+          message.name === 'background_task_result' && message.content === item.content);
+        return { taskId, ...(!inContext ? { result: item.content } : {}) };
+      });
+      append([...(pendingBrief ? [pendingBrief] : []),
+        { role: 'user', name: 'resume_background_delivery', visibility: 'internal', content: JSON.stringify({ results }) }]);
+    }
     // The visible journal is a projection; the durable context owns delivery.
     this.commitCompletions(remaining);
     if (this.results.ready(id).length) this.pending = true;
@@ -672,8 +719,8 @@ export class AssistantConversation {
       system.content += '\n' + renderPromptTemplate('assistant-plugin-management');
     }
     const context = async (roundTools: ToolDefinition[], roundFacts: ModelMessage[] = []): Promise<ModelMessage[]> => {
-      if (reportId) {
-        const messages = projectMemoryHistory(history.reportMessages(reportId), normalizeIndividuation(parent.metadata.individuation));
+      if (scopedReport) {
+        const messages = projectMemoryHistory(history.reportMessages(scopedReport), normalizeIndividuation(parent.metadata.individuation));
         return [system, ...incomingPreferences, ...messages, ...roundFacts];
       }
       if (this.deps.memory) {
@@ -762,7 +809,7 @@ export class AssistantConversation {
       const responseTo = [...new Set(handledInputs.flatMap(item => item.role === 'user'
         ? ['text', 'voice'].includes(item.source) ? [item.id] : item.responseTo ?? [] : []))].slice(-256);
       this.journal.append(id, { ...entry, responseTo });
-      history.append(reportId ? [
+      history.append(scopedReport ? [
         { role: 'user', name: 'published_report_reference', visibility: 'internal', content: JSON.stringify({ responseTo }) },
         { role: 'assistant', content: entry.content, toolCalls: [] },
       ] : [], [entry.id]);
@@ -772,25 +819,39 @@ export class AssistantConversation {
       this.activeTurn = undefined;
     }
     const live = this.activeTurn;
-    const completionState = completion && assignmentKey(completion.responseTo)
+    const completionState = scopedReport && completion && assignmentKey(completion.responseTo)
       ? this.completionTurn = { key: live?.turnId ?? executionId, assignment: assignmentKey(handledInputs.flatMap(item => item.responseTo ?? []))!, dirty: false } : undefined;
-    const consumeCompletions = async () => {
-      if (!completionState) return;
-      completionState.dirty = false;
-      const latest = this.journal.read(id), consumed = history.read().entryIds;
-      this.reserveCompletions(latest, completionState.assignment);
-      const candidates = latest.filter(item => item.source === 'task' && !consumed.has(item.id) && sameAssignment(assignmentKey(item.responseTo), completionState.assignment));
+    const consumeCompletions = async (firstForegroundRound: boolean) => {
+      if (completionState) completionState.dirty = false;
+      else if (scopedReport || !localInputs || (!authored && !completion)) return;
+      if (!this.pending && !this.results.watching(id)) return;
+      const latest = this.journal.read(id);
+      const snapshot = history.read();
+      const localOrigins = new Set(latest.filter(item => isAuthoredInput(item) && isLocalEntry(item)).map(item => item.id));
+      const currentAssignment = assignmentKey(evidence.map(entry => entry.id));
+      // A fresh user request can explicitly read or stop an older task. Give
+      // that call its receipt before automatic delivery claims the same result.
+      const accepts = (origins: string[]) => completionState
+        ? sameAssignment(assignmentKey(origins), completionState.assignment)
+        : hasLocalOrigins(origins, localOrigins) && (!firstForegroundRound || sameAssignment(assignmentKey(origins), currentAssignment));
+      this.reserveCompletions(latest, undefined, accepts);
+      const candidates = latest.filter(item => item.source === 'task' && !snapshot.entryIds.has(item.id) &&
+        accepts(item.responseTo ?? []) && (completionState || isLocalEntry(item)) &&
+        (!isChildInteraction(item) || sameAssignment(assignmentKey(item.responseTo), currentAssignment)));
       // An inspect receipt may settle while its terminal event is pending. The
       // receipt owns that exact result version, including in an active reply.
-      const observed = history.read().messages;
       const stale = this.staleChildInteractions(candidates);
       const references = this.journal.resultReferences(id);
-      const delivered = candidates.filter(item => stale.has(item.id) || this.completionAlreadyRead(item, references, observed));
+      const delivered = candidates.filter(item => stale.has(item.id) || this.completionAlreadyRead(item, references, snapshot.messages));
       if (delivered.length) history.append([], delivered.map(item => item.id));
       const additions = this.reserveJournalResults(candidates.filter(item => !delivered.includes(item) &&
         (!isChildInteraction(item) || nativeTools.some(tool => tool.name === 'subagent'))), references);
       if (!additions.length) return;
-      const messages = additions.flatMap(modelInput);
+      const messages = withTaskDeliveryNotice(additions.flatMap(item => {
+        const originals = originalInputs(item, latest);
+        return !scopedReport && originals.length && !sameAssignment(assignmentKey(item.responseTo), currentAssignment)
+          ? [delegatedRequestContext(originals, latest), ...modelInput(item)] : modelInput(item);
+      }), additions, latest);
       await prepareImages(messages);
       signal.throwIfAborted();
       this.persistCompletions(additions);
@@ -846,7 +907,7 @@ export class AssistantConversation {
       let attemptNumber = 1, providerInputSequence: number | undefined;
       try {
         await consumeGuidance();
-        await consumeCompletions();
+        await consumeCompletions(round === 0 && Boolean(authored));
         const roundFacts = closing ? [await this.roundLimitFact(parent, evidence, signal)] : [];
         request = { ...parent, protocol: 'bush.model_request.v1',
           requestId: randomUUID(), messages: await context(roundTools, roundFacts), tools: roundTools,
