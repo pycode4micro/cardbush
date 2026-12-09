@@ -13,6 +13,7 @@ import { assistantErrorText } from './assistantError';
 import { VoiceConversation, applicationVoiceSession } from '../voice/VoiceConversation';
 import type { VoiceTarget } from '../voice/voiceSession';
 import { MarkdownContent, MessageFileAttachmentStrip, MessageFileReferenceScope, MessageImageStrip, UserMessageContent } from '../chatMessages/MessageBubble';
+import { UserMessageDisclosure } from '../chatMessages/UserMessageDisclosure';
 import { LiveReply } from '../chatMessages/richBlockReveal';
 import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { FileMemoScope } from '../chatMessages/FileMemoScope';
@@ -376,7 +377,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     </section>}
     {entry.content && <div className="assistant-text-bubble">{entry.role === 'assistant'
       ? <LiveReply live={arriving.has(entry.id)}><FileMemoScope sessionId={sessionId}><MarkdownContent content={entry.content} language={language} sourceFootnotes/></FileMemoScope></LiveReply>
-      : <UserMessageContent content={entry.content} language={language}/>}</div>}
+      : <UserMessageDisclosure language={language}><UserMessageContent content={entry.content} language={language}/></UserMessageDisclosure>}</div>}
     {reaction && <button type="button" className="assistant-message-reaction" disabled={reacting}
       title={uiText(language)('assistantMessage.removeReaction', { reaction: reactionName(language, reaction) })}
       aria-label={uiText(language)('assistantMessage.removeReaction', { reaction: reactionName(language, reaction) })}

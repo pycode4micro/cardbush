@@ -3,6 +3,8 @@ import { updateResponseSpacer } from './chat/responseSpacer';
 import { suspendScrollAnchoring } from './scrollAnchoring';
 import { cancelConversationWheel } from './chat/conversationWheelScrolling';
 
+export const disclosureToggleEvent = 'cardbush:disclosure-toggle';
+
 const pendingToggleGuards = new WeakMap<HTMLElement, {
   releaseAnchoring: () => void;
   frame: number;
@@ -24,7 +26,12 @@ export function preserveScrollPositionForToggle(
     while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
   }
   const messageItem = element.closest('[data-message-id]') as HTMLElement | null;
-  if (scroller) cancelConversationWheel(scroller);
+  if (scroller) {
+    cancelConversationWheel(scroller);
+    // Give this viewport's auto-follow owner a chance to release its anchor
+    // before we measure and preserve the reader's chosen position.
+    scroller.dispatchEvent(new Event(disclosureToggleEvent));
+  }
   const anchorElement =
     (element.querySelector(
       '.assistant-completed-summary, .tool-execution-summary, .tool-change-header, .assistant-loop-history-summary',

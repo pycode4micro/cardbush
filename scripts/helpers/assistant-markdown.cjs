@@ -91,6 +91,7 @@ module.exports = async ({ read, until, win }) => {
   const header = '| 系统sku | 唯品可用实际库存数<br>(唯品仓公有可用数-唯品仓虚拟库存数) | 直播仓改sku可审单 | 直播仓需要调货 | 畅销标签 | 是否劝退 |';
   const rows = Array.from({length:12},(_,i)=>'| KXUXA25271A117'+i+' | 1 | | 需要调货 | | |');
   const sheet = [header,'| - | - | - | - | - | - |',...rows].join('\n');
+  assert.equal(await read(`!!document.querySelector('${reply} .user-message-toggle')`),false,'Assistant replies remain fully visible');
   for (const width of [810,430]) {
     win.setSize(width,bounds.height);
     await until(`innerWidth === ${width} && !!document.querySelector('.assistant-composer-dock textarea')`);
@@ -123,6 +124,24 @@ module.exports = async ({ read, until, win }) => {
     const id=await read(`fixture.entries.findLast(e=>e.content===${JSON.stringify(sent)}).id`);
     const bubble='[data-message-id="'+id+'"] .assistant-text-bubble';
     await until(`document.querySelectorAll('${bubble} tbody tr').length===12`);
+    const viewport = bubble+' .user-message-viewport', toggle = bubble+' .user-message-toggle';
+    await until(`document.querySelector('${toggle}')?.getAttribute('aria-expanded')==='false'
+      && !document.querySelector('${bubble}').getAnimations().length`);
+    const measure = () => read(`(() => {
+      const v=document.querySelector('${viewport}'), line=parseFloat(getComputedStyle(v).lineHeight);
+      return {lines:v.clientHeight/line, top:v.getBoundingClientRect().top,
+        last:v.querySelector('p:last-child').getBoundingClientRect().bottom, bottom:v.getBoundingClientRect().bottom};
+    })()`);
+    const folded = await measure();
+    assert.ok(Math.abs(folded.lines-6)<0.1 && folded.last>folded.bottom,'long sent table starts folded at six lines');
+    const toggleAndPaint = () => read(`(async () => {
+      document.querySelector('${toggle}').click();
+      for(let i=0;i<3;i++) await new Promise(requestAnimationFrame);
+    })()`);
+    await toggleAndPaint();
+    const expanded = await measure();
+    assert.ok(expanded.last<=expanded.bottom+1 && expanded.lines>6,'expansion reveals every row and the trailing note');
+    assert.ok(Math.abs(expanded.top-folded.top)<=2,'opening the latest table keeps the reading position: '+JSON.stringify({folded,expanded}));
     const displayed=await read(`(() => {
       const b=document.querySelector('${bubble}'), cells=b.querySelectorAll('th'), w=b.querySelector('.markdown-table-scroll');
       w.scrollLeft=w.scrollWidth;
@@ -132,7 +151,48 @@ module.exports = async ({ read, until, win }) => {
     assert.deepEqual([displayed.cols,displayed.br,displayed.note],[6,true,note]);
     assert.equal(displayed.contained,true,'the bubble and transcript keep their width');
     assert.equal(displayed.left>0,width===430,'only the narrow sent table needs horizontal scrolling');
+    // Scroll to the lower control as a reader would when finishing the table.
+    const buttonTop = () => read(`document.querySelector('${toggle}').getBoundingClientRect().top`);
+    await read(`(() => { const list=document.querySelector('${toggle}').closest('.message-list'); list.scrollTop=list.scrollHeight; })()`);
+    const beforeCollapse = await buttonTop();
+    await toggleAndPaint();
+    assert.equal(await read(`document.querySelector('${toggle}').getAttribute('aria-expanded')`),'false');
+    assert.ok(Math.abs((await buttonTop())-beforeCollapse)<=2,'collapsing at the bottom keeps the control in place');
   }
+  // The same single paragraph fits at desktop width and folds solely due to
+  // wrapping in a narrow pane. Widening the pane must remove the toggle.
+  const reflow='[data-message-id="wrap-only"]';
+  await read(`fixture.entries.push({id:'wrap-only',role:'user',source:'text',visibility:'conversation',
+    createdAt:new Date().toISOString(),content:${JSON.stringify('检查表格里面的数据。'.repeat(18))}});void 0`);
+  await until(`document.querySelector('${reflow} .user-message-toggle')?.getAttribute('aria-expanded')==='false'`);
+  assert.equal(await read(`getComputedStyle(document.querySelector('${reflow} p')).lineHeight`),
+    await read(`getComputedStyle(document.querySelector('${reflow} .user-message-viewport')).lineHeight`),
+    'the preview height matches the rendered lines of text');
   win.setBounds(bounds);
-  console.log('Assistant Markdown passed: visible controls, local scroll, exact copy, wrapping and transcript focus.');
+  await until(`innerWidth===${bounds.width} && !!document.querySelector('${reflow} p') && !document.querySelector('${reflow} .user-message-toggle')`);
+  // Exercise the Assistant's real composer and journal handoff. The shared
+  // pasted-text suite covers the disk store behind this desktop bridge.
+  await read(`cardbushDesktop.pastedTextAttachments = {
+    create: async text => { fixture.cachedTable=text; return {id:'sheet',name:'sheet.txt',path:'C:/fixture/sheet.txt',size:text.length}; },
+    retain: async ids => { fixture.retainedPaste=ids; }
+  }; void 0`);
+  const input='.assistant-composer-dock textarea';
+  await read(`document.querySelector('${input}').focus()`);
+  await win.webContents.insertText('请核对附件');
+  await until(`document.querySelector('${input}')?.value==='请核对附件'`);
+  await read(`(() => {
+    const rows=Array.from({length:201},(_,i)=>'<tr><td>SKU'+i+'</td><td>42</td></tr>');
+    const clip=new DataTransfer(); clip.setData('text/html','<table><tr><th>SKU</th><th>数量</th></tr>'+rows.join('')+'</table>');
+    document.querySelector('${input}').dispatchEvent(new ClipboardEvent('paste',{clipboardData:clip,bubbles:true,cancelable:true}));
+  })()`);
+  await until(`!!document.querySelector('.assistant-composer-dock [data-pasted-text]')`);
+  const cached=await read('fixture.cachedTable');
+  assert.equal(cached.split('\n').length,203);
+  assert.match(cached,/\| SKU200 \| 42 \|$/);
+  await read(`document.querySelector('${input}').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))`);
+  await until(`fixture.entries.at(-1)?.content==='请核对附件' && fixture.entries.at(-1)?.attachments?.length===1`);
+  assert.deepEqual(await read('fixture.retainedPaste'),['sheet']);
+  assert.equal(await read('fixture.entries.at(-1).attachments[0].path'),'C:/fixture/sheet.txt');
+  await read('delete cardbushDesktop.pastedTextAttachments');
+  console.log('Assistant Markdown passed: code controls, table editing, user message folding, scroll anchors and large pasted-table attachments.');
 };

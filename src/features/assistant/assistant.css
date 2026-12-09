@@ -42,7 +42,7 @@
 .assistant-message-user { margin-left:auto; }
 .assistant-message-user:has(>.user-message-attachments) { width:100%; align-items:flex-end; }
 .assistant-message-user>.assistant-text-bubble { width:fit-content; background:color-mix(in srgb,var(--accent, #7297bd) 40%,var(--surface,#8882)); }
-.assistant-message-user p { margin:0; white-space:pre-wrap; line-height:1.65; }
+.assistant-message-user p { margin:0; white-space:pre-wrap; }
 .assistant-time-separator { width:min(100%,var(--chat-track-width,704px)); margin:8px auto 18px; text-align:center; color:var(--text-soft); font-size:11px; line-height:1.5; }
 .assistant-message-delivery,.assistant-message-retry { align-self:flex-end; margin:5px 14px 0; font:inherit; font-size:11px; color:var(--text-soft); }
 .assistant-message-delivery { position:absolute; top:100%; right:0; }

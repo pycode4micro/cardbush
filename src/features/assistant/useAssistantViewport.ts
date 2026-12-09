@@ -5,6 +5,7 @@ import { conversationWheelWasRouted } from '../chat/conversationWheelScrolling';
 import { scrollDebug, scrollDebugEnabled } from '../chat/scrollDebug';
 import { windowScrollDiagnosticsActive } from '../chat/windowScrollDiagnostics';
 import { suspendScrollAnchoring } from '../scrollAnchoring';
+import { disclosureToggleEvent } from '../preserveScrollPosition';
 import { watchRichBlockOpening } from '../chatMessages/richBlockReveal';
 import { PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
 
@@ -97,6 +98,7 @@ export function useAssistantViewport({ active, bodyRef, dockRef, scrollerRef, re
       }
     };
     const detach = (reason: string) => { motion.cancel(); releaseAnchoring(); following.current = false; trace(reason); };
+    const toggle = () => detach('disclosure-toggle');
     const stopWatchingBlocks = watchRichBlockOpening(scroller, () => {
       if (following.current && !motion.isActive()) detach('rich-block-opening');
     });
@@ -125,6 +127,7 @@ export function useAssistantViewport({ active, bodyRef, dockRef, scrollerRef, re
         !(atBottom() && ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) && !event.shiftKey)) detach('keyboard');
     };
     scroller.addEventListener('scroll', scroll, { passive: true });
+    scroller.addEventListener(disclosureToggleEvent, toggle);
     scroller.addEventListener('wheel', wheel, { passive: true });
     scroller.addEventListener('pointerdown', down);
     window.addEventListener('pointermove', move);
@@ -134,6 +137,7 @@ export function useAssistantViewport({ active, bodyRef, dockRef, scrollerRef, re
     scroller.addEventListener('keydown', key);
     return () => {
       stopWatchingBlocks();
+      scroller.removeEventListener(disclosureToggleEvent, toggle);
       motion.cancel(); scroller.removeEventListener('scroll', scroll); scroller.removeEventListener('wheel', wheel);
       scroller.removeEventListener('pointerdown', down); scroller.removeEventListener('keydown', key);
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
