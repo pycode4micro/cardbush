@@ -1,6 +1,6 @@
 # Create and edit Home components
 
-For requests such as “change the scores component on the Components tab”, work on the installed widget in the current desktop profile. Discover `read_home_component`, `edit_home_component` and `preview_home_component`. Do not patch CardBush source/build output, databases, single-instance locks or global network policy, or start another client to edit a widget.
+For requests such as “change the scores component on the Components tab”, the local Assistant or desktop conversation with subagents enabled delegates to the [built-in CardBush Agent](assistant.md#内置-cardbush-agent) with `agent_id="builtin.cardbush"`. The Agent uses `read_home_component`, `edit_home_component` and `preview_home_component` on the installed widget in the current desktop profile. Do not patch CardBush source/build output, databases, single-instance locks or global network policy, or start another client to edit a widget.
 
 Choose Components on the new tab start page to open a separate tab containing only pinned widgets. Both the conversation side panel and the personal tab workspace support this. Manage placement and sizing in More apps → Components.
 

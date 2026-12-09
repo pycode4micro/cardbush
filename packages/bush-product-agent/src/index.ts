@@ -61,6 +61,7 @@ export interface ProductAgentTurnInput {
   individuation?: IndividuationSettings;
   model: string;
   providerBinding?: RuntimeProviderBindingRef;
+  desktopConversation?: boolean;
   tools: ToolDefinition[];
   projectDir?: string;
   workspaceDir?: string;
@@ -161,6 +162,7 @@ function createBaseProductAgentTurnRequest(
     permissionMode: input.permissionMode,
     metadata: {
       source: "cardbush_product_agent",
+      ...(input.desktopConversation ? { desktopConversation: true } : {}),
       environmentContext: true,
       systemPolicy: { id: 'cardbush.product', version: '10' },
       mcpCatalogUpdates: 'additions',

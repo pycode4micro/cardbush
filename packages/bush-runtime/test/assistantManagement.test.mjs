@@ -432,7 +432,7 @@ test('Assistant plans use task-specific revision checks and clear durably on res
   assert.equal(replacement.revision, 1); assert.notEqual(replacement.plan.plan_id, first.plan.plan_id);
 });
 
-test('Assistant uses the local plugin lifecycle tool through its existing permission and receipt pipeline', async t => {
+test('Assistant cannot invoke a migrated plugin lifecycle tool through a stale catalog or a recalled schema', async t => {
   const f = await fixture(t), performed = [];
   const name = 'mcp__cardbush_management__uninstall_plugin';
   f.registry.register({
@@ -448,21 +448,13 @@ test('Assistant uses the local plugin lifecycle tool through its existing permis
     execute: ({ input }) => { performed.push(input.plugin_id); return { status: 'uninstalled', plugin_id: input.plugin_id }; },
   });
   const schema = await f.invoke('get_tool_schema', { name });
-  assert.equal(schema.matches[0].name, name);
-  assert.ok(!f.requests.at(-1).tools.some(tool => tool.name === name), 'marketplace tool schemas are loaded on demand');
-  const requested = await f.begin('call_tool', { name, arguments: { plugin_id: 'isolated-test' } });
-  await until(async () => {
-    const current = await f.read();
-    if (!current.busy) assert.fail(JSON.stringify({ receipt: f.results.get(requested), error: current.error, performed }));
-    return current.management.permissions.length === 1;
-  });
-  assert.deepEqual(performed, []);
-  await f.answer((await f.read()).management.permissions[0], 'allow_once');
-  assert.equal((await f.complete(requested)).status, 'uninstalled');
-  assert.deepEqual(performed, ['isolated-test']);
+  assert.ok(schema.status === 'failed' || schema.matches?.length === 0, JSON.stringify(schema));
+  assert.equal((await f.invoke('call_tool', { name, arguments: { plugin_id: 'isolated-test' } })).code, 'tool_not_exposed');
+  assert.ok(!f.requests.at(-1).tools.some(tool => tool.name === name));
   const restricted = await f.invoke(name, { plugin_id: 'isolated-test' }, { metadata: { toolExecutionPolicy: 'web_restricted' } });
   assert.equal(restricted.code, 'tool_unavailable');
-  assert.deepEqual(performed, ['isolated-test']);
+  assert.deepEqual(performed, []);
+  assert.deepEqual((await f.read()).management.permissions, []);
 });
 
 for (const decision of ['deny', 'cancel', 'allow_once', 'allow_session', 'reset']) test(`management permission ${decision} follows the host broker and records the actual outcome`, async t => {

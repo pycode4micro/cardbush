@@ -30,8 +30,8 @@
 
 插件安装和部署一样，由明确的用户任务触发，按目标主机执行。Agent 连接设置只管理连接；连接、重连、保存设置或读取目录不会复制本机插件、独立技能或启用状态。旧自动同步开关已退出使用，不引导用户寻找“同步”按钮。
 
-1. 用 `search_plugins({mode:"plugins",query})` 查目标宿主上的已安装包，返回准确 ID、版本和启用状态。个人包可能覆盖同 ID 的内置包。找市场候选用 `list_plugin_marketplaces` 返回的源和插件 ID；查工具入口用 `mcp` 模式。
-2. 在本地 Assistant 中，市场查询和版本比对由本地子 Agent 执行。父 Assistant 通过 `get_tool_schema` 和返回的调用方式使用 `mcp__cardbush_management__install_plugin`。普通会话按其暴露的管理工具操作。市场来源用 `source: {kind: "marketplace", source_id}`，本地包用 `source: {kind: "local", path}`，路径为目标宿主上的插件目录或 ZIP。若需人工操作，从插件页选市场条目或「从本地安装插件」。
+1. CardBush Agent 通过 `list_installed_plugins` 读取准确的插件 ID、版本和启用状态。普通任务可用 `search_plugins({mode:"plugins",query})` 查当前宿主库存。个人包可能覆盖同 ID 的内置包。找市场候选用 `list_plugin_marketplaces` 返回的源和插件 ID。
+2. 本机 Assistant 和启用了子 Agent 的桌面普通会话将市场查询、版本比对和安装交给内置 [CardBush Agent](assistant.md#内置-cardbush-agent)。该 Agent 直接使用已声明的 `mcp__cardbush_management__install_plugin`。市场来源用 `source: {kind: "marketplace", source_id}`，本地包用 `source: {kind: "local", path}`，路径为目标宿主上的插件目录或 ZIP。桌面也可从插件页选市场条目或「从本地安装插件」。
 3. 更新前通过 `inspect_plugin` 读取同一来源的 `installed_version` 和 `candidate_version`，供 `install_plugin` 的 `update` 参数使用。更新沿用原有配置与凭据。`already_installed` 表示保留了已安装包，版本变化以回执为准。
 4. 读取安装后的清单、安装/启用状态和实际 skill/MCP 发现结果；宿主自动发现目录变更。插件版本或包内服务代码变化会让该插件的本地 MCP 重连，不要求重启 CardBush；文档、图标或缓存变化不重启服务。遇到正在运行的 Turn，排队的更新在任务结束后自动应用；报告待生效并结束本轮，随后验证实际发现结果，不在同一活动轮内反复等待或中断用户当前工作。
 5. 包中含 Hook 时，检查其定义是否已经在插件详情中由用户审核并信任。安装/启用与 Hook 信任分别生效；定义变更后旧信任失效，未审核的 Hook 保持跳过。报告实际状态，不代写信任配置。
@@ -62,7 +62,7 @@
 ## 停用与卸载
 
 - 停用：保持 `installed=true`，设置 `enabled=false`。
-- 卸载：先用 `search_plugins` 的 `plugins` 模式核对准确 ID，使用 `uninstall_plugin({plugin_id})` 或插件页的卸载入口。宿主先停止相关服务，再移除个人安装目录、插件专属数据、配置及凭据；共享账户与独立 MCP 保留。内置组件只能停用。
+- 卸载：CardBush Agent 用 `list_installed_plugins` 核对准确 ID，再调用 `uninstall_plugin({plugin_id})`。桌面也可用插件页的卸载入口。宿主先停止相关服务，再移除个人安装目录、插件专属数据、配置及凭据，共享账户与独立 MCP 保留。内置组件只能停用。
 - `removal_pending` 表示宿主已记录待移除，待相关调用结束后才能完成，可以用相同 ID 重试。`uninstalled` 表示宿主确认已移除，`already_absent` 表示已不存在。不能仅将 installed/enabled 改为 false 冒充文件移除。
 - 当前版本若未暴露可调用的卸载入口，如实说明缺口；在代码开发任务中复用现有 Product Host 实现补接入口。不要伪造成功、将停用冒充卸载，或绕过宿主直接热改配置文件。
 - CardBush 自身窗口受 Computer Use 保护。缺少可调用的卸载入口时，用户可以在「更多应用 → 插件」卸载。

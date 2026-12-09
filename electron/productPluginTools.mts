@@ -38,7 +38,7 @@ export function registerProductPluginTools(server: McpServer, getHost: () => Pro
   };
 
   server.registerTool('list_plugin_marketplaces', {
-    description: 'Find plugins available for installation from the CardBush marketplaces already configured on this host. Omit source_id to list sources, then supply one source_id and optionally a query or offset for its entries. Use the returned exact plugin_id and source_id with install_plugin. Use search_plugins in plugins mode to read the installed catalog.',
+    description: 'Find plugins available for installation from configured CardBush marketplaces. Omit source_id to list sources, then supply one source_id and optionally a query or offset for its entries. Use the returned exact plugin_id and source_id with install_plugin. list_installed_plugins reports the local installed catalog.',
     inputSchema: z.strictObject({
       source_id: sourceId.optional(),
       query: z.string().trim().max(200).optional(),
@@ -65,7 +65,7 @@ export function registerProductPluginTools(server: McpServer, getHost: () => Pro
   }));
 
   server.registerTool('inspect_plugin', {
-    description: 'Compare one CardBush plugin with a specific candidate before a requested update. Supply a configured marketplace or absolute candidate package folder or ZIP. For the currently installed version or state alone, use search_plugins in plugins mode and use its installed catalog result.',
+    description: 'Compare one CardBush plugin with a specific candidate before a requested update. Supply a configured marketplace or absolute candidate package folder or ZIP. list_installed_plugins reports the currently installed version and state.',
     inputSchema: packageInput,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, async (input) => result(async () => {
@@ -114,7 +114,7 @@ export function registerProductPluginTools(server: McpServer, getHost: () => Pro
   }));
 
   server.registerTool('uninstall_plugin', {
-    description: 'Uninstall exactly one user-installed CardBush plugin on this host using its plugin_id from search_plugins in plugins mode. Stops its services and removes the package, plugin-specific data and credentials through the product lifecycle. Bundled plugins are protected. If removal_pending is returned, the package still exists; retry after the blocking work has settled. Shared accounts and unrelated MCP services are preserved.',
+    description: 'Uninstall exactly one user-installed CardBush plugin on this host using its exact installed plugin_id. Stops its services and removes the package, plugin-specific data and credentials through the product lifecycle. Bundled plugins are protected. If removal_pending is returned, the package still exists; retry after the blocking work has settled. Shared accounts and unrelated MCP services are preserved.',
     inputSchema: z.strictObject({ plugin_id: pluginId }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ plugin_id }, context) => result(() => getHost().uninstallPluginForTool(plugin_id, context.mcpReq.signal)));

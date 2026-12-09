@@ -10,17 +10,13 @@ import { synchronizeMcpDiscovery } from './mcpToolDiscovery.js';
 import { projectBuiltinDefinitions } from './builtinToolDisclosure.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
 import { pluginCommandDeniesTool } from './pluginCommandTools.js';
-import { assistantAssetTools } from './assetTools.js';
 
 const allowed = new Set<string>(ASSISTANT_MANAGEMENT_TOOLS);
 const disclosureNames = ['get_tool_schema', 'call_tool'] as const;
 const disclosureDescriptions = {
-  get_tool_schema: 'Read complete definitions for Assistant-owned management tools and advanced actions, including local asset tools (asset_search, asset_submit, asset_checkout, asset_assign_project) and local plugin changes (mcp__cardbush_management__install_plugin, mcp__cardbush_management__uninstall_plugin) when available. Pass one exact name or up to 16 names. Use the returned invocation.',
+  get_tool_schema: 'Read complete definitions for Assistant-owned management tools and advanced actions. Pass one exact name or up to 16 names. Use the returned invocation.',
   call_tool: 'Invoke an Assistant-owned management tool or advanced action using its exact name and the arguments returned by the complete definition. Load that definition in an earlier round. All existing permissions and receipts apply.',
 } satisfies Record<(typeof disclosureNames)[number], string>;
-// The parent owns requested lifecycle changes. The child owns package discovery
-// and verification, including the version comparison needed for an update.
-const productPluginMutationTools = new Set(['install_plugin', 'uninstall_plugin']);
 
 /** Uses the ordinary validators, permission grants and receipts, without a child or a second scheduler. */
 export class AssistantManagement {
@@ -65,8 +61,7 @@ export class AssistantManagement {
     const catalog = this.options.registry.definitions().filter(tool => allowed.has(tool.name) ||
       (localOwner && !parent.metadata.assistantReportId && tool.name === 'read_conversation_history') ||
       parent.metadata.toolExecutionPolicy !== 'web_restricted' && (this.isBridgeTool(tool.name) ||
-        this.isProductPluginMutation(tool.name, parent) || localOwner &&
-        (tool.name === 'search_plugins' || assistantAssetTools.has(tool.name))));
+        localOwner && tool.name === 'search_plugins'));
     return catalog.filter(tool => parent.tools.some(item => item.name === tool.name) &&
       this.options.registry.resolve(tool.name)?.modelAvailable?.(request) !== false);
   }
@@ -75,18 +70,9 @@ export class AssistantManagement {
     return registration?.registrationOwner === `bridge:${PERSONAL_ASSISTANT_SESSION}` &&
       registration.manifest?.operation === 'bridge.plugin.call' && registration.mcpHook?.modelVisible !== false;
   }
-  private isProductPluginMutation(name: string, parent: RuntimeSessionTurnRequest) {
-    if (parent.metadata.botSourceRef || (Array.isArray(parent.metadata.botSourceRefs) && parent.metadata.botSourceRefs.length)) return false;
-    const registration = this.options.registry.resolve(name);
-    return registration?.registrationOwner === 'runtime_mcp' && registration.mcpHook?.server === 'cardbush_management' &&
-      registration.mcpHook.modelVisible !== false && productPluginMutationTools.has(registration.mcpHook.tool);
-  }
   projectModelDefinitions(parent: RuntimeSessionTurnRequest, tools: ToolDefinition[], fallbackTools: ReadonlySet<ToolDefinition>) {
-    const hasDisclosure = disclosureNames.every(name => tools.some(tool => tool.name === name));
-    const visible = tools.filter(tool => !this.isProductPluginMutation(tool.name, parent) &&
-      !(hasDisclosure && assistantAssetTools.has(tool.name) && this.options.registry.resolve(tool.name)?.deferredSchema));
-    const request: ModelRequest = { ...parent, protocol: 'bush.model_request.v1', messages: [], tools: visible };
-    return projectBuiltinDefinitions(this.options.registry, request, visible, fallbackTools);
+    const request: ModelRequest = { ...parent, protocol: 'bush.model_request.v1', messages: [], tools };
+    return projectBuiltinDefinitions(this.options.registry, request, tools, fallbackTools);
   }
   private disclosureDefinitions(parent: RuntimeSessionTurnRequest) {
     if (parent.sessionId !== PERSONAL_ASSISTANT_SESSION || parent.metadata.agentRole === 'child' ||
@@ -100,20 +86,20 @@ export class AssistantManagement {
     return definitions.length === disclosureNames.length ? definitions : [];
   }
   delegationWithDisclosure(parent: RuntimeSessionTurnRequest, nativeTools: ToolDefinition[]) {
-    const ownsDeferredTools = this.definitions(parent).some(tool => assistantAssetTools.has(tool.name) || this.isProductPluginMutation(tool.name, parent));
-    return nativeTools.length || ownsDeferredTools ? [...nativeTools, ...this.disclosureDefinitions(parent)] : nativeTools;
+    const hasManagementSchemas = this.definitions(parent).some(tool => {
+      const registration = this.options.registry.resolve(tool.name);
+      return registration?.deferredSchema || registration?.projectModelDefinition || this.isBridgeTool(tool.name);
+    });
+    return nativeTools.length || hasManagementSchemas ? [...nativeTools, ...this.disclosureDefinitions(parent)] : nativeTools;
   }
   private disclosureRequest(parent: RuntimeSessionTurnRequest, request: ModelRequest, nativeTools: ToolDefinition[]): ModelRequest {
-    // Host-owned bridge and plugin management registrations can run directly
-    // through the normal permission and execution pipeline.
     const candidates = [...nativeTools, ...this.definitions(parent), ...this.disclosureDefinitions(parent)];
     const hasTool = (name: string) => request.tools.some(item => item.name === name);
     const scope = { hasTool, canRecall: disclosureNames.every(hasTool) };
     const tools = candidates.flatMap(tool => {
       const registration = this.options.registry.resolve(tool.name);
-      const productPlugin = this.isProductPluginMutation(tool.name, parent);
-      return registration && (!registration.mcpHook || this.isBridgeTool(tool.name) || productPlugin) && parent.tools.some(item => item.name === tool.name) &&
-        registration.modelAvailable?.(request) !== false && (productPlugin || hasTool(tool.name) ||
+      return registration && (!registration.mcpHook || this.isBridgeTool(tool.name)) && parent.tools.some(item => item.name === tool.name) &&
+        registration.modelAvailable?.(request) !== false && (hasTool(tool.name) ||
           scope.canRecall && (registration.deferredSchema || registration.projectModelDefinition?.(registration.definition, scope) === null))
         ? [registration.definition] : [];
     });
@@ -150,7 +136,7 @@ export class AssistantManagement {
       : this.definitions(parent).some(tool => tool.name === call.name))) throw Object.assign(Error('This tool is not available to the assistant.'), { code: 'tool_not_exposed' });
     const executionRequest: ModelRequest = disclosure ? this.disclosureRequest(parent, request, nativeTools)
       : { ...request, tools: [...parent.tools, ...this.definitions(parent).filter(tool => !parent.tools.some(item => item.name === tool.name))], requestCapabilities: parent.requestCapabilities };
-    if (this.isBridgeTool(call.name) || this.isProductPluginMutation(call.name, parent)) synchronizeMcpDiscovery(this.options.registry, executionRequest, request.messages);
+    if (this.isBridgeTool(call.name)) synchronizeMcpDiscovery(this.options.registry, executionRequest, request.messages);
     const identity = { requestId: request.requestId, sessionId: parent.sessionId, turnId: parent.turnId, round: round + 1, ordinal };
     this.identities.set(call.id, identity);
     if (typeof parent.metadata.environmentExecutionId === 'string') this.executions.set(call.id, parent.metadata.environmentExecutionId);

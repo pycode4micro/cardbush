@@ -1,6 +1,15 @@
 # 通过对话接入 CardBush Webhook
 
-Webhook 默认绑定所在宿主的 Assistant（`personal-assistant`）。在桌面「连接服务」里，用户也可以为新连接选择「独立子代理」，填写角色名称与说明。角色的来信和回复只走该连接，不进入个人 Assistant 或普通会话。已有微信／飞书桥默认仍走 Assistant；实现游戏席位、客服入口等文本角色，见[通用 HTTP 接口](webhook-http.md)。
+Webhook 默认绑定所在宿主的 Assistant（`personal-assistant`）。桌面也支持把新连接绑定到「独立子代理」，供游戏、客服和其他服务直接收发角色文本。已有微信或飞书桥继续使用原 Assistant 绑定。 [通用 HTTP 接口](webhook-http.md)
+
+## 独立子代理接入外部服务
+
+1. 在运行 CardBush 的桌面打开「个人资料 → Webhook 连接」。同机服务先提交配对申请，再在对应申请的「消息接收方」选「独立子代理」。已有服务也可打开「手动配置（高级）」新建连接。交互式 CLI 的 `/webhook connect` 用于批准个人 Assistant 连接。
+2. 填写「角色名称」和「角色说明」。不同角色使用不同连接。例如游戏服务可为每个席位建一条连接，每次只发送该角色能看到的信息。
+3. 服务端保存接收地址和令牌。只需查询答复时可留空回复 Webhook 地址。需要主动接收答复时填写可达的回调地址和认证头。
+4. 用同一组 `conversationId` 和 `senderId` 连续发送两条测试消息，分别查询终态，确认第二条能接续前文。再换一个对话 ID 验证新上下文。连接列表显示「可接收消息」表示入口已启用，端到端接通以消息回执中的 `completed` 和 `reply` 为准。 [消息身份和终态](webhook-http.md#2-独立子代理的会话和回执)
+
+独立角色只有文本收发能力，使用自己的子会话。需要通过桥操作平台工具或发送文件时，使用个人 Assistant 连接并配置桥声明的能力。角色名称或说明需要修改时，撤销旧连接并建立新连接。
 
 ## 微信和飞书快捷接入
 
@@ -30,7 +39,7 @@ Webhook 默认绑定所在宿主的 Assistant（`personal-assistant`）。在桌
    npm link --ignore-scripts
    ```
 
-4. **让用户把本次申请绑定到 Assistant。** App 从侧栏左下角打开「个人资料 → Webhook 连接」，选择刚启动的「微信服务」或「飞书服务」，点击「连接」。CLI 输入 `/webhook`，刷新并选择该服务。斜杠命令由交互式 CardBush CLI 处理，通过普通聊天消息、系统 shell 或 `--prompt` 发送不会执行绑定。当前模型没有直接批准配对的工具。用户只需完成这个宿主动作；地址和令牌由桥交换。Webhook 来信以完全访问权限执行，因此请核对桥和被允许的外部发送者。
+4. **让用户把本次申请绑定到 Assistant。** App 从侧栏左下角打开「个人资料 → Webhook 连接」，选择刚启动的「微信服务」或「飞书服务」，点击「连接」。CLI 输入 `/webhook`，刷新并选择该服务。斜杠命令由交互式 CardBush CLI 处理，通过普通聊天消息、系统 shell 或 `--prompt` 发送不会执行绑定。当前模型没有直接批准配对的工具。用户只需完成这个宿主动作；地址和令牌由桥交换。个人 Assistant 连接的 Webhook 来信以完全访问权限执行，因此请核对桥和被允许的外部发送者。
 5. **完成平台身份验证。** 微信首次用手机扫描桥终端显示的二维码，`wait` 表示仍在等扫码。飞书首次在桥的交互终端填写企业自建机器人 App ID 和 App Secret，保持桥运行，在飞书后台开启长连接并订阅 `im.message.receive_v1`，配置权限、发布应用并把自己纳入可用范围；首次私聊机器人发送“连接 ”加终端中的 8 位配对码。让用户在对应终端或平台处理凭据，不要要求粘贴到对话。平台详细步骤见[微信桥](https://github.com/pycode4micro/cardbush-bridges/blob/main/docs/weixin.md)和[飞书桥](https://github.com/pycode4micro/cardbush-bridges/blob/main/docs/feishu.md)。
 
 ## 从用户的消息验收

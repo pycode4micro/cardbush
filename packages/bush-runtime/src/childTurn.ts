@@ -24,6 +24,7 @@ import { decodeCleanAgentSettings, type CleanAgentSettings, type SubagentModelSe
 import { childSubmission, childExecutionFacts } from './teamSubmission.js';
 import { hasReportDeliveryPolicy } from './deliveryGuidance.js';
 import type { ForkContextPool } from './forkContext.js';
+import { isCardBushManagedConversation } from './cardbushAgent.js';
 
 export interface ChildTurnResult {
   terminal: RuntimeEvent;
@@ -229,6 +230,7 @@ export function buildChildTurnRequest(input: {
       agentRole: "child",
       inheritedPluginDiscovery: !input.allowedToolNames && !input.toolAllowlist && !input.metadata.pluginAgentId &&
         parentRequest.metadata.mcpCatalogUpdates === 'additions' && parentRequest.metadata.mcpPluginDiscovery !== false,
+      cardBushManagedConversation: isCardBushManagedConversation(parentRequest),
       parentSessionId: input.context.sessionId,
       parentTurnId: input.context.turnId,
       permissionRouting,

@@ -1,6 +1,7 @@
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
 import { taskReceiptDelivery, withAutomaticChildResult } from './taskResultDelivery.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
+import { CARDBUSH_AGENT_ID, canDispatchCardBushAgent } from './cardbushAgent.js';
 import { registerTeamSubmission, childSubmission, childExecutionFacts } from './teamSubmission.js';
 import { uiText, resolveUiLanguage } from '@cardbush/platform/i18n';
 import { randomUUID, createHash } from "node:crypto";
@@ -264,7 +265,7 @@ export function registerSubagentTool(
     },
     projectModelDefinition: (definition, scope) => !scope.canRecall ? definition : presentTool(definition, {
       fields: ['action', 'name', 'prompt', 'agent_id', 'agent_type', 'task_id', 'target_agent', 'run_in_background', 'delivery', 'response', 'report_approval', 'origin_message_ids'], actions: ['run'],
-      description: 'Delegate one child per call for independent assignments. Calls to several agents can run concurrently. Use team for saved dependency workflows. A new child can use a saved agent_id, plugin agent_type or the default fork snapshot. Continue an owned task with task_id and prompt, or answer a pending interaction with task_id and response. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules a later turn. Receipts distinguish accepted guidance, queued work and execution results. Automatic results arrive without polling. For registration or explicit clean configuration, load get_tool_schema(name="subagent") and use the returned invocation.',
+      description: 'Dispatch one child per call; independent assignments to several agents can run concurrently. Local desktop product management uses the reserved agent_id="builtin.cardbush" with a prompt. Saved agents and plugin roles use agent_id or agent_type. A running receipt has a taskId: await waits for its result in this turn; tasks inspect reads progress. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. Load the full schema for registration or explicit clean configuration.',
     }),
     manifest: {
       effect_kind: "delegation",
@@ -423,6 +424,11 @@ export function registerSubagentTool(
       }
       const previous = context.input.taskId ? tasks.get(context.sessionId, context.input.taskId) : undefined;
       const employee = execution.agent ?? (context.input.agentId ? await options.agents?.get(context.input.agentId) : undefined);
+      if ((employee?.definition.id === CARDBUSH_AGENT_ID || previous?.agentProfileId === `registered:${CARDBUSH_AGENT_ID}`) &&
+          !canDispatchCardBushAgent(context.turn.request)) {
+        throw withToolFailureFacts(Object.assign(new Error('The built-in CardBush Agent requires a local CardBush desktop conversation or Assistant.'), { code: 'cardbush_agent_unavailable' }),
+          { dispatch: 'not_started', effects: 'none', result: 'known' });
+      }
       if (nested && !context.input.response && !context.capabilityIds.includes(nestedCapability(context, employee))) {
         const changed = context.capabilityIds.some(id => id.startsWith(CHILD_DELEGATION_ACTION + ':'));
         throw withToolFailureFacts(Object.assign(new Error(changed
@@ -540,9 +546,18 @@ export function registerSubagentTool(
       if (registered) {
         const current = await options.agents?.get(registered.definition.id);
         if (!registered.definition.enabled || !current?.definition.enabled) throw new Error('The registered Agent is unavailable or disabled.');
-        validateRegisteredHooks(registered.definition, await options.loadHooks?.() ?? []);
+        if (registered.definition.hooks.length) validateRegisteredHooks(registered.definition, await options.loadHooks?.() ?? []);
+        const allowedTools = registered.definition.allowed_tools;
+        const availableTools = registered.definition.id === CARDBUSH_AGENT_ID && allowedTools
+          ? allowedTools.filter(name => {
+              const tool = registry.resolve(name);
+              return tool?.visibleToChild && !tool.sessionScope && current.definition.allowed_tools?.includes(name) &&
+                context.turn!.request.tools.some(definition => definition.name === name);
+            })
+          : allowedTools;
         context = { ...context, input: { ...context.input, mode: 'clean', systemPrompt: registered.definition.system_prompt,
-          allowedTools: registered.definition.allowed_tools, settings: decodeCleanAgentSettings(registered.definition.settings ?? {}) } };
+          allowedTools: availableTools, settings: decodeCleanAgentSettings((registered.definition.id === CARDBUSH_AGENT_ID
+            ? current.definition.settings : registered.definition.settings) ?? {}) } };
       }
       const inheritContext = previous?.inheritContext ?? context.input.mode === 'fork';
       const inherited = previous ? [] : inheritedChildMessages(context, inheritContext, forks);
@@ -587,13 +602,12 @@ export function registerSubagentTool(
       if (inheritContext && !previous) childRequest.prefixMessages = forks.share(childRequest.prefixMessages);
       if (nested) {
         for (const key of ['teamId', 'teamRunId', 'teamMemberId', 'teamTaskId', 'teamCanvas']) delete childRequest.metadata[key];
-        if (!registered) {
-          for (const key of ['registeredAgent', 'registeredAgentId', 'registeredAgentHooks']) delete childRequest.metadata[key];
-        }
       }
       if (registered) {
         delete childRequest.metadata.pluginAgentId;
         childRequest.metadata.pluginScopedSkillIds = [];
+      } else {
+        for (const key of ['registeredAgent', 'registeredAgentId', 'registeredAgentHooks']) delete childRequest.metadata[key];
       }
       if (saved) {
         if (saved.metadata.workspaceDir !== childRequest.metadata.workspaceDir || saved.metadata.projectDir !== childRequest.metadata.projectDir)
@@ -632,7 +646,7 @@ export function registerSubagentTool(
 
       // Copy host-authorized grants before execution, keeping the child's scope
       // independent. Model-supplied URLs or page IDs never grant browser access.
-      await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
+      if (registered?.definition.id !== CARDBUSH_AGENT_ID) await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
       const preceding = previous && tasks.list(context.sessionId).filter(task => task.childSessionId === previous.childSessionId && task.status === 'running').at(-1);
       if (preceding && !queued) throw new Error('This child session is still running.');
       if (nested) checkNestedCapacity(context);

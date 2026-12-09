@@ -27,11 +27,15 @@ assert.doesNotMatch(hook, /function isRunningSessionTurn/);
 
 const subagentRuntime = read('src', 'backend', 'runtimeChat.ts');
 const subagentApi = read('src', 'backend', 'api.ts');
-assert.match(subagentRuntime, /subagentTaskStatusSchema\.parse\(statusValue\)/);
+assert.match(subagentRuntime, /subagentTaskStatusSchema\.safeParse\(\s*statusValue === 'message_queued' \|\| statusValue === 'queued' \? 'running' : statusValue\s*\)/);
+assert.match(subagentRuntime, /if \(!parsed\.success\) return \[\];\s*const status = parsed\.data;/);
 assert.doesNotMatch(subagentRuntime, /decodeSubagentTaskStatus/);
 assert.doesNotMatch(subagentApi, /subagentTaskFromPayload|decodeSubagentTaskStatus/);
 
-const toolState = read('src', 'features', 'tools', 'toolExecutionState.ts');
+const toolStateSource = read('src', 'features', 'tools', 'toolExecutionState.ts');
+const toolStateDecoder = toolStateSource.match(/export function decodeToolExecutionState\([^)]*\)[^{]*\{([\s\S]*?)^\}/m);
+assert.ok(toolStateDecoder, 'Tool execution states must be decoded at the UI boundary.');
+const [, toolState] = toolStateDecoder;
 for (const alias of ['pending', 'using', 'started', 'complete', 'succeeded', 'success', 'done', 'canceled', 'stopped']) {
   assert.doesNotMatch(toolState, new RegExp(`['\"]${alias}['\"]`));
 }

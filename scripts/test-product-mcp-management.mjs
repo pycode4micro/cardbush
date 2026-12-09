@@ -23,7 +23,7 @@ async function seedManagedNode(root) {
   return executable;
 }
 
-test('desktop Assistant delegates plugin observations and retains the real plugin lifecycle tools', async t => {
+test('desktop Assistant delegates plugin lifecycle and Home component management to the built-in CardBush Agent', async t => {
   const parent = resolve('tmp'); await mkdir(parent, { recursive: true });
   const root = await mkdtemp(join(parent, 'assistant-product-plugins-'));
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore();
@@ -31,7 +31,9 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
   const productRoot = join(root, 'product-host'), runtimeRoot = join(root, 'runtime'), installed = join(root, 'installed');
   const loadPluginPackages = () => loadPluginSearchPackages([{ path: installed, source: 'user' }], join(productRoot, 'config', 'apps.json'));
   const id = PERSONAL_ASSISTANT_SESSION, name = 'fixture-package';
-  const tools = Object.fromEntries(['list_plugin_marketplaces', 'inspect_plugin', 'install_plugin', 'uninstall_plugin', 'ensure_managed_runtime']
+  const home = homeLibrary.openLibrary(join(root, 'home-profile'));
+  const tools = Object.fromEntries(['list_plugin_marketplaces', 'inspect_plugin', 'install_plugin', 'uninstall_plugin', 'ensure_managed_runtime',
+    'read_home_component', 'edit_home_component']
     .map(tool => [tool, `mcp__cardbush_management__${tool}`]));
   const source = version => ({ kind: 'local', path: join(root, 'candidate-' + version) });
   const packageArgs = version => ({ plugin_id: name, source: source(version) });
@@ -47,7 +49,7 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
         return { protocol: 'bush.runtime_ipc.v1', type: 'command_response', operationId, ok: true, result: manager.snapshot() };
       }, cancelOperation: async () => {},
     } });
-  let endpoint, runtime, mode, childVersion, runtimeTaskId;
+  let endpoint, runtime, mode, childVersion, taskId, widgetApprovals = 0;
   const stages = [], queries = [], calls = [];
   const round = (request, name, args = {}) => ({ name, args, id: `call-${request.requestId}` });
   const toolResults = request => request.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
@@ -71,14 +73,16 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
     }
     const managedRoot = join(root, 'managed-runtimes');
     const executable = await seedManagedNode(managedRoot);
-    endpoint = await startProductMcpManagement(() => product, undefined, undefined,
+    endpoint = await startProductMcpManagement(() => product, () => home, undefined,
       { host: () => product, marketplace: () => assert.fail('Uses the local package source') }, undefined, {
         list: () => managePluginRuntime('list', undefined, undefined, managedRoot),
         ensure: (kind, version, signal) => ensurePluginRuntime(kind, version, managedRoot, () => assert.fail('Uses the local interpreter'), signal),
       });
     await manager.apply({ protocol: 'bush.mcp_snapshot.v2', snapshotId: 'desktop-assistant-plugins', revision: 1, servers: [{
       id: 'cardbush_management', transport: { kind: 'streamable_http', url: endpoint.url, headers: { Authorization: `Bearer ${endpoint.token}` } },
-      defaultToolPolicy: { permission: 'ask', visibleToChild: true }, toolPolicies: { inspect_plugin: { permission: 'allow', visibleToChild: true } },
+      defaultToolPolicy: { permission: 'ask', visibleToChild: true }, toolPolicies: {
+        inspect_plugin: { permission: 'allow', visibleToChild: true }, read_home_component: { permission: 'allow', visibleToChild: true },
+      },
     }] });
     for (const tool of Object.values(tools)) assert.ok(registry.resolve(tool)?.mcpHook, `${tool} must come from the real Desktop MCP server`);
     assert.match(registry.resolve(tools.inspect_plugin).definition.description, /specific candidate before a requested update/);
@@ -88,52 +92,49 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
         const child = request.metadata.agentRole === 'child';
         const n = child ? queries.length : stages.length;
         (child ? queries : stages).push(request);
+        if (child && mode !== 'runtime') {
+          assert.equal(request.metadata.registeredAgentId, 'builtin.cardbush');
+          assert.equal(request.metadata.subagentMode, 'clean');
+          assert.ok(!request.tools.some(tool => ['search_plugins', 'get_tool_schema', 'call_tool'].includes(tool.name)));
+          assert.ok(request.tools.find(tool => tool.name === tools.edit_home_component)?.inputSchema.properties.id);
+        }
         let output;
-        if (child && mode === 'lookup') {
-          if (n === 0) output = round(request, 'search_plugins', { mode: 'plugins', query: name });
-          else {
-            assert.deepEqual(last.matches.map(({ name, version, installed }) => ({ name, version, installed })), [{ name, version: '0.8.0', installed: true }]);
-            output = 'Installed fixture-package 0.8.0.';
-          }
-        } else if (child && mode === 'update') {
-          if (n === 0) output = round(request, 'get_tool_schema', { name: tools.inspect_plugin });
-          else if (n === 1) {
-            assert.equal(last.matches[0].name, tools.inspect_plugin);
-            output = round(request, 'call_tool', { name: tools.inspect_plugin, arguments: packageArgs('0.9.0') });
-          } else {
-            childVersion = mcpResult(last);
-            assert.deepEqual(childVersion, { plugin_id: name, installed_version: '0.8.0', candidate_version: '0.9.0' });
-            output = JSON.stringify(childVersion);
-          }
-        } else if (mode === 'blocked') {
-          if (n === 0) output = round(request, 'get_tool_schema', { names: [tools.inspect_plugin, tools.list_plugin_marketplaces] });
+        if (mode === 'blocked') {
+          if (n === 0) output = round(request, 'get_tool_schema', { names: [tools.inspect_plugin, tools.list_plugin_marketplaces, tools.edit_home_component] });
           else if (n === 1) {
             assert.deepEqual(last.matches, []);
-            assert.deepEqual(last.errors.map(error => error.name), [tools.inspect_plugin, tools.list_plugin_marketplaces]);
+            assert.deepEqual(last.errors.map(error => error.name), [tools.inspect_plugin, tools.list_plugin_marketplaces, tools.edit_home_component]);
             output = round(request, 'call_tool', { name: tools.inspect_plugin, arguments: packageArgs('0.9.0') });
-          } else { assert.equal(last.code, 'tool_not_exposed'); output = 'Only the child can read plugin versions.'; }
+          } else { assert.equal(last.code, 'tool_not_exposed'); output = 'Only the CardBush Agent can read plugin versions.'; }
+        } else if (!child && n === 0) {
+          const prompt = request.messages.filter(message => message.role === 'user' && !message.name).at(-1).content;
+          output = round(request, 'subagent', { prompt, ...(mode === 'runtime' ? {} : { agent_id: 'builtin.cardbush' }) });
+        } else if (!child) {
+          if (last?.taskId && !taskId) taskId = last.taskId;
+          const completion = request.messages.filter(message => message.name === 'background_task_result')
+            .map(message => JSON.parse(message.content)).find(result => result.taskId === taskId);
+          const interaction = request.messages.filter(message => message.name === 'child_interaction')
+            .map(message => JSON.parse(message.content.split('\n').at(-1))).find(result => result.taskId === taskId);
+          if (completion) {
+            assert.equal(completion.status, 'completed');
+            if (mode === 'runtime') assert.equal(JSON.parse(completion.result).executable, executable);
+            output = mode === 'runtime' ? 'Managed Node is ready.' : completion.result;
+          } else if (mode === 'widget' && interaction && widgetApprovals === 0) {
+            assert.equal(interaction.authority, 'parent_delegate');
+            assert.deepEqual(home.snapshot().items, []);
+            widgetApprovals++;
+            output = round(request, 'subagent', { task_id: taskId, response: { kind: 'permission',
+              interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision: 'allow_once' } });
+          } else output = 'Dispatched.';
         } else if (mode === 'lookup') {
-          if (n === 0) output = round(request, 'subagent', { prompt: 'Read the installed fixture-package version.' });
-          else if (n === 1 && !request.messages.some(message => message.name === 'background_task_result')) output = 'Dispatched.';
-          else output = 'Installed fixture-package 0.8.0.';
+          if (n === 0) output = round(request, 'list_installed_plugins', { query: name });
+          else {
+            assert.deepEqual(last.items.map(({ plugin_id, version, enabled }) => ({ plugin_id, version, enabled })), [{ plugin_id: name, version: '0.8.0', enabled: true }]);
+            output = 'Installed fixture-package 0.8.0.';
+          }
         } else if (mode === 'runtime') {
           const tool = tools.ensure_managed_runtime;
-          if (!child && n === 0) output = round(request, 'subagent', { prompt: 'Find a managed Node interpreter for this task and verify it.' });
-          else if (!child) {
-            if (n === 1) {
-              assert.ok(last.taskId);
-              runtimeTaskId = last.taskId;
-            }
-            const completion = request.messages.find(message => message.name === 'background_task_result' &&
-              JSON.parse(message.content).taskId === runtimeTaskId);
-            if (completion) {
-              const result = JSON.parse(completion.content);
-              assert.equal(result.status, 'completed');
-              assert.equal(JSON.parse(result.result).executable, executable);
-            }
-            output = completion ? 'Managed Node is ready.' : 'Dispatched.';
-          }
-          else if (n === 0) output = round(request, 'get_tool_schema', { name: tool });
+          if (n === 0) output = round(request, 'get_tool_schema', { name: tool });
           else if (n === 1) {
             assert.equal(last.matches[0].name, tool);
             output = round(request, 'call_tool', { name: tool, arguments: { kind: 'node', version: process.versions.node } });
@@ -143,18 +144,25 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
               ['ready', executable, process.versions.node, true]);
             output = JSON.stringify(receipt);
           }
+        } else if (mode === 'widget') {
+          if (n === 0) output = round(request, tools.read_home_component);
+          else if (n === 1) output = round(request, tools.edit_home_component, {
+            mode: 'create', id: 'fixture-widget', title: 'Fixture widget', html: '<p>ready</p>', expectedRevision: mcpResult(last).revision,
+          });
+          else output = `Saved ${mcpResult(last).id}.`;
         } else {
           const target = mode === 'remove' ? tools.uninstall_plugin : tools.install_plugin;
-          if (mode === 'update' && n === 0) output = round(request, 'subagent', { prompt: 'Compare the installed and candidate versions with inspect_plugin.' });
-          else if (mode === 'update' && n === 1 && !request.messages.some(message => message.name === 'background_task_result' && JSON.parse(message.content).taskId === last?.taskId)) output = 'Checking candidate.';
-          else if (n === 0) output = round(request, 'get_tool_schema', { name: target });
-          else if (last?.content) output = mcpResult(last).status;
-          else if (last?.matches?.[0]?.name === target) {
+          if (mode === 'update' && n === 0) output = round(request, tools.inspect_plugin, packageArgs('0.9.0'));
+          else if (mode === 'update' ? n === 1 : n === 0) {
+            if (mode === 'update') {
+              childVersion = mcpResult(last);
+              assert.deepEqual(childVersion, { plugin_id: name, installed_version: '0.8.0', candidate_version: '0.9.0' });
+            }
             const args = mode === 'remove' ? { plugin_id: name } : mode === 'update'
               ? { ...packageArgs(childVersion.candidate_version), update: { installed_version: childVersion.installed_version, candidate_version: childVersion.candidate_version } }
               : packageArgs('0.8.0');
-            output = round(request, 'call_tool', { name: target, arguments: args });
-          } else output = round(request, 'get_tool_schema', { name: target });
+            output = round(request, target, args);
+          } else output = mcpResult(last).status;
         }
         calls.push(typeof output === 'string' ? output : output.name);
         yield* respond(request, output);
@@ -162,16 +170,18 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
     await runtime.sendCommand({ kind: 'runtime.create_session', payload: { sessionId: id } });
     const command = payload => runtime.sendCommand({ kind: 'runtime.assistant_conversation', payload: { sessionId: id, ...payload } });
     const run = async (phase, question, answer) => {
-      mode = phase; stages.length = 0; queries.length = 0; calls.length = 0;
+      mode = phase; taskId = undefined; stages.length = 0; queries.length = 0; calls.length = 0;
       const createdAt = new Date().toISOString();
       const entry = { id: phase, role: 'user', source: 'text', visibility: 'conversation', content: question, createdAt };
       const request = { protocol: 'bush.session_turn_request.v1', requestId: phase, sessionId: id, turnId: phase, model: 'scripted',
         prefixMessages: [], inputMessages: [{ messageId: phase, message: { role: 'user', content: question } }],
-        tools: registry.definitions(), permissionMode: 'all_free', metadata: { mcpToolDiscovery: true, individuation: { habits: false, predictions: false } } };
+        tools: registry.definitions(), permissionMode: 'all_free', metadata: { mcpToolDiscovery: true, individuation: { habits: false, predictions: false },
+          ...(phase === 'widget' ? { subagentPermissionRouting: 'parent' } : {}) } };
       await command({ action: 'turn', parent: request, profile: assistantProfileSchema.parse({}), entry });
       for (let i = 0; i < 500; i++) {
         const state = await command({ action: 'read' });
         assert.equal(state.error, '');
+        assert.deepEqual(state.management.permissions, [], 'parent-approved widget changes never open a user prompt');
         if (!state.busy && state.entries.some(result => result.role === 'assistant' && result.content === answer)) return state;
         await delay(15);
       }
@@ -179,10 +189,10 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
     };
     await run('install', 'Install the fixture package.', 'installed');
     assert.equal((await product.pluginInstallation(name)).version, '0.8.0');
-    await run('blocked', 'Check whether the old parent tools can still be loaded.', 'Only the child can read plugin versions.');
+    await run('blocked', 'Check whether the old parent tools can still be loaded.', 'Only the CardBush Agent can read plugin versions.');
     const checked = await run('lookup', 'What version is the fixture package?', 'Installed fixture-package 0.8.0.');
     assert.equal(calls[0], 'subagent');
-    assert.equal(calls.filter(call => call === 'search_plugins').length, 1);
+    assert.equal(calls.filter(call => call === 'list_installed_plugins').length, 1);
     assert.ok(!calls.includes('tasks'));
     assert.equal(checked.entries.filter(entry => entry.role === 'assistant' && entry.content === 'Installed fixture-package 0.8.0.').length, 1);
     assert.equal(stages.at(-1).messages.filter(message => message.name === 'background_task_result').length, 1);
@@ -190,13 +200,16 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
     assert.equal((await product.pluginInstallation(name)).version, '0.9.0');
     await run('remove', 'Uninstall the fixture package.', 'uninstalled');
     assert.equal(await product.pluginInstallation(name), undefined);
+    await run('widget', 'Create the fixture Home component.', 'Saved fixture-widget.');
+    assert.equal(widgetApprovals, 1);
+    assert.equal(home.snapshot().items[0].html, '<p>ready</p>');
     const provided = await run('runtime', 'Prepare a managed Node interpreter for the task.', 'Managed Node is ready.');
     assert.equal(calls[0], 'subagent');
     assert.equal(calls.filter(call => call === 'call_tool').length, 1);
     assert.equal(queries.length, 3);
     assert.equal(provided.entries.filter(entry => entry.role === 'assistant' && entry.content === 'Managed Node is ready.').length, 1);
     assert.equal(stages.at(-1).messages.filter(message => message.name === 'background_task_result' &&
-      JSON.parse(message.content).taskId === runtimeTaskId).length, 1);
+      JSON.parse(message.content).taskId === taskId).length, 1);
   } catch (error) {
     t.diagnostic(JSON.stringify({ mode, calls }));
     throw error;
@@ -205,6 +218,7 @@ test('desktop Assistant delegates plugin observations and retains the real plugi
     await manager.close();
     await endpoint?.close();
     await product.stopMaintenance();
+    home.close();
     assert.ok(root.startsWith(parent + sep));
     await rm(root, { recursive: true, force: true });
   }

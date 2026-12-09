@@ -217,6 +217,7 @@ import { createToolNameScope, type ToolNameScope } from './toolReferenceNames.js
 import { registerBuiltinToolDisclosure } from './builtinToolDisclosure.js';
 import { toolDefinitionUsage } from './toolDefinitionUsage.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
+import { cardBushToolAvailable, isCardBushAgent } from './cardbushAgent.js';
 import { omitToolImageDataFromText, snapshotMcpImages } from './toolImageContent.js';
 import type { SearchResultLimitProvider } from './searchResultLimit.js';
 import { McpAppsHost, MCP_APPS_COMMAND, registerMcpAppStatusTool } from './mcpAppsHost.js';
@@ -502,7 +503,8 @@ export class InMemoryRuntimeHost {
     this.#turnSignals = new RuntimeTurnSignals((session, turn) => {
       const guidance = this.#guidanceQueues.get(JSON.stringify([session, turn]));
       return guidance?.length ? guidance.some(item => item.metadata?.subagentAuthor !== 'parent') ? 'user_message' : 'peer_message'
-        : this.#conversations.hasPending(session, turn) ? 'peer_message' : undefined;
+        : this.#conversations.hasPending(session, turn) ? 'peer_message'
+          : session === PERSONAL_ASSISTANT_SESSION ? this.#assistant.pendingWaitWake(turn) : undefined;
     });
     this.#conversations = new RuntimeConversations({
       busy: sessionId => this.#shuttingDown || this.#sessionAdmissions.has(sessionId) || !!this.#cache.active || this.#workspaceActions > 0,
@@ -590,7 +592,8 @@ export class InMemoryRuntimeHost {
       },
       activeEvent: () => this.#assistantEvents.activeAssistantEvent,
       delegate: (payload, signal, onOutcome) => this.sendCommand({ kind: REALTIME_AGENT_TOOL_COMMAND, payload }, signal, onOutcome),
-      delegationTools: () => this.#toolRegistry.definitions().filter(tool => ['subagent', 'list_subagent_options', 'team', 'tasks', 'worker_connection'].includes(tool.name)),
+      delegationTools: () => this.#toolRegistry.definitions().filter(tool => ['subagent', 'list_subagent_options', 'team', 'tasks', 'await', 'worker_connection'].includes(tool.name)),
+      wakeTurn: (session, turn, reason) => this.#turnSignals.wake(session, turn, reason),
       eventNeedsResponse: () => {
         const turnId = this.#assistantEvents.store.select(state => state.active?.turnId);
         return Boolean(turnId && this.#agentExecutions.get(FRIENDS_SESSION, turnId)?.status === 'waiting');
@@ -894,6 +897,8 @@ export class InMemoryRuntimeHost {
     taskTools.addSource(context => this.#teams.taskHandles(context.sessionId));
     taskTools.addSource(context => { subagents?.reconcile(context.sessionId); return this.#subagentTasks.list(context.sessionId).filter(task => task.origin !== 'team').map(task => ({
       task_id: task.taskId, kind: 'subagent' as const, status: task.status,
+      needsParent: () => (task.remote ? task.observation : localChildren.snapshot(task))?.interactions
+        .some(item => item.kind === 'question' || item.authority === 'parent_delegate') ?? false,
       revision: task.status === 'running' && task.observation
         ? `${task.revision}:${createHash('sha256').update(JSON.stringify(task.observation.progress)).digest('hex')}`
         : String(task.revision),
@@ -2493,6 +2498,8 @@ export class InMemoryRuntimeHost {
       projectDir: workspace.sourceDir, taskRoots: [workspace.workspaceDir] };
     this.#agentExecutions.begin(request, 'running');
     const sshOnly = !input.internalTask && isSshExecution(request.metadata);
+    const fixedCardBush = isCardBushAgent(request);
+    if (fixedCardBush) request.metadata.mcpToolDiscovery = false;
     if (sshOnly) {
       request.tools = sshExecutionTools(request.tools);
       request.metadata.mcpToolDiscovery = false;
@@ -3028,7 +3035,7 @@ export class InMemoryRuntimeHost {
       while (true) {
         // Capability changes become visible only between requests. Do not remove
         // native registrations: hooks, explicit commands and saved calls reuse them.
-        if (this.#loadPluginExtensions && !input.internalTask && !sshOnly && !request.metadata.pluginHookEvaluation && round >= input.nextRound) {
+        if (this.#loadPluginExtensions && !input.internalTask && !sshOnly && !fixedCardBush && !request.metadata.pluginHookEvaluation && round >= input.nextRound) {
           try {
             const current = await this.#loadPluginExtensions();
             request.metadata.builtinPluginCommandsAvailable = Boolean(current.commands?.length);
@@ -3038,8 +3045,8 @@ export class InMemoryRuntimeHost {
             this.#onRecoveryError?.(error instanceof Error ? error : new Error(String(error)));
           }
         }
-        if (!input.internalTask && !sshOnly) await this.#bridgePlugins.sync(request.sessionId, input.signal);
-        const catalogUpdate = input.internalTask || sshOnly ? undefined : synchronizeMcpCatalog(this.#toolRegistry, request);
+        if (!input.internalTask && !sshOnly && !fixedCardBush) await this.#bridgePlugins.sync(request.sessionId, input.signal);
+        const catalogUpdate = input.internalTask || sshOnly || fixedCardBush ? undefined : synchronizeMcpCatalog(this.#toolRegistry, request);
         if (catalogUpdate) {
           messages.push(catalogUpdate);
           generatedMessages.push({ messageId: `plugin_catalog_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message: catalogUpdate });
@@ -3485,7 +3492,7 @@ export class InMemoryRuntimeHost {
           }
           // Hash the same validated request shape that the Provider receives.
           // In-memory Tool messages and replayed messages can have different JS key order.
-          synchronizeMcpDiscovery(this.#toolRegistry, request, dispatchMessages);
+          if (!fixedCardBush) synchronizeMcpDiscovery(this.#toolRegistry, request, dispatchMessages);
           const roundRequest = modelRequestSchema.parse({
             ...request,
             tools: this.#modelToolDefinitions(request),
@@ -4469,7 +4476,7 @@ export class InMemoryRuntimeHost {
       return tools.filter(tool => maintenance ? tool.name === CHECKPOINT_CONTEXT_TOOL : sshTerminalTools.has(tool.name)).map(withToolDisplayTitle);
     }
     const policy = systemPolicyIdentity(request.metadata.systemPolicy);
-    if (!policy || request.metadata.runtimeTask === 'internal' || request.metadata.toolExecutionPolicy === 'none' || !this.#sessions.hasSession(request.sessionId)) {
+    if (!policy || isCardBushAgent(request) || request.metadata.runtimeTask === 'internal' || request.metadata.toolExecutionPolicy === 'none' || !this.#sessions.hasSession(request.sessionId)) {
       return modelToolDefinitions(this.#toolRegistry, request);
     }
     const identity = JSON.stringify([request.sessionId, request.turnId]);
@@ -4683,9 +4690,18 @@ export class InMemoryRuntimeHost {
     if (employee) {
       const current = await this.#registeredAgents.get(employee.definition.id);
       if (!current?.definition.enabled) throw new Error('The registered Agent is unavailable or disabled.');
-      validateRegisteredHooks(employee.definition, (await this.#loadPluginExtensions?.())?.hooks ?? []);
+      if (employee.definition.hooks.length) validateRegisteredHooks(employee.definition, (await this.#loadPluginExtensions?.())?.hooks ?? []);
     }
-    const profile = employee ? registeredAgentProfile(employee) : request.metadata.pluginAgentId ? (await this.#loadPluginExtensions?.())?.agents.find(agent => agent.id === request.metadata.pluginAgentId) : undefined;
+    const fixedCardBush = isCardBushAgent(request);
+    if (fixedCardBush) {
+      // The parent's admitted names are the ceiling. Snapshot the host's actual
+      // definitions when the child starts and keep them fixed for this turn.
+      request.tools = request.tools.flatMap(({ name }) => {
+        const tool = this.#toolRegistry.resolve(name);
+        return tool && cardBushToolAvailable(request, tool) ? [structuredClone(tool.definition)] : [];
+      });
+    }
+    const profile = fixedCardBush ? undefined : employee ? registeredAgentProfile(employee) : request.metadata.pluginAgentId ? (await this.#loadPluginExtensions?.())?.agents.find(agent => agent.id === request.metadata.pluginAgentId) : undefined;
     if (request.metadata.pluginAgentId && !profile) throw new Error('The requested plugin Agent is no longer enabled.');
     const lease = profile ? await this.#pluginAgentEnvironment.acquire(request, profile, signal) : undefined;
     try { return await run(); }

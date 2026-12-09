@@ -16,6 +16,7 @@ import {
 import type { ToolNameScope } from './toolReferenceNames.js';
 import type { ToolDefinitionProjector } from './toolPresentation.js';
 import type { ToolResourceScheduler } from './toolResourceScheduler.js';
+import { cardBushToolAvailable, cardBushToolScope } from './cardbushAgent.js';
 
 export type ParentWorkspaceAuthority = Pick<ModelRequest, 'sessionId' | 'permissionMode' | 'metadata'>;
 
@@ -293,7 +294,9 @@ function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): Any
   return {
     supersededBy: candidate.supersededBy,
     projectModelDefinition: candidate.projectModelDefinition,
-    modelAvailable: candidate.modelAvailable,
+    modelAvailable: cardBushToolScope(candidate)
+      ? request => cardBushToolAvailable(request, candidate) && candidate.modelAvailable?.(request) !== false
+      : candidate.modelAvailable,
     directInvocation: candidate.directInvocation,
     definition: toolDefinitionSchema.parse(candidate.definition),
     manifest: actionManifestTemplateSchema.parse(candidate.manifest),

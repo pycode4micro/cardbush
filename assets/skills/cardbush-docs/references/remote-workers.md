@@ -2,6 +2,8 @@
 
 远程服务是执行子任务的 worker，主助手仍在当前宿主。当前源码实现实验性的 `subagent-remote-proton` 0.1，以 CardBush HTTP 绑定传输。接入方式学习 MCP 的客户端/服务能力注册，执行继续复用已有子 Agent；当前并未实现 MCP 线上兼容，也不保证任意第三方 Agent 已能互通。已发布 npm 1.0.13 不包含这次迁移。
 
+外部游戏、客服或 Bot 若要主动调用 CardBush 内的文本角色，请使用[独立子代理 Webhook](webhook-setup.md#独立子代理接入外部服务)。
+
 ## 注册
 
 1. 依照[部署指南](agent-deploy.md)启动服务，保留其独立模型、工作区、配置和权限。使用 HTTPS 或经过鉴权的 SSH，核对持久实例 ID。

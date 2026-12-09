@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { searchLimitParameter, searchResultLimitSchema, type McpDiscoveryIssue, type ModelRequest } from '@cardbush/bush-protocol';
 import { z } from 'zod';
-import { discoveryDescription } from './catalogPage.js';
+import { catalogPage, catalogPageProperties, decodeCatalogQuery, discoveryDescription } from './catalogPage.js';
 import { MCP_SEARCH_CURSOR_LIMIT, MCP_SEARCH_QUERY_LIMIT } from './mcpToolSearch.js';
 import { rankPluginText } from './pluginTextSearch.js';
 import { resolveSearchResultLimit, type SearchResultLimitProvider } from './searchResultLimit.js';
 import type { ToolAdmissionContext, ToolRegistry } from './toolRegistry.js';
 import { fitToolResultPage } from './toolResultBudget.js';
+import { cardBushAgentOption } from './cardbushAgent.js';
 
 const modeSchema = z.enum(['mcp', 'skill', 'plugins', 'all']);
 const querySchema = z.string().trim().min(1).max(MCP_SEARCH_QUERY_LIMIT);
@@ -51,7 +52,29 @@ export interface PluginSearchSources {
 }
 
 const sourcesByRegistry = new WeakMap<ToolRegistry, PluginSearchSources>();
+
+function registerInstalledPluginInventory(registry: ToolRegistry, packages: PluginPackageSource) {
+  if (registry.resolve('list_installed_plugins')) return;
+  registry.register({
+    definition: { name: 'list_installed_plugins', description: 'List installed CardBush plugins including disabled packages. Return exact plugin IDs, versions and enabled state. Use query to filter the local inventory, or omit it to browse. Use next_offset to continue.',
+      inputSchema: { type: 'object', properties: catalogPageProperties, additionalProperties: false } },
+    manifest: { effect_kind: 'observation', operation: 'plugins.inventory', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
+    parallelSafe: true,
+    decodeInput: value => decodeCatalogQuery(z.record(z.string(), z.unknown()).parse(value)),
+    execute: async ({ input, signal }) => {
+      const inventory = await packages();
+      signal?.throwIfAborted();
+      const rank = rankPluginText(input.query ?? '*');
+      const items = inventory.packages.filter(plugin => plugin.installed).map(plugin => ({ plugin,
+        score: rank(plugin.name, [plugin.displayName, plugin.description, plugin.keywords].filter(Boolean).join(' ')),
+      })).filter(item => item.score > 0).sort((a, b) => b.score - a.score || a.plugin.name.localeCompare(b.plugin.name))
+        .map(({ plugin }) => ({ plugin_id: plugin.name, version: plugin.version, enabled: plugin.enabled, source: plugin.source, display_name: plugin.displayName }));
+      return catalogPage(items, input);
+    },
+  });
+}
 type Result = { query: string; mode: Page['mode']; total: number; matches: Card[]; available_servers?: Server[];
+  builtin_agents?: Array<NonNullable<ReturnType<typeof cardBushAgentOption>>>;
   unavailable_modes?: string[]; unavailable_servers?: McpDiscoveryIssue[]; mcp_scope?: 'current_turn'; _page: Page };
 function present({ _page, ...result }: Result, count: number) {
   const next = _page.offset + count, more = next < result.total;
@@ -72,6 +95,7 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
   const existing = sourcesByRegistry.get(registry);
   const sources = existing ?? {};
   for (const [key, value] of Object.entries(options)) if (value !== undefined) Object.assign(sources, { [key]: value });
+  if (sources.packages) registerInstalledPluginInventory(registry, () => sources.packages!());
   if (existing) return;
   sourcesByRegistry.set(registry, sources);
   registry.register({
@@ -135,7 +159,9 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
       if (page && (page.fingerprint !== fingerprint || page.offset >= ranked.length)) throw Object.assign(
         new Error('Plugin search results changed or belong to another conversation. Restart with query.'), { code: 'plugin_search_cursor_stale' });
       const offset = page?.offset ?? 0;
+      const cardBush = !server && selected('mcp') ? cardBushAgentOption(request) : undefined;
       const result: Result = { query, mode, matches: ranked.slice(offset, offset + limit).map(item => item.card), total: ranked.length,
+        ...(cardBush ? { builtin_agents: [cardBush] } : {}),
         ...(standby.length && !server ? { available_servers: standby } : {}), ...(unavailable.length ? { unavailable_modes: unavailable } : {}),
         ...(unavailableServers?.length ? { unavailable_servers: unavailableServers } : {}), ...(mcpScope ? { mcp_scope: mcpScope } : {}),
         _page: { query, mode, ...(server ? { server } : {}), offset, fingerprint } };

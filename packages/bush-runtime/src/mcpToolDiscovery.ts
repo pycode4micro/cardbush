@@ -9,6 +9,7 @@ import { MCP_HOST_CAPABILITIES } from './mcpHostCapabilities.js';
 import { resolveToolReferenceName, unknownToolReferenceError, wrongToolRouteError } from './toolReferenceNames.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
+import { cardBushToolAvailable, isCardBushAgent } from './cardbushAgent.js';
 import { DEFAULT_TOOL_RESULT_MAX_CHARS, fitToolResultPage } from './toolResultBudget.js';
 import { discoveryDescription } from './catalogPage.js';
 import { resolveSearchResultLimit, type SearchResultLimitProvider } from './searchResultLimit.js';
@@ -217,6 +218,7 @@ export function synchronizeMcpCatalog(registry: ToolRegistry, request: ModelRequ
   const advertised = new Set(registry.definitions().map(tool => tool.name));
   const current = registry.definitions().filter(definition => {
     const registration = registry.resolve(definition.name)!;
+    if (!cardBushToolAvailable(request, registration)) return false;
     const requestedServer = registration.mcpHook?.server;
     const activated = requestedServer && canOpenPluginServer(request) &&
       Array.isArray(request.metadata.openedPluginServers) && request.metadata.openedPluginServers.includes(requestedServer);
@@ -269,8 +271,11 @@ export function modelToolDefinitions(registry: ToolRegistry, request: ModelReque
       const eventTool = registry.resolve('assistant_event');
       const event = request.tools.some(tool => tool.name === 'assistant_event') && eventTool?.modelAvailable?.(request) !== false
         ? eventTool?.definition : undefined;
-      const tools = parsed.data.filter(tool => !retiredTools.has(tool.name) && (!canRecall || !recalledDiagnostics.has(tool.name)) &&
-        (tool.name !== 'assistant_event' || event));
+      const tools = parsed.data.filter(tool => {
+        const registration = registry.resolve(tool.name);
+        return !retiredTools.has(tool.name) && (!canRecall || !recalledDiagnostics.has(tool.name)) &&
+          (tool.name !== 'assistant_event' || event) && (!registration || cardBushToolAvailable(request, registration));
+      });
       if (!event || !parsed.data.some(tool => tool.name === 'schedule_task' || tool.name === 'scheduled_results')) return tools;
       const replacement = withToolDisplayTitle(event);
       return tools.some(tool => tool.name === event.name)
@@ -279,9 +284,14 @@ export function modelToolDefinitions(registry: ToolRegistry, request: ModelReque
     }
   }
 
-  const tools = request.tools.filter(tool => !retiredTools.has(tool.name) && registry.resolve(tool.name)?.mcpHook?.modelVisible !== false &&
-    !registry.resolve(tool.name)?.deferredSchema &&
-    (!request.metadata.mcpToolDiscovery || !registry.resolve(tool.name)?.mcpHook)).map(withToolDisplayTitle);
+  const fixedCardBush = isCardBushAgent(request);
+  const tools = request.tools.filter(tool => {
+    const registration = registry.resolve(tool.name);
+    if (fixedCardBush) return !!registration && registration.mcpHook?.modelVisible !== false &&
+      cardBushToolAvailable(request, registration) && !childAgentToolDenial(request, registration);
+    return !retiredTools.has(tool.name) && registration?.mcpHook?.modelVisible !== false && !registration?.deferredSchema &&
+      (!request.metadata.mcpToolDiscovery || !registration?.mcpHook);
+  }).map(withToolDisplayTitle);
   // Keep discovery entry points when the catalog is empty, so connect/disconnect preserves them.
   const projected = projectBuiltinDefinitions(registry, request, tools);
   request.metadata.mcpModelToolSnapshot = { identity: key(request), tools: structuredClone(projected) };

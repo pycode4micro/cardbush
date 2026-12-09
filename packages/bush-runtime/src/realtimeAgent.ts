@@ -28,9 +28,9 @@ export class RealtimeAgentDispatcher {
       return existing.result;
     }
     const entry = { fingerprint, result: Promise.resolve<unknown>(undefined), settled: false };
-    // Connection management belongs to this caller. Delegated work keeps its
+    // Connection management and observation belong to this caller. Delegated work keeps its
     // independent lifetime: hanging up must not cancel an admitted child task.
-    entry.result = this.run(input, input.action === 'worker_connection' ? signal : undefined, onOutcome).finally(() => { entry.settled = true; });
+    entry.result = this.run(input, ['worker_connection', 'await'].includes(input.action) ? signal : undefined, onOutcome).finally(() => { entry.settled = true; });
     this.receipts.set(key, entry);
     if (this.receipts.size > 512) for (const [id, old] of this.receipts) {
       if (old.settled && id !== key) this.receipts.delete(id);

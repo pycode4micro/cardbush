@@ -142,6 +142,7 @@ export async function prepareRuntimeAgentRequest(request: ChatStreamRequest, run
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     model: resolvedModel.model,
     providerBinding: resolvedModel.binding,
+    desktopConversation: Boolean(window.cardbushDesktop),
     tools,
     projectDir: request.projectDir,
     workspaceDir,

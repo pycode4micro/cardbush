@@ -22,6 +22,7 @@ export interface RuntimeTaskHandle {
   revision: string;
   summary?: string;
   progress?: RuntimeTaskProgress;
+  needsParent?: () => boolean;
   readProgress?: () => RuntimeTaskProgress | undefined;
   result?: unknown;
   readResult?: (nodeIds: string[] | undefined, action: TaskOperation['action']) => Promise<RuntimeTaskRead | undefined>;
@@ -83,7 +84,7 @@ export class RuntimeTaskTools {
   register(registry: ToolRegistry) {
     registry.register({
       directInvocation: true,
-      definition: { name: 'await', description: 'Await tasks (Team task_id/run_id) or user/peer messages; messages interrupt any/all. Continue independent work first. Returns results/wake_reason/after; reuse after to skip observed completions. Starts no work. Cancellation stops observation only. For plugins without waits: start_mcp_tool on a declared read-only status call (documented repeat_while), then await its host task_id, not the plugin job ID. Plugin-native waits remain available. Requires a status/event source; cannot wake an ended turn.', inputSchema: z.toJSONSchema(awaitSchema, { io: 'input' }) },
+      definition: { name: 'await', description: 'Wait in this turn for task_ids from dispatch (Team task_id/run_id). A result, pending parent interaction or new message wakes the wait. Returns results, wake_reason and after. tasks inspect reads progress immediately. Cancellation only stops waiting. Omit task_ids for pending work or pass [] for messages only. For plugins without waits, use start_mcp_tool on a declared read-only status call with repeat_while, then await its host task_id. Plugin-native waits remain available.', inputSchema: z.toJSONSchema(awaitSchema, { io: 'input' }) },
       manifest: { effect_kind: 'observation', operation: 'tasks.await', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
       nestedCallable: false, executionChannel: 'runtime:await',
       projectModelPage: (value, budget) => projectCatalogPage(value, budget, ['tasks'], 'total', page => ({ ...page,
@@ -97,7 +98,7 @@ export class RuntimeTaskTools {
       projectModelDefinition: (definition, scope) => !scope.canRecall ? definition : presentTool(definition, {
         actions: ['list', 'inspect', 'stop'],
         fields: ['action', 'scope', 'task_ids', 'node_ids', 'after', 'offset', 'limit'],
-        description: 'Manage owned task executions. Creates no work. list defaults to active or unresolved tasks; scope=all includes history. inspect reads results and progress for explicit status requests and recovery; stop uses normal permissions. Both require task_ids. after skips unchanged results. Let automatic child results arrive without polling. To page a child conversation or cancel a result subscription, load get_tool_schema(name="tasks") and use call_tool.',
+        description: 'Manage owned tasks. Creates no work. list shows active work; scope=all includes history. inspect returns progress or results immediately. await is the event-driven wait tool for an outstanding result. stop uses normal permissions. inspect and stop require task_ids. after skips unchanged results. Load the full tasks schema for conversation or cancel_observation.',
       }),
       manifest: { effect_kind: 'delegation', operation: 'tasks.manage', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: true },
       delegatesToolExecution: true, nestedCallable: false, executionChannel: 'runtime:tasks',
@@ -150,6 +151,7 @@ export class RuntimeTaskTools {
       if (waitForMessage && snapshot.unavailable_sources.length) wake = 'sources_unavailable';
       else if (!waitForMessage && (!pending.length || input.mode === 'any' && observedCompletion)) wake = 'task_completed';
       else if (input.yield_time_ms === 0) wake = 'snapshot';
+      else if (pending.some(task => task.needsParent?.())) wake = 'peer_message';
       else {
         const waiting = new AbortController();
         const signal = context.signal ? AbortSignal.any([context.signal, waiting.signal]) : waiting.signal;

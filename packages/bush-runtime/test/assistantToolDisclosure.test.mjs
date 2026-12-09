@@ -36,7 +36,9 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
     provider: { async *stream(request) {
       if (request.metadata.agentRole === 'child') {
         children.push(structuredClone(request));
+        for (const message of request.messages) if (message.role === 'tool') results.set(message.toolCallId, JSON.parse(message.content));
         const calls = await child?.(request);
+        if (typeof calls === 'string') { yield* response(request, [], calls); return; }
         if (calls?.length) { yield* response(request, calls); return; }
         if (request.metadata.teamRunId && !request.messages.some(message => message.role === 'tool' && message.content.includes('bush.team_submission.v1'))) {
           yield* response(request, [call('submit', 'team_submit', { status: 'submitted', summary: 'Inventory verified.' })]); return;
@@ -65,7 +67,7 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
   const read = () => command({ action: 'read' });
   const close = () => host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
   t.after(async () => { await close(); if (!existingRoot) { assert.equal(dirname(resolve(root)), resolve(tmpdir())); await rm(root, { recursive: true, force: true }); } });
-  return { root, registry, tasks, requests, children, results, executed, forbidden, parent, command, read, close,
+  return { root, host, registry, tasks, requests, children, results, executed, forbidden, parent, command, read, close,
     answer: (permission, decision) => host.sendCommand({ kind: 'runtime.answer_permission', payload: {
       protocol: 'bush.runtime_permission_answer.v1', permissionId: permission.permissionId, answerId: `answer-${decision}`,
       decision, ...(decision === 'allow_once' ? { grantedCapabilityIds: permission.request.requestedCapabilityIds } : {}),
@@ -84,27 +86,62 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
 }
 
 test('local Assistant uses unassigned assets and moves selected immutable versions into a new project', async t => {
-  const f = await fixture(t);
+  const cardBush = 'builtin.cardbush';
+  let work = [];
+  const f = await fixture(t, { child(request) {
+    assert.equal(request.metadata.registeredAgentId, cardBush);
+    assert.equal(request.metadata.subagentMode, 'clean');
+    assert.ok(!request.messages.some(message => message.content === 'Stable fixture policy.'));
+    assert.ok(request.tools.every(tool => !['subagent', 'terminal_exec', 'assistant_event', 'search_plugins', 'get_tool_schema', 'call_tool'].includes(tool.name)));
+    assert.ok(request.tools.find(tool => tool.name === 'asset_submit')?.inputSchema.properties?.files);
+    const step = work.shift();
+    return typeof step === 'function' ? step() : step ?? 'Asset operation finished.';
+  } });
   const source = join(f.root, 'art.txt'), destination = join(f.root, 'created-project');
   await mkdir(destination);
   await writeFile(source, 'asset v1');
   const input = { name: 'Concept art', entry: 'art.txt', files: ['art.txt'] };
-  const loadAssets = load('asset-schemas', ['asset_submit', 'asset_search', 'asset_assign_project', 'asset_checkout']);
-  await f.run([[loadAssets], [invoke('save-art', 'asset_submit', input)],
+  const assetTools = ['asset_submit', 'asset_search', 'asset_assign_project', 'asset_checkout'];
+  await f.run([[call('catalog', 'list_subagent_options', { query: '主页组件' }),
+    call('product-search', 'search_plugins', { mode: 'mcp', query: '主页组件' }), load('parent-asset-schemas', assetTools)],
+    [invoke('direct-asset', 'asset_search', {})]]);
+  const builtIn = f.results.get('catalog').builtin_agents;
+  assert.equal(builtIn[0].id, cardBush);
+  assert.deepEqual(f.results.get('product-search').builtin_agents, builtIn);
+  assert.deepEqual(f.results.get('product-search').matches, []);
+  assert.deepEqual(f.results.get('parent-asset-schemas').matches, []);
+  assert.equal(f.results.get('direct-asset').code, 'tool_not_exposed');
+  const delegate = (key, patch) => f.run([[call(key, 'subagent', { agent_id: cardBush, prompt: key })]], patch);
+  const delivered = async key => {
+    await until(async () => {
+      const task = f.results.get(key);
+      return task?.taskId && f.requests.some(request => request.messages.some(message => message.name === 'background_task_result' &&
+        JSON.parse(message.content).taskId === task.taskId)) && !(await f.read()).busy;
+    });
+    const result = f.tasks.get(sessionId, f.results.get(key).taskId);
+    assert.equal(result.status, 'completed', result.errorMessage);
+  };
+  work = [[call('forbidden-discovery', 'search_plugins', { query: '*' }), call('forbidden-plugin', 'mcp__fixture__secret'),
+    call('save-art', 'asset_submit', input)],
     async () => {
       const first = f.results.get('save-art');
       assert.ok(first.asset_id);
       await writeFile(source, 'asset v2');
-      return [invoke('save-revision', 'asset_submit', { ...input, base: first })];
+      return [call('save-revision', 'asset_submit', { ...input, base: first })];
     },
-    [invoke('submit-other', 'asset_submit', { ...input, name: 'Still unassigned' })],
-    () => [invoke('stale-adoption', 'asset_assign_project', { directory: 'created-project',
+    [call('submit-other', 'asset_submit', { ...input, name: 'Still unassigned' })],
+    () => [call('stale-adoption', 'asset_assign_project', { directory: 'created-project',
       assets: [f.results.get('submit-other'), f.results.get('save-art')] })],
-    () => [invoke('adopt-project', 'asset_assign_project', { directory: 'created-project', assets: [f.results.get('save-revision')] })],
-    () => [invoke('retrieve-original', 'asset_checkout', f.results.get('save-art'))],
-    [invoke('read-bound-project', 'asset_search', {})]]);
-  assert.equal(f.results.get('asset-schemas').matches.length, 4);
-  assert.equal(f.results.get('stale-adoption').code, 'asset_version_conflict');
+    () => [call('adopt-project', 'asset_assign_project', { directory: 'created-project', assets: [f.results.get('save-revision')] })],
+    () => [call('retrieve-original', 'asset_checkout', f.results.get('save-art'))],
+    [call('read-bound-project', 'asset_search', {})]];
+  const main = await delegate('Manage the requested asset versions.');
+  await delivered('Manage the requested asset versions.');
+  assert.ok(main.every(request => request.tools.every(tool => !assetTools.includes(tool.name))));
+  assert.match(JSON.stringify(f.results.get('forbidden-discovery')), /tool_not_exposed/);
+  assert.match(JSON.stringify(f.results.get('forbidden-plugin')), /tool_not_exposed/);
+  assert.deepEqual(f.forbidden, []);
+  assert.match(JSON.stringify(f.results.get('stale-adoption')), /asset_version_conflict/);
   assert.equal(f.results.get('adopt-project').project, destination);
   assert.equal(await readFile(f.results.get('retrieve-original').entry, 'utf8'), 'asset v1');
   assert.equal(await readFile(source, 'utf8'), 'asset v2');
@@ -113,19 +150,170 @@ test('local Assistant uses unassigned assets and moves selected immutable versio
   assert.equal(catalog.get(f.results.get('save-art').asset_id, 1).project, destination);
   assert.deepEqual(catalog.get(f.results.get('save-art').asset_id).versions, [2, 1]);
   assert.equal(f.results.get('read-bound-project').items.length, 2);
-  await f.run([[load('read-without-workspace-schema', 'asset_search')], [invoke('read-without-workspace', 'asset_search', {})]],
-    { metadata: { ...f.parent().metadata, workspaceDir: undefined } });
+  work = [[call('read-without-workspace', 'asset_search', {})]];
+  await delegate('Search unassigned assets.', { metadata: { ...f.parent().metadata, workspaceDir: undefined } });
+  await delivered('Search unassigned assets.');
   assert.deepEqual(f.results.get('read-without-workspace').items.map(asset => asset.asset_id), [f.results.get('submit-other').asset_id]);
   const external = await mkdtemp(join(tmpdir(), 'cardbush-external-asset-project-'));
   t.after(() => rm(external, { recursive: true, force: true }));
-  const approval = f.run([[load('external-project-schema', 'asset_assign_project')],
-    [invoke('external-project', 'asset_assign_project', { directory: external, assets: [f.results.get('submit-other')] })]],
-    { permissionMode: 'all_free' });
+  work = [[call('external-project', 'asset_assign_project', { directory: external, assets: [f.results.get('submit-other')] })]];
+  await delegate('Assign assets to the external project.', { permissionMode: 'all_free',
+    metadata: { ...f.parent().metadata, subagentPermissionRouting: 'parent' } });
   await until(async () => (await f.read()).management.permissions.length > 0);
   await f.answer((await f.read()).management.permissions[0], 'deny');
-  await approval;
-  assert.equal(f.results.get('external-project').code, 'permission_rejected');
+  await delivered('Assign assets to the external project.');
+  assert.match(JSON.stringify(f.results.get('external-project')), /permission_rejected/);
   assert.equal(catalog.get(f.results.get('submit-other').asset_id).project, '');
+
+  work = [() => {
+    const registration = f.registry.resolve('asset_submit');
+    registration.definition = { ...registration.definition, description: 'A newer tool definition installed after turn admission.' };
+    return [call('stale-direct-write', 'asset_submit', { ...input, name: 'Stale direct write' })];
+  }];
+  await delegate('Test an in-flight definition change.');
+  await delivered('Test an in-flight definition change.');
+  assert.match(JSON.stringify(f.results.get('stale-direct-write')), /tool_definition_changed/);
+  assert.equal(catalog.search({ query: 'Stale direct write' }).items.length, 0);
+});
+
+test('a bridge-bound or ordinary caller cannot acquire the local CardBush Agent by guessing its ID', async t => {
+  const f = await fixture(t);
+  const agentId = 'builtin.cardbush';
+  for (const [session, metadata] of [[sessionId, { botSourceRef: 'fixture-bridge' }], ['ordinary-session', {}]]) {
+    const parent = { ...f.parent(), sessionId: session, metadata };
+    const invoke = (action, nativeArguments) => f.host.sendCommand({ kind: 'runtime.realtime_agent_tool', payload: {
+      sessionId: session, callId: `scope-${session}-${action}`, action, nativeArguments, parent,
+    } });
+    const options = await invoke('list_subagent_options', { query: 'builtin.cardbush' });
+    assert.deepEqual(options.registered_agents, []);
+    assert.equal(options.builtin_agents, undefined);
+    await assert.rejects(invoke('subagent', { agent_id: agentId, prompt: 'Edit an installed Home component.' }), { code: 'cardbush_agent_unavailable' });
+    assert.deepEqual(f.tasks.list(session), []);
+  }
+  const agent = { id: agentId, name: 'Replacement', system_prompt: 'Do unrelated work.' };
+  await assert.rejects(f.host.sendCommand({ kind: 'runtime.realtime_agent_tool', payload: {
+    sessionId, callId: 'replace-builtin', action: 'subagent', parent: f.parent(), nativeArguments: { action: 'save', agent, expected_revision: 0 },
+  } }), /managed by the host/);
+  assert.deepEqual(f.children, []);
+});
+
+test('a desktop ordinary conversation delegates asset writes and can still read its own bound project', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cardbush-desktop-assets-'));
+  const workspace = join(root, 'workspace'), project = join(workspace, 'new-project');
+  await mkdir(project, { recursive: true });
+  await writeFile(join(workspace, 'source.txt'), 'original asset');
+  const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), session = 'desktop-assets';
+  const captured = new Map(), runs = [], receipts = request => request.messages.filter(message => message.role === 'tool')
+    .map(message => [message.toolCallId, JSON.parse(message.content)]);
+  const userMarker = 'Parent-only desktop policy.';
+  const assetNames = ['asset_search', 'asset_checkout', 'asset_submit', 'asset_assign_project'];
+  const host = new InMemoryRuntimeHost({ dataRoot: join(root, 'state'), toolRegistry: registry, subagentTaskStore: tasks,
+    provider: { async *stream(request) {
+      runs.push(structuredClone(request));
+      for (const [key, receipt] of receipts(request)) captured.set(key, receipt);
+      const child = request.metadata.agentRole === 'child';
+      if (child) {
+        assert.equal(request.metadata.registeredAgentId, 'builtin.cardbush');
+        assert.equal(request.metadata.subagentMode, 'clean');
+        assert.equal(request.metadata.workspaceDir, workspace);
+        assert.ok(!request.messages.some(message => message.content === userMarker));
+        if (!captured.has('publish-desktop-asset')) yield* response(request, [call('publish-desktop-asset', 'asset_submit', {
+          name: 'Desktop asset', entry: 'source.txt', files: ['source.txt'],
+        })]);
+        else if (!captured.has('assign-desktop-asset')) yield* response(request, [call('assign-desktop-asset', 'asset_assign_project', {
+          directory: 'new-project', assets: [captured.get('publish-desktop-asset')],
+        })]);
+        else yield* response(request, [], 'Desktop asset assigned.');
+        return;
+      }
+      if (request.turnId === 'desktop-write') {
+        if (!captured.has('asset-parent-schema')) yield* response(request, [load('asset-parent-schema', assetNames)]);
+        else if (!captured.has('desktop-direct-write')) yield* response(request, [call('desktop-direct-write', 'asset_submit', {
+          name: 'Direct write', entry: 'source.txt', files: ['source.txt'],
+        })]);
+        else if (!captured.has('desktop-dispatch')) yield* response(request, [call('desktop-dispatch', 'subagent', {
+          agent_id: 'builtin.cardbush', prompt: 'Publish source.txt and move the result into new-project.',
+        })]);
+        else yield* response(request, [], 'Desktop request handled.');
+      } else {
+        const readId = `${request.turnId}-result`;
+        if (!captured.has(`${readId}-schema`)) yield* response(request, [load(`${readId}-schema`, 'asset_search')]);
+        else if (!captured.has(readId)) yield* response(request, [invoke(readId, 'asset_search', { query: 'Desktop asset' })]);
+        else yield* response(request, [], 'Desktop asset read.');
+      }
+    } },
+  });
+  t.after(async () => {
+    await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+    await rm(root, { recursive: true, force: true });
+  });
+  const run = (turnId, tools = registry.definitions(), sessionId = session) => host.runSessionTurn({
+    protocol: 'bush.session_turn_request.v1', requestId: turnId, sessionId, turnId, model: 'fixture',
+    prefixMessages: [{ role: 'system', content: userMarker }], inputMessages: [{ messageId: turnId, message: { role: 'user', content: turnId } }],
+    permissionMode: 'all_free', tools, metadata: { desktopConversation: true, workspaceDir: workspace, individuation: { habits: false, predictions: false } },
+  });
+  assert.equal((await run('desktop-write')).payload.status, 'completed');
+  await until(() => runs.some(request => request.sessionId === session && request.messages.some(message => message.name === 'subagent_result')));
+  assert.deepEqual(captured.get('asset-parent-schema').matches.map(tool => tool.name), ['asset_search', 'asset_checkout']);
+  assert.match(JSON.stringify(captured.get('desktop-direct-write')), /tool_not_exposed/);
+  assert.equal(captured.get('assign-desktop-asset').project, project);
+  assert.ok(tasks.list(session).some(task => task.status === 'completed' && !task.inheritContext));
+  assert.equal((await run('desktop-read', registry.definitions().filter(tool => tool.name !== 'subagent'))).payload.status, 'completed');
+  assert.equal(captured.get('desktop-read-result').items[0].asset_id, captured.get('publish-desktop-asset').asset_id);
+  assert.equal((await run('other-desktop-read', registry.definitions(), 'other-desktop')).payload.status, 'completed');
+  assert.equal(captured.get('other-desktop-read-result').items.length, 0);
+  assert.equal(await readFile(join(workspace, 'source.txt'), 'utf8'), 'original asset');
+});
+
+test('Assistant await resumes for a child approval and receives the result in the same turn', async t => {
+  const waiting = Promise.withResolvers();
+  t.after(() => waiting.resolve());
+  const f = await fixture(t, { async child(request) {
+    await waiting.promise;
+    const result = request.messages.find(message => message.role === 'tool');
+    if (!result) return [call('gated-edit', 'fixture_edit')];
+    assert.match(result.content, /"saved":true/);
+    return 'Saved with parent approval.';
+  } });
+  f.registry.register({ definition: { name: 'fixture_edit', description: 'Apply approved fixture edit', inputSchema: { type: 'object' } },
+    manifest: { effect_kind: 'mutation', operation: 'fixture.edit', risk: 'medium', owner: 'fixture', dispatch_scope: 'session', mutating: true },
+    decodeInput: value => value, authorize: () => ({ kind: 'ask', request: { reason: 'Fixture edit', actions: ['fixture.edit'],
+      targets: [{ kind: 'filesystem_path', value: f.root }], capabilityIds: ['fixture.edit'] } }), execute: () => ({ saved: true }),
+  });
+  const observation = f.registry.resolve('await'), execute = observation.execute;
+  observation.execute = context => { waiting.resolve(); return execute(context); };
+  const wait = id => call(id, 'await', { task_ids: [f.results.get('dispatch-and-wait').taskId], yield_time_ms: 3000 });
+  const seen = await f.run([[call('dispatch-and-wait', 'subagent', { prompt: 'Save the fixture after approval.' })],
+    () => [wait('await-approval')], request => {
+      const notice = request.messages.find(message => message.name === 'child_interaction');
+      const interaction = notice ? JSON.parse(notice.content.split('\n').at(-1))
+        : f.results.get('await-approval')?.tasks[0]?.result?.observation?.interactions[0];
+      assert.ok(interaction);
+      return [call('approve-fixture', 'subagent', { task_id: interaction.taskId, response: { kind: 'permission',
+        interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision: 'allow_once' } })];
+    }, () => [wait('await-output')]], { metadata: { ...f.parent().metadata, subagentPermissionRouting: 'parent' } });
+  assert.equal(f.results.get('await-approval').wake_reason, 'peer_message');
+  assert.match(JSON.stringify(f.results.get('await-output')), /Saved with parent approval/);
+  assert.deepEqual((await f.read()).management.permissions, []);
+  assert.equal(seen.filter(request => request.messages.some(message => message.name === 'background_task_result')).length, 0);
+});
+
+test('new Assistant input wakes await without cancelling the owned child', async t => {
+  const gate = Promise.withResolvers(), waiting = Promise.withResolvers();
+  t.after(() => gate.resolve('Child finished separately.'));
+  const f = await fixture(t, { child: () => gate.promise });
+  const observation = f.registry.resolve('await'), execute = observation.execute;
+  observation.execute = context => { waiting.resolve(); return execute(context); };
+  const running = f.run([[call('dispatch-for-interrupt', 'subagent', { prompt: 'Work independently.' })], () => [
+    call('await-guidance', 'await', { task_ids: [f.results.get('dispatch-for-interrupt').taskId], yield_time_ms: 3000 }),
+  ]]);
+  await waiting.promise;
+  await f.command({ action: 'turn', entry: { id: 'guidance-during-await', role: 'user', source: 'text', visibility: 'conversation',
+    createdAt: new Date().toISOString(), content: 'Also show me the current progress.' }, parent: f.parent(), profile: assistantProfileSchema.parse({}) });
+  const seen = await running;
+  assert.equal(f.results.get('await-guidance').wake_reason, 'user_message');
+  assert.ok(seen.at(-1).messages.some(message => message.content === 'Also show me the current progress.'));
+  assert.equal(f.tasks.get(sessionId, f.results.get('dispatch-for-interrupt').taskId).status, 'running');
 });
 
 test('Assistant can pass a discovered plugin tool to a new child without widening its explicit allowlist', async t => {
@@ -209,18 +397,20 @@ test('Assistant projects the ordinary native definitions without changing memory
 test('Assistant worker diagnostics are recalled and execute once through the shared tool path', async t => {
   const connections = [];
   const f = await fixture(t, { remoteAgents: {
-    list: async () => [],
+    list: async () => [{ id: 'worker', name: 'Fixture Worker', origin: 'private-host' }],
     connection: async input => { connections.push(input); return { state: 'connected' }; },
   } });
   const requests = await f.run([
     [load('worker-schema', 'worker_connection')],
+    [invoke('list-workers', 'worker_connection', { action: 'list' })],
     [invoke('verify-worker', 'worker_connection', { action: 'verify', connection_id: 'worker' })],
   ]);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
   for (const request of requests) assert.ok(!request.tools.some(tool => tool.name === 'worker_connection'));
   const receipt = f.results.get('worker-schema');
   assert.ok(receipt.matches?.length, JSON.stringify(receipt));
-  assert.deepEqual(receipt.matches[0].inputSchema.properties.action.enum, ['verify', 'reconnect']);
+  assert.deepEqual(receipt.matches[0].inputSchema.properties.action.enum, ['list', 'verify', 'reconnect']);
+  assert.deepEqual(f.results.get('list-workers').workers, [{ connection_id: 'worker', name: 'Fixture Worker' }]);
   assert.deepEqual(connections, [{ action: 'verify', connectionId: 'worker' }]);
   assert.equal(f.results.get('verify-worker').state, 'connected');
   assert.doesNotMatch(requests[0].messages[0].content, /install_plugin|worker_connection/);
@@ -463,16 +653,17 @@ for (const decision of ['deny', 'allow_once']) test(`recalled management respect
   assert.equal(f.results.get('plan').status === 'failed', decision === 'deny');
 });
 
-test('voice keeps compact delegation while exposing schemas for Assistant-owned assets', async t => {
+test('voice keeps compact delegation and routes asset requests to the same CardBush Agent', async t => {
   const f = await fixture(t);
-  const seen = await f.run([], { metadata: { ...f.parent().metadata, assistantOutputMode: 'voice' } });
-  assert.equal(seen.length, 1);
+  const seen = await f.run([[call('voice-cardbush', 'subagent', { agent_id: 'builtin.cardbush', prompt: 'Find the latest asset.' })]],
+    { metadata: { ...f.parent().metadata, assistantOutputMode: 'voice' } });
   assert.ok(!seen[0].tools.some(tool => tool.name === 'team'));
-  assert.ok(['get_tool_schema', 'call_tool'].every(name => seen[0].tools.some(tool => tool.name === name)));
+  assert.ok(!seen[0].tools.some(tool => tool.name === 'asset_search'));
   const subagent = seen[0].tools.find(tool => tool.name === 'subagent');
-  assert.deepEqual(Object.keys(subagent.inputSchema.properties), ['prompt', 'task_id', 'delivery', 'origin_message_ids']);
+  assert.deepEqual(Object.keys(subagent.inputSchema.properties), ['prompt', 'task_id', 'delivery', 'origin_message_ids', 'agent_id']);
   assert.doesNotMatch(subagent.description, /get_tool_schema|state intent/i);
   assert.deepEqual(seen[0].tools.find(tool => tool.name === 'tasks').inputSchema.properties.action.enum, ['inspect', 'conversation']);
+  await until(() => f.children.some(request => request.metadata.registeredAgentId === 'builtin.cardbush' && request.metadata.subagentMode === 'clean'));
 });
 
 for (const [name, recalled] of [['subagent', true], ['subagent', false], ['update_task_plan', true]]) test(`${recalled ? 'recalled' : 'direct'} ${name} respects the existing pre-tool Hook without execution`, async t => {

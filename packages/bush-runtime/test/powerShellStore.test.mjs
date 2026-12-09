@@ -64,7 +64,12 @@ test('installed Store PowerShell runs on the host and sandbox launch failures ne
   assert.equal(isolated.sandbox.backend, 'windows-appcontainer');
   assert.equal(isolated.sandbox.network, 'disabled');
   assert.deepEqual(isolated.sandbox.writableRoots, [work]);
-  assert.deepEqual(isolated.sandbox.readableRoots, []);
+  assert.equal(isolated.sandbox.readableRoots.length, 1);
+  const [runtimeRoot] = isolated.sandbox.readableRoots;
+  const runtimeCache = dirname(runtimeRoot);
+  assert.equal(basename(runtimeRoot), 'runtime');
+  assert.match(basename(runtimeCache), /^cardbush-store-shell-[a-z0-9]{6}$/i);
+  assert.equal(dirname(runtimeCache).toLowerCase(), base.toLowerCase());
   if (isolated.commandStarted === false) {
     // The current AppContainer setup can reject a packaged launch. This is
     // distinct from discovery or a missing install; preserve the native evidence.
@@ -90,5 +95,6 @@ test('installed Store PowerShell runs on the host and sandbox launch failures ne
   assert.equal(denied.shellDiagnostic.permissionDenied, true);
   assert.doesNotMatch(denied.stdout, /outside-fixture/);
   assert.deepEqual(denied.sandbox.writableRoots, [work]);
+  assert.deepEqual(denied.sandbox.readableRoots, [runtimeRoot]);
   assert.equal(approvals, 0);
 });

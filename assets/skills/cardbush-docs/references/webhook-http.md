@@ -1,6 +1,6 @@
 # 外部 Bot / Agent 接入 `cardbush.webhook.v1`
 
-这是服务端 HTTP 接口。普通对话只需要配对、提交消息和读取结果；需要让宿主显示桥在线或让 Agent 调用平台工具时，再接回调和心跳。微信和飞书已有独立适配器，见[快捷接入](webhook-setup.md)。自建桥负责平台登录、限制允许的发送者、识别原聊天和实际投递。外部 Agent 收到 CardBush 的回复时按回执处理，只将新的用户输入提交为来信，避免两个 Bot 自动互相回复。
+外部服务可通过同一套 HTTP 接口调用个人 Assistant 或独立子代理。两种连接都可提交文本并查询结果，终态回调可选。个人 Assistant 连接还可声明心跳和平台工具。自建桥负责平台登录、鉴别发送者、识别原聊天和实际投递。外部 Bot 处理答复时以回执为准，只把新的用户输入提交为来信。 [桌面配置与微信、飞书接入](webhook-setup.md)
 
 ## 1. 在同机申请绑定
 
@@ -18,18 +18,21 @@
    ```
 
    仅需从外部 Agent 发消息并轮询答复时，申请只填 `requestId` 和 `name`。这种连接没有实时回调，按消息回执验收对话。
-4. 首次响应通常是 HTTP 202、`status: "pending"`。提示用户去**指定的会话**点击「连接服务 → 我的 Bot 服务 → 连接」，或在目标 CLI 的 `/webhook` 中选择它。桥使用同一配对密钥做 `GET {pairingPath}/{requestId}`，例如每 1.5 秒一次，最多等 10 分钟。只有 `connected` 才读取 `connection`；被拒绝或撤销时停止，过期且用户仍要连接时发起新申请。
-5. 核对返回的 `connection.sessionId`、`title` 与目标一致，`connection.endpoint` 属于预期的回环宿主和端口，关闭自动跟随重定向。将 **`connection.endpoint` 和 `connection.token`** 保存到桥的私有配置。以后向 CardBush 发消息、看回执、续租都用这个连接令牌；回调服务则校验自己生成的回调密钥。避免将这些值、完整配对响应或请求头输出到日志、命令历史和聊天。下次启动可先带连接令牌 GET 这个 endpoint，`type: "connection.info"` 给出实际绑定的会话。
+4. 首次响应通常是 HTTP 202、`status: "pending"`。独立角色由本机用户在桌面批准。选中本次申请，将「消息接收方」设为「独立子代理」，填写角色名和说明后点击「连接」。个人 Assistant 可用默认选项批准，或在目标 CLI 的 `/webhook` 中选择申请。桥使用同一配对密钥做 `GET {pairingPath}/{requestId}`，例如每 1.5 秒一次，最多等 10 分钟。收到 `connected` 后读取 `connection`。被拒绝或撤销时停止，过期且用户仍要连接时发起新申请。
+5. 核对 `connection.endpoint` 属于预期的回环宿主和端口，关闭自动跟随重定向。独立角色返回 `connection.kind: "role"` 和 `title`（角色名）。个人 Assistant 返回 `sessionId: "personal-assistant"`。将 **`connection.endpoint` 和 `connection.token`** 保存到服务端的私有配置。查询和提交消息使用连接令牌，回调服务校验自己生成的回调密钥。避免将凭据、完整配对响应或请求头输出到日志、命令历史和聊天。下次启动可带连接令牌 GET endpoint，通过 `type: "connection.info"` 核对目标。
 
-## 2. 从外部发起一轮对话
+## 2. 独立子代理的会话和回执
 
-**独立子代理。** 在桌面配对或手动创建连接时，由本机用户选择「独立子代理」并填写角色说明。外部服务不能选择本机任务或提升权限。绑定成功后，连接信息含 `kind: "role"` 和角色名称。每个席位使用独立连接，游戏服务端保存令牌并只提交该席位可见的信息。无需把其他席位的身份或发言历史发送给模型。
+角色绑定后，外部服务通过该连接提交用户文本。第一次来信启动 `clean` 子会话。角色定义由宿主保存，模型只能访问该子会话的文本。回复由宿主按原来信返回，个人 Assistant 无需转述。要给不同席位配置不同人设，请为每个角色建立连接。
 
-每条角色来信都要提供非空的 `messageId`、`conversationId`、`senderId` 和 `text`。同一连接、外部对话及发送方共用一个子代理，不同组合的历史独立；由持有令牌的服务端鉴别发送者。为每条新消息分配连接内唯一 ID，重试复用原 ID。相同角色的消息按到达顺序处理，各有自己的回执；不同角色可并行。可直接接收回调或查询消息状态，无需等待 Assistant 转述。角色只收发文本，不支持平台工具、文件或心跳注册。客户端在角色已停止或恢复身份不确定时应停止重发。要开始独立的一局请使用新的对话 ID；要更换角色定义请撤销旧连接后重新配对。
+- 每条角色来信都要提供非空的 `messageId`、`conversationId`、`senderId` 和 `text`。同一连接、同一外部对话、同一发送者的消息依次执行，上一轮完成后沿用原子会话。三项组合不同的子会话彼此独立，可并行处理。发送者身份由持有令牌的服务端核实。
+- 同一连接内，`messageId` 对所有发送者和外部对话唯一。网络重试复用原 ID 和原内容。需要新的一局或独立会话时使用新的 `conversationId`。连接查询返回的 `sessionId` 标识绑定目标，消息回执中的 `sessionId` 标识该条消息的隔离范围。关联回执用原连接和 `messageId`。
+- 独立角色开放文本输入、查询和终态回调。`/capabilities` 和 `/deliveries` 返回 HTTP 403 `role_messages_only`。启用连接且宿主在监听时，桌面显示「可接收消息」。
+- 历史续接条件不满足时，回执为 `interrupted`，`errorCode` 为 `role_continuation_unavailable`。Runtime 无法确认重启前是否已派发时，原回执可能返回 `submission_unknown`。先查询原 ID，保留实际状态。服务只有在用户明确要开始独立任务时才创建新对话。撤销角色连接会终止它的排队消息并请求停止在途子任务。
 
-**Assistant 连接。**
+## 3. 提交消息并读取结果
 
-要补充正在执行的任务，用新的消息 ID 从同一连接发送普通消息，保留相同的发送者和对话 ID。宿主将其追加到原轮，工具执行期间在安全返回后继续。重复投递同一条消息时使用原 ID；补充回执与原任务最终答复分别关联各自的消息 ID。
+个人 Assistant 连接支持补充正在执行的任务。用新的消息 ID 从同一连接发送补充，保留相同的发送者和对话 ID。宿主将其追加到原轮，工具执行期间在安全返回后继续。补充回执与原任务最终答复分别关联各自的消息 ID。
 
 向返回的 **endpoint 原样 POST**（路径形如 `/api/webhooks/v1/{connectionId}/messages`），使用 `Authorization: Bearer <连接令牌>`、`Content-Type: application/json`。默认字段示例：
 
@@ -46,7 +49,7 @@
 - HTTP 202 表示宿主已接收。带同一令牌 GET `{endpoint}/{encodeURIComponent(messageId)}`，或按 POST 返回的同宿主 `Location` 查询。`accepted`、`running` 时稍后再查；`completed` 时读取 `reply`；`failed`、`interrupted`、`stopped` 时记录 `errorCode` 并报告实际状态。出现临时断网或 503 时退避后重试原 ID 和原内容；同 ID 改内容会返回 409 `message_id_conflict`。
 - 有 `replyUrl` 时，CardBush 会 POST 终态回执。默认正文含 `type: "message.completed"`、`eventId`、`sequence`、`messageId`、`status`、`reply`、`errorCode` 及来源标识。检查回调密钥并匹配原来信，按 `eventId` 去重、按同一消息的 `sequence` 接收更新，可靠入队后返回 2xx。轮询和回调可能看到同一结果；Assistant 的后台任务也可能产生更高序号的补充回复。
 
-## 3. 声明在线和可选平台插件
+## 4. 为个人 Assistant 连接声明在线和平台插件
 
 有回调的桥启动时向 endpoint 的**同级** `/capabilities` POST JSON（将末尾 `/messages` 替换掉），继续用连接令牌。文本桥的最小示例：
 

@@ -2,6 +2,8 @@
 
 CardBush 已有原生 MCP 客户端。通过宿主提供的管理工具注册服务，使用 Runtime 实际发现的工具名调用。
 
+本机 Assistant 和启用了子 Agent 的桌面普通会话将 MCP 配置和连接管理交给内置 [CardBush Agent](assistant.md#内置-cardbush-agent)。已经授权的第三方工具仍可通过 `search_plugins` 的 `mcp` 模式发现，并在各自的任务中使用。
+
 ## 安装对象
 
 根据任务涉及的组件采用对应流程：

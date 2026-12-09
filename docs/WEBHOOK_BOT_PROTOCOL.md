@@ -8,7 +8,7 @@
 
 更新后重启 Cardbush 和独立桥。在 App 的任意页面从左下角“个人资料 → Webhook 连接”选择桥，CLI 输入 `/webhook`。默认绑定 Assistant（`personal-assistant`）。桌面新建或批准配对时也可选择「独立子代理」。旧普通会话连接停用，需要重新配对。已保存的 Assistant 连接自动恢复，无需再复制地址或令牌。桥声明的插件进入 Assistant 的工具搜索，Agent 使用 `search_plugins` → `get_tool_schema` → `call_tool`；Assistant 可以搜索并委派子任务执行。
 
-独立角色只接收文本消息并返回该子代理的回复。角色名称和说明由本机用户绑定；同一连接按 `conversationId` 和 `senderId` 隔离历史，要求两者非空。来信按席位排队，每条消息有独立回执。角色不继承 Assistant 的文件、工具权限或对话。接入方法见[角色 Webhook 说明](../assets/skills/cardbush-docs/references/webhook-http.md)。
+独立角色接收文本消息并直接返回子代理的回复。角色名称和说明由本机用户绑定，连接信息用 `kind: "role"` 标识。每条来信要求非空的 `conversationId` 和 `senderId`。宿主以连接、外部对话、发送者三项组合作为子会话范围，按到达顺序续接，各条消息都有独立回执。不同组合可并行。独立角色使用自己的文本历史，`/capabilities` 和 `/deliveries` 仅适用于个人 Assistant 连接。 [角色 Webhook 接入](../assets/skills/cardbush-docs/references/webhook-http.md#2-独立子代理的会话和回执)
 
 在 Assistant 连接中，同一桥、同一发送者、同一外部对话在原任务执行期间再次发送普通消息，会立即追加到该轮。模型正在推理时取消该次模型请求并读取补充；正在执行的工具先安全返回，再带结果和补充继续。补充消息有独立的接收回执，任务结果由原消息返回。原轮已结束时新消息开启下一轮。不同账号、群聊、发送者及缺少来源标识的消息独立处理。
 

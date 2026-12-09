@@ -47,7 +47,7 @@ test('system policy keeps cross-tool obligations without a second tool manual', 
   assert.equal(ROOT_AGENT_SYSTEM_PROMPT.split(REPORT_DELIVERY_INSTRUCTIONS).length, 2);
   assert.equal(ROOT_AGENT_SYSTEM_PROMPT.split(FINAL_RESPONSE_SIGNAL_INSTRUCTIONS).length, 2);
   assert.match(tool('tasks').description, /inspect returns current progress or results.*conversation pages one child/);
-  assert.match(tool('await').description, /Continue independent work first/);
+  assert.match(tool('await').description, /pending parent interaction or new message wakes the wait/);
   const invocationDetails = /mcp_search|read_archived_tool_result|edit_file|terminal_poll|completion_notification|context_pressure|solution_selection|await_subagents|resume_task_id|_display_title|run_skill|update_goal|system_prompt/g;
   assert.doesNotMatch(ROOT_AGENT_SYSTEM_PROMPT, invocationDetails, 'invocation manuals belong to their tools');
 });
@@ -94,7 +94,7 @@ test('execution-specific guidance is discoverable on the tool or its parameter',
   assert.match(tool('terminal_exec').description, /completion_notification=true.*await.*completion_task_id/);
   assert.match(tool('terminal_exec').inputSchema.properties.notify_on_exit.description, /Set false for persistent servers/);
   assert.match(tool('start_mcp_tool').description, /documented pending\/timeout path\/value/);
-  assert.match(tool('await').description, /Cancellation stops observation only/);
+  assert.match(tool('await').description, /Cancellation only stops waiting/);
   const presented = tool('terminal_exec');
   const title = presented.inputSchema.properties._display_title;
   assert.match(title.description, /Brief UI action purpose in the user’s current language/);

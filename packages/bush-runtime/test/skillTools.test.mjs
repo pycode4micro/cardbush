@@ -139,6 +139,8 @@ test('finds bundled skills from natural Chinese requests and exact English names
     ['把微信机器人接入当前会话', 'cardbush-docs'],
     ['帮我配置飞书 Webhook', 'cardbush-docs'],
     ['webhook bridge setup', 'cardbush-docs'],
+    ['让外部服务调用独立子代理', 'cardbush-docs'],
+    ['webhook role endpoints', 'cardbush-docs'],
     ['cardbush-docs', 'cardbush-docs'],
     ['导入万年历和中国农历转换', 'cardbush-docs'],
     ['PPTX', 'pptx:pptx'],

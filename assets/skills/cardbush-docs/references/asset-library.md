@@ -4,13 +4,15 @@
 
 ## 在 Agent 任务中使用
 
+本机 Assistant 通过内置 [CardBush Agent](assistant.md#内置-cardbush-agent) 管理资产库。启用了子 Agent 的桌面普通会话也通过它提交版本和归项目，并可直接搜索和领取。把需求、项目和已有的版本引用交给它。普通执行子 Agent 继续按工作区权限使用搜索、提交和领取工具。
+
 1. 用 `asset_search` 查找当前项目和此宿主内跨项目共享的资产。例如 `{"query":"矿井 照明"}` 可以命中用途里同时包含这两个词的模型。结果先给摘要。进一步查询传入 `asset_id` 和 `version`，可查看入口、文件清单、派生来源和可用版本。
 2. 把搜索结果的 `asset_id`、`version` 原样交给 `asset_checkout`。入口路径由本次回执返回。工程里的相对路径保留，后续任务可凭同一版本引用再次领取。领取目录已有本地修改时会返回冲突。
 3. 用 `asset_submit` 提交已落盘的文件。`entry` 和 `files` 使用当前工作区相对路径，入口也要放在清单里。为游戏资产列出模型、材质、贴图或引擎所需的其他文件。用 `description`、`tags` 说明用途，用 `engine` 写明适配环境；还可以从清单中指定 `preview` 图片。文件清单由提交者确认。
 4. 有项目时资产默认在本项目可见，本地 Assistant 没有项目时可以先提交到本会话。跨项目提供资产时显式设置 `shared: true`，由现有授权流程处理。协作者可通过资产库检索，或者在 Team、聊天室中传递版本引用。
 5. 修订同一资产时，`base` 填入实际编辑的版本引用。已有更新会返回 `asset_version_conflict`，请先查看新版。基于原资产创作独立变体时使用 `derived_from`。重试同一次提交可复用同一个 `submission_key`。
 
-项目目录创建后，本地父 Assistant 可以加载 `asset_assign_project` 的定义并调用，传入现有项目目录和要归入项目的准确 `asset_id`、`version`。空列表只关联项目。关联的是当前任务的资产库归属，文件仍留在原执行位置。子 Agent 可使用自己的资产搜索、提交和领取能力，项目关联由本地父 Assistant 处理。
+项目目录创建后，内置 CardBush Agent 可以调用 `asset_assign_project`，传入现有项目目录和要归入项目的准确 `asset_id`、`version`。空列表只关联项目。归属作用于当前普通会话或原 Assistant 任务，文件仍留在原执行位置。工作区外的项目关联由宿主要求人工确认。
 
 ## 项目分类
 
