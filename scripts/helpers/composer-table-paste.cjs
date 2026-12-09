@@ -41,6 +41,13 @@ module.exports = async ({run, until, window, root}) => {
   };
   assert.equal(await paste({'text/plain':source}), true);
   await until('document.querySelectorAll(".composer-prompt-editor tbody tr").length===13', 'padded Markdown previews inline');
+  const insertionLine = await run(`(() => {
+    const e=document.querySelector('.composer-prompt-editor'), line=e.querySelector('[data-composer-table-tail]');
+    return {top:e.scrollTop, height:e.clientHeight, content:e.scrollHeight,focused:e===document.activeElement,
+      caret:!!line && line.contains(getSelection().focusNode),
+      visible:!!line && line.getBoundingClientRect().bottom <= e.getBoundingClientRect().top + e.clientHeight + 1};
+  })()`);
+  assert.ok(insertionLine.top>0 && insertionLine.focused && insertionLine.caret && insertionLine.visible,'ordinary composer reveals the paste tail: '+JSON.stringify(insertionLine));
   assert.deepEqual(await run('Array.from(document.querySelectorAll(".composer-prompt-editor th strong"),n=>n.textContent)'), labels);
   assert.ok(await run('[...document.querySelectorAll(".composer-prompt-editor tbody tr")].every(row=>row.cells.length===5)'));
   assert.equal(await run('getComputedStyle(document.querySelector(".composer-prompt-editor td")).textAlign'),'center');
@@ -60,12 +67,21 @@ module.exports = async ({run, until, window, root}) => {
   try {
     const bounds = await run(`(() => {
       const surface = document.querySelector('.composer-surface'), preview = surface.querySelector('.composer-prompt-editor');
-      return {width:surface.clientWidth, scrollWidth:surface.scrollWidth, height:preview.clientHeight,
+      preview.scrollLeft=preview.scrollWidth;
+      return {width:surface.clientWidth, scrollWidth:surface.scrollWidth, editorScrollLeft:preview.scrollLeft, height:preview.clientHeight,
         scrollHeight:preview.scrollHeight, previewRight:preview.getBoundingClientRect().right, right:surface.getBoundingClientRect().right};
     })()`);
     assert.ok(bounds.scrollHeight > bounds.height && bounds.scrollWidth <= bounds.width+1 && bounds.previewRight <= bounds.right,
       'narrow previews scroll inside the input: '+JSON.stringify(bounds));
+    assert.ok(bounds.editorScrollLeft > 0, 'a wide table can scroll horizontally inside the narrow editor: '+JSON.stringify(bounds));
   } finally { await window.webContents.removeInsertedCSS(narrow); }
+  assert.equal(await run(`(async () => {
+    const editor=document.querySelector('[data-composer-input]');
+    editor.scrollTop=0;
+    pasteMount();
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    return editor.scrollTop;
+  })()`),0,'re-rendering leaves a manually scrolled table at the reading position');
   assert.equal(await run('document.querySelector(".composer-table-tools")'), null);
   await run(`(() => {
     const editor = document.querySelector('[data-composer-input]');
@@ -99,6 +115,36 @@ module.exports = async ({run, until, window, root}) => {
   assert.equal(await run('document.querySelectorAll(".composer-prompt-editor tbody br").length'),1);
   assert.doesNotMatch(await run('pasteDrafts.table'), /script|fixture\.invalid/);
   assert.match(await run('pasteDrafts.table'), /^以下是名单\n\n\|[\s\S]+\n\n请核对来源$/);
+  await window.webContents.insertText('。');
+  await until('pasteDrafts.table.endsWith("请核对来源。")', 'pasting a table followed by prose leaves the caret after that prose');
+  await clear();
+  const sheet = '<table><tr><th>系统sku</th><th>可用库存</th></tr><tr><td>KXUXA</td><td>1</td></tr></table>';
+  const sheetMarkdown = '| 系统sku | 可用库存 |\n| - | - |\n| KXUXA | 1 |';
+  const spacer = '\r\n  <span> </span><!-- clipboard boundary -->\n';
+  await paste({'text/html': '<div>' + spacer + sheet + spacer + '</div>', 'text/plain':'系统sku\t可用库存\nKXUXA\t1'});
+  await until('!!document.querySelector(".composer-prompt-editor table")', 'indented spreadsheet clipboard');
+  assert.equal(await run('pasteDrafts.table'), sheetMarkdown, 'HTML layout whitespace must not become draft prose');
+  assert.equal(await run('document.querySelector(".composer-prompt-editor").textContent.includes("&#x20;")'), false);
+  await run('pasteSend()');
+  await until('pasteSent.at(-1) === '+JSON.stringify(sheetMarkdown), 'sent table has no padding paragraphs');
+  await clear();
+  await paste({'text/html': '<div>' + spacer + '<b>库存明细</b> 共两列' + spacer + sheet + spacer +
+    '<code>&amp;#x20;</code> 是字面量' + spacer + '</div>'});
+  await until('!!document.querySelector(".composer-prompt-editor table")', 'pasted table with indented prose');
+  assert.equal(await run('pasteDrafts.table'), '**库存明细** 共两列\n\n' + sheetMarkdown + '\n\n`&#x20;` 是字面量');
+  await clear();
+  const literalSheet = sheetMarkdown.replace('KXUXA', '`&#x20;`');
+  await paste({'text/markdown':'&#x20;  &#x20;\r\n\r\n' + literalSheet + '\r\n\r\n&#x20;&#x20;'});
+  await until('!!document.querySelector(".composer-prompt-editor table")', 'exported Markdown clipboard with spacer paragraphs');
+  assert.equal(await run('pasteDrafts.table'), literalSheet);
+  assert.equal(await run('document.querySelector(".composer-prompt-editor td code").textContent'), '&#x20;');
+  await clear();
+  const literalNote = '\\&#x20; 表示空格';
+  const codeExample = '    &#x20;';
+  const betweenTables = literalNote + '\n\n' + literalSheet + '\n\n&#32;\n\n' + sheetMarkdown + '\n\n&#x20;\n\n' + codeExample;
+  await paste({'text/plain':betweenTables});
+  await until('document.querySelectorAll(".composer-prompt-editor table").length === 2', 'tables separated by a clipboard spacer stay distinct');
+  assert.equal(await run('pasteDrafts.table'), [literalNote, literalSheet, sheetMarkdown, codeExample].join('\n\n'));
   await clear();
   await paste({'text/plain':'名称\t品类\t备注\r\n"羊绒\r\n羊毛"\t\t"含""引号"""\r\n'});
   await until('document.querySelectorAll(".composer-prompt-editor td").length===3','TSV preserves quoted cells and blanks');
@@ -119,10 +165,14 @@ module.exports = async ({run, until, window, root}) => {
   await paste({'text/markdown':'| A | B |\n| --- | --- |\n| 一 | 二 |','text/plain':'A B 一 二'});
   await until('!!document.querySelector(".composer-prompt-editor table[data-composer-table-source]")','explicit Markdown replaces selection');
   assert.equal(await run('pasteDrafts.table'), '整理\n\n| A | B |\n| --- | --- |\n| 一 | 二 |\n\n交付');
+  await window.webContents.insertText('继续');
+  await until('pasteDrafts.table.endsWith("\\n\\n继续交付")', 'pasting in the middle keeps the caret ahead of the untouched suffix');
+  await run('document.execCommand("undo")');
+  await until('pasteDrafts.table.endsWith("\\n\\n交付")', 'undo typing at the insertion point');
   await run('document.execCommand("undo")');
   await until('pasteDrafts.table==="整理后交付"', 'table paste undoes in a single step');
   await run('pasteDrafts.table="~~~md\\n\\n~~~";pasteMount()');
-  await until('document.querySelector("textarea").value.startsWith("~~~md")','literal Markdown example');
+  await until('document.querySelector("textarea[data-composer-input]")?.value === "~~~md\\n\\n~~~"','literal Markdown example');
   await run('document.querySelector("textarea").setSelectionRange(6,6)');
   assert.equal(await paste({'text/plain':'| A | B |\n| --- | --- |\n| 1 | 2 |'}), false, 'pasting into fenced code keeps native literal insertion');
   const skill = '[fixture](<D:/skills/fixture/SKILL.md>)';

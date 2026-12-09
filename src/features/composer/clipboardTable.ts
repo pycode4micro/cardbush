@@ -11,10 +11,40 @@ const parseOptions = { extensions: [gfmTable(), gfmStrikethrough()], mdastExtens
 const writeOptions = { extensions: [gfmTableToMarkdown({ tablePipeAlign: false }), gfmStrikethroughToMarkdown()] };
 const maxSource = 128_000;
 
-export function draftTables(source: string) {
+function draftBlocks(source: string): RootContent[] {
   if (source.length > maxSource || !source.includes('|') || !/^[ \t]*[|:]?[ \t]*:?-+[ \t]*[:|]/m.test(source)) return [];
-  try { return fromMarkdown(source, parseOptions).children.filter((node): node is Table => node.type === 'table'); }
+  try { return fromMarkdown(source, parseOptions).children; }
   catch { return []; }
+}
+
+const isTable = (node: RootContent): node is Table => node.type === 'table';
+export function draftTables(source: string) {
+  return draftBlocks(source).filter(isTable);
+}
+
+// Some clipboard exporters have already serialized empty paragraphs as space
+// references. Only discard paragraphs that Markdown parses as pure spacing next
+// to a table. Escaped examples, code and the table's own source stay literal.
+function withoutClipboardSpacers(source: string, blocks: RootContent[]) {
+  if (!source.includes('&')) return source;
+  const spacer = (node?: RootContent) => node?.type === 'paragraph' && node.children.every(
+    child => child.type === 'text' && /^[ \t\r\n]*$/.test(child.value));
+  const parts: string[] = [];
+  const newline = source.match(/\r\n?|\n/)?.[0] ?? '\n';
+  let cursor = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    if (!spacer(blocks[i])) continue;
+    const previous = blocks[i - 1];
+    while (spacer(blocks[i + 1])) i++;
+    const next = blocks[i + 1];
+    if (previous?.type !== 'table' && next?.type !== 'table') continue;
+    parts.push(source.slice(cursor, previous?.position?.end.offset ?? 0));
+    if (previous && next) parts.push(newline, newline);
+    // Keep indentation on the following block, including indented code.
+    const start = next?.position?.start;
+    cursor = start ? start.offset! - (start.column - 1) : source.length;
+  }
+  return parts.length ? parts.join('') + source.slice(cursor) : source;
 }
 
 // Only remove export padding when it would otherwise turn a small table into a file.
@@ -103,9 +133,7 @@ function htmlTable(html: string) {
   const range = document.createRange();
   range.selectNodeContents(fragment);
   const appendProse = () => {
-    const children = [...range.cloneContents().childNodes].flatMap(child => inlineContents(child, false));
-    if (!children.length) return;
-    const markdown = toMarkdown({type: 'paragraph', children}).trim();
+    const markdown = clipboardParagraph([...range.cloneContents().childNodes].flatMap(child => inlineContents(child, false)));
     if (markdown) blocks.push(markdown);
   };
   for (const table of tables) {
@@ -113,13 +141,36 @@ function htmlTable(html: string) {
     if (!markdown) return;
     range.setEndBefore(table);
     appendProse();
-    if (table.caption) blocks.push(toMarkdown({type: 'paragraph', children: inlineContents(table.caption, false)}).trim());
+    if (table.caption) blocks.push(clipboardParagraph(inlineContents(table.caption, false)));
     blocks.push(markdown);
     range.setStartAfter(table);
   }
   range.setEnd(fragment, fragment.childNodes.length);
   appendProse();
   return blocks.filter(Boolean).join('\n\n');
+}
+
+function clipboardParagraph(children: PhrasingContent[]) {
+  // Trim layout whitespace before serialization, while it is still whitespace.
+  // Afterwards trim() cannot distinguish an encoded space from authored prose.
+  trimParagraphEdge(children, true);
+  trimParagraphEdge(children, false);
+  return children.length ? toMarkdown({type: 'paragraph', children}).trimEnd() : '';
+}
+
+function trimParagraphEdge(children: PhrasingContent[], leading: boolean) {
+  let count = 0;
+  for (; count < children.length; count++) {
+    const node = children[leading ? count : children.length - 1 - count];
+    if (node.type === 'text') {
+      node.value = leading ? node.value.trimStart() : node.value.trimEnd();
+      if (node.value) break;
+    } else if (node.type === 'emphasis' || node.type === 'strong' || node.type === 'delete') {
+      trimParagraphEdge(node.children, leading);
+      if (node.children.length) break;
+    } else if (node.type !== 'break') break;
+  }
+  children.splice(leading ? 0 : children.length - count, count);
 }
 
 /** Clipboard TSV uses quoted fields for line breaks and doubled quotes within a field. */
@@ -177,11 +228,13 @@ export function clipboardTableSource(clipboard: DataTransfer): string | undefine
   const markdown = clipboard.getData('text/markdown');
   const plain = clipboard.getData('text/plain');
   for (const source of markdown && markdown !== plain ? [markdown, plain] : [plain]) {
-    const tables = draftTables(source);
+    const blocks = draftBlocks(source);
+    const tables = blocks.filter(isTable);
     if (tables.length) {
-      if (source.length <= pastedTextCharacterThreshold) return source;
-      const compact = withoutTablePadding(source, tables);
-      return compact.length <= pastedTextCharacterThreshold ? compact : source;
+      const cleaned = withoutClipboardSpacers(source, blocks);
+      if (cleaned.length <= pastedTextCharacterThreshold) return cleaned;
+      const compact = withoutTablePadding(cleaned, cleaned === source ? tables : draftTables(cleaned));
+      return compact.length <= pastedTextCharacterThreshold ? compact : cleaned;
     }
   }
   try {

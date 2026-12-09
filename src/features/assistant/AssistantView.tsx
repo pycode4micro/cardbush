@@ -12,7 +12,7 @@ import { assistantBackend } from './assistantBackend';
 import { assistantErrorText } from './assistantError';
 import { VoiceConversation, applicationVoiceSession } from '../voice/VoiceConversation';
 import type { VoiceTarget } from '../voice/voiceSession';
-import { MarkdownContent, MessageFileAttachmentStrip, MessageFileReferenceScope, MessageImageStrip } from '../chatMessages/MessageBubble';
+import { MarkdownContent, MessageFileAttachmentStrip, MessageFileReferenceScope, MessageImageStrip, UserMessageContent } from '../chatMessages/MessageBubble';
 import { LiveReply } from '../chatMessages/richBlockReveal';
 import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { FileMemoScope } from '../chatMessages/FileMemoScope';
@@ -33,7 +33,6 @@ import '../chat/conversationComposerLayout.css';
 import './assistant.css';
 import { useLoopSubagentTasks } from '../subagents/useLoopSubagentTasks';
 import { childConversationSummaries, isQueuedSubagentTask } from '../subagents/subagentTaskPresentation';
-import { PromptReferenceFallback } from '../composer/PromptReferenceLink';
 import { usePublishRegionConversation } from '../inspector/RegionConversationContext';
 import { localInspectorWorkspace } from '../inspector/inspectorSessions';
 import { assistantInputEntry, assistantTimeLabel, assistantTimeSeparators } from './assistantTimeline';
@@ -377,7 +376,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     </section>}
     {entry.content && <div className="assistant-text-bubble">{entry.role === 'assistant'
       ? <LiveReply live={arriving.has(entry.id)}><FileMemoScope sessionId={sessionId}><MarkdownContent content={entry.content} language={language} sourceFootnotes/></FileMemoScope></LiveReply>
-      : <p><PromptReferenceFallback content={entry.content}/></p>}</div>}
+      : <UserMessageContent content={entry.content} language={language}/>}</div>}
     {reaction && <button type="button" className="assistant-message-reaction" disabled={reacting}
       title={uiText(language)('assistantMessage.removeReaction', { reaction: reactionName(language, reaction) })}
       aria-label={uiText(language)('assistantMessage.removeReaction', { reaction: reactionName(language, reaction) })}

@@ -16,10 +16,13 @@
 .preview-dark b { background: #666; }
 .preview-system { background: linear-gradient(90deg, #f7f7f7 50%, #181818 50%); }
 .appearance-color-control, .appearance-number, .appearance-range { display: flex; align-items: center; gap: 10px; color: var(--text-soft); }
-.appearance-color-field { position: relative; display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 999px; padding: 6px 10px; background: var(--surface); }
-.appearance-color-field > span { width: 17px; height: 17px; flex: none; border-radius: 50%; border: 1px solid #8885; }
-.appearance-color-field input[type="color"] { position: absolute; left: 8px; top: 4px; width: 22px; height: 24px; opacity: 0; cursor: pointer; }
-.appearance-color-field input[type="text"], .appearance-color-field input:not([type]) { width: 88px; min-width: 0; padding: 0; background: transparent; border: 0; color: var(--text); font-size: calc(12px * var(--ui-font-scale, 1)); }
+.appearance-color-field { display: flex; align-items: stretch; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
+.appearance-color-field:has(input[type="text"]:focus) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.appearance-color-swatch { position: relative; display: grid; place-items: center; padding: 6px 8px 6px 10px; }
+.appearance-color-swatch > span { width: 17px; height: 17px; border-radius: 50%; border: 1px solid var(--border); }
+.appearance-color-swatch:has(:focus-visible) > span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.appearance-color-swatch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.appearance-color-field input[type="text"] { box-sizing: content-box; width: 88px; min-width: 0; padding: 6px 10px 6px 0; background: transparent; border: 0; outline: none; color: var(--text); font-size: calc(12px * var(--ui-font-scale, 1)); }
 .appearance-color-control > button { display: grid; place-items: center; width: 26px; height: 28px; padding: 0; color: var(--text-soft); background: transparent; }
 .appearance-color-control > button:disabled { opacity: .25; }
 .appearance-number input { width: 70px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-strong); }

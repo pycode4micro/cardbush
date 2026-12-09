@@ -2904,7 +2904,7 @@ const MessageInlineMediaContent = memo(function MessageInlineMediaContent({
   );
 });
 
-function UserMessageContent({ content, language }: { content: string; language: AppLanguage }) {
+export function UserMessageContent({ content, language }: { content: string; language: AppLanguage }) {
   const commands = usePluginCommandCatalog(/^\s*[/$]/.test(content));
   return <MarkdownContent content={content} language={language} skillCommands={commands}/>;
 }

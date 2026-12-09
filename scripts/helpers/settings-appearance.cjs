@@ -24,8 +24,31 @@ module.exports = async ({ run, until, click, choose, edit, pause, window, root }
     await pause(30);
     await run('document.querySelector(' + JSON.stringify(selector) + ').dispatchEvent(new FocusEvent("focusout", {bubbles:true}))');
   };
+  const checkColorFocus = async () => {
+    const field = 'document.querySelector("[name=appearance-background]").closest(".appearance-color-field")';
+    const input = field + '.querySelector("input[type=text]")';
+    const swatch = field + '.querySelector("input[type=color]")';
+    const point = await run(`(() => {
+      const input = ${input};
+      input.scrollIntoView({block: 'center', behavior: 'instant'});
+      const rect = input.getBoundingClientRect(), fieldRect = ${field}.getBoundingClientRect();
+      return { x: Math.floor(rect.x + rect.width / 2), y: Math.floor(rect.y + rect.height / 2), height: fieldRect.height };
+    })()`);
+    for (const type of ['mouseDown', 'mouseUp']) window.webContents.sendInputEvent({ type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
+    await until('document.activeElement === ' + input);
+    assert.equal(await run(`getComputedStyle(${input}).outlineStyle`), 'none', 'HEX text has no inner focus rectangle');
+    assert.equal(await run(`getComputedStyle(${field}).outlineStyle`), 'solid', 'the pill shows focus');
+    assert.equal(await run(field + '.getBoundingClientRect().height'), point.height);
+    for (const type of ['keyDown', 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: 'Tab', modifiers: ['shift'] });
+    await until('document.activeElement === ' + swatch);
+    assert.equal(await run(`getComputedStyle(${swatch}.previousElementSibling).outlineStyle`), 'solid', 'keyboard focus identifies the color picker');
+    assert.equal(await run(`getComputedStyle(${field}).outlineStyle`), 'none', 'only the active control shows focus');
+  };
   const toggle = title => run('Array.from(document.querySelectorAll(".settings-switch")).find(el => el.querySelector("strong").textContent === ' + JSON.stringify(title) + ').querySelector("input").click()');
   await mode('dark');
+  await checkColorFocus();
+  assert.equal(await run("document.querySelector('[name=appearance-background]').closest('.appearance-color-control').querySelector('button').disabled"), true,
+    'moving focus leaves the default color inherited');
   await color('accent', '#B99A68');
   await until("getComputedStyle(document.querySelector('.app')).getPropertyValue('--accent') === '#B99A68'");
   await color('background', '#202124');
@@ -36,6 +59,7 @@ module.exports = async ({ run, until, click, choose, edit, pause, window, root }
   await run("document.querySelector('.appearance-advanced').open = true");
   await toggle('分别设置浅色和深色模式');
   await mode('light');
+  await checkColorFocus();
   await color('background', '#FAFAFA');
   await color('foreground', '#222222');
   await select('appearance-font', 'serif');

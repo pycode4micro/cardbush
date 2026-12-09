@@ -62,7 +62,7 @@ async function projectDirectory(context: AssetContext, requested: string) {
 export function registerAssetTools(registry: ToolRegistry, library: AssetLibrary) {
   libraries.set(registry,library);
   registry.register({
-    definition: { name:'asset_search', description:'Find reusable assets by purpose, name, creator, project or tags. To browse categories use action="categories" with optional parent_id and exact project path (defaults to your project). To find assets in a subtree pass category_id, or null for unclassified. Use asset_id and optional version for a manifest.',
+    definition: { name:'asset_search', description:'Find reusable assets by metadata or a bundled filename or relative path. Hits include the owning asset, version and matched_paths. Filter by media_type of the entry or by custom kind. Browse categories with action="categories", optional parent_id and exact project path (defaults to your project). Use category_id for a subtree, null for unclassified, or asset_id and optional version for the full manifest.',
       inputSchema: { type:'object', properties: { ...z.toJSONSchema(assetQuerySchema,{io:'input'}).properties,
         ...z.toJSONSchema(assetRefSchema.partial({ version:true }),{io:'input'}).properties,
         ...z.toJSONSchema(assetCategoryBrowseSchema.pick({action:true,parent_id:true}),{io:'input'}).properties },additionalProperties:false } },

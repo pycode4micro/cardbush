@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { ChevronRight, Folder, FolderOpen, FolderPlus, FolderInput, Pencil } from 'lucide-react';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { ChevronRight, Folder, FolderTree, FolderOpen, FolderPlus, FolderInput, Pencil } from 'lucide-react';
 import type { AssetCategory } from '@cardbush/bush-protocol';
 import type { uiText } from '../../i18n';
 import { SettingsDropdown } from '../settings/SettingsDropdown';
@@ -15,6 +15,49 @@ export function categoryTrail(categories:ReadonlyMap<string,AssetCategory>, id?:
     node = node.parent_id ? categories.get(node.parent_id) : undefined;
   }
   return trail.reverse();
+}
+
+export function AssetCategoryTree({t,categories,current,navigate}:{
+  t:Text; categories:AssetCategory[]; current:CategoryFilter; navigate:(id:CategoryFilter)=>void;
+}) {
+  const id = useId(), [open,setOpen] = useState(false), [expanded,setExpanded] = useState(new Set<string>());
+  const children = useMemo(()=>{
+    const map = new Map<string|null,AssetCategory[]>();
+    for (const c of categories) {
+      const group = map.get(c.parent_id);
+      if (group) group.push(c); else map.set(c.parent_id,[c]);
+    }
+    return map;
+  },[categories]);
+  useEffect(()=>{
+    const trail = categoryTrail(new Map(categories.map(c=>[c.id,c])),current);
+    if (trail.length) setExpanded(previous=>new Set([...previous,...trail.map(c=>c.id)]));
+  },[categories,current]);
+  function select(value:CategoryFilter) { navigate(value); setOpen(false); }
+  function branches(parent:string|null) {
+    return children.get(parent)?.map(c=>{
+      const active = current===c.id, nested = children.has(c.id), shown = expanded.has(c.id);
+      return <li key={c.id}><div className="asset-branch" data-current={active}>
+        {nested && <button type="button" className="asset-branch-arrow" aria-expanded={shown}
+          aria-label={t(shown?'assets.collapseCategory':'assets.expandCategory',{name:c.name})}
+          onClick={()=>setExpanded(previous=>{
+            const next = new Set(previous); if (next.has(c.id)) next.delete(c.id); else next.add(c.id); return next;
+          })}><ChevronRight/></button>}
+        <button type="button" className="asset-branch-label" data-category={c.id} aria-current={active?'location':undefined}
+          title={c.name} onClick={()=>select(c.id)}>{active?<FolderOpen/>:<Folder/>}<span>{c.name}</span></button>
+      </div>{nested && shown && <ul>{branches(c.id)}</ul>}</li>;
+    });
+  }
+  return <aside className="asset-tree" data-open={open}>
+    <h3><FolderTree/>{t('assets.categories')}</h3>
+    <button className="asset-tree-toggle" aria-controls={id} aria-expanded={open} onClick={()=>setOpen(!open)}>
+      <FolderTree/>{t('assets.categories')}<ChevronRight/></button>
+    <nav id={id} aria-label={t('assets.categories')}>
+      <button className="asset-tree-root" aria-current={current===undefined?'location':undefined} onClick={()=>select(undefined)}><FolderOpen/>{t('assets.allCategories')}</button>
+      <ul>{branches(null)}</ul>
+      <button className="asset-tree-root" aria-current={current===null?'location':undefined} onClick={()=>select(null)}><Folder/>{t('assets.uncategorized')}</button>
+    </nav>
+  </aside>;
 }
 
 export function AssetCategoryBrowser(p:{
@@ -45,7 +88,7 @@ export function AssetCategoryBrowser(p:{
           <FolderOpen/>{t('assets.allCategories')}</button>
         {trail.map(item=><span key={item.id}><ChevronRight/><button aria-current={current===item.id ? 'location' : undefined}
           onClick={()=>p.navigate(item.id)}>{item.name}</button></span>)}
-        {current === null && <span><ChevronRight/>{t('assets.uncategorized')}</span>}
+        {current === null && <span aria-current="location"><ChevronRight/>{t('assets.uncategorized')}</span>}
       </nav>
       <div className="asset-category-actions">
         <button disabled={p.busy || current === null} onClick={()=>begin('new')} aria-label={t('assets.newCategory')} title={t('assets.newCategory')}><FolderPlus/></button>
@@ -53,10 +96,6 @@ export function AssetCategoryBrowser(p:{
         <button disabled={p.busy} aria-pressed={p.organizing} onClick={p.toggleOrganizing}><FolderInput/>{t('assets.organize')}</button>
       </div>
     </div>
-    {current !== null && <div className="asset-category-children">
-      {current === undefined && <button onClick={()=>p.navigate(null)}>{t('assets.uncategorized')}</button>}
-      {categories.filter(c=>c.parent_id===(current ?? null)).map(c=><button key={c.id} onClick={()=>p.navigate(c.id)}><Folder/>{c.name}</button>)}
-    </div>}
     {edit && <form className="asset-category-form" onSubmit={async e=>{
       e.preventDefault();
       if (await p.save(name,parent || null,edit === 'edit' ? node?.id : undefined)) setEdit(undefined);

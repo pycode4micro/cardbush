@@ -36,9 +36,10 @@ function exerciseApp() {
   shell.writeShortcutLink = () => false;
   app.on('browser-window-created', (_event, window) => { window.show = window.showInactive = () => {}; });
   const source = path.join(root,'desktop','prop.gd');
+  let pickedFiles = [source];
   fs.writeFileSync(source,'extends Node3D\n');
   dialog.showOpenDialog = async (_owner,options) => ({canceled:false,filePaths:options.properties.includes('openDirectory')
-    ? [path.join(root,'documents')] : [source]});
+    ? [path.join(root,'documents')] : pickedFiles});
   process.chdir(root);
   require(path.join(repo,'dist-electron/main.js'));
   async function until(check,description) {
@@ -187,7 +188,11 @@ function exerciseApp() {
     };
     await makeCategory('游戏美术');
     await makeCategory('场景道具');
-    // Import a second copy as an independent asset directly into the open category.
+    const mesh=path.join(root,'desktop','lantern.obj'), texture=path.join(root,'desktop','textures','lantern_normal.png');
+    fs.mkdirSync(path.dirname(texture)); fs.writeFileSync(mesh,'o Lantern\n');
+    await require('sharp')({create:{width:512,height:320,channels:3,background:'#437c80'}}).png().toFile(texture);
+    pickedFiles=[mesh,texture];
+    // Import a bundle directly into the open category.
     await click('.asset-tools .asset-primary:not(:disabled)');
     await waitFor('form.asset-inspector input[required]');
     await setInput('form.asset-inspector input[required]','Lamp');
@@ -195,6 +200,29 @@ function exerciseApp() {
     await until(()=>evaluate("document.querySelector('aside.asset-inspector h2')?.textContent==='Lamp'"),'categorized import');
     assert.ok(await evaluate("document.querySelector('aside.asset-inspector dl').textContent.includes('游戏美术 / 场景道具')"));
     await click('aside.asset-inspector header button');
+    const typeFilter='.asset-type-select [role=combobox]', typeMenu='.asset-type-select [role=listbox]:popover-open';
+    const pickType=async value=>{await click(typeFilter);await click(typeMenu+' [role=option][value="'+value+'"]');};
+    await click(typeFilter); await waitFor(typeMenu);
+    const typeMenuColor=()=>evaluate(`getComputedStyle(document.querySelector('${typeMenu}')).backgroundColor`);
+    const darkTypes=await typeMenuColor();
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('${typeMenu} [role=option]')].map(o=>o.value)`),
+      ['','image','model','document','audio','video','other']);
+    await click(typeMenu+' [value="model"]');
+    await setInput('.asset-search input','textures/lantern_normal.png');
+    await until(()=>evaluate("document.querySelector('.asset-hit')?.textContent==='textures/lantern_normal.png'"),'exact matching dependency');
+    const grid='.asset-view-switch [aria-label="'+pack['assets.gridView']+'"]', list='.asset-view-switch [aria-label="'+pack['assets.listView']+'"]';
+    await click(grid);
+    assert.ok(await evaluate(`document.querySelector('.asset-table[data-view=grid] .asset-name strong').textContent==='Lamp' &&
+      document.querySelector('.asset-hit').textContent==='textures/lantern_normal.png' &&
+      document.querySelector('.asset-cover svg') && document.querySelector('${typeFilter}').value==='model' &&
+      document.querySelector('.asset-search input').value==='textures/lantern_normal.png'`),'switching view preserves scope, type and file evidence; model without cover has a fallback');
+    assert.equal(await currentCategory(),'场景道具');
+    await click('.asset-items button'); await waitFor('aside.asset-inspector');
+    assert.equal(await evaluate("document.querySelector('.asset-inspector details[open] mark')?.textContent"),'textures/lantern_normal.png');
+    await click('aside.asset-inspector header button');
+    await pickType('image');
+    await until(()=>evaluate(`document.querySelector('.asset-empty strong')?.textContent===${JSON.stringify(empty)}`),'a model with a texture is not an image asset');
+    await click(list); await pickType(''); await setInput('.asset-search input','');
     await click('.asset-category-trail button');
     await until(()=>evaluate("document.querySelectorAll('.asset-table button.asset-row').length===2"),'root includes both assets');
     await click('.asset-category-actions button[aria-pressed=false]');
@@ -206,11 +234,22 @@ function exerciseApp() {
     await click('.asset-batch-actions [role=option][value="'+leaf.id+'"]');
     await click('.asset-batch-actions > button:not(:disabled)');
     await until(()=>evaluate("!document.querySelector('.asset-batch-actions')"),'committed batch');
-    await click('.asset-category-children button:last-child');
+    const parent=categories.find(c=>c.name==='游戏美术'), branch=c=>'.asset-tree button[data-category="'+c.id+'"]';
+    const openTree=async()=>{
+      if(await evaluate("document.querySelector('.asset-tree-toggle').getBoundingClientRect().width>0 && !document.querySelector('.asset-tree nav').getBoundingClientRect().height")) await click('.asset-tree-toggle');
+    };
+    await openTree();
+    const arrow='.asset-branch:has(button[data-category="'+parent.id+'"]) .asset-branch-arrow';
+    if(await evaluate(`document.querySelector('${arrow}').getAttribute('aria-expanded')==='true'`)) await click(arrow);
+    assert.equal(await evaluate(`document.querySelector('${branch(leaf)}')`),null);
+    await click(arrow); await waitFor(branch(leaf));
+    assert.equal(await currentCategory(),pack['assets.allCategories'],'expanding a branch does not change the result scope');
+    await click(branch(parent));
     await until(()=>evaluate("document.querySelectorAll('.asset-table button.asset-row').length===2"),'ancestor contains both classified assets');
     assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('button.asset-row > span:nth-child(2)'),e=>e.textContent)"),
       ['游戏美术 / 场景道具','游戏美术 / 场景道具']);
-    await click('.asset-category-children button');
+    await openTree();
+    await click(branch(leaf));
     await click(categoryButton('assets.editCategory'));
     await setInput('.asset-category-form input','关卡道具');
     await click('.asset-category-form [role=combobox]');
@@ -222,7 +261,18 @@ function exerciseApp() {
     assert.deepEqual(moved.versions,[2,1]);
     await click(filter);
     await click(menu+' [role=option][data-index="1"]');
-    await until(()=>evaluate("document.querySelector('.asset-category-children')?.children.length===1"),'switching projects clears branches');
+    await until(()=>evaluate("document.querySelector('.asset-tree') && !document.querySelector('.asset-tree [data-category]')"),'switching projects clears branches');
+    pickedFiles=[texture];
+    await click('.asset-tools .asset-primary:not(:disabled)');
+    await click('form.asset-inspector button[type=submit]:not(:disabled)');
+    await waitFor('aside.asset-inspector header button'); await click('aside.asset-inspector header button');
+    await click(grid);
+    await until(()=>evaluate("document.querySelector('.asset-cover img')?.naturalWidth>0"),'visible raster thumbnail decodes');
+    assert.ok(await evaluate("document.querySelector('.asset-cover img').naturalWidth<=320"),'grid receives a resized preview');
+    await click(list);
+    window.setSize(1240,800);
+    await until(()=>evaluate("document.querySelector('.asset-tree nav').getBoundingClientRect().width>0 && document.querySelector('.asset-tree-toggle').getBoundingClientRect().width===0"),'wide category tree stays visible');
+    assert.ok(await evaluate("document.querySelector('.asset-tree').getBoundingClientRect().right<=document.querySelector('.asset-browser-main').getBoundingClientRect().left"));
     await click(filter);
     await click(menu+' [role=option][value=""]');
     await waitFor('.asset-row .asset-name strong');
@@ -234,7 +284,10 @@ function exerciseApp() {
     assert.notEqual(await menuColor(),darkMenu,'the project menu follows the theme');
     assert.equal(await evaluate(`document.querySelector('${menu} [aria-selected=true]').textContent`),
       require('../src/i18n/locales/en.json').messages['assets.allProjects']);
-    console.log('Asset library desktop passed: project menu, hierarchical browsing, categorized import, batch filing, subtree moves, versioned references, checkout and narrow layout.');
+    await key('Escape'); await click(typeFilter); await waitFor(typeMenu);
+    assert.notEqual(await typeMenuColor(),darkTypes,'the type menu follows the desktop theme');
+    assert.equal(await evaluate(`document.querySelector('${typeMenu} [value=audio]').textContent`),require('../src/i18n/locales/en.json').messages['assets.typeAudio']);
+    console.log('Asset library desktop passed: theme-aware type and project filters, responsive category tree, bundle path hits and manifest, thumbnail and list views, imports, moves, versioned references and checkout.');
     app.quit();
   }).catch(error => { console.error(error); app.exit(1); });
 }

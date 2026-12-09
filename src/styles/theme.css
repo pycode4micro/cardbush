@@ -1,6 +1,7 @@
 :root {
   --compose-action-icon-size: 18px;
   --compose-action-icon-stroke: 1.8;
+  --user-table-column-min: 9ch;
   --cardbush-window-bg: #1a1a1a;
   color-scheme: light;
   font-family:

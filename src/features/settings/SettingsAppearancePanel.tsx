@@ -120,14 +120,19 @@ function ColorRow({ name, title, value, fallback, onChange, uiLanguage }: { name
   const [draft, setDraft] = useState(value || fallback);
   useEffect(() => setDraft(value || fallback), [value, fallback]);
   const commit = () => {
+    if (draft === (value || fallback)) return;
     const hex = draft.trim().replace(/^#?([\da-f]{3})$/i, (_, digits: string) => '#' + [...digits].map(char => char + char).join(''));
     if (/^#[\da-f]{6}$/i.test(hex)) onChange(hex.toUpperCase());
     else setDraft(value || fallback);
   };
   return <div className="appearance-row"><strong>{title}</strong><div className="appearance-color-control">
-    <label className="appearance-color-field"><span style={{ background: value || fallback }} aria-hidden="true" /><input type="color" aria-label={title} value={/^#[\da-f]{6}$/i.test(value || fallback) ? value || fallback : COLOR_INPUT_FALLBACK} onChange={event => onChange(event.target.value)} />
-      <input name={'appearance-' + name} aria-label={title + ' HEX'} value={draft} maxLength={96} spellCheck={false} onChange={event => setDraft(event.target.value)} onBlur={commit} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
-    </label><button type="button" title={uiText(uiLanguage)('settingsKeyboardPanel.reset')} aria-label={title + (uiText(uiLanguage)('settingsAppearancePanel.reset'))} disabled={!value} onClick={() => onChange('')}><RotateCcw size={13} /></button>
+    <div className="appearance-color-field">
+      <span className="appearance-color-swatch">
+        <span style={{ background: value || fallback }} aria-hidden="true" />
+        <input type="color" aria-label={title} value={/^#[\da-f]{6}$/i.test(value || fallback) ? value || fallback : COLOR_INPUT_FALLBACK} onChange={event => onChange(event.target.value)} />
+      </span>
+      <input type="text" name={'appearance-' + name} aria-label={title + ' HEX'} value={draft} maxLength={96} spellCheck={false} onChange={event => setDraft(event.target.value)} onBlur={commit} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+    </div><button type="button" title={uiText(uiLanguage)('settingsKeyboardPanel.reset')} aria-label={title + (uiText(uiLanguage)('settingsAppearancePanel.reset'))} disabled={!value} onClick={() => onChange('')}><RotateCcw size={13} /></button>
   </div></div>;
 }
 

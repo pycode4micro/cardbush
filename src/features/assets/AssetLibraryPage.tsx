@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AssetCategory, AssetDetail, AssetPage, AssetRef, AssetSelection, AssetSummary, DesktopAssetApi } from '@cardbush/bush-protocol';
+import type { AssetCategory, AssetDetail, AssetMediaType, AssetPage, AssetRef, AssetSearchHit, AssetSelection, AssetSummary, DesktopAssetApi } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ProjectItem } from '../../types';
 import { copyText } from '../messageFeedback';
 import { AssetDirectoryView, AssetDetailView, AssetImportView } from './AssetLibraryViews';
-import { AssetCategoryBrowser, categoryTrail, type CategoryFilter } from './AssetCategoryBrowser';
+import { AssetCategoryBrowser, AssetCategoryTree, categoryTrail, type CategoryFilter } from './AssetCategoryBrowser';
 import './asset-library.css';
 
 const emptyPage: AssetPage = {items:[],nextOffset:null};
 export function AssetLibraryPage({language,projects}: {language:AppLanguage;projects:ProjectItem[]}) {
   const t = uiText(language), api: DesktopAssetApi | undefined = window.cardbushDesktop?.assetLibrary;
-  const [query,setQuery] = useState(''), [project,setProject] = useState(''), [creator,setCreator] = useState(''), [kind,setKind] = useState('');
+  const [query,setQuery] = useState(''), [project,setProject] = useState(''), [creator,setCreator] = useState(''), [mediaType,setMediaType] = useState<AssetMediaType|''>('');
   const [page,setPage] = useState(emptyPage), [refresh,setRefresh] = useState(0), [loading,setLoading] = useState(true);
   const [selected,setSelected] = useState<AssetRef>(), [detail,setDetail] = useState<AssetDetail>(), [preview,setPreview] = useState<string|null>(null);
   const [selection,setSelection] = useState<AssetSelection>(), [busy,setBusy] = useState(false);
@@ -20,6 +20,20 @@ export function AssetLibraryPage({language,projects}: {language:AppLanguage;proj
   const categoryName = (id?:string|null) => id ? categoryTrail(byId,id).map(c=>c.name).join(' / ') || t('assets.loading') : t('assets.uncategorized');
   const [notice,setNotice] = useState(''), [error,setError] = useState('');
   const generation = useRef(0);
+  // Immutable version references can share the same thumbnail across filters and view switches.
+  const thumbnail = useMemo(()=>{
+    const cache = new Map<string,Promise<string|null>>();
+    return (ref:AssetRef) => {
+      const key = ref.asset_id+':'+ref.version;
+      let value = cache.get(key);
+      if (!value && api) {
+        value = api({action:'preview',...ref,thumbnail:true}).catch(()=>{cache.delete(key); return null;});
+        cache.set(key,value);
+        if (cache.size>64) cache.delete(cache.keys().next().value!);
+      }
+      return value ?? Promise.resolve(null);
+    };
+  },[api]);
   const report = (e:unknown) => {
     const reason = e instanceof Error ? e.message : String(e);
     const messages = { asset_version_conflict:'assets.versionConflict',asset_checkout_modified:'assets.modified',asset_source_changed:'assets.sourceChanged',
@@ -40,12 +54,12 @@ export function AssetLibraryPage({language,projects}: {language:AppLanguage;proj
     if (!api) { setLoading(false); return; }
     setPage(emptyPage); setLoading(true);
     const timer = window.setTimeout(() => {
-      void api({action:'search',query,project,creator,kind,category_id:category}).then(value => {
+      void api({action:'search',query,project,creator,media_type:mediaType || undefined,category_id:category}).then(value => {
         if (generation.current === current) setPage(value);
       }).catch(e => { if (generation.current === current) report(e); }).finally(() => { if (generation.current === current) setLoading(false); });
     },120);
     return () => { window.clearTimeout(timer); ++generation.current; };
-  },[api,query,project,creator,kind,category,refresh,language]);
+  },[api,query,project,creator,mediaType,category,refresh,language]);
   useEffect(() => {
     let active = true;
     setDetail(undefined); setPreview(null);
@@ -72,9 +86,9 @@ export function AssetLibraryPage({language,projects}: {language:AppLanguage;proj
   const more = () => perform(async command => {
     const current = generation.current;
     if (page.nextOffset === null) return;
-    const next = await command({action:'search',query,project,creator,kind,category_id:category,offset:page.nextOffset});
+    const next = await command({action:'search',query,project,creator,media_type:mediaType || undefined,category_id:category,offset:page.nextOffset});
     if (current === generation.current) setPage(previous => {
-      const items = new Map<string,AssetSummary>(previous.items.map(row => [row.asset_id,row]));
+      const items = new Map<string,AssetSearchHit>(previous.items.map(row => [row.asset_id,row]));
       next.items.forEach(row => items.set(row.asset_id,row)); return {...next,items:[...items.values()]};
     });
   });
@@ -88,10 +102,11 @@ export function AssetLibraryPage({language,projects}: {language:AppLanguage;proj
     if (next.has(row.asset_id)) next.delete(row.asset_id); else next.set(row.asset_id,row);
     return next;
   });
-  useEffect(()=>{setChecked(new Map());},[query,creator,kind]);
+  useEffect(()=>{setChecked(new Map());},[query,creator,mediaType]);
   return <div className="asset-library">
-    <AssetDirectoryView {...{t,language,projects,projectName,categoryName,label,query,setQuery,project,setProject:switchProject,creator,setCreator,kind,setKind,page,loading,
-      organizing,checked,toggle,busy:busy || !api,pick,select,more,refresh:()=>{clearSelection(); setRefresh(n=>n+1);}}}>
+    <AssetDirectoryView {...{t,language,projects,projectName,categoryName,label,query,setQuery,project,setProject:switchProject,creator,setCreator,mediaType,setMediaType,page,loading,thumbnail,
+      organizing,checked,toggle,busy:busy || !api,pick,select,more,refresh:()=>{clearSelection(); setRefresh(n=>n+1);}}}
+      tree={project && <AssetCategoryTree key={project} t={t} categories={categories} current={category} navigate={navigate}/>}>
       {project && <AssetCategoryBrowser key={project+':'+String(category)} t={t} current={category} categories={categories} navigate={navigate}
         busy={busy || !api} organizing={organizing} count={checked.size} toggleOrganizing={()=>{setChecked(new Map()); setOrganizing(!organizing);}}
         save={(name,parent_id,id)=>perform(async command=>{
@@ -111,6 +126,7 @@ export function AssetLibraryPage({language,projects}: {language:AppLanguage;proj
       select(ref); setRefresh(n=>n+1); setNotice(t('assets.added'));
     })}/>}
     {detail && <AssetDetailView key={detail.asset_id+':'+detail.version+':'+refresh} {...{t,detail,preview,busy,projectName,label,select,close:()=>setSelected(undefined)}}
+      matchedPaths={page.items.find(item=>item.asset_id===detail.asset_id && item.version===detail.version)?.matched_paths}
       copy={()=>perform(async()=>{ await copyText(JSON.stringify({asset_id:detail.asset_id,version:detail.version})); setNotice(t('assets.copied')); })}
       checkout={()=>perform(async command=>{ const value = await command({action:'checkout',asset_id:detail.asset_id,version:detail.version});
         if (value) { setNotice(t('assets.received',{path:value.entry})); setRefresh(n=>n+1); } })}

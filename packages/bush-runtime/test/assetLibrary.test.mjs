@@ -88,6 +88,66 @@ test('only explicit, matching output receipts capture files; ordinary previews a
   assert.equal(store.search({}).items.length,1);
 });
 
+test('file discovery finds the owning visible revision before pagination, with exact original paths and bounded evidence',async t=>{
+  const {root,a,b,store,call}=await fixture(t);
+  const name='LANTERN_É.PNG', files=['scene.obj',...['a','b','c','d','e'].map(dir=>dir+'/'+name)];
+  for (const path of files) { await mkdir(dirname(join(a,path)),{recursive:true}); await writeFile(join(a,path),'fixture'); }
+  const published={name:'Dock light',entry:files[0],files,shared:true};
+  let ref=await call(a,'asset_submit',published);
+  await call(a,'asset_submit',{...published,name:'Private draft',shared:false});
+  await call(a,'asset_submit',{name:'Newer object',entry:files[0],files:[files[0]],shared:true});
+  assert.notEqual((await call(b,'asset_search',{limit:1})).items[0].asset_id,ref.asset_id);
+  // Existing catalogs gain the current manifest index on open, without access to the original workspace.
+  const db=new DatabaseSync(join(root,'library','catalog.sqlite'));
+  try {db.exec('DROP TABLE asset_paths');} finally {db.close();}
+  const match=await call(b,'asset_search',{query:name.normalize('NFD').toLowerCase(),media_type:'model',limit:1});
+  assert.equal(match.nextOffset,null);
+  assert.deepEqual(match.items.map(h=>h.asset_id),[ref.asset_id]);
+  assert.equal(match.items[0].more_matched_paths,true);
+  assert.deepEqual(match.items[0].matched_paths,files.slice(1,5));
+  const pathQuery={query:'Dock B\\'+name,media_type:'model'};
+  const hit=(await call(b,'asset_search',pathQuery)).items[0];
+  assert.deepEqual(hit.matched_paths,[files[2]]);
+  assert.deepEqual(store.search({...pathQuery,project:a},undefined,'exact').items,[hit]);
+  assert.deepEqual((await call(b,'asset_search',{...pathQuery,media_type:'image'})).items,[]);
+  const old=ref;
+  ref=await call(a,'asset_submit',{...published,base:ref,files:[files[0]]});
+  assert.deepEqual((await call(b,'asset_search',{query:name})).items,[]);
+  assert.deepEqual((await call(b,'asset_search',old)).files.map(f=>f.path),files);
+  assert.equal((await call(b,'asset_search',{kind:'obj',query:'Dock'})).items[0].version,ref.version);
+});
+
+test('media type facets partition assets by their entry and keep custom kind search',async t=>{
+  const {a,call}=await fixture(t);
+  const entries={image:'cover.PSD',model:'object.glb',document:'brief.xlsx',audio:'loop.WAV',video:'clip.webm',other:'grade.cube'};
+  for (const entry of Object.values(entries)) {
+    await writeFile(join(a,entry),'sample');
+    await call(a,'asset_submit',{name:entry,entry,files:[entry],kind:'production'});
+  }
+  for (const [media_type,entry] of Object.entries(entries)) {
+    const {items}=await call(a,'asset_search',{media_type,kind:'production'});
+    assert.deepEqual(items.map(row=>[row.entry,row.media_type]),[[entry,media_type]]);
+  }
+});
+
+test('thumbnail browsing scales a bundled TIFF cover and degrades gracefully on an unreadable cover',async t=>{
+  const {a,call,store}=await fixture(t);
+  const {default:sharp}=await import('sharp');
+  const input={entry:'asset.fbx',preview:'tex/cover.tif',files:['asset.fbx','tex/cover.tif'],name:'Environment prop'};
+  await writeFile(join(a,input.entry),'fixture');
+  await sharp({create:{width:800,height:400,channels:3,background:'#305f80'}}).tiff().toFile(join(a,input.preview));
+  const ref=await call(a,'asset_submit',input);
+  const thumb=await store.preview(ref.asset_id,ref.version,true);
+  assert.match(thumb,/^data:image\/webp;base64,/);
+  assert.equal(await store.preview(ref.asset_id,ref.version),thumb,'the inspector can show the same TIFF cover');
+  const {width,height}=await sharp(Buffer.from(thumb.split(',')[1],'base64')).metadata();
+  assert.deepEqual([width,height],[320,160]);
+  await writeFile(join(a,input.preview),'unsupported bytes');
+  const next=await call(a,'asset_submit',{...input,base:ref});
+  assert.equal(await store.preview(next.asset_id,next.version,true),null);
+  assert.equal((await call(a,'asset_search',{query:'tex/cover.tif'})).items[0].version,next.version);
+});
+
 test('legacy entries remain unclassified; catalog placement is atomic and independent of versions, paths and checkout',async t=>{
   const {root,a,b,store,call}=await fixture(t);
   await writeFile(join(a,'report.txt'),'original');

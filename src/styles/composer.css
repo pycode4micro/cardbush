@@ -459,7 +459,8 @@
   overflow-wrap: anywhere;
 }
 .composer-surface > .composer-prompt-editor[data-markdown-table] {
-  overflow: auto;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: thin;
 }
 .composer-prompt-editor table[data-composer-table-source] {
@@ -470,17 +471,13 @@
   font: inherit;
 }
 .composer-prompt-editor table[data-composer-table-source] :is(th, td) {
-  min-width: 14ch;
-  padding: 8px 10px;
+  min-width: var(--user-table-column-min);
+  padding: 6px min(1%, 8px);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   border-bottom: 1px solid var(--border);
   text-align: start;
   vertical-align: top;
-}
-.composer-prompt-editor table[data-composer-table-source] th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--surface-strong);
 }
 .composer-prompt-editor table[data-composer-table-source] [data-align="center"] { text-align: center; }
 .composer-prompt-editor table[data-composer-table-source] [data-align="right"] { text-align: right; }

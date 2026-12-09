@@ -18,7 +18,7 @@ export class DesktopAssetLibrary {
         const ref = assetRefSchema.partial({version:true}).parse({asset_id:input.asset_id,version:input.version});
         return this.library.get(ref.asset_id,ref.version);
       }
-      case 'preview': return this.library.preview(input.asset_id,input.version);
+      case 'preview': return this.library.preview(input.asset_id,input.version,input.thumbnail);
       case 'select': {
         const selected = await pick(false);
         if (!selected.length) return null;

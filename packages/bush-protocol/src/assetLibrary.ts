@@ -19,10 +19,12 @@ export const assetCategorizeSchema = z.object({
   project: categoryProject, category_id: categoryId.nullable(),
   assets: z.array(assetRefSchema.extend({ category_id: categoryId.nullable() })).min(1),
 }).strict();
+const mediaType = z.enum(['image','model','document','audio','video','other']);
+export type AssetMediaType = z.infer<typeof mediaType>;
 export const assetQuerySchema = z.object({
   query: z.string().max(500).optional(), project: z.string().max(4096).optional(),
   creator: z.string().max(300).optional(), kind: z.string().max(80).optional(),
-  category_id: categoryId.nullable().optional(), ...paging,
+  media_type: mediaType.optional(), category_id: categoryId.nullable().optional(), ...paging,
 }).strict();
 export const assetSubmissionSchema = z.object({
   name: z.string().trim().min(1).max(200), description: z.string().trim().max(2000).default(''),
@@ -46,15 +48,20 @@ export interface AssetDetail extends AssetSummary {
   files: AssetFile[]; sourceSession: string; derived_from?: AssetRef;
   versions: number[]; usedBy: Array<{ project: string; version: number }>;
 }
-export type AssetPage = { items: AssetSummary[]; nextOffset: number | null };
+export interface AssetSearchHit extends AssetSummary {
+  media_type: AssetMediaType;
+  matched_paths?: string[];
+  more_matched_paths?: true;
+}
+export type AssetPage = { items: AssetSearchHit[]; nextOffset: number | null };
 
 export type DesktopAssetRequest =
-  | { action:'search'; query?: string; project?: string; creator?: string; kind?: string; offset?: number; category_id?:string|null }
+  | { action:'search'; query?: string; project?: string; creator?: string; kind?: string; media_type?: AssetMediaType; offset?: number; category_id?:string|null }
   | { action:'categories'; project:string }
   | ({ action:'saveCategory' } & z.infer<typeof assetCategoryChangeSchema>)
   | ({ action:'categorize' } & z.infer<typeof assetCategorizeSchema>)
   | { action:'inspect'; asset_id:string; version?:number }
-  | { action:'preview'; asset_id:string; version:number }
+  | { action:'preview'; asset_id:string; version:number; thumbnail?:boolean }
   | { action:'select'; selection?:string }
   | { action:'import'; selection:string; entry:string; name:string; description:string; originalAuthor?:string; project:string; shared:boolean; category_id?:string|null }
   | { action:'edit'; asset_id:string; version:number; description:string; tags:string[]; shared:boolean }

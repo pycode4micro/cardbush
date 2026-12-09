@@ -280,7 +280,14 @@ app.whenReady().then(async () => {
       win.destroy(); app.exit(0); return;
     }
     if (process.env.CARDBUSH_SETTINGS_CASE === 'appearance') {
-      await require('./helpers/settings-appearance.cjs')({ run, until, click, choose, edit, pause, window: win, root });
+      // The offscreen window never receives OS focus. Let Chromium apply its
+      // normal :focus and :focus-visible rules to real mouse and Tab events.
+      const debuggerClient = win.webContents.debugger;
+      debuggerClient.attach();
+      try {
+        await debuggerClient.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await require('./helpers/settings-appearance.cjs')({ run, until, click, choose, edit, pause, window: win, root });
+      } finally { debuggerClient.detach(); }
       assert.deepEqual(await run('failures'), []); assert.deepEqual(errors, []);
       console.log('Appearance UI passed: live palettes/fonts/sizes, independent modes, persistence, motion, diff indicators, pointer, reset and responsive layout.');
       return;

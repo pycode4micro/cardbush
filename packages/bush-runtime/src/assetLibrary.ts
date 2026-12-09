@@ -5,6 +5,7 @@ import { extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assetCategoryBrowseSchema, assetCategoryChangeSchema, assetCategorizeSchema, assetQuerySchema, assetSubmissionSchema, type AssetDetail, type AssetFile, type AssetPage, type AssetRef, type AssetSubmission, type AssetSummary } from '@cardbush/bush-protocol';
 import { categoryPath, categorySubtree, categoryTables, listCategories, placeAsset, requireCategory, saveCategory } from './assetCategories.js';
+import { assetMediaType, ensureAssetPaths, pathKey, replaceAssetPaths } from './assetCatalogSearch.js';
 import { openWorkspaceFile, withWorkspaceFileAccess, writeWorkspaceFile } from './workspaceFileAccess.js';
 import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 
@@ -50,6 +51,7 @@ export class AssetLibrary {
         CREATE TABLE IF NOT EXISTS uses(id TEXT NOT NULL, version INTEGER NOT NULL, scope TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY(id,version,scope));
         CREATE TABLE IF NOT EXISTS project_bindings(scope TEXT PRIMARY KEY, project TEXT NOT NULL);
         ${categoryTables}`);
+      ensureAssetPaths(db);
       return operation(db);
     } finally { db.close(); }
   }
@@ -110,9 +112,12 @@ export class AssetLibrary {
     if (actor) { where.push('(scope IN (?,?) OR shared=1)'); args.push(actor.scope, actor.unassignedScope ?? actor.scope); }
     if (q.category_id === null) where.push('category_id IS NULL');
     else if (q.category_id) { where.push('category_id IN ('+categorySubtree+')'); args.push(q.category_id); }
-    for (const term of q.query?.toLowerCase().trim().split(/\s+/).filter(Boolean) ?? []) {
-      where.push('instr(search,?)>0'); args.push(term);
+    const terms = [...new Set(q.query?.toLowerCase().trim().split(/\s+/).filter(Boolean) ?? [])];
+    for (const term of terms) {
+      where.push('(instr(search,?)>0 OR EXISTS(SELECT 1 FROM asset_paths WHERE owner=assets.id AND instr(searchable,?)>0))');
+      args.push(term,pathKey(term));
     }
+    if (q.media_type) { where.push("asset_media_type(summary->>'$.entry',summary->>'$.kind')=?"); args.push(q.media_type); }
     for (const key of ['project', 'creator', 'kind'] as const) if (q[key]) {
       if (key === 'project' && projectMatch === 'exact') {
         where.push('scope=?'); args.push(assetProjectScope(q[key]!));
@@ -121,9 +126,22 @@ export class AssetLibrary {
       }
     }
     return this.db(db => {
-      const rows = db.prepare('SELECT summary,shared,category_id FROM assets LEFT JOIN asset_placement ON asset_id=id ' + (where.length ? 'WHERE ' + where.join(' AND ') : '') +
-        " ORDER BY json_extract(summary,'$.updatedAt') DESC,id LIMIT ? OFFSET ?").all(...args,q.limit+1,q.offset);
-      return { items: rows.slice(0,q.limit).map(row => ({ ...JSON.parse(String(row.summary)), shared: !!row.shared, category_id:row.category_id })),
+      if (q.media_type) db.function('asset_media_type',{deterministic:true},(entry,kind)=>assetMediaType(String(entry),String(kind)));
+      // The inner page applies visibility and all filters before pagination. Limit path evidence per hit;
+      // callers can inspect the immutable manifest to see every dependency.
+      const pageSql = 'SELECT id,summary,shared,category_id FROM assets LEFT JOIN asset_placement ON asset_id=id ' +
+        (where.length ? 'WHERE '+where.join(' AND ') : '') + " ORDER BY summary->>'$.updatedAt' DESC,id LIMIT ? OFFSET ?";
+      const matches = terms.length ? `, (SELECT json_group_array(path) FROM (
+        SELECT asset_paths.path FROM asset_paths JOIN json_each(?) AS term ON instr(searchable,term.value)>0
+        WHERE owner=page.id GROUP BY asset_paths.path ORDER BY count(*) DESC,asset_paths.path LIMIT 5)) AS hits` : '';
+      const rows = db.prepare(`WITH page AS MATERIALIZED (${pageSql}) SELECT page.*${matches} FROM page ORDER BY summary->>'$.updatedAt' DESC,id`)
+        .all(...args,q.limit+1,q.offset,...(terms.length ? [JSON.stringify(terms.map(pathKey))] : []));
+      return { items: rows.slice(0,q.limit).map(row => {
+        const summary: AssetSummary = JSON.parse(String(row.summary));
+        const hits:string[] = row.hits ? JSON.parse(String(row.hits)) : [];
+        return {...summary,media_type:assetMediaType(summary.entry,summary.kind),shared:!!row.shared,category_id:row.category_id as string|null,
+          ...(hits.length ? {matched_paths:hits.slice(0,4)} : {}),...(hits.length>4 ? {more_matched_paths:true as const} : {})};
+      }),
         nextOffset: rows.length > q.limit ? q.offset + q.limit : null };
     });
   }
@@ -262,6 +280,7 @@ export class AssetLibrary {
             .run(id,actor.scope,Number(summary.shared),version,JSON.stringify(summary),search);
           if (input.category_id !== undefined) placeAsset(db,id,input.category_id);
           db.prepare('INSERT INTO revisions VALUES(?,?,?)').run(id,version,JSON.stringify({ summary,files,sourceSession: actor.session,derived_from: input.derived_from }));
+          replaceAssetPaths(db,id,files);
           db.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run(key,fingerprint,id,version);
           for (const [i,file] of files.entries()) {
             const blob = join(blobDir,file.sha256);
@@ -300,11 +319,27 @@ export class AssetLibrary {
     this.db(db => db.prepare('INSERT OR IGNORE INTO uses VALUES(?,?,?,?)').run(ref.asset_id,ref.version,actor.scope,actor.project));
     return { ...ref, directory: target, entry: join(target,detail.entry), files: detail.fileCount };
   }
-  async preview(id: string, version: number) {
-    const detail = this.get(id,version);
-    const file = detail.files.find(f => f.path === (detail.preview || detail.entry));
-    if (!file || file.bytes > 8*1024*1024 || !/\.(png|jpe?g|webp|gif)$/i.test(file.path)) return null;
-    const data = await readFile(join(this.root,'blobs',file.sha256));
+  async preview(id: string, version: number, thumbnail = false) {
+    const {summary,files} = this.db(db=>{
+      this.row(db,id);
+      return this.revision(db,{asset_id:id,version});
+    });
+    const file = files.find(f => f.path === (summary.preview || summary.entry));
+    if (!file) return null;
+    const path = join(this.root,'blobs',file.sha256);
+    if (thumbnail || file.bytes>8*1024*1024 || !/\.(png|jpe?g|webp|gif)$/i.test(file.path)) {
+      // Decode straight from the blob. Larger art sources never cross IPC at full resolution.
+      if (file.bytes>64*1024*1024 || !/\.(png|jpe?g|webp|gif|tiff?|avif)$/i.test(file.path)) return null;
+      const { default: sharp } = await import('sharp');
+      try {
+        const decoder = sharp(path,{limitInputPixels:32_000_000});
+        if (!['png','jpeg','webp','gif','tiff','heif'].includes((await decoder.metadata()).format ?? '')) return null;
+        const thumb = await decoder.autoOrient()
+          .resize({width:320,height:220,fit:'inside',withoutEnlargement:true}).webp({quality:78}).toBuffer();
+        return 'data:image/webp;base64,'+thumb.toString('base64');
+      } catch { return null; } // A missing codec or invalid cover should still leave the asset browsable.
+    }
+    const data = await readFile(path);
     const mime = extname(file.path).slice(1).toLowerCase().replace('jpg','jpeg');
     return 'data:image/'+mime+';base64,'+data.toString('base64');
   }

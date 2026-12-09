@@ -478,6 +478,15 @@
   font-weight: 600;
 }
 
+:is(.assistant-message-user, .user-bubble) .markdown-table-scroll {
+  overscroll-behavior-x: contain;
+}
+
+:is(.assistant-message-user, .user-bubble) .markdown-table-scroll :is(th, td) {
+  min-width: var(--user-table-column-min);
+  padding-inline: min(1%, 9px);
+}
+
 .message-actions {
   display: flex;
   gap: 2px;

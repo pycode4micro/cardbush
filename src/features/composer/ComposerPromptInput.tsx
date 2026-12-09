@@ -88,7 +88,12 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
     },
     insertTable(source, start, end) {
       if (readOnly) return false;
-      if (!tableHistory) flushSync(() => setTableHistory(true));
+      if (!tableHistory) {
+        // A new paste starts from this draft even if the previous native edit
+        // belonged to a cleared draft. Keep the rich input mounted for insertion.
+        nativeTableDraft.current = value;
+        flushSync(() => setTableHistory(true));
+      }
       const node = editor.current;
       if (!node) return false;
       focusEditor(node);
@@ -99,10 +104,15 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
       if (endsWithTable) container.append(tableTail());
       // The HTML comes from the Markdown projection, including whitelisted
       // markup only. Native insertion keeps the paste in the editor's undo history.
-      const inserted = document.execCommand('insertHTML', false, container.innerHTML);
-      if (inserted && endsWithTable) {
-        const tail = Array.from(node.querySelectorAll('[data-composer-table-tail]')).at(-1);
-        if (tail) window.getSelection()?.collapse(tail, 0);
+      const inserted = flushSync(() => document.execCommand('insertHTML', false, container.innerHTML));
+      // Wait for the native edit's React commit before locating the final line.
+      // Scroll only this input, once, without moving a reader or a mid-draft edit.
+      const current = editor.current;
+      if (inserted && end === value.length && current && document.activeElement === current) {
+        const tail = current.lastElementChild;
+        if (endsWithTable && tail && isTableTail(tail)) window.getSelection()?.collapse(tail, 0);
+        else selectOffsets(current, start + source.length, start + source.length);
+        current.scrollTop = current.scrollHeight;
       }
       return inserted;
     },

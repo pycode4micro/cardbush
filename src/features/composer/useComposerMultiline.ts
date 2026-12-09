@@ -18,6 +18,9 @@ export function useComposerMultiline(
     const measure = () => {
       const input = surface.querySelector<HTMLElement>('[data-composer-input]');
       if (!input || !surface.clientWidth) return;
+      // A rendered table is multiline even though textContent joins its cells.
+      // Measuring it at the compact width reflows every cell and shifts its scroll.
+      if (input.hasAttribute('data-markdown-table')) { setMultiline(true); return; }
       const text = input instanceof HTMLTextAreaElement ? input.value : input.textContent ?? '';
       if (!text || text.includes('\n')) {
         setMultiline(Boolean(text));
