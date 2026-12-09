@@ -492,7 +492,7 @@ export class InMemoryRuntimeHost {
   readonly #cache = new RuntimeCacheMaintenance({
     idle: () => this.#idleForMaintenance(),
     collect: signal => this.#guardCacheMaintenance(() => this.#collectCaches(signal)),
-    settled: () => this.#conversations.settled(),
+    settled: () => this.#admissionSettled(),
   });
   #activeAppCommands = 0;
 
@@ -876,7 +876,8 @@ export class InMemoryRuntimeHost {
             if (sessionId !== run.parentSessionId || (sessionId === FRIENDS_SESSION && turnId !== run.parentTurnId)) continue;
             this.#trackAgentGuidance(key, `${run.id}-${notice.result_version}`, Promise.resolve(message), reference);
           }
-        }).catch(error => options.onRecoveryError?.(error instanceof Error ? error : new Error(String(error))));
+        }).finally(() => this.#automation?.admissionSettled(run.parentSessionId))
+          .catch(error => options.onRecoveryError?.(error instanceof Error ? error : new Error(String(error))));
       } });
     this.#registeredAgents.beforeRemove = async id => {
       if (await this.#teams.usesAgent(id)) throw new RuntimeUiError('storage.agentInUse');
@@ -1280,6 +1281,15 @@ export class InMemoryRuntimeHost {
     if (this.#teams.hasActiveRuns(sessionId)) return true;
     if ((this.#cache.active || this.#workspaceActions) && (!this.#workspaceActionSessions || this.#workspaceActionSessions.has(sessionId))) return true;
     return [...this.#activeTurnControllers.keys()].some(key => JSON.parse(key)[0] === sessionId);
+  }
+
+  canRunAutomation(sessionId: string): boolean {
+    return !this.#shuttingDown && !this.#sessionAdmissions.has(sessionId) && !this.hasActiveSession(sessionId);
+  }
+
+  #admissionSettled(sessionId?: string) {
+    this.#conversations.settled();
+    this.#automation?.admissionSettled(sessionId);
   }
 
   hasSession(sessionId: string): boolean {
@@ -5053,7 +5063,7 @@ export class InMemoryRuntimeHost {
       await this.#cache.active;
     }
     if (this.#workspaceActions && (!this.#workspaceActionSessions || this.#workspaceActionSessions.has(sessionId))) {
-      throw new Error("A workspace action is in progress. Retry the Turn after it settles.");
+      throw Object.assign(new Error("A workspace action is in progress. Retry the Turn after it settles."), { code: 'runtime_workspace_busy' });
     }
     this.#turnAdmissions++;
     this.#sessionAdmissions.set(sessionId, (this.#sessionAdmissions.get(sessionId) ?? 0) + 1);
@@ -5063,7 +5073,7 @@ export class InMemoryRuntimeHost {
       const remaining = (this.#sessionAdmissions.get(sessionId) ?? 1) - 1;
       if (remaining) this.#sessionAdmissions.set(sessionId, remaining);
       else { this.#sessionAdmissions.delete(sessionId); this.#toolExecutions.protect(sessionId, false); }
-      this.#conversations.settled();
+      this.#admissionSettled(sessionId);
     }
   }
 
@@ -5089,7 +5099,7 @@ export class InMemoryRuntimeHost {
       // Old project membership cannot wake a conversation into a workspace it has left.
       this.#conversations.forget(sessionId);
       return result;
-    } finally { this.#workspaceActions--; this.#switchingWorkspaceSession = undefined; this.#conversations.settled(); }
+    } finally { this.#workspaceActions--; this.#switchingWorkspaceSession = undefined; this.#admissionSettled(); }
   }
 
   async #sessionDeletionScope(sessionId: string, signal?: AbortSignal): Promise<Set<string>> {
@@ -5224,7 +5234,7 @@ export class InMemoryRuntimeHost {
     }
     this.#workspaceActions++;
     this.#workspaceActionSessions = sessionIds;
-    try { return await operation(); } finally { this.#workspaceActions--; this.#workspaceActionSessions = undefined; this.#conversations.settled(); }
+    try { return await operation(); } finally { this.#workspaceActions--; this.#workspaceActionSessions = undefined; this.#admissionSettled(); }
   }
 
   #publishWorkspace(workspace: WorkspaceDescriptor) {

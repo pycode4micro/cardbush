@@ -32,25 +32,29 @@ app.whenReady().then(async () => {
     ['failed', 'failed', '执行失败', 'Failed'],
     ['stopped', 'stopped', '已停止', 'Stopped'],
   ];
+  const openTasks = async () => {
+    await until("document.querySelector('.work-summary-subagents .work-summary-count')");
+    await read("document.querySelector('.work-summary-subagents :popover-open') || document.querySelector('.work-summary-subagents .work-summary-count').click();void 0");
+  };
   const labelsMatch = label => `document.querySelector('.work-summary-subagent-status')?.textContent === ${JSON.stringify(label)}`;
   try {
     await window.loadFile(join(directory, 'index.html'));
-    await until(labelsMatch('已完成'));
+    await openTasks(); await until(labelsMatch('已完成'));
     assert.equal(await read(`document.querySelector('.work-summary-subagent-status').getBoundingClientRect().width > 0`), true);
+    assert.equal(await read('document.querySelectorAll(".work-summary-subagent-task .spin").length'), 0);
     await read(`document.querySelector('.work-summary-subagent-task').click()`);
     assert.equal(await read('window.openedChild.task.childSessionId'), 'child');
     assert.equal(await read('window.openedChild.sessionId'), 'parent');
     assert.equal(await read('window.openedChild.task.agentName'), '接收端开发');
     assert.equal(await read('window.openedChild.title'), '接收端开发');
     assert.match(await read('window.openedChild.task.responsePrompt'), /接收端文件已生成，联调仍需父任务继续/);
-    assert.equal(await read('document.querySelectorAll(".work-summary-subagent-task .spin").length'), 0);
     assert.doesNotMatch(await read('document.body.innerText'), /待父级审查|父级已接受|审查状态|契约状态/);
     writeFileSync(resolve('tmp/subagent-completed.png'), (await window.webContents.capturePage()).toPNG());
     for (const language of ['zh', 'en']) {
       for (const [status, tone, zh, en] of states) {
         const label = language === 'zh' ? zh : en;
         await read(`window.renderScenario(${JSON.stringify(status)},${JSON.stringify(language)}); void 0`);
-        await until(labelsMatch(label));
+        await openTasks(); await until(labelsMatch(label));
         assert.equal(await read(`document.querySelector('.work-summary-subagent-state').classList.contains('${tone}')`), true);
         assert.equal(await read(`!!document.querySelector('.work-summary-subagent-task .spin')`), status === 'running',
           'a completed parent Turn must not complete a genuinely running child');
@@ -61,16 +65,16 @@ app.whenReady().then(async () => {
       }
     }
     await read(`window.renderScenario('running'); void 0`);
-    await until(labelsMatch('运行中'));
+    await openTasks(); await until(labelsMatch('运行中'));
     const turnReads = await read('window.turnReads');
     await read("window.dispatchEvent(new Event('focus'))");
     assert.equal(await read('window.turnReads'), turnReads, 'active status comes from the task, not a nonexistent committed Turn');
     await read('window.finishTask(); void 0');
-    await until(labelsMatch('已完成'));
+    await openTasks(); await until(labelsMatch('已完成'));
     await read(`document.querySelector('.work-summary-subagent-task').click()`);
     assert.match(await read('window.openedChild.task.responsePrompt'), /实时任务已完成/);
     await read(`window.followupTask={...window.runtimeTask,taskId:'human-followup',childTurnId:'human-turn',prompt:'用户补充',status:'running',revision:1,createdAt:'2026-09-11T14:36:00Z',updatedAt:'2026-09-11T14:36:00Z'};window.dispatchEvent(new Event('focus'));`);
-    await until(labelsMatch('运行中'));
+    await openTasks(); await until(labelsMatch('运行中'));
     assert.equal(await read("document.querySelectorAll('.work-summary-subagent-task').length"),1,'human continuation remains one child conversation');
     await read(`document.querySelector('.work-summary-subagent-task').click()`);
     assert.equal(await read('window.openedChild.task.requestPrompt'),'实现接收端网页','keep original assignment as conversation identity');

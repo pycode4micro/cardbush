@@ -20,7 +20,16 @@ module.exports = async ({ read, until, fill, click, pause, win }) => {
   await pause(450);
   await checkTailGap('[data-message-id=history-17] .assistant-text-bubble');
   await read('fixture.holdPrepare=true;void 0');
-  await fill(input, '立即发送到上方');
+  await fill(input, '## 商品详情页\n\n立即发送到上方');
+  await read(`fixture.inputPaints=[]; fixture.samplingInput=true;
+    requestAnimationFrame(function sample(){
+      const bubble=document.querySelector('.assistant-messages [data-message-id^="input-"] .assistant-message-user .assistant-text-bubble');
+      if(bubble){const heading=bubble.querySelector('h2');
+        if(!fixture.firstInputHeading)fixture.firstInputHeading=heading;
+        fixture.inputPaints.push(Boolean(heading?.textContent==='商品详情页' && heading===fixture.firstInputHeading &&
+          bubble.querySelector('p')?.textContent==='立即发送到上方' && !bubble.querySelector('.markdown-fallback')));}
+      if(fixture.samplingInput)requestAnimationFrame(sample);
+    });void 0`);
   await read(`document.querySelector('${input}').focus();void 0`);
   win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'});win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'});
   await until('typeof fixture.releasePrepare==="function"');
@@ -42,6 +51,8 @@ module.exports = async ({ read, until, fill, click, pause, win }) => {
   assert.equal(await read(bubbles('立即发送到上方')+'.length'), 1, 'polling reconciles the same optimistic message');
   assert.equal(await read("!!document.querySelector('.assistant-message-delivery')"), false, 'a stored input is delivered even while the IPC receipt is delayed');
   assert.ok(Math.abs(await userY() - pendingY) < 1, 'journal acknowledgement keeps the submitted bubble in place');
+  assert.equal(await read(`fixture.samplingInput=false; fixture.inputPaints.length>1 && fixture.inputPaints.every(Boolean)
+    && fixture.firstInputHeading?.isConnected`), true, 'formatted on the first paint and the same heading stays mounted through journal acknowledgement');
   await checkTailGap('.assistant-typing-bubble');
   await read('fixture.holdReceipt=false;fixture.releaseReceipt();void 0');
   await until(`!document.querySelector('${send}').disabled`);

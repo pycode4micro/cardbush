@@ -36,7 +36,8 @@ import { openInspector, openMediaInspector } from '../inspector/inspectorEvents'
 import type { ProjectPathAlias } from '../conversationScope';
 import { workSummaryOutputs } from './workSummaryOutputs';
 import { TeamWorkSummary } from '../team/TeamWorkSummary';
-import { isEmployeeTask } from '../team/employeePresentation';
+import { TeamRunSummaryGroup } from '../team/TeamRunSummaryGroup';
+import { useTeamRunOverviews } from '../team/useTeamRunOverviews';
 import { withConversationAgentNames } from '../team/toolAgentActivity';
 import { conversationTaskPlan } from './conversationTaskPlan';
 import { RuntimeTaskPlan } from './TurnRuntimeDetails';
@@ -54,6 +55,7 @@ export function ConversationWorkSummary({
   pathAliases = noPathAliases,
   subagentObservabilityAvailable = false,
   subagentTaskSnapshots,
+  teamRunsSince,
   softVisible = true,
   running = false,
   activeTurnId = '',
@@ -72,6 +74,7 @@ export function ConversationWorkSummary({
   pathAliases?: ProjectPathAlias[];
   subagentObservabilityAvailable?: boolean;
   subagentTaskSnapshots?: SubagentTaskSnapshot[];
+  teamRunsSince?: string;
   softVisible?: boolean;
   running?: boolean;
   activeTurnId?: string;
@@ -88,7 +91,15 @@ export function ConversationWorkSummary({
   const fetchedTasks = useSubagentTaskFeed(sessionId, subagentObservabilityAvailable && subagentTaskSnapshots === undefined);
   const taskFeed = subagentTaskSnapshots ?? fetchedTasks;
   const allTasks = useMemo(() => childConversationSummaries(withConversationAgentNames(taskFeed, messages)), [taskFeed, messages]);
-  const subagentTasks = allTasks.filter(task => !isEmployeeTask(task));
+  const runEvents = useMemo(() => messages.flatMap(message => (message.toolExecutions ?? [])
+    .filter(tool => tool.state === 'completed' && tool.success && tool.name === 'team')
+    .map(tool => tool.id)).join('|'), [messages]);
+  const teamActivity = taskFeed.filter(task => task.origin === 'team').map(task => [task.taskId, task.status, task.updatedAt].join(':')).join('|');
+  const team = useTeamRunOverviews(host?.sessionId ?? sessionId, teamRunsSince,
+    softVisible && (subagentObservabilityAvailable || subagentTaskSnapshots !== undefined),
+    JSON.stringify([running, runEvents, teamActivity]));
+  const nodeIds = new Set(team.runs.flatMap(run => run.nodes.flatMap(node => [node.taskId, node.sessionId]).filter(Boolean)));
+  const subagentTasks = allTasks.filter(task => task.origin !== 'team' && !(task.taskId && nodeIds.has(task.taskId)) && !(task.childSessionId && nodeIds.has(task.childSessionId)));
   const changeSummary = useMemo(
     () => summarizeChangeReports(changeReports),
     [changeReports],
@@ -201,10 +212,13 @@ export function ConversationWorkSummary({
             </div>
 
             <TeamWorkSummary key={sessionId} messages={messages} sessionId={sessionId} language={language} />
-            <WorkSummaryTaskGroup key={sessionId + ':employees'} employees tasks={allTasks.filter(isEmployeeTask)}
-              language={language} onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
             <WorkSummaryTaskGroup key={sessionId + ':subagents'} tasks={subagentTasks}
               language={language} onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
+            <TeamRunSummaryGroup key={sessionId + ':teams'} runs={team.runs} tasks={allTasks} language={language}
+              onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
+            {team.failed && <div className="work-summary-section work-summary-run-error" role="status">
+              {t('teamWorkSummary.loadFailed')} <button type="button" onClick={team.retry}>{t('common.retry')}</button>
+            </div>}
         </section>
       </div>
     </aside>
@@ -225,7 +239,7 @@ function useSubagentTaskFeed(sessionId: string, available: boolean) {
   const refresh = useCallback((signal?: AbortSignal) => {
     const normalized = sessionId.trim();
     if (!available || !normalized) return Promise.resolve();
-    return fetchSubagentTasks(normalized, { limit: 100, signal }, host?.runtime).then((snapshots) => {
+    return fetchSubagentTasks(normalized, { signal }, host?.runtime).then((snapshots) => {
       if (signal?.aborted) return;
       mergeTasks(snapshots);
     });

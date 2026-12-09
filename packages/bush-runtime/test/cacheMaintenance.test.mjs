@@ -191,7 +191,7 @@ test('deletion protects child admissions before their session snapshot exists', 
 
 test('an unrelated direct turn can start while deletion closes the target resources', async t => {
   const entered = deferred(), release = deferred();
-  const f = await fixture(t, { automation: { busy: false, async sessionDeleted() { entered.resolve(); await release.promise; } } });
+  const f = await fixture(t, { automation: { busy: false, admissionSettled() {}, async sessionDeleted() { entered.resolve(); await release.promise; } } });
   f.sessionStore.ensureSession('delete-me');
   const deletion = f.runtime.sendCommand({ kind: 'runtime.delete_session', payload: { sessionId: 'delete-me' } });
   try {
@@ -294,7 +294,7 @@ test('deletion rechecks related turn admissions after loading its scope', async 
 test('consecutive deletes preserve queued identities without a cache sweep per deletion', async t => {
   const gates = [deferred(), deferred()], entered = [deferred(), deferred()];
   let deletion = 0;
-  const f = await fixture(t, { automation: { busy: false, async sessionDeleted() {
+  const f = await fixture(t, { automation: { busy: false, admissionSettled() {}, async sessionDeleted() {
     const index = deletion++; entered[index]?.resolve(); await gates[index]?.promise;
   } } });
   for (const id of ['first', 'second', 'keep']) f.sessionStore.ensureSession(id);

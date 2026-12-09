@@ -66,7 +66,7 @@
     "slots": [
       "corePolicy"
     ],
-    "sha256": "0b13d58c154cf6f53b1b4751d0a33d76f74255fa3d96f17ca7c4a3b936203286"
+    "sha256": "8d232b795fb4d3cfb9eb0874ce90fc92c049a3bf356dbb1acfa34c30f742f0cc"
   },
   {
     "name": "assistant-report",
@@ -78,7 +78,7 @@
     "slots": [
       "previouslyPublished"
     ],
-    "sha256": "63b4f2e6e1be1b69cdf8254fc8a23eef767ebf5aef696eadd7ae4e64353a29b5"
+    "sha256": "18d5f43d7a976b0f4d355a241b7f47b804d2ff30600769253a445f85592697fe"
   },
   {
     "name": "tone-natural",

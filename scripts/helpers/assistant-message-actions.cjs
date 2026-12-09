@@ -167,6 +167,18 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   await until('!!document.querySelector(".assistant-message-menu")');
   await click('.assistant-message-menu [data-menu-reply]'); await until('!!document.querySelector(".assistant-message-quote.is-draft")');
   await open();
+  await read(`fixture.entries.push(...[
+    {id:'assistant-exact',replyTo:{messageId:${JSON.stringify(delivered.id)},excerpt:'我的草稿'}},
+    {id:'assistant-paraphrase',replyTo:{messageId:${JSON.stringify(delivered.id)},paraphrase:'保存当前输入'}},
+  ].map(data=>({...data,role:'assistant',content:'处理好了',source:'text',visibility:'conversation',createdAt:new Date().toISOString()})));void 0`);
+  await until(`document.querySelector('${row('assistant-paraphrase')} .assistant-quote-link')`);
+  assert.match(await read(`document.querySelector('${row('assistant-paraphrase')} .assistant-quote-link').textContent`),/Paraphrasing You.*保存当前输入/);
+  await read('fixture.language("zh");void 0');
+  await until(`document.querySelector('${row('assistant-paraphrase')} .assistant-quote-link').textContent.includes('转述')`);
+  assert.match(await read(`document.querySelector('${row('assistant-paraphrase')} .assistant-quote-link').textContent`),/转述你的请求.*保存当前输入/);
+  assert.match(await read(`document.querySelector('${row('assistant-exact')} .assistant-quote-link').textContent`),/引用.*你.*我的草稿/);
+  await click(row('assistant-paraphrase')+' .assistant-quote-link');
+  await until(`document.activeElement===document.querySelector('${row(delivered.id)} article')`);
   await read('fixture.entries=[];fixture.reactions={};fixture.generation=(fixture.generation??0)+1;window.dispatchEvent(new Event("cardbush:assistant-reset"));void 0');
   await until('!document.querySelector(".assistant-message-quote,.assistant-message-menu,.assistant-message-reaction")');
   console.log('Assistant message actions passed: bounded menu, themes/language, keyboard/dismissal, copy/selection, quote/cancel/jump, retriggerable locator fade, reduced motion, optimistic send/retry, reactions/removal/failure, portal and reset. Screenshots: '+directory);

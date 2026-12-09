@@ -2145,7 +2145,7 @@ export async function fetchSubagentTasks(
     );
     return tasks
       .filter((task) => !options?.activeOnly || task.status === 'running')
-      .slice(0, Math.max(1, options?.limit ?? 100))
+      .slice(0, options?.limit === undefined ? undefined : Math.max(1, options.limit))
       .map(runtimeSubagentTask);
   } finally {
     runtime.dispose();

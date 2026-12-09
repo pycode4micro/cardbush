@@ -71,15 +71,14 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
     document.querySelector('.main-stage').style.flex = '0 0 345px'; void 0`);
   await until("Math.abs(document.querySelector('.sidebar').getBoundingClientRect().width - 48) <= 1");
   await click('[data-work-summary-toggle]');
-  await until('document.querySelector(".work-summary-subagent-list")');
-  const overview = '.work-summary-subagents > .work-summary-subagent-list';
-  assert.equal(await read(`document.querySelectorAll('${overview} button').length`), 1);
-  assert.equal(await read(`document.querySelector('${overview} strong').textContent`), 'B');
-  const openHistory = async (group, side) => {
+  const group = '.work-summary-subagents';
+  await until(`document.querySelector('${group} .work-summary-count span')?.textContent === '11'`);
+  assert.equal(await read(`document.querySelectorAll('${group} .work-summary-subagent-task').length`), 0);
+  const openHistory = async (group, side, expected = 11) => {
     const frames = await read(`new Promise(resolve => requestAnimationFrame(() => {
       const group = document.querySelector(${JSON.stringify(group)});
       const summary = group.closest('.conversation-work-summary'), list = group.querySelector('[popover]');
-      group.querySelector('.work-summary-history-more').click();
+      group.querySelector('.work-summary-count').click();
       const frames = [];
       function sample() {
         const box = summary.getBoundingClientRect(), menu = list.getBoundingClientRect();
@@ -97,16 +96,16 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
       assert.ok(frame.inside, 'every visible frame fits the viewport: ' + JSON.stringify(frame));
       if (side) assert.ok(side === 'right' ? frame.left >= frame.summaryRight : frame.right <= frame.summaryLeft,
         'every visible frame opens on the free side: ' + JSON.stringify(frame));
-      assert.equal(frame.rows, 10, 'the first visible frame includes the history');
+      assert.equal(frame.rows, expected, 'the first visible frame includes all children');
     }
   };
   await openHistory('.work-summary-subagents', 'right');
   const history = '.work-summary-subagents .work-summary-task-history:popover-open';
   const names = `Array.from(document.querySelectorAll('${history} .work-summary-subagent-task strong'), node => node.textContent)`;
-  await until(`${names}.length === 10`);
-  assert.ok(await read(`${names}.includes("VeryLongUnbrokenSubagentName") && !${names}.includes("B")`));
+  await until(`${names}.length === 11`);
+  assert.ok(await read(`${names}.includes("VeryLongUnbrokenSubagentName") && ${names}[0] === "B"`));
   const fits = `(() => {const r=document.querySelector('${history}').getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;})()`;
-  assert.ok(await read(fits), 'history stays inside the viewport: ' + JSON.stringify(await read(`({r:document.querySelector('${history}').getBoundingClientRect().toJSON(), a:document.querySelector('.work-summary-subagents .work-summary-history-more').getBoundingClientRect().toJSON(), width:innerWidth,height:innerHeight,left:getComputedStyle(document.querySelector('${history}')).left})`)));
+  assert.ok(await read(fits), 'history stays inside the viewport: ' + JSON.stringify(await read(`({r:document.querySelector('${history}').getBoundingClientRect().toJSON(), a:document.querySelector('.work-summary-subagents .work-summary-count').getBoundingClientRect().toJSON(), width:innerWidth,height:innerHeight,left:getComputedStyle(document.querySelector('${history}')).left})`)));
   await read("document.querySelector('.main-stage').style.flex = '1 1 auto'; void 0");
   await until(`document.querySelector('${history}').getBoundingClientRect().right <= document.querySelector('.conversation-work-summary').getBoundingClientRect().left`);
   await read('fixture.language("en");void 0');
@@ -114,21 +113,20 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
   await click(history + ' header button');
   await until(`!document.querySelector('${history}')`);
   await read(`fixture.tasks = fixture.tasks.map(task => ({...task, agentProfileId:'registered:artist'}));window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-  const employees = '.work-summary-employee-runs';
-  await until(`document.querySelector('${employees} .work-summary-subagent-main strong')?.textContent === 'B'`);
-  assert.equal(await read(`document.querySelectorAll('${employees} .work-summary-subagent-task').length`), 1);
-  await openHistory(employees, 'left');
-  await until(`document.querySelectorAll('${employees} :popover-open .work-summary-subagent-task').length === 10`);
+  assert.equal(await read("document.querySelector('.work-summary-employee-runs') === null"), true);
+  await until(`document.querySelector('${group} .work-summary-count span')?.textContent === '11'`);
+  await openHistory(group, 'left');
+  await until(`${names}[0] === 'B'`);
   await read(`fixture.tasks.push({...fixture.tasks[0], taskId:'follow-up', createdAt:new Date(Date.parse(fixture.tasks.at(-1).createdAt)+1000).toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-  await until(`document.querySelector('${employees} > .work-summary-subagent-list strong')?.textContent === 'A0'`);
-  assert.equal(await read(`document.querySelector('${employees} :popover-open .work-summary-subagent-main strong').textContent`), 'B');
-  assert.equal(await read(`document.querySelectorAll('${employees} :popover-open .work-summary-subagent-task').length`), 10);
-  await click(employees + ' :popover-open header button');
+  await until(`${names}[0] === 'A0' && ${names}.length === 11`);
+  await click(history + ' header button');
   win.setContentSize(370, 490);
-  await until(`innerWidth === 370 && !document.querySelector('${employees} :popover-open')`);
-  await openHistory(employees);
+  await until(`innerWidth === 370 && !document.querySelector('${history}')`);
+  await openHistory(group);
   await read(`fixture.tasks = [fixture.tasks[0]];window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-  await until(`document.querySelector('${employees} .work-summary-subagent-task') && !document.querySelector('${employees} .work-summary-history-more')`);
+  await until(`${names}.length === 1`);
+  await click(history + ' header button');
+  await openHistory(group, undefined, 1);
 
   await read(`{
     const original = fixture.entries[0];

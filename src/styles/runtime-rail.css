@@ -1187,26 +1187,6 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
   transform: translateX(2px);
 }
 
-.work-summary-history-more {
-  width: 100%;
-  min-height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  margin-top: 7px;
-  color: var(--text);
-  background: transparent;
-  border: 1px dashed color-mix(in srgb, var(--border) 74%, transparent);
-  border-radius: 8px;
-  font-size: calc(11px * var(--ui-font-scale, 1));
-}
-
-.work-summary-history-more:hover {
-  color: var(--text);
-  background: color-mix(in srgb, var(--text) 4%, transparent);
-}
-
 .work-summary-subagent-list {
   min-width: 0;
   display: grid;

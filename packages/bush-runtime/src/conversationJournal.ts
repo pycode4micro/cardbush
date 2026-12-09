@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSy
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { cacheChainStateSchema, conversationEntrySchema, isAssistantPageMessage, assistantReactionsSchema, assistantProfileSchema, runtimeSessionTurnRequestSchema,
+import { cacheChainStateSchema, conversationEntrySchema, isAssistantPageMessage, assistantReactionsSchema, assistantProfileSchema, runtimeSessionTurnRequestSchema, sessionModelContractSchema,
   type AssistantReaction, type CacheChainState, type ConversationEntry } from '@cardbush/bush-protocol';
 import { AssistantModelHistory } from './assistantModelHistory.js';
 import { taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
@@ -10,7 +10,7 @@ import { blobCacheEntries, cacheFiles, temporaryCacheEntries } from './cacheMain
 
 const submissionSchema = z.object({ parent: runtimeSessionTurnRequestSchema, profile: assistantProfileSchema });
 const originSchema = runtimeSessionTurnRequestSchema.omit({ tools: true, prefixMessages: true, inputMessages: true })
-  .extend({ toolNames: z.array(z.string()) });
+  .extend({ toolNames: z.array(z.string()), system: sessionModelContractSchema.shape.system.optional() });
 const journalEntrySchema = conversationEntrySchema.extend({
   submission: submissionSchema.optional(), origin: originSchema.optional(), taskResultReference: taskResultReferenceSchema.optional(),
 });
@@ -94,9 +94,9 @@ export class ConversationJournal {
     const entry = this.entries(sessionId).find(item => item.id === entryId);
     const saved = entry?.origin ?? (entry?.submission && originSnapshot(entry.submission.parent));
     if (!saved) return;
-    const { toolNames, ...parent } = structuredClone(saved);
+    const { toolNames, system, ...parent } = structuredClone(saved);
     const names = new Set(toolNames);
-    return { ...parent, tools: tools.filter(tool => names.has(tool.name)), prefixMessages: [], inputMessages: [] };
+    return { ...parent, tools: tools.filter(tool => names.has(tool.name)), prefixMessages: system ? [system] : [], inputMessages: [] };
   }
   private indexReply(sessionId: string, entry: ConversationEntry) {
     const positions = this.replyPositions.get(sessionId);
@@ -125,7 +125,14 @@ export class ConversationJournal {
     origin?: QueuedSubmission['parent']) {
     const entry = journalEntrySchema.parse({ ...value, submission, taskResultReference,
       origin: origin && originSnapshot(origin) }), entries = this.entries(sessionId);
-    if (entry.replyTo && (entry.role !== 'user' || !entries.some(item => item.id === entry.replyTo!.messageId && isAssistantPageMessage(item) && item.source !== 'task'))) throw Error('assistant_quote_unavailable');
+    if (entry.replyTo) {
+      const { messageId, excerpt, paraphrase } = entry.replyTo;
+      const source = entries.find(item => item.id === messageId && isAssistantPageMessage(item) && item.source !== 'task');
+      if (!source || (entry.role === 'user' ? Boolean(paraphrase) :
+        entry.source !== 'text' || entry.visibility !== 'conversation' || source.role !== 'user' ||
+        !entry.responseTo?.includes(messageId) || !(excerpt || paraphrase) ||
+        (excerpt && !source.content.includes(excerpt)))) throw Error('assistant_quote_unavailable');
+    }
     const old = entries.find(item => item.id === entry.id);
     if (old) {
       if (old.content !== entry.content || old.role !== entry.role || old.source !== entry.source || old.visibility !== entry.visibility || old.voiceMode !== entry.voiceMode || JSON.stringify(old.attachments) !== JSON.stringify(entry.attachments) || JSON.stringify(old.promptContext) !== JSON.stringify(entry.promptContext) || JSON.stringify(old.replyTo) !== JSON.stringify(entry.replyTo)) throw Error('Conversation message ID reused with different content.');
@@ -164,6 +171,8 @@ export class ConversationJournal {
   }
 }
 
-function originSnapshot({ tools, prefixMessages: _prefix, inputMessages: _inputs, ...identity }: QueuedSubmission['parent']) {
-  return { ...identity, toolNames: tools.map(tool => tool.name) };
+function originSnapshot({ tools, prefixMessages, inputMessages: _inputs, ...identity }: QueuedSubmission['parent']) {
+  const childPrefix = identity.metadata.subagentChildPrefixMessages;
+  const system = !(Array.isArray(childPrefix) && childPrefix[0]?.role === 'system') && prefixMessages[0]?.role === 'system' ? prefixMessages[0] : undefined;
+  return { ...identity, system, toolNames: tools.map(tool => tool.name) };
 }

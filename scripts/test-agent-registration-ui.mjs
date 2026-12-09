@@ -38,11 +38,24 @@ registrationRecords.push(record('register-team','team',{action:'save',definition
 window.rawTask=(employee)=>({protocol:'bush.subagent_task.v1',taskId:employee?'employee-task':'fork-task',parentSessionId:'parent',parentTurnId:'turn',
   childSessionId:employee?'employee-session':'fork-session',childTurnId:'child-turn',prompt:'完成文案',inheritContext:!employee,inheritedMessageCount:0,
   ...(employee?{agentProfileId:'registered:employee-0',agentName:'策划'}:{}),status:'completed',finalResponse:'已完成',errorMessage:'',usage:{},createdAt:now,updatedAt:now,revision:1});
-window.client={command:async (command,decode)=>{reads.push(command); if(window.blockRead) await new Promise(resolve=>window.releaseRead=resolve);
+const memberTask={...rawTask(true),taskId:'member-task',childSessionId:'member-session',teamMemberId:'step-0'};
+window.overviewCalls=[];
+window.client={command:async (command,decode)=>{
+  if(command.kind==='runtime.team_workflow' && command.payload.action==='run_overviews'){
+    overviewCalls.push(command.payload.session_id);
+    if(command.payload.session_id!=='parent') throw Error('wrong parent');
+    return decode([0,1].map(i=>({id:'run-'+i,teamId:'launch',teamRevision:1,name:team.definition.name,parentSessionId:'parent',
+      createdAt:now,updatedAt:now,status:i===1?'paused':!window.finished?'running':'completed',
+      nodes:team.definition.nodes.map((n,j)=>({id:n.id,name:roles[j].definition.name,dependsOn:n.depends_on,
+        ...(j===0 && i===0?{taskId:memberTask.taskId,sessionId:memberTask.childSessionId}:{}),
+        ...(i===1 && j===1?{delivery:'blocked'}:{}),
+        status:i===0 && !window.finished?(j===2?'pending':'running'):i===1 && j===2?'pending':'completed'}))})));
+  }
+  reads.push(command); if(window.blockRead) await new Promise(resolve=>window.releaseRead=resolve);
   if(command.payload.action!=='get') throw Error('Unexpected bulk read');
   const value=command.kind==='runtime.agent_registry'?roles.find(role=>role.definition.id===command.payload.agent_id):team;
   if(window.missing || !value) throw Error('Definition is unavailable.'); return decode(structuredClone(value));},
-  listSubagentTasks:async()=>{taskReads++;return [rawTask(true),rawTask(false)];},getSubagentTask:async({taskId})=>rawTask(taskId==='employee-task')};
+  listSubagentTasks:async()=>{taskReads++;return [rawTask(true),rawTask(false),memberTask];},getSubagentTask:async({taskId})=>rawTask(taskId==='employee-task')};
 const root=createRoot(document.getElementById('root'));
 function Fixture(){
   const [mode,setMode]=useState('history'), [opened,setOpened]=useState(), [language,setLanguage]=useState('zh');

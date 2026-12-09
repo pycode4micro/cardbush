@@ -37,6 +37,7 @@ window.renderScenario = async (status, language = 'zh') => {
   // Runtime replies use its actual four-state protocol. No synthetic review
   // fields: exercise the real API projection as well as both mounted views.
   window.fixtureClient = {
+    command:async (cmd,decode)=>{if(cmd.kind==='runtime.team_workflow' && cmd.payload.action==='run_overviews')return decode([]);throw Error('Unexpected command');},
     listSubagentTasks:async () => [structuredClone(window.runtimeTask), ...(window.followupTask ? [structuredClone(window.followupTask)] : [])],
     getSubagentTask:async ({parentSessionId}) => {
       if(parentSessionId!=='parent') throw Error('Wrong parent scope');

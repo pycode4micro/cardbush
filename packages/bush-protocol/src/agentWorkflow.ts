@@ -73,3 +73,12 @@ export const teamRunSchema = z.object({
   nodes: z.array(workflowNodeStateSchema), error: z.string().default(''),
 });
 export type TeamRun = z.infer<typeof teamRunSchema>;
+
+/** Read-only conversation projection. Excludes prompts, agent settings and node outputs. */
+export const teamRunOverviewSchema = teamRunSchema.pick({ id: true, teamId: true, teamRevision: true,
+  parentSessionId: true, status: true, createdAt: true, updatedAt: true }).extend({
+  name: z.string(), nodes: z.array(workflowNodeStateSchema.pick({ id: true, status: true, taskId: true, sessionId: true }).extend({
+    name: z.string(), dependsOn: z.array(id), delivery: teamDeliverySchema.shape.status.optional(),
+  })),
+});
+export type TeamRunOverview = z.infer<typeof teamRunOverviewSchema>;

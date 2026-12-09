@@ -365,14 +365,19 @@ for (const native of [false, true]) for (const scenario of [
     finish(); t.mock.timers.tick(1200); await settle();
   }
   t.mock.timers.tick(3600);
-  const state = await settle(), laterWake = scenario.asynchronous && !scenario.finishedBeforeReceipt;
+  const state = await settle(), laterWake = scenario.asynchronous && !scenario.finishedBeforeReceipt && !scenario.finishesDuringFinal;
   const expectedReplies = laterWake ? 2 : 1;
-  assert.equal(requests.length, expectedReplies + 1, 'only dispatch, its reply and a genuinely pending completion may request the model');
+  assert.equal(requests.length, expectedReplies + 1 + Number(Boolean(scenario.finishesDuringFinal)),
+    'dispatch, published replies and exactly one superseded draft account for all requests');
+  if (scenario.finishesDuringFinal) {
+    assert.equal(requests.at(-1).metadata.assistantReportId, undefined, 'the foreground loop consumes the result');
+    assert.equal(requests.at(-1).turnId, requests[1].turnId);
+  }
   assert.equal(new Set(requests.map(request => request.requestId)).size, requests.length);
   assert.equal(delegated.length, 1, 'completion notification must not dispatch the task again');
   assert.deepEqual(state.entries.filter(item => item.role === 'assistant').map(item => item.content),
     laterWake ? ['Initial receipt reported.', 'Background result reported.'] :
-      [scenario.finishedBeforeReceipt ? 'Background result reported.' : 'Initial receipt reported.']);
+      [scenario.finishedBeforeReceipt || scenario.finishesDuringFinal ? 'Background result reported.' : 'Initial receipt reported.']);
   const notices = state.entries.filter(item => item.source === 'task');
   assert.equal(notices.length, scenario.asynchronous ? 1 : 0);
   if (scenario.asynchronous) {

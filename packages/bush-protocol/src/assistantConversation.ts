@@ -36,7 +36,11 @@ export const ASSISTANT_REACTIONS = ['❤️', '👍', '👎', '‼️', '😂', 
 export const assistantReactionSchema = z.enum(ASSISTANT_REACTIONS);
 export type AssistantReaction = z.infer<typeof assistantReactionSchema>;
 export const assistantReactionsSchema = z.record(z.string(), assistantReactionSchema);
-export const assistantReplySchema = z.object({ messageId: z.string().min(1).max(220), excerpt: z.string().trim().min(1).max(4000).optional() }).strict();
+export const assistantReplySchema = z.object({
+  messageId: z.string().min(1).max(220),
+  excerpt: z.string().trim().min(1).max(4000).optional(),
+  paraphrase: z.string().trim().min(1).max(4000).optional(),
+}).strict().refine(reply => !(reply.excerpt && reply.paraphrase), 'A reference has either an exact excerpt or a paraphrase.');
 export const conversationEntrySchema = z.object({
   id: z.string().min(1).max(220), role: z.enum(['user', 'assistant']),
   content: z.string().trim().min(1).max(64000), createdAt: z.string().datetime(),

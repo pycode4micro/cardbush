@@ -110,6 +110,22 @@ export class TeamWorkflowManager {
     });
   }
   async configure(input: unknown) {
+    const overview = z.object({ action: z.literal('run_overviews'), session_id: z.string().trim().min(1),
+      since: z.string().datetime().optional() }).strict().safeParse(input);
+    if (overview.success) {
+      const runs = await this.listRuns(overview.data.session_id);
+      return runs.filter(run => !overview.data.since || run.createdAt >= overview.data.since)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(run => ({
+          id: run.id, teamId: run.teamId, teamRevision: run.teamRevision, name: run.workflow.name,
+          parentSessionId: run.parentSessionId, status: run.status, createdAt: run.createdAt, updatedAt: run.updatedAt,
+          nodes: run.workflow.nodes.map(node => {
+            const state = run.nodes.find(item => item.id === node.id);
+            return { id: node.id, name: node.name || run.agents.find(agent => agent.definition.id === node.agent_id)?.definition.name || node.id,
+              dependsOn: node.depends_on, status: state?.status ?? 'pending', delivery: state?.delivery?.status,
+              taskId: state?.taskId, sessionId: state?.sessionId };
+          }),
+        }));
+    }
     const control = z.object({ action: z.enum(['status', 'stop']), run_id: z.string().min(1) }).strict().safeParse(input);
     if (control.success) {
       if (control.data.action === 'stop') { const active = this.active.get(control.data.run_id); active?.controller.abort(); if (active) await active.promise; }

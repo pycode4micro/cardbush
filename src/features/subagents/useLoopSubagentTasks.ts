@@ -18,7 +18,7 @@ function createFeed(sessionId: string, host?: ConversationHost): Feed {
   feed.refresh = () => {
     if (pending || controller.signal.aborted || document.visibilityState === 'hidden') return;
     pending = true;
-    void fetchSubagentTasks(host?.sessionId ?? sessionId, { signal: controller.signal, limit: 1000 }, host?.runtime).then(tasks => {
+    void fetchSubagentTasks(host?.sessionId ?? sessionId, { signal: controller.signal }, host?.runtime).then(tasks => {
       if (controller.signal.aborted) return;
       feed.tasks = tasks;
       for (const listener of feed.listeners) listener.notify(tasks);

@@ -21,6 +21,137 @@ async function fixture(t, overrides = {}) {
   await scheduler.remember(context());
   return { root, scheduler, options, calls, setIdle: value => { idle = value; }, advance: ms => { now += ms; } };
 }
+// Advance only explicitly armed callbacks. An idle heartbeat or a retry for a
+// blocked session is observable without waiting a real second.
+function manualClock() {
+  let now = Date.parse('2026-09-09T00:00:00Z');
+  const alarms = new Map(), delays = [];
+  return { now: () => now, alarms, delays,
+    schedule(callback, delay) { delays.push(delay); alarms.set(callback, now + delay); },
+    cancel(callback) { alarms.delete(callback); },
+    advance(ms) {
+      now += ms;
+      for (const [callback, at] of [...alarms]) if (at <= now) { alarms.delete(callback); callback(); }
+    } };
+}
+test('idle scheduler has no heartbeat; only the earliest enabled deadline is armed', async t => {
+  const clock = manualClock(), f = await fixture(t, { clock, now: clock.now });
+  f.setIdle(true);
+  f.scheduler.start();
+  const settle = () => until(() => !f.scheduler.busy);
+  await settle();
+  const at = ms => new Date(clock.now() + ms).toISOString();
+  const create = ms => f.scheduler.manage({ action:'create', definition:definition({kind:'once',at:at(ms)}) });
+  assert.deepEqual(clock.delays, []);
+  const later = await create(90_000); await settle();
+  assert.deepEqual([...clock.alarms.values()], [clock.now()+90_000]);
+  const sooner = await create(30_000); await settle();
+  assert.deepEqual([...clock.alarms.values()], [clock.now()+30_000]);
+  await f.scheduler.manage({action:'pause',id:sooner.id}); await settle();
+  assert.deepEqual([...clock.alarms.values()], [clock.now()+90_000]);
+  await f.scheduler.manage({action:'delete',id:later.id}); await settle();
+  assert.equal(clock.alarms.size,0);
+  await f.scheduler.manage({action:'resume',id:sooner.id}); await settle();
+  clock.advance(29_999); assert.equal(f.calls.length,0);
+  clock.advance(1); await settle();
+  assert.deepEqual(f.calls.map(call => call.job.id),[sooner.id]);
+  assert.equal(clock.alarms.size,0);
+  assert.deepEqual(clock.delays,[90_000,30_000,90_000,30_000]);
+});
+
+test('queued hooks sleep through busy time, recover on startup and retain the same run exactly once', async t => {
+  const clock = manualClock(), f = await fixture(t, { clock, now:clock.now });
+  const job = await f.scheduler.manage({action:'create',definition:definition({kind:'event',event:'Stop'})});
+  f.scheduler.start();
+  const event = {id:'stop-1',event:'Stop',sessionId:'session'};
+  await f.scheduler.emit(event); await until(() => !f.scheduler.busy);
+  const [queued] = (await f.scheduler.list()).jobs[0].runs;
+  assert.equal(queued.status,'queued');
+  clock.advance(7*86400_000);
+  assert.deepEqual(clock.delays,[]);
+  await f.scheduler.close();
+  const restored = new AutomationScheduler(f.options); t.after(()=>restored.close());
+  restored.start(); await until(()=>!restored.busy);
+  f.setIdle(true); restored.admissionSettled('another-session');
+  assert.equal(restored.busy,false,'unrelated releases do not start a scan');
+  restored.admissionSettled('session'); restored.admissionSettled('session');
+  await until(()=>!restored.busy);
+  await restored.emit(event);
+  assert.deepEqual(f.calls.map(call=>[call.job.id,call.run.id]),[[job.id,queued.id]]);
+  assert.equal((await restored.list()).jobs[0].runs[0].status,'completed');
+  assert.deepEqual(clock.delays,[]);
+});
+
+test('plugin enqueue and slot release drain independent sessions without waiting for a clock', async t => {
+  const clock=manualClock(), release=Promise.withResolvers(), admitted=[];
+  const f=await fixture(t,{clock,now:clock.now,canRun:()=>true,run:async(job,run)=>{
+    admitted.push(run.sessionId); await release.promise; return {status:'completed',reason:'done'};
+  }});
+  f.scheduler.start();
+  try {
+    for (const [index,sessionId] of ['a','a','b','c','d'].entries()) {
+      await f.scheduler.remember(context(sessionId));
+      const hookId='test:'+index;
+      await f.scheduler.wakePlugin({sessionId,prompt:'inspect',eventId:hookId,plugin:{id:'test',hookId,definitionHash:'fixture'}});
+    }
+    await until(()=>admitted.length===3);
+    assert.deepEqual(admitted,['a','b','c']);
+    assert.deepEqual(clock.delays,[]);
+  } finally { release.resolve(); }
+  await until(()=>admitted.length===5 && !f.scheduler.busy);
+  assert.deepEqual([...admitted].sort(),['a','a','b','c','d']);
+  assert.deepEqual(clock.delays,[]);
+});
+
+test('a saved future deadline is rearmed on startup and never replayed after completion',async t=>{
+  const clock=manualClock(), f=await fixture(t,{clock,now:clock.now});
+  f.setIdle(true); f.scheduler.start();
+  const at=new Date(clock.now()+3*86400_000).toISOString();
+  const job=await f.scheduler.manage({action:'create',definition:definition({kind:'once',at})});
+  await until(()=>!f.scheduler.busy);
+  await f.scheduler.close();
+  assert.equal(clock.alarms.size,0);
+  clock.advance(2*86400_000);
+  const resumed=new AutomationScheduler(f.options);
+  try {
+    resumed.start(); await until(()=>!resumed.busy);
+    assert.deepEqual([...clock.alarms.values()],[Date.parse(at)]);
+    clock.advance(86400_000); await until(()=>!resumed.busy);
+    assert.deepEqual(f.calls.map(call=>call.job.id),[job.id]);
+  } finally { await resumed.close(); }
+  const reopened=new AutomationScheduler(f.options);
+  try {
+    reopened.start(); await until(()=>!reopened.busy);
+    assert.equal((await reopened.list()).jobs[0].state,'completed');
+    assert.equal(clock.alarms.size,0); assert.equal(f.calls.length,1);
+  } finally { await reopened.close(); }
+});
+
+for (const releaseEarly of [false,true]) test('admission race preserves the queued identity (release before requeue: '+releaseEarly+')',async t=>{
+  let occupied=false;
+  const clock=manualClock(),attempts=[];
+  const f=await fixture(t,{clock,now:clock.now,canRun:()=>!occupied,run:async(_job,run)=>{
+    attempts.push(run.id);
+    if (attempts.length===1) {
+      occupied=true;
+      if (releaseEarly) { occupied=false; f.scheduler.admissionSettled(run.sessionId); }
+      throw Object.assign(new Error('busy before launch'),{code:releaseEarly?'runtime_session_busy':'runtime_workspace_busy'});
+    }
+    return {status:'completed',reason:'done'};
+  }});
+  f.scheduler.start();
+  await f.scheduler.wakePlugin({sessionId:'session',prompt:'review',eventId:'raced',plugin:{id:'p',hookId:'p:stop',definitionHash:'h'}});
+  if (!releaseEarly) {
+    await until(()=>!f.scheduler.busy);
+    assert.equal((await f.scheduler.list()).jobs[0].runs[0].status,'queued');
+    assert.equal(attempts.length,1);
+    occupied=false; f.scheduler.admissionSettled();
+  }
+  await until(async()=>(await f.scheduler.list()).jobs[0].runs[0].status==='completed');
+  assert.deepEqual(attempts,[attempts[0],attempts[0]]);
+  assert.deepEqual(clock.delays,[]);
+});
+
 test('one-time jobs wait for runtime admission, run once and survive reload without replay', async t => {
   const f = await fixture(t);
   const job = await f.scheduler.manage({ action: 'create', definition: definition({ kind: 'once', at: '2026-09-09T08:00:00+08:00' }) });
@@ -261,7 +392,7 @@ test('unread results keep recorded conversations while older timers migrate futu
 test('real runtime turns and event registration share context, events and permission scope without self-trigger loops', async t => {
   let host; const seen = [];
   const registry = new ToolRegistry();
-  const f = await fixture(t, { canRun: () => !host?.hasActiveSession('session'), run: async (job, run, ctx, signal) => {
+  const f = await fixture(t, { canRun: sessionId => host.canRunAutomation(sessionId), run: async (job, run, ctx, signal) => {
     const result = await host.runSessionTurn({ ...context(job.sessionId), ...ctx, requestId: run.id, turnId: run.turnId,
       metadata: { ...ctx.metadata, automationRunId: run.id }, inputMessages: [{ messageId: run.id, message: { role: 'user', name: 'automation_prompt', content: job.prompt } }] }, { signal });
     return result.payload;
@@ -270,6 +401,7 @@ test('real runtime turns and event registration share context, events and permis
     provider: { async *stream(request) { seen.push(request); yield { protocol: 'bush.model_event.v1', kind: 'text_delta', requestId: request.requestId, sequence: 1, createdAt: new Date().toISOString(), delta: 'Done' };
       yield { protocol: 'bush.model_event.v1', kind: 'response_completed', requestId: request.requestId, sequence: 2, createdAt: new Date().toISOString(), finishReason: 'stop' }; } } });
   assert.equal(registry.resolve('schedule_task'), undefined);
+  f.scheduler.start();
   await host.runSessionTurn(context());
   const tool = registry.resolve('assistant_event'); assert.equal(tool.visibleToChild, false);
   const input = tool.decodeInput({ action: 'subscribe', topic: 'Follow up', text: 'Review the last result', session_hook: { event: 'Stop' } });
@@ -280,12 +412,48 @@ test('real runtime turns and event registration share context, events and permis
   const events = await host.sendCommand({kind:'runtime.friends',payload:{action:'read'}});
   assert.equal(events.events.find(e => e.id === receipt.eventId).conversationExecution.sessionId, 'session');
   await host.runSessionTurn({ ...context(), turnId: 'human-turn-2', requestId: 'request-2', inputMessages: [{ messageId: 'human-input-2', message: { role: 'user', content: 'Next task' } }] });
-  await f.scheduler.tick(); await until(async () => (await f.scheduler.list()).jobs[0].runs.at(-1)?.status === 'completed');
+  await until(async () => (await f.scheduler.list()).jobs[0].runs.at(-1)?.status === 'completed');
   assert.equal(seen.length, 3); assert.equal(seen[2].permissionMode, 'ask_for_approval');
   await f.scheduler.tick(); assert.equal((await f.scheduler.list()).jobs[0].runs.length, 1, 'scheduled turns cannot activate their own Stop rule');
   const session = await host.sendCommand({ kind: 'runtime.get_session', payload: { sessionId: 'session' } });
   assert.equal(session.turns.length, 3);
   assert.ok(session.turns.at(-1).messages.some(row => row.message.content === 'Review the last result'));
+});
+test('a hook received in a running foreground turn starts only after the actual host releases the session', async t => {
+  const clock = manualClock(), entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let host, attempts = 0;
+  const f = await fixture(t, { clock, now:clock.now, canRun:id=>host.canRunAutomation(id),
+    run:async(job,run,ctx,signal)=>{
+      attempts++;
+      const terminal=await host.runSessionTurn({ ...context(job.sessionId), ...ctx, turnId:run.turnId,
+        requestId:run.id, inputMessages:[{ messageId:run.id, message:{role:'user',name:'automation_prompt',content:job.prompt} }],
+        metadata:{...ctx.metadata,automationRunId:run.id} },{signal});
+      return terminal.payload;
+    } });
+  host = new InMemoryRuntimeHost({automation:f.scheduler,registerDefaultWorkspaceTools:false,
+    provider:{async *stream(request) {
+      if (request.turnId==='human-turn') { entered.resolve(); await release.promise; }
+      yield {protocol:'bush.model_event.v1',kind:'text_delta',requestId:request.requestId,
+        sequence:1,createdAt:new Date().toISOString(),delta:'Done'};
+      yield {protocol:'bush.model_event.v1',kind:'response_completed',requestId:request.requestId,
+        sequence:2,createdAt:new Date().toISOString(),finishReason:'stop'};
+    }}});
+  f.scheduler.start();
+  const foreground=host.runSessionTurn(context());
+  try {
+    await entered.promise;
+    await f.scheduler.wakePlugin({sessionId:'session',prompt:'review',eventId:'plugin-1',
+      plugin:{id:'reviewer',hookId:'review',definitionHash:'test'}});
+    await until(()=>!f.scheduler.busy);
+    assert.equal((await f.scheduler.list()).jobs[0].runs[0].status,'queued');
+    assert.equal(attempts,0);
+  } finally { release.resolve(); await foreground; }
+  await until(()=>!f.scheduler.busy);
+  const saved=(await f.scheduler.list()).jobs[0].runs[0];
+  assert.equal(saved.status,'completed',JSON.stringify({attempts,saved}));
+  assert.equal(attempts,1);
+  assert.deepEqual(clock.delays,[],'no timer or explicit tick participated in the handoff');
+  await host.sendCommand({kind:'runtime.shutdown',payload:{}});
 });
 test('a conversation registers a calendar event through a real model turn, retains its permissions after restart and cancels it from Events', async t => {
   const f = await fixture(t), registry = new ToolRegistry();
@@ -324,7 +492,7 @@ test('a conversation registers a calendar event through a real model turn, retai
   }});
   t.after(()=>restored.close());
   const restarted = new InMemoryRuntimeHost({automation:restored, dataRoot:f.root, registerDefaultWorkspaceTools:false});
-  await restored.tick();
+  restored.start();
   await until(async ()=>(await restored.list()).jobs[0].runs.at(-1)?.status === 'completed');
   assert.equal(executed.job.sessionId,source.sessionId); assert.notEqual(executed.run.sessionId,source.sessionId);
   assert.equal(executed.ctx.metadata.projectDir,f.root); assert.equal(executed.ctx.permissionMode,source.permissionMode);

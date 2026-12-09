@@ -81,7 +81,7 @@ import {
 } from './markdownFormat';
 import { ImagePreviewDialog, type ImagePreviewSource as ImagePreview } from './ImagePreviewDialog';
 import { MessageImageGallery, type MessageGalleryImage } from './MessageImageGallery';
-import { UserMessageDisclosure } from './UserMessageDisclosure';
+import { UserMessageDisclosure, UserTextBubble, UserTextBubbleContext } from './UserMessageDisclosure';
 import { MessageContentImage, MessageImageGalleryFrame, useImageGalleryFallback } from './MessageImageGalleryFrame';
 import { remarkImageGroups } from './remarkImageGroups';
 import { remarkStreamingTables } from './streamingTables';
@@ -640,6 +640,8 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
   <DeferredModuleNotice language={props.language} basicPreview />
 </>);
 
+export const preloadMessageMarkdown = LazyMarkdownContent.preload;
+
 const FileReferenceWorkspaceContext = createContext('');
 const FileReferencePathAliasesContext = createContext<ProjectPathAlias[]>(noFilePathAliases);
 
@@ -1063,7 +1065,7 @@ function MessageBubbleView({
     return (
       <div className="message-row user">
         {attachments}
-        {Boolean(text || goalCommand || messageTeamId || message.metadata?.subagent_author || message.metadata?.automationReminder || messageDelivery === 'failed') && <div className="user-bubble">
+        {Boolean(text || goalCommand || messageTeamId || message.metadata?.subagent_author || message.metadata?.automationReminder || messageDelivery === 'failed') && <UserTextBubble className="user-bubble">
           {Boolean(message.metadata?.subagent_author) && <div className="subagent-message-author">
             {message.metadata?.subagent_author === 'parent' ? (uiText(language)('messageBubble.parentAgent')) : (uiText(language)('quickContextRail.you'))}
           </div>}
@@ -1082,7 +1084,7 @@ function MessageBubbleView({
             </div>
           )}
           {(goalCommand?.content ?? text) && (
-            <UserMessageDisclosure key={feedbackId} language={language}>
+            <UserMessageDisclosure key={`${host?.id ?? ''}:${message.renderKey ?? message.id}`} language={language}>
               {goalCommand ? <MarkdownContent content={goalCommand.content} language={language}/>
                 : <UserMessageContent content={text} language={language}/>}
             </UserMessageDisclosure>
@@ -1107,7 +1109,7 @@ function MessageBubbleView({
               </button>
             </div>
           )}
-        </div>}
+        </UserTextBubble>}
         <div className="message-actions">
           {text && <button
             type="button"
@@ -2932,22 +2934,28 @@ export const MarkdownContent = memo(function MarkdownContent({
   const workspaceRoot = useContext(FileReferenceWorkspaceContext);
   const pathAliases = useContext(FileReferencePathAliasesContext);
   const live = useContext(LiveReplyContext);
+  const userBubble = useContext(UserTextBubbleContext);
+  const body = (
+    <LazyMarkdownContent
+      content={content}
+      workspaceRoot={workspaceRoot}
+      pathAliases={pathAliases}
+      language={language}
+      referenceMode={referenceMode ?? (host ? 'remote' : 'local')}
+      compactImages={compactImages}
+      imageLoading={imageLoading}
+      streaming={streaming}
+      skillCommands={skillCommands}
+      sourceFootnotes={sourceFootnotes}
+    />
+  );
   return (
     <div className="markdown-content">
-      <Suspense fallback={streaming || live ? null : <p className="markdown-fallback"><SkillPromptFallback content={content} commands={skillCommands}/></p>}>
-        <LazyMarkdownContent
-          content={content}
-          workspaceRoot={workspaceRoot}
-          pathAliases={pathAliases}
-          language={language}
-          referenceMode={referenceMode ?? (host ? 'remote' : 'local')}
-          compactImages={compactImages}
-          imageLoading={imageLoading}
-          streaming={streaming}
-          skillCommands={skillCommands}
-          sourceFootnotes={sourceFootnotes}
-        />
-      </Suspense>
+      {userBubble ? body : (
+        <Suspense fallback={streaming || live ? null : <p className="markdown-fallback"><SkillPromptFallback content={content} commands={skillCommands}/></p>}>
+          {body}
+        </Suspense>
+      )}
     </div>
   );
 });

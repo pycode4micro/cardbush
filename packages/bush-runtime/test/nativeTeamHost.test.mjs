@@ -105,6 +105,8 @@ test('native Team passes dependency results between independent sessions without
       { id: 'verify', agent_id: 'clerk', prompt: 'Check the order.', depends_on: ['prepare'] },
     ],
   } } });
+  const overviews = (session_id, since) => host.sendCommand({ kind: TEAM_WORKFLOW_COMMAND, payload: { action: 'run_overviews', session_id, since } });
+  assert.deepEqual(await overviews('parent'), [], 'saving a workflow does not start a run');
   const tools = await host.sendCommand({ kind: 'runtime.get_tool_catalog', payload: {} });
   const terminal = await Promise.race([
     host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: 'parent-request', sessionId: 'parent', turnId: 'parent-turn', model: 'fixture',
@@ -118,6 +120,12 @@ test('native Team passes dependency results between independent sessions without
   assert.ok(childRequests.length > 0);
   const active = (await host.sendCommand({ kind: TEAM_WORKFLOW_COMMAND, payload: { action: 'list' } })).runs[0];
   assert.equal(active.nodes[0].sessionId, childRequests[0].sessionId, 'persist the child identity before model execution, not only after its result');
+  const [activeView] = await overviews('parent');
+  assert.equal(activeView.status, 'running');
+  assert.deepEqual(activeView.nodes.map(({id,dependsOn})=>[id,dependsOn]), [['prepare',[]],['verify',['prepare']]]);
+  assert.equal(activeView.nodes[1].status,'pending');
+  assert.deepEqual(await overviews('other-parent'),[]);
+  assert.deepEqual(await overviews('parent','2099-01-01T00:00:00.000Z'),[]);
   release();
   let run;
   for (let attempt = 0; attempt < 400; attempt++) {
@@ -126,6 +134,10 @@ test('native Team passes dependency results between independent sessions without
     await new Promise(done => setTimeout(done, 10));
   }
   assert.equal(run?.status, 'completed', JSON.stringify(run));
+  const [settledView] = await overviews('parent',run.createdAt);
+  assert.deepEqual(settledView.nodes.map(n=>[n.sessionId,n.status]),run.nodes.map(n=>[n.sessionId,n.status]));
+  assert.equal(settledView.name,'Warehouse');
+  assert.doesNotMatch(JSON.stringify(settledView),/system_prompt|Check the order|finalResponse|PRIVATE PARENT ROLE/);
   assert.doesNotMatch(JSON.stringify(childRequests.map(request => request.messages)), /PRIVATE PARENT ROLE/);
   const verify = childRequests.find(request => request.metadata.teamMemberId === 'verify');
   assert.match(JSON.stringify(verify.messages), /Warehouse dispatch requires a verified order number/);

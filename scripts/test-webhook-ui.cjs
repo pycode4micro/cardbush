@@ -35,7 +35,7 @@ async function build(directory) {
           fixture.commands.push(structuredClone(input));
           if(input.action==='approve_pairing'){
             const pending=fixture.pairings.find(p=>p.requestId===input.requestId);fixture.pairings=fixture.pairings.filter(p=>p!==pending);
-            fixture.connections.push({id:crypto.randomUUID(),name:pending.name,enabled:true,status:'offline',url:pending.replyUrl,headers:{},parameters:{},body:{},incoming:{},sessionId:input.binding.sessionId,kind:input.binding.kind,token:'fixture-token',endpoint:'http://127.0.0.1:4791/fixture',pending:0});
+            fixture.connections.push({id:crypto.randomUUID(),name:pending.name,enabled:true,status:input.role?'connected':'offline',url:pending.replyUrl,headers:{},parameters:{},body:{},incoming:{},sessionId:input.binding.sessionId,kind:input.role?'role':input.binding.kind,role:input.role,token:'fixture-token',endpoint:'http://127.0.0.1:4791/fixture',pending:0});
           }
           if(input.action==='reject_pairing')fixture.pairings=fixture.pairings.filter(p=>p.requestId!==input.requestId);
           if(input.action==='save'){
@@ -144,6 +144,17 @@ function run() {
       await click('.webhook-toggle input');await button('webhook.save');await until('fixture.connections.some(c=>c.enabled===false)');
       await until('document.querySelector(".webhook-dialog").getAttribute("aria-busy")==="false"');
       await button('webhook.delete');await until('!document.querySelector(".webhook-endpoint")');
+      await until('!document.querySelector(".webhook-dialog header button").disabled');
+      await click('.webhook-dialog header button'); await until('!!document.querySelector(".webhook-quick-dialog")');
+      await read("fixture.pairings=[{requestId:crypto.randomUUID(),name:'Game seat',replyUrl:''}];void 0");
+      await until('!!document.querySelector("[data-pairing]")');
+      await read("const s=document.querySelector('[name=webhook-recipient]');s.value='role';s.dispatchEvent(new Event('change',{bubbles:true}));void 0");
+      await until('document.querySelector(".webhook-pair-action").disabled');
+      await fill('webhook-role-name','Scout'); await fill('webhook-role-instructions','Reply as the scout.');
+      await click('.webhook-pair-action'); await until('fixture.connections.some(c=>c.kind==="role")');
+      assert.deepEqual(await read("fixture.commands.filter(c=>c.action==='approve_pairing').at(-1).role"),{name:'Scout',instructions:'Reply as the scout.'});
+      assert.equal(await read("fixture.prepared.at(-1).permissionMode"),'ask_for_approval');
+      await until('Array.from(document.querySelectorAll("[data-connection] [role=status]")).some(s=>s.textContent.includes("Scout") && s.textContent.includes(fixture.t(document.documentElement.lang)("webhook.roleReady")))');
       assert.deepEqual(errors, []);
       console.log('Webhook UI passed: existing context/model, custom fields, copy, test, invalid JSON, disable/delete, context switch, language and narrow themes. Screenshots: '+directory);
     } finally { win.destroy(); clearTimeout(timeout); }

@@ -101,22 +101,6 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
-.work-summary-subagent-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 3px;
-}
-
-.work-summary-subagent-tags em {
-  padding: 2px 5px;
-  color: var(--text);
-  background: color-mix(in srgb, var(--text) 5%, transparent);
-  border-radius: 999px;
-  font-size: calc(11px * var(--ui-font-scale, 1));
-  font-style: normal;
-}
-
 .composer-tools .composer-team-chip {
   width: auto;
   min-width: 28px;

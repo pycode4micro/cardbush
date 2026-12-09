@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os';
 import { createServer, request as httpRequest, Agent } from 'node:http';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { InMemoryRuntimeHost, InMemoryRuntimeEventLog, SessionStore, ToolRegistry } from '../packages/bush-runtime/dist/index.js';
+import { InMemoryRuntimeHost, InMemoryRuntimeEventLog, SessionStore, ToolRegistry, FileSessionEventPersistence, FileSubagentTaskPersistence, SubagentTaskStore } from '../packages/bush-runtime/dist/index.js';
 import { applyWebhookTurnPolicy, assistantProfileSchema, FRIENDS_COMMAND, FRIENDS_SESSION } from '@cardbush/bush-protocol';
 import { ContextWebhookHost } from '../dist-electron/contextWebhookHost.mjs';
 import { runContextWebhook } from '../dist-electron/contextWebhookRuntime.mjs';
+import { bindWebhookRole, roleScope } from '../dist-electron/contextWebhookRole.mjs';
 import { renderWebhookBody, webhookConfigSchema, incomingMessage, webhookHash } from '../dist-electron/contextWebhookProtocol.mjs';
 
 const secrets = { encrypt: s => Buffer.from(s).toString('base64'), decrypt: s => Buffer.from(s, 'base64').toString() };
@@ -78,6 +79,101 @@ function client(connection) {
   return { send: value => fetch(connection.endpoint, { method: 'POST', headers, body: JSON.stringify(value) }),
     read: async id => { const response = await fetch(`${connection.endpoint}/${encodeURIComponent(id)}`, { headers }); return response.json(); } };
 }
+
+test('bound roles use real clean children with private history, ordered turns, direct replies and revocation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'webhook-roles-')), models = [], callbacks = [], gate = Promise.withResolvers();
+  const bridgeCalls = [];
+  const start = () => new InMemoryRuntimeHost({ dataRoot: root, runtimeDataRoot: root,
+    sessionStore:new SessionStore({persistence:new FileSessionEventPersistence({root:join(root,'sessions')})}),
+    subagentTaskStore:new SubagentTaskStore({persistence:new FileSubagentTaskPersistence({root:join(root,'subagents')})}), provider: {
+    async *stream(req, { signal }) {
+      models.push(req);
+      if (req.messages.at(-1).content.includes('hold-for-revocation')) await new Promise(resolve => {
+        signal.addEventListener('abort', resolve, { once: true }); gate.promise.then(resolve);
+      });
+      yield* answer(req, 'reply-' + req.sessionId);
+    },
+  } });
+  let runtime=start();
+  const bridge = { command: (kind, payload) => { bridgeCalls.push(kind); return runtime.sendCommand({ kind, payload }); } };
+  const receiver = createServer(async (req, res) => { let data=''; for await (const part of req) data+=part;
+    callbacks.push(JSON.parse(data)); res.writeHead(200).end(); });
+  receiver.listen(0,'127.0.0.1'); await once(receiver,'listening');
+  let host;
+  try {
+    await bridge.command('runtime.create_session',{sessionId:'personal-assistant'});
+    host = await new ContextWebhookHost(root,secrets,bridge,{port:0}).start();
+    const base=binding(); base.parent.tools=await bridge.command('runtime.get_tool_catalog',{}); base.parent.metadata.privateNote='assistant-secret';
+    base.parent.prefixMessages=[{role:'system',content:'assistant-private-policy'}];
+    const cfg=config({url:`http://127.0.0.1:${receiver.address().port}/reply`,body:{id:'{{messageId}}',reply:'{{reply}}',session:'{{sessionId}}'}});
+    const create=async name=>(await host.command({action:'save',binding:base,config:cfg,role:{name,instructions:'Role '+name}})).connections.at(-1);
+    const first=await create('A'), second=await create('B'); let a=client(first), b=client(second);
+    const peers=[]; for(const name of ['C','D','E']) peers.push(client(await create(name)));
+    const terminal=async(bot,id)=>until(async()=>{const r=await bot.read(id);return !['running','accepted'].includes(r.status)&&r;});
+    const one=message('1','private-A'), two=message('2','continue-A');
+    assert.equal((await a.send({messageId:'bad',text:'no recipient'})).status,400);
+    assert.equal((await a.send(one)).status,202);
+    assert.equal((await a.send(two)).status,202);
+    assert.equal((await a.send(one)).status,202);
+    assert.equal((await a.send({...one,text:'different'})).status,409);
+    assert.equal((await b.send(message('1','private-B'))).status,202);
+    await Promise.all(peers.map((bot,index)=>bot.send(message('1','private-seat-'+index))));
+    assert.equal((await a.send({...message('3','private-other-game'),conversationId:'game-2'})).status,202);
+    assert.equal((await a.send({...message('4','private-other-sender'),senderId:'player-2'})).status,202);
+    const [r1,r2,rb,rg,rs]=await Promise.all([terminal(a,'1'),terminal(a,'2'),terminal(b,'1'),terminal(a,'3'),terminal(a,'4')]);
+    const others=await Promise.all(peers.map(bot=>terminal(bot,'1')));
+    for(const r of [r1,r2,rb,rg,rs,...others]) assert.equal(r.status,'completed',JSON.stringify(r));
+    assert.equal(models.length,8); assert.equal(r1.reply,r2.reply);
+    assert.equal(new Set([r1,rb,rg,rs,...others].map(r=>r.reply)).size,7);
+    const follow=models.find(req=>req.messages.at(-1).content.includes('continue-A')); assert.ok(follow);
+    assert.match(JSON.stringify(follow.messages),/private-A/); assert.doesNotMatch(JSON.stringify(follow.messages),/private-B|private-other|private-seat/);
+    for(const req of models){ assert.equal(req.metadata.agentRole,'child'); assert.equal(req.permissionMode,'ask_for_approval');
+      assert.deepEqual(req.tools,[]); assert.doesNotMatch(JSON.stringify(req),/assistant-private-policy|assistant-secret/); }
+    assert.equal(bridgeCalls.includes('runtime.assistant_conversation'),false);
+    assert.deepEqual(await host.botRequest({action:'catalog',sessionId:'personal-assistant'}),[]);
+    assert.deepEqual((await host.botRequest({action:'context',sessionId:'personal-assistant'})).connections,[]);
+    await until(()=>callbacks.length===8); assert.equal(callbacks.find(item=>item.session===r1.sessionId && item.id==='2').reply,r2.reply);
+    await host.close(); await runtime.sendCommand({kind:'runtime.shutdown'}); runtime=start();
+    host=await new ContextWebhookHost(root,secrets,bridge,{port:0}).start();
+    const restored=await host.command({action:'read',sessionId:'personal-assistant'});
+    a=client(restored.connections.find(c=>c.id===first.id));
+    assert.equal((await a.send(two)).status,202); assert.equal((await a.read('2')).reply,r2.reply);
+    await a.send(message('5','after-restart')); assert.equal((await terminal(a,'5')).reply,r1.reply);
+    assert.match(JSON.stringify(models.at(-1).messages),/continue-A/);
+    await a.send(message('6','hold-for-revocation')); await until(()=>models.length===10);
+    await a.send(message('7','must-not-run'));
+    await host.command({action:'delete',id:first.id,sessionId:'personal-assistant'});
+    assert.equal((await a.send(message('8'))).status,401);
+    await until(async()=>{const tasks=await bridge.command('runtime.list_subagent_tasks',{parentSessionId:r1.sessionId});
+      return tasks.some(task=>task.prompt==='hold-for-revocation'&&task.status==='stopped');});
+    assert.equal(models.length,10); assert.ok(!models.some(r=>r.messages.at(-1).content.includes('must-not-run')));
+  } finally {gate.resolve(); await host?.close(); await runtime.sendCommand({kind:'runtime.shutdown'});
+    await new Promise(resolve=>receiver.close(resolve)); await rm(root,{recursive:true,force:true});}
+});
+
+test('role receipt recovery reconciles the exact original turn and never repeats an uncertain submission', async () => {
+  const root=await mkdtemp(join(tmpdir(),'role-recovery-')), base=binding(), id=randomUUID();
+  base.parent.tools=[{name:'subagent',description:'Delegate',inputSchema:{type:'object'}}];
+  const role=bindWebhookRole(base.parent,{name:'Seat',instructions:'Play this seat.'});
+  const c={...config(),id,token:'a'.repeat(64),binding:role};
+  const record=(key)=>({id:randomUUID(),binding:role,connectionId:id,message:message(key),fingerprint:webhookHash(message(key)),
+    status:'running',createdAt:new Date().toISOString(),reply:'',attempts:0,delivered:false,sequence:2});
+  const known=record('known'), unknown=record('unknown'); unknown.message.senderId='another-seat';
+  const calls=[];
+  const runtime={async command(kind,payload){calls.push(kind); assert.equal(kind,'runtime.list_subagent_tasks');
+    if(payload.parentTurnId==='webhook-'+known.id){ assert.equal(payload.parentSessionId,roleScope(id,known.message));
+      return [{status:'completed',finalResponse:'Recorded action'}]; } return []; }};
+  let gateway;
+  try{
+    await seedConnections(root,[c],[known,unknown]);
+    gateway=await new ContextWebhookHost(root,secrets,runtime,{port:0}).start();
+    const view=await gateway.command({action:'read',sessionId:'personal-assistant'}), bot=client(view.connections[0]);
+    await until(async()=>(await bot.read('known')).status==='completed'&&(await bot.read('unknown')).status==='interrupted');
+    assert.equal((await bot.read('known')).reply,'Recorded action');
+    assert.equal((await bot.read('unknown')).errorCode,'submission_unknown');
+    assert.deepEqual(calls,['runtime.list_subagent_tasks','runtime.list_subagent_tasks']);
+  }finally{await gateway?.close(); await rm(root,{recursive:true,force:true});}
+});
 
 test('webhook cache maintenance compacts delivered input without losing the replay identity or pending records', async () => {
   const root = await mkdtemp(join(tmpdir(), 'webhook-retention-'));

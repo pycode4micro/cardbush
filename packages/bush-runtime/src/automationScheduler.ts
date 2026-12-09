@@ -33,17 +33,23 @@ export class AutomationScheduler {
   private state: State = { version: 1, jobs: [], contexts: {}, jobContexts: {} };
   private readonly ready: Promise<void>;
   private queue: Promise<unknown> = Promise.resolve();
-  readonly clock = new AutomationClock();
+  readonly clock: AutomationClock;
   private closed = false;
   private started = false;
-  private ticking = false;
-  private readonly running = new Map<string, AbortController>();
+  private dispatching?: Promise<void>;
+  private dispatchRequested = false;
+  private armedAt?: number;
+  private readonly waitingSessions = new Set<string>();
+  private readonly running = new Map<string, { sessionId: string; controller: AbortController }>();
   private readonly executions = new Set<Promise<void>>();
   constructor(private readonly options: {
-    path: string; now?: () => number; canRun: (sessionId: string) => boolean; sessionExists?: (sessionId: string) => boolean;
+    path: string; now?: () => number; clock?: AutomationClock; canRun: (sessionId: string) => boolean; sessionExists?: (sessionId: string) => boolean;
     run: (job: AutomationJob, run: AutomationRun, context: Context, signal: AbortSignal) => Promise<{ status: 'completed' | 'failed' | 'stopped' | 'awaiting_user_action'; reason: string; result?: string }>;
     changed?: () => void; onError?: (error: unknown) => void;
-  }) { this.ready = this.load(); void this.ready.catch(error => this.options.onError?.(error)); }
+  }) {
+    this.clock = options.clock ?? new AutomationClock();
+    this.ready = this.load(); void this.ready.catch(error => this.options.onError?.(error));
+  }
   private now() { return this.options.now?.() ?? Date.now(); }
   notify() { try { this.options.changed?.(); } catch (error) { this.options.onError?.(error); } }
   private async load() {
@@ -88,7 +94,7 @@ export class AutomationScheduler {
     const result = this.queue.then(async () => {
       const before = structuredClone(this.state);
       try { const value = change(); await this.persist(); this.notify(); return structuredClone(value); }
-      catch (error) { this.state = before; throw error; }
+      catch (error) { this.state = before; this.wakeIfStarted(); throw error; }
     });
     this.queue = result.catch(() => undefined); return result;
   }
@@ -117,7 +123,7 @@ export class AutomationScheduler {
         (!context.metadata.automationRunId || this.state.jobs.some(job => job.sessionId === id)) && this.sourceExists(id))
         .map(([id, context]) => ({ id, title: context.title, model: context.model })), available: !this.closed });
   }
-  get busy() { return this.ticking || this.executions.size > 0; }
+  get busy() { return Boolean(this.dispatching) || this.executions.size > 0; }
   async cacheEntries() {
     await this.ready; await this.queue;
     return blobCacheEntries(dirname(this.options.path), 'automation_temporary', name => /^automations\.json\.[a-f0-9-]{36}\.tmp$/.test(name), 24 * 60 * 60_000);
@@ -134,6 +140,7 @@ export class AutomationScheduler {
         if (run?.status === 'queued') { run.status = 'stopped'; run.finishedAt = new Date(this.now()).toISOString(); }
       }
     });
+    this.wakeIfStarted();
   }
 
   /** Jobs and unread results are durable; only unused launch contexts are disposable. */
@@ -266,8 +273,8 @@ export class AutomationScheduler {
       }
       job.revision++; return job;
     });
-    if (stopRunId) this.running.get(stopRunId)?.abort();
-    void this.tick().catch(error => this.options.onError?.(error));
+    if (stopRunId) this.running.get(stopRunId)?.controller.abort();
+    this.requestDispatch();
     return result;
   }
   private enqueue(job: AutomationJob, reason: string) {
@@ -282,7 +289,8 @@ export class AutomationScheduler {
     if (this.closed) return;
     await this.ready; await this.queue;
     if (!this.state.jobs.some(job => job.state === 'active' && job.sessionId === event.sessionId && job.trigger.kind === 'event' && job.trigger.event === event.event)) return;
-    await this.mutate(() => {
+    const enqueued = await this.mutate(() => {
+      let added = false;
       for (const job of this.state.jobs) {
         const trigger = job.trigger;
         if (job.state !== 'active' || job.sessionId !== event.sessionId || trigger.kind !== 'event' || trigger.event !== event.event ||
@@ -290,12 +298,15 @@ export class AutomationScheduler {
         job.lastEventIds = [...job.lastEventIds, event.id].slice(-128);
         if (activeRun(job) || (job.lastEventAt && this.now() - Date.parse(job.lastEventAt) < trigger.cooldownSeconds * 1000)) continue;
         job.lastEventAt = new Date(this.now()).toISOString(); this.enqueue(job, `${event.event}${event.tool ? `: ${event.tool}` : ''}`); job.revision++;
+        added = true;
       }
+      return added;
     });
+    if (enqueued) this.wakeIfStarted();
   }
   async wakePlugin(input: { sessionId: string; prompt: string; plugin: NonNullable<AutomationJob['plugin']>; eventId: string }) {
     if (this.closed) return;
-    await this.mutate(() => {
+    const enqueued = await this.mutate(() => {
       if (!Object.hasOwn(this.state.contexts, input.sessionId)) throw new Error('No conversation execution context is available.');
       const previous = this.state.jobs.find(job => job.plugin?.hookId === input.plugin.hookId && job.sessionId === input.sessionId);
       if (previous && (previous.state === 'paused' || activeRun(previous) || previous.lastEventIds.includes(input.eventId))) return;
@@ -303,62 +314,104 @@ export class AutomationScheduler {
       if (previous) {
         Object.assign(previous, definition, { plugin: input.plugin, state: 'active', revision: previous.revision + 1 });
         previous.lastEventIds = [...previous.lastEventIds, input.eventId].slice(-128);
-        this.enqueue(previous, `hook: ${input.plugin.hookId}`); return;
+        this.enqueue(previous, `hook: ${input.plugin.hookId}`); return true;
       }
       if (this.state.jobs.length >= 500) throw new Error('Automation limit reached.');
       const job: AutomationJob = { ...definition, id: `automation_${randomUUID()}`, revision: 1, state: 'active', createdAt: new Date(this.now()).toISOString(), plugin: input.plugin, runs: [], lastEventIds: [input.eventId] };
       this.enqueue(job, `hook: ${input.plugin.hookId}`); this.state.jobs.push(job);
+      return true;
     });
+    if (enqueued) this.wakeIfStarted();
   }
-  start() { if (this.started || this.closed) return; this.started = true; this.schedule(); }
-  private schedule() {
-    this.clock.schedule(this.wake, 1000);
+  start() { if (!this.started && !this.closed) { this.started = true; this.requestDispatch(); } }
+  private requestDispatch() { void this.tick().catch(error => this.options.onError?.(error)); }
+  private wakeIfStarted() { if (this.started) this.requestDispatch(); }
+  admissionSettled(sessionId?: string) {
+    if (sessionId === undefined ? this.waitingSessions.size > 0 : this.waitingSessions.has(sessionId)) this.wakeIfStarted();
   }
-  private wake = () => { void this.tick().catch(error => this.options.onError?.(error)).finally(() => { if (!this.closed) this.schedule(); }); };
-  async tick() {
-    if (this.ticking || this.closed) return;
-    this.ticking = true;
+  private wake = () => { this.armedAt = undefined; this.wakeIfStarted(); };
+  private arm(at?: number) {
+    if (!this.started || this.closed || at === this.armedAt) return;
+    this.armedAt = at;
+    if (at === undefined) this.clock.cancel(this.wake);
+    else this.clock.schedule(this.wake, Math.max(0, at - this.now()));
+  }
+  tick(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    this.dispatchRequested = true;
+    return this.dispatching ??= this.drain();
+  }
+  private async drain() {
+    let loaded = false;
     try {
-      await this.ready; await this.queue;
-      const now = this.now();
-      if (this.state.jobs.some(job => job.state === 'active' && job.nextRunAt && Date.parse(job.nextRunAt) <= now && !activeRun(job))) await this.mutate(() => {
-        for (const job of this.state.jobs) if (job.state === 'active' && job.nextRunAt && Date.parse(job.nextRunAt) <= now && !activeRun(job)) {
-          this.enqueue(job, 'schedule'); job.nextRunAt = nextInterval(job, now); job.revision++;
-        }
-      });
-      for (const job of this.state.jobs) {
-        const run = activeRun(job);
-        if (this.closed || this.running.size >= 3) break;
-        if (!run || run.status !== 'queued' || !this.options.canRun(run.sessionId ?? job.sessionId) ||
-            this.state.jobs.some(other => other.runs.some(item => (item.sessionId ?? other.sessionId) === (run.sessionId ?? job.sessionId) && this.running.has(item.id)))) continue;
-        const controller = new AbortController(); this.running.set(run.id, controller);
-        let claimed;
-        try { claimed = await this.mutate(() => {
-          const current = this.state.jobs.find(item => item.id === job.id), pending = current?.runs.find(item => item.id === run.id);
-          if (!current || pending?.status !== 'queued') return;
-          pending.status = 'running'; pending.startedAt = new Date(this.now()).toISOString(); current.revision++;
-          const source = this.launchContext(current);
-          if (pending.sessionId && pending.sessionId !== current.sessionId) {
-            if (source) this.state.contexts[pending.sessionId] ??= { ...structuredClone(source), title: current.name,
-              metadata: { ...source.metadata, automationRunId: pending.id, automationId: current.id } };
-          }
-          return { job: current, run: pending, context: source };
-        }); } catch (error) { this.running.delete(run.id); throw error; }
-        if (!claimed) { this.running.delete(run.id); continue; }
-        const execution = this.execute(claimed, controller).finally(() => { this.running.delete(run.id); this.executions.delete(execution); });
-        this.executions.add(execution);
+      await this.ready;
+      loaded = true;
+      // A hook, an admission release or a completion can arrive while a durable
+      // claim is being written. Coalesce those signals into one more pass.
+      while (this.dispatchRequested && !this.closed) {
+        this.dispatchRequested = false;
+        await this.queue;
+        if (!this.closed) await this.dispatch();
       }
-    } finally { this.ticking = false; }
+      let next: number | undefined;
+      for (const job of this.state.jobs) if (job.state === 'active' && job.nextRunAt && !activeRun(job)) {
+        const at = Date.parse(job.nextRunAt);
+        if (next === undefined || at < next) next = at;
+      }
+      this.arm(next);
+    } catch (error) {
+      // A failed dispatch (e.g. a failed durable claim) still needs recovery.
+      // An empty queue or a busy session never takes this retry path.
+      if (loaded) this.arm(this.now() + 1000);
+      throw error;
+    } finally { this.dispatching = undefined; }
+  }
+  private async dispatch() {
+    const now = this.now();
+    if (this.state.jobs.some(job => job.state === 'active' && job.nextRunAt && Date.parse(job.nextRunAt) <= now && !activeRun(job))) await this.mutate(() => {
+      for (const job of this.state.jobs) if (job.state === 'active' && job.nextRunAt && Date.parse(job.nextRunAt) <= now && !activeRun(job)) {
+        this.enqueue(job, 'schedule'); job.nextRunAt = nextInterval(job, now); job.revision++;
+      }
+    });
+    this.waitingSessions.clear();
+    for (const job of this.state.jobs) {
+      const run = activeRun(job);
+      if (this.closed || this.running.size >= 3) break;
+      if (!run || run.status !== 'queued') continue;
+      const sessionId = run.sessionId ?? job.sessionId;
+      if ([...this.running.values()].some(work => work.sessionId === sessionId)) continue;
+      if (!this.options.canRun(sessionId)) { this.waitingSessions.add(sessionId); continue; }
+      const controller = new AbortController(); this.running.set(run.id, { sessionId, controller });
+      let claimed;
+      try { claimed = await this.mutate(() => {
+        const current = this.state.jobs.find(item => item.id === job.id), pending = current?.runs.find(item => item.id === run.id);
+        if (!current || pending?.status !== 'queued') return;
+        pending.status = 'running'; pending.startedAt = new Date(this.now()).toISOString(); current.revision++;
+        const source = this.launchContext(current);
+        if (pending.sessionId && pending.sessionId !== current.sessionId) {
+          if (source) this.state.contexts[pending.sessionId] ??= { ...structuredClone(source), title: current.name,
+            metadata: { ...source.metadata, automationRunId: pending.id, automationId: current.id } };
+        }
+        return { job: current, run: pending, context: source };
+      }); } catch (error) { this.running.delete(run.id); throw error; }
+      if (!claimed) { this.running.delete(run.id); continue; }
+      const execution = this.execute(claimed, controller).finally(() => {
+        this.running.delete(run.id); this.executions.delete(execution); this.wakeIfStarted();
+      });
+      this.executions.add(execution);
+    }
   }
   private async execute(input: { job: AutomationJob; run: AutomationRun; context?: Context }, controller: AbortController) {
     let status: AutomationRun['status'] = 'failed', error: string | undefined, resultText: string | undefined;
     try {
+      controller.signal.throwIfAborted();
       if (!input.context) throw new Error('No conversation execution context is available.');
       const result = await this.options.run(input.job, input.run, input.context, controller.signal); status = result.status; resultText = result.result?.slice(0, 12000); if (status === 'failed') error = result.reason;
     }
     catch (caught) {
-      // Admission lost a race to a foreground turn; no model or tools ran.
-      status = controller.signal.aborted ? 'stopped' : (caught as { code?: string })?.code === 'runtime_session_busy' ? 'queued' : 'failed';
+      // Admission lost a race before any model or tools ran.
+      const code = (caught as { code?: string })?.code;
+      status = controller.signal.aborted ? 'stopped' : code === 'runtime_session_busy' || code === 'runtime_workspace_busy' ? 'queued' : 'failed';
       if (status === 'failed') error = caught instanceof Error ? caught.message : String(caught);
     }
     try { await this.mutate(() => {
@@ -373,5 +426,10 @@ export class AutomationScheduler {
       if (job.nextRunAt && Date.parse(job.nextRunAt) <= this.now()) job.nextRunAt = nextInterval(job, this.now());
     }); } catch (caught) { this.options.onError?.(caught); }
   }
-  async close() { this.closed = true; this.clock.cancel(this.wake); for (const controller of this.running.values()) controller.abort(); await Promise.allSettled([...this.executions]); await this.queue; }
+  async close() {
+    this.closed = true; this.clock.cancel(this.wake);
+    for (const { controller } of this.running.values()) controller.abort();
+    if (this.dispatching) await Promise.allSettled([this.dispatching]);
+    await Promise.allSettled([...this.executions]); await this.queue;
+  }
 }

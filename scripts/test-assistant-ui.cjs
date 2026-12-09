@@ -470,6 +470,9 @@ runElectronFixture(app, async () => {
     assert.equal(await read(`${transcriptRows} === document.querySelectorAll(".assistant-messages [data-message-id]").length`), true);
     const rowCount = await read(transcriptRows);
     await click('[data-work-summary-toggle]');
+    await until('document.querySelector(".work-summary-subagents .work-summary-count")');
+    assert.equal(await read(`document.querySelectorAll("${summaryRow}").length`), 0);
+    await click('.work-summary-subagents .work-summary-count');
     await until(`document.querySelector("${summaryRow} .work-summary-subagent-status")?.textContent === "运行中"`);
     assert.equal(await read(`document.querySelector("${summaryRow} strong").textContent`), '桌面整理');
     await click(summaryRow);
@@ -477,6 +480,8 @@ runElectronFixture(app, async () => {
     assert.equal(await read('fixture.taskDetail.task.childSessionId'), 'child-execution');
     assert.equal(await read('fixture.taskDetail.task.requestPrompt'), '整理桌面应用清单');
     assert.equal(await read('fixture.taskDetail.task.remote.agentId'), 'ssh-1', 'execution inspector receives remote routing unchanged');
+    await click('.work-summary-subagents .work-summary-count');
+    await until('document.querySelector(".work-summary-task-history:popover-open")');
     await read(`fixture.firstSummaryRow = document.querySelector('${summaryRow}'); const first=fixture.tasks[0];fixture.tasks.push({...first,taskId:'task-queued',childTurnId:'child-next-turn',requestPrompt:'用户补充：两台都是 Ubuntu',createdAt:new Date(Date.parse(first.createdAt)+1).toISOString(),raw:{queuedAfterTaskId:first.taskId}});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await read(`fixture.tasks[0]={...fixture.tasks[0],status:'completed',terminal:true};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`document.querySelector("${summaryRow} .work-summary-subagent-status")?.textContent === fixture.uiText("zh")("queue.parentWaitingTurn")`);
@@ -497,20 +502,19 @@ runElectronFixture(app, async () => {
     await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
     assert.equal(await read(`document.querySelector("${summaryRow} strong").textContent`), '新子任务');
     assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要（1 个子 Agent 运行中或排队）');
-    await click('.work-summary-subagents .work-summary-history-more');
     await until('document.querySelector(".work-summary-task-history:popover-open .work-summary-subagent-status.complete")');
-    await click('.work-summary-task-history:popover-open .work-summary-subagent-task');
+    await click('.work-summary-task-history:popover-open .work-summary-subagent-task:has(.work-summary-subagent-status.complete)');
     assert.equal(await read(`${badge}.textContent`), '1', 'opening a finished child leaves the active count intact');
     await read(`fixture.tasks[2]={...fixture.tasks[2],status:'completed',terminal:true,completedAt:new Date().toISOString()};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`!${badge}`);
     await click('[data-work-summary-toggle]');
     await until('!document.querySelector(".conversation-work-summary")');
     await read(`document.querySelector('[data-work-summary-toggle]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}));void 0`);
-    await until('document.querySelector(".conversation-work-summary.soft-panel-visible .work-summary-subagent-list")');
+    await until('document.querySelector(".conversation-work-summary.soft-panel-visible .work-summary-subagents .work-summary-count")');
     assert.equal(await read('document.querySelector(".work-summary-subagents .work-summary-section-title span").textContent'), "2",
       'summary counts both completed child conversations');
-    assert.equal(await read('document.querySelectorAll(".work-summary-subagent-list .work-summary-subagent-status.complete").length'), 1,
-      'the overview shows only the most recent completed child');
+    assert.equal(await read('document.querySelectorAll(".work-summary-subagent-list .work-summary-subagent-status.complete").length'), 0,
+      'the overview shows the count without individual children');
     await click('[data-work-summary-toggle]');
     await until('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-expanded")==="true"');
     await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));void 0');
@@ -521,7 +525,7 @@ runElectronFixture(app, async () => {
     await until('document.querySelectorAll(".assistant-message").length===1');
     await click('[data-work-summary-toggle]');
     await until('document.querySelector(".conversation-work-summary.soft-panel-visible")');
-    assert.equal(await read('document.querySelectorAll(".work-summary-subagent-task").length'), 0, 'reset does not resurrect earlier tasks in the summary');
+    assert.equal(await read('document.querySelectorAll(".work-summary-subagents, .work-summary-team-runs, .work-summary-subagent-task").length'), 0, 'reset does not resurrect earlier tasks or Team runs in the summary');
     await click('[data-work-summary-toggle]');
     await require('./helpers/assistant-reference-bubbles.cjs')({read,until,fill,click,pause,win,directory});
     await require('./helpers/assistant-markdown.cjs')({read,until,win});

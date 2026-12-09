@@ -8,7 +8,9 @@ import { ConversationJournal } from '../dist/conversationJournal.js';
 import { teamCompletionNotice, teamResultReference } from '../dist/teamResults.js';
 import { TaskResultDelivery } from '../dist/taskResultDelivery.js';
 import { RuntimeTaskTools } from '../dist/taskTools.js';
+import { assistantReplyReference } from '../dist/assistantReplyReference.js';
 import { ToolRegistry } from '../dist/toolRegistry.js';
+import { InMemoryRuntimeHost } from '../dist/inMemoryRuntimeHost.js';
 import { assistantProfileSchema, REPORT_DELIVERY_INSTRUCTIONS, PERSONAL_ASSISTANT_SESSION as id } from '@cardbush/bush-protocol';
 
 const until = async fn => { for (let i=0;i<600;i++) { if(fn()) return; await new Promise(r=>setTimeout(r,10)); } assert.fail('timed out'); };
@@ -17,7 +19,7 @@ async function* answer(request, text) {
   yield {...event,sequence:0,kind:'text_delta',delta:text};
   yield {...event,sequence:1,kind:'response_completed',finishReason:'stop'};
 }
-function fixture(t, stream, terminal=false, delegate, resultDelivery, wait, local=false, botContext, shuttingDown) {
+function fixture(t, stream, terminal=false, delegate, resultDelivery, wait, local=false, botContext, shuttingDown, extraTools=[]) {
   const root=mkdtempSync(join(tmpdir(),'assistant-completion-')), journal=new ConversationJournal(root), requests=[];
   const original={id:'request-a',role:'user',source:'text',visibility:'conversation',content:'Send my file',createdAt:new Date().toISOString(),
     ...(!local && {botSourceRef:'webhook:a'})};
@@ -27,9 +29,10 @@ function fixture(t, stream, terminal=false, delegate, resultDelivery, wait, loca
     status:terminal?'completed':'running',finalResponse:'Child final report',originMessageIds:[original.id],resultWatched:true};
   const parent={protocol:'bush.session_turn_request.v1',requestId:'r',sessionId:id,turnId:'p',model:'fixture',permissionMode:'ask_for_approval',tools:[],prefixMessages:[],inputMessages:[],metadata:{}};
   if(delegate)parent.tools.push({name:'tasks',description:'Read execution facts',inputSchema:{type:'object'}});
+  parent.tools.push(...extraTools);
   const tasks = [task];
   const assistant=new AssistantConversation(journal,{exists:()=>true,tasks:()=>tasks,checkpoint:()=>({}),delegate:delegate ?? (async()=>assert.fail('no forced actions')),resultDelivery,wait,botContext,shuttingDown,
-    ...(delegate ? { delegationTools:()=>[{name:'tasks',description:'Read execution facts',inputSchema:{type:'object'}}] } : {}),
+    ...(delegate || extraTools.length ? { delegationTools:()=>parent.tools } : {}),
     provider:{async *stream(request,options){requests.push(request);yield* stream(request,options,requests.length);}}});
   t.after(()=>{assistant.close();rmSync(root,{recursive:true,force:true});});
   const update=(source='a',serial=1)=>assistant.command({action:'delivery-update',sessionId:id,generation:0,sourceRef:`webhook:${source}`,
@@ -37,6 +40,88 @@ function fixture(t, stream, terminal=false, delegate, resultDelivery, wait, loca
   return {assistant,journal,task,tasks,requests,update,parent,root,start:()=>assistant.restore(parent,assistantProfileSchema.parse({})),read:()=>assistant.command({action:'read',sessionId:id}),
     replies:()=>journal.read(id).filter(e=>e.role==='assistant')};
 }
+
+function beginDesktopTurn(f, messageId = 'local-order') {
+  const entry = { id: messageId, source: 'text', role: 'user', visibility: 'conversation',
+    content: 'Research the product pages and send my file', createdAt: new Date().toISOString() };
+  f.assistant.command({ action: 'turn', sessionId: id, profile: assistantProfileSchema.parse({}), entry,
+    parent: { ...f.parent, inputMessages: [{ messageId, message: { role: 'user', content: entry.content } }] } });
+}
+for (const arrival of ['already terminal before the timer', 'notified during foreground inference']) {
+  test(`related evidence ${arrival} joins one foreground publication`, async t => {
+    const gate = Promise.withResolvers(); let draft;
+    const f = fixture(t, async function*(request,{signal},n) {
+      if (n === 1) { draft = signal; await gate.promise; yield* answer(request,'Stale answer'); return; }
+      assert.ok(!request.metadata.assistantReportId, 'the original loop owns the answer');
+      assert.equal(request.messages.filter(m => m.name === 'background_task_result').length,1);
+      yield* answer(request, '[send my file](cardbush-message:local-order)\n\nHere is the result.');
+    }, false, undefined, undefined, undefined, true);
+    f.task.originMessageIds=['local-order']; f.start(); t.after(gate.resolve); beginDesktopTurn(f);
+    await until(()=>Boolean(draft));
+    if (arrival.startsWith('already')) { f.task.status='completed'; gate.resolve(); }
+    else {
+      f.assistant.notifyTeamResult({id:'run',teamId:'team',parentSessionId:id,parentTurnId:'p',originMessageIds:['local-order'],
+        status:'completed',workflow:{nodes:[]},nodes:[],createdAt:f.task.createdAt,updatedAt:f.task.createdAt});
+      assert.equal(draft.aborted,false,'a notification must preserve a potential tool proposal'); gate.resolve();
+    }
+    await until(()=>f.replies().length===1 && !f.read().busy);
+    const [reply]=f.replies();
+    assert.equal(reply.content,'Here is the result.');
+    assert.deepEqual(reply.replyTo,{messageId:'local-order',excerpt:'send my file'});
+    assert.deepEqual(reply.responseTo,['local-order']); assert.equal(f.requests.length,2);
+    assert.equal(f.journal.modelHistory(id).read().taskResults.length,1);
+    assert.deepEqual(new ConversationJournal(f.root).read(id).at(-1).replyTo,reply.replyTo);
+  });
+}
+
+test('a delayed report can paraphrase its user request without an extra model round',async t=>{
+  const f=fixture(t,async function*(request){yield* answer(request,'[The file you requested](cardbush-message:request-a)\n\nReady.');},true,undefined,undefined,undefined,true);
+  f.start(); await until(()=>f.replies().length===1&&!f.read().busy);
+  assert.equal(f.requests.length,1); assert.equal(f.replies()[0].content,'Ready.');
+  assert.deepEqual(f.replies()[0].replyTo,{messageId:'request-a',paraphrase:'The file you requested'});
+});
+test('two children requesting approval during the same desktop draft join one publication', async t=>{
+  const gate=Promise.withResolvers(); let draft;
+  const f=fixture(t,async function*(request,{signal},n){
+    if(n===1){draft=signal;await gate.promise;yield*answer(request,'Obsolete draft');return;}
+    assert.ok(!request.metadata.assistantReportId);
+    assert.deepEqual(request.messages.filter(m=>m.name==='child_interaction').map(m=>m.content), ['Approval requested', 'Second approval requested']);
+    yield*answer(request,'The action needs approval.');
+  },false,undefined,undefined,undefined,true,undefined,undefined,[{name:'subagent',description:'Child actions',inputSchema:{type:'object'}}]);
+  f.task.originMessageIds=['local-order'];f.task.observation={interactions:[{interactionId:'approval'}]};
+  const otherChild={...f.task,taskId:'task-b',childSessionId:'child-b'};
+  f.tasks.push(otherChild);
+  f.start();t.after(gate.resolve);beginDesktopTurn(f);await until(()=>Boolean(draft));
+  f.assistant.notifyChildInteraction(f.task,'approval','Approval requested');
+  f.assistant.notifyChildInteraction(otherChild,'approval','Second approval requested');
+  assert.equal(draft.aborted,false); gate.resolve();
+  await until(()=>f.replies().length===1&&!f.read().busy);
+  assert.equal(f.replies()[0].content,'The action needs approval.');assert.equal(f.requests.length,2);
+});
+test('a receipt for another desktop request does not interrupt the foreground or acquire its quote',async t=>{
+  const gate=Promise.withResolvers();let draft;
+  const f=fixture(t,async function*(request,{signal},n){
+    if(n===1){draft=signal;await gate.promise;yield*answer(request,'Independent foreground answer');return;}
+    assert.equal(request.messages.some(m=>m.name==='background_task_result'),true);
+    yield*answer(request,'[unrelated](cardbush-message:local-order)\nSeparate report');
+  },false,undefined,undefined,undefined,true);
+  f.start();t.after(gate.resolve);beginDesktopTurn(f);await until(()=>Boolean(draft));
+  f.assistant.notifyTeamResult({id:'other-run',teamId:'team',parentSessionId:id,parentTurnId:'p',originMessageIds:['request-a'],
+    status:'completed',workflow:{nodes:[]},nodes:[],createdAt:f.task.createdAt,updatedAt:f.task.createdAt});
+  assert.equal(draft.aborted,false);gate.resolve();
+  await until(()=>f.replies().length===2&&!f.read().busy);
+  assert.deepEqual(f.replies().map(e=>[e.content,e.responseTo,e.replyTo]),[
+    ['Independent foreground answer',['local-order'],undefined],['Separate report',['request-a'],undefined]]);
+});
+test('optional reply anchors do not bind hidden, assistant or foreign messages or ordinary Markdown',()=>{
+  const entry={id:'a',role:'user',source:'text',visibility:'conversation',content:'Send that file'};
+  for (const source of [[],[{...entry,visibility:'internal'}],[{...entry,role:'assistant'}],[{...entry,id:'b'}],[{...entry,source:'voice'}]]) {
+    assert.deepEqual(assistantReplyReference('[Send that file](cardbush-message:a)\nDone.',source),{content:'Done.'});
+  }
+  for(const text of ['A plain reply','[Link](https://example.com)\nDone.','```md\n[label](cardbush-message:a)\n```']){
+    assert.deepEqual(assistantReplyReference(text,[entry]),{content:text});
+  }
+});
 for (const local of [false, true]) test(`${local ? 'local' : 'bridge'} empty reports retry without replaying tools and stay attached to the original task after new input`, async t => {
   let dispatches = 0, recovered = false, emptyAttempts = 0, execution;
   const f = fixture(t, async function*(request, _options, round) {
@@ -423,4 +508,51 @@ test('a stopped task with saved execution receipts keeps its own interrupted rep
   await until(() => journal.read(id).some(entry => entry.content === 'B execution was stopped') && !read().busy);
   assert.deepEqual(read().reportIssues, []);
   assert.deepEqual(journal.read(id).filter(entry => entry.role === 'assistant').map(reply => reply.responseTo), [['request-a'], [origin.id]]);
+});
+
+test('reopened report origins recover the bound system when no separate worker prefix exists', t => {
+  const f = fixture(t, async function*() { assert.fail('reopening an origin must not invoke the model'); });
+  const system = { role: 'system', content: 'Bound original policy' };
+  const entry = { id: 'cold-origin', role: 'user', source: 'text', visibility: 'conversation', content: 'Original assignment', createdAt: new Date().toISOString() };
+  f.journal.append(id, entry, undefined, undefined, {
+    ...f.parent, prefixMessages: [system, { role: 'developer', content: 'unrelated runtime context' }],
+    inputMessages: [{ messageId: 'unrelated', message: { role: 'user', content: 'private unrelated input' } }],
+    metadata: { systemPolicy: { id: 'root', version: '1' } },
+  });
+  const restored = new ConversationJournal(f.root).reportOrigin(id, entry.id, []);
+  assert.deepEqual(restored.prefixMessages, [system]);
+  assert.deepEqual(restored.inputMessages, []);
+  assert.deepEqual(restored.metadata.systemPolicy, { id: 'root', version: '1' });
+});
+
+test('receipt continuation starts three versioned forks with the original child policy and scoped evidence', async t => {
+  const seen = [], dispatched = [], registry = new ToolRegistry();
+  const child = new InMemoryRuntimeHost({ toolRegistry: registry, provider: { async *stream(req) {
+    seen.push(req); yield* answer(req, 'Verified.');
+  } } });
+  t.after(() => child.sendCommand({ kind: 'runtime.shutdown' }));
+  const subagent = registry.definitions().find(tool => tool.name === 'subagent');
+  const f = fixture(t, async function*(req, _options, n) {
+    if(n > 1) { yield* answer(req, 'Three checks started.'); return; }
+    const event = { protocol:'bush.model_event.v1',requestId:req.requestId,createdAt:new Date().toISOString() };
+    for(const [index,name] of ['Word','Taobao','Brands'].entries())
+      yield {...event,sequence:index,kind:'tool_call_delta',index,toolCallId:name,nameDelta:'subagent',argumentsDelta:JSON.stringify({prompt:'Verify '+name,name})};
+    yield {...event,sequence:3,kind:'response_completed',finishReason:'tool_calls'};
+  }, true, async input => { const result=await child.sendCommand({kind:'runtime.realtime_agent_tool',payload:input});
+    dispatched.push(result);return result; }, undefined,undefined,true,undefined,undefined,[subagent]);
+  const policy={role:'system',content:'Versioned worker policy selected at dispatch'};
+  const origin={...f.parent,prefixMessages:[{role:'system',content:'Parent private system'},{role:'developer',content:'Private unrelated instructions'}],
+    metadata:{systemPolicy:{id:'root',version:'1'},subagentChildPrefixMessages:[policy,{role:'user',content:'Private style or attachment'}]}};
+  const entry={id:'scoped-origin',role:'user',source:'text',visibility:'conversation',content:'Run three checks',createdAt:new Date().toISOString()};
+  f.journal.append(id,entry,undefined,undefined,origin); f.journal.modelHistory(id).append([], [entry.id]); f.task.originMessageIds=[entry.id];
+  f.start(); await until(()=>seen.length===3 && dispatched.length===3 && f.replies().length===1);
+  for(const req of seen) {
+    assert.deepEqual(req.messages[0], policy);
+    assert.match(JSON.stringify(req.messages),/Run three checks/);
+    assert.doesNotMatch(JSON.stringify(req.messages),/Unrelated sender|Parent private system|Private unrelated instructions|Private style or attachment/);
+    assert.equal(req.metadata.subagentMode,'fork');
+    assert.deepEqual(req.metadata.systemPolicy,origin.metadata.systemPolicy);
+  }
+  assert.deepEqual(f.replies()[0].responseTo,[entry.id]);
+  assert.equal(f.read().reportIssues.length,0);
 });

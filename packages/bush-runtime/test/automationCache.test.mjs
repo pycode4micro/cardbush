@@ -20,7 +20,7 @@ async function fixture(t, recoveredEvents = []) {
   const f = { root, requests: [], handler: undefined, checkpoints: new InMemoryRuntimeCheckpointStore(), total: 0, tick: 0 };
   const automation = { reminder: async () => ({ asOf: new Date(Date.UTC(2026, 8, 17, 0, 0, f.tick++)).toISOString(), total: f.total,
     items: f.total ? [{ jobId: 'job', runId: 'run', sessionId: 'session', title: 'Result', status: 'completed', finishedAt: '2026-09-17T00:00:00.000Z' }] : [] }),
-    remember: async () => {}, emit: async () => {}, notify: () => {}, manage: async () => ({ results: [], total: 0 }) };
+    remember: async () => {}, emit: async () => {}, notify: () => {}, admissionSettled() {}, manage: async () => ({ results: [], total: 0 }) };
   f.open = () => {
     f.persistence = new FileSessionEventPersistence({ root: join(root, 'sessions') });
     f.store = new SessionStore({ persistence: f.persistence });

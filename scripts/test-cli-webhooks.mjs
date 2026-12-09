@@ -137,7 +137,10 @@ test('actual headless Assistant isolates CLI history and preserves its selected 
     assert.doesNotMatch(JSON.stringify(modelCalls[1].input), /Remember olive/); assert.ok(modelCalls.every(call => !call.tools.some(t => t.name === 'send_to_bot')));
     assert.equal(modelCalls[1].model, 'fixture-model');
     assert.ok(modelCalls.slice(1).every(call => !call.tools.some(t => t.name === 'request_user_input_async')));
-    assert.match(JSON.stringify(modelCalls[1].input), /question in your final reply/);
+    const byRole = role => modelCalls[1].input.filter(item => item.role === role).map(item =>
+      typeof item.content === 'string' ? item.content : item.content?.map(part => part.text).join('\n')).join('\n');
+    assert.match(byRole('system') + byRole('developer'), /If this route cannot display a structured question, ask in the final reply and finish the turn/);
+    assert.match(byRole('user'), /Reply route \(data\): [^\n]*"structuredQuestions":false/, 'the incoming Bot request selects the final-reply route');
     const jobs = await service.call('chat.jobs', { sessionId: 'current' }); assert.ok(jobs.every(job=>!job.botSourceRef));
     assert.equal(jobs.length,1,'no incoming bot job enters the ordinary conversation');
     assert.equal(jobs.find(job => job.id === 'prior').permissionMode, 'ask_for_approval');

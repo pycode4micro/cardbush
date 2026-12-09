@@ -1,4 +1,6 @@
 import { assistantAssignmentScope, delegatedRequestContext } from './assistantDelegationOrigins.js';
+import { reportDelegationPrefix } from './childTurn.js';
+import { assistantReplyReference } from './assistantReplyReference.js';
 import { LiveToolPresentation } from './liveToolPresentation.js';
 import { ModelRequestInterruption, ModelRequestInterrupted } from './modelRequestInterruption.js';
 import type { RuntimeGuidanceRequest } from '@cardbush/bush-protocol';
@@ -126,7 +128,7 @@ export class AssistantConversation {
   private activeReportId?: string;
   private readonly results: TaskResultDelivery;
   private notifications = new Map<string, ResultLease>();
-  private completionTurn?: { key: string; assignment: string; dirty: boolean };
+  private completionTurn?: { key: string; interruptDraft: boolean; accepts: (origins: string[], kind: 'task' | 'interaction' | 'bridge') => boolean; dirty: boolean };
   private readonly maintenance = new AssistantContextMaintenance();
   private cacheChain?: CacheChainTracker;
   private requestIds = new Set<string>();
@@ -251,7 +253,7 @@ export class AssistantConversation {
       this.journal.append(input.sessionId, { id: eventId, role: 'user', source: 'task', visibility: 'internal',
         responseTo: [original.id], botSourceRef: input.sourceRef, botRecipientKey: original.botRecipientKey,
         createdAt: new Date().toISOString(), content: JSON.stringify({ type: 'bridge_delivery_result', ...input.result }) });
-      this.invalidateCompletion([original.id]);
+      this.invalidateCompletion([original.id], 'bridge');
       this.pending = true;
       void this.pump();
       return { status: 'accepted' };
@@ -451,13 +453,13 @@ export class AssistantConversation {
         (task.observation?.interactions ?? []).map(item => childInteractionId(task.taskId, item.interactionId))));
     return new Set(entries.filter(entry => isChildInteraction(entry) && !live.has(entry.id)).map(entry => entry.id));
   }
-  private invalidateCompletion(origins: string[] | undefined) {
+  private invalidateCompletion(origins: string[] | undefined, kind: 'task' | 'interaction' | 'bridge' = 'task') {
     const turn = this.completionTurn;
-    if (!turn || !sameAssignment(turn.assignment, assignmentKey(origins))) return;
+    if (!turn || !origins?.length || !turn.accepts(origins, kind)) return;
     turn.dirty = true;
-    // Only an unpublished model draft/backoff is interrupted. Dispatched tools
-    // finish normally and their receipts are committed before fresh facts enter.
-    this.reasoning.interrupt(turn.key);
+    // A foreground inference may be about to inspect this very result. Keep its
+    // tool proposal; reconcile a text-only answer before it becomes visible.
+    if (turn.interruptDraft) this.reasoning.interrupt(turn.key);
   }
   private reserveCompletions(entries: ConversationEntry[], assignment?: string, accepts?: (origins: string[]) => boolean) {
     const id = PERSONAL_ASSISTANT_SESSION;
@@ -628,7 +630,7 @@ export class AssistantConversation {
       const reportParent = original ?? parent;
       const model = pendingReport ? { model: parent.model, providerBinding: parent.providerBinding,
         reasoningEffort: parent.reasoningEffort, maxOutputTokens: parent.maxOutputTokens } : {};
-      parent = { ...reportParent, requestId: execution.requestId, turnId: executionId, ...model, prefixMessages: [], providerState: undefined,
+      parent = { ...reportParent, requestId: execution.requestId, turnId: executionId, ...model, prefixMessages: reportDelegationPrefix(reportParent), providerState: undefined,
         permissionMode: capPermissionMode(reportParent.permissionMode, parent.permissionMode), metadata: { ...reportParent.metadata,
         environmentExecutionId: executionId, assistantReportId: reportId, assistantOutputMode: evidence[0]?.source === 'voice' ? 'voice' : 'text' },
         inputMessages: [{ messageId: evidence[0]?.id ?? `origin-${completion.id}`, message: brief },
@@ -840,21 +842,23 @@ export class AssistantConversation {
       this.activeTurn = undefined;
     }
     const live = this.activeTurn;
-    const completionState = completion && assignmentKey(completion.responseTo)
-      ? this.completionTurn = { key: live?.turnId ?? executionId, assignment: assignmentKey(handledInputs.flatMap(item => item.responseTo ?? []))!, dirty: false } : undefined;
+    const reportAssignment = completion && assignmentKey(completion.responseTo);
+    const canHandleInteraction = nativeTools.some(tool => tool.name === 'subagent');
+    const acceptsOrigins = (origins: string[]) => reportAssignment ? sameAssignment(assignmentKey(origins), reportAssignment)
+      : origins.length > 0 && origins.every(origin => evidence.some(entry => entry.id === origin));
+    const completionState = reportAssignment || (localForeground && authored)
+      ? this.completionTurn = { key: live?.turnId ?? executionId, interruptDraft: Boolean(reportAssignment), dirty: false,
+        accepts: (origins, kind) => acceptsOrigins(origins) && (kind !== 'bridge' || Boolean(reportAssignment)) &&
+          (kind !== 'interaction' || canHandleInteraction) } : undefined;
     const consumeCompletions = async () => {
-      if (completionState) completionState.dirty = false;
-      else if (!localForeground || !authored) return;
+      if (!completionState) return;
+      completionState.dirty = false;
       if (!this.pending && !this.results.watching(id)) return;
       const latest = this.journal.read(id);
       const snapshot = history.read();
-      const activeOrigins = new Set(evidence.map(entry => entry.id));
-      const accepts = (origins: string[]) => completionState
-        ? sameAssignment(assignmentKey(origins), completionState.assignment)
-        : origins.length > 0 && origins.every(origin => activeOrigins.has(origin));
-      this.reserveCompletions(latest, undefined, accepts);
+      this.reserveCompletions(latest, undefined, acceptsOrigins);
       const candidates = latest.filter(item => item.source === 'task' && !snapshot.entryIds.has(item.id) &&
-        accepts(item.responseTo ?? []) && (completionState || isLocalEntry(item)));
+        acceptsOrigins(item.responseTo ?? []) && (reportAssignment || isLocalEntry(item)));
       // An inspect receipt may settle while its terminal event is pending. The
       // receipt owns that exact result version, including in an active reply.
       const stale = this.staleChildInteractions(candidates);
@@ -862,7 +866,7 @@ export class AssistantConversation {
       const delivered = candidates.filter(item => stale.has(item.id) || this.completionAlreadyRead(item, references, snapshot.messages));
       if (delivered.length) history.append([], delivered.map(item => item.id));
       const additions = this.reserveJournalResults(candidates.filter(item => !delivered.includes(item) &&
-        (!isChildInteraction(item) || nativeTools.some(tool => tool.name === 'subagent'))), references);
+        (!isChildInteraction(item) || canHandleInteraction)), references);
       if (!additions.length) return;
       const messages = withTaskDeliveryNotice(additions.flatMap(modelInput), additions, latest);
       await prepareImages(messages);
@@ -872,6 +876,7 @@ export class AssistantConversation {
       this.commitCompletions(additions);
       entries.push(...additions); remaining.push(...additions); handledInputs.push(...additions);
       parent.inputMessages.push(...additions.map(item => ({ messageId: item.id, message: { role: 'user' as const, name: 'background_task_result', visibility: 'internal' as const, content: item.content } })));
+      return true;
     };
     let expression: AssistantExpression | undefined;
     const consumeGuidance = async () => {
@@ -953,7 +958,15 @@ export class AssistantConversation {
         ...result.usage, inputTokens: result.usage.inputTokens, round: round + 1, attempt: attemptNumber,
         model: request.model, providerInputSequence, providerResponseId: result.providerResponseId,
       } });
-      if (live?.entries.length || completionState?.dirty) { round--; continue; }
+      if (live?.entries.length || (completionState?.interruptDraft && completionState.dirty)) { round--; continue; }
+      // The child store may already be terminal even if the observation timer has
+      // not fired. Give it the last unpublished draft boundary, without waiting.
+      if (result.status === 'completed' && !result.toolCalls.length && completionState &&
+          (this.pending || this.results.watching(id))) {
+        const joined = await consumeCompletions();
+        signal.throwIfAborted();
+        if (joined || live?.entries.length || completionState.dirty) { round--; continue; }
+      }
       const retried = Boolean(this.retry);
       this.retry = undefined;
       const outputLimited = ['length', 'max_tokens'].includes(result.finishReason ?? '');
@@ -978,7 +991,8 @@ export class AssistantConversation {
         this.completionTurn = undefined;
         if (text) {
           const replyId = reportId ? reportReplyId(reportId) : `text-${randomUUID()}`;
-          publish({ id: replyId, role: 'assistant', content: text, createdAt: new Date().toISOString(), source: spoken ? 'voice' : 'text', visibility: 'conversation', ...(spoken ? { voiceMode: 'chained' as const } : {}) });
+          const reply = spoken ? { content: text } : assistantReplyReference(text, evidence);
+          publish({ id: replyId, role: 'assistant', ...reply, createdAt: new Date().toISOString(), source: spoken ? 'voice' : 'text', visibility: 'conversation', ...(spoken ? { voiceMode: 'chained' as const } : {}) });
           this.replyExpression = expression ? { mood: expression, replyId, expiresAt: Date.now() + 6000 } : undefined;
         }
         if (reportId) history.settleReport(reportId, 'closed');
@@ -1197,7 +1211,7 @@ export class AssistantConversation {
     const responseTo = this.taskOrigins(task, entries);
     this.journal.append(PERSONAL_ASSISTANT_SESSION, { id, role: 'user', source: 'task', visibility: 'internal',
       responseTo, createdAt: new Date().toISOString(), content });
-    this.invalidateCompletion(responseTo);
+    this.invalidateCompletion(responseTo, 'interaction');
     this.pending = true; void this.pump();
   }
   forget(sessionId: string) {

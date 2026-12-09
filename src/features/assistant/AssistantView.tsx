@@ -12,8 +12,8 @@ import { assistantBackend } from './assistantBackend';
 import { assistantErrorText } from './assistantError';
 import { VoiceConversation, applicationVoiceSession } from '../voice/VoiceConversation';
 import type { VoiceTarget } from '../voice/voiceSession';
-import { MarkdownContent, MessageFileAttachmentStrip, MessageFileReferenceScope, MessageImageStrip, UserMessageContent } from '../chatMessages/MessageBubble';
-import { UserMessageDisclosure } from '../chatMessages/UserMessageDisclosure';
+import { MarkdownContent, MessageFileAttachmentStrip, MessageFileReferenceScope, MessageImageStrip, preloadMessageMarkdown, UserMessageContent } from '../chatMessages/MessageBubble';
+import { UserMessageDisclosure, UserTextBubble } from '../chatMessages/UserMessageDisclosure';
 import { LiveReply } from '../chatMessages/richBlockReveal';
 import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { FileMemoScope } from '../chatMessages/FileMemoScope';
@@ -57,6 +57,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   composerPortalTarget?: HTMLElement | null; windowMaximized?: boolean; subagentObservabilityAvailable?: boolean;
 }) {
   const profile = useAssistantProfile();
+  useEffect(() => { if (active) preloadMessageMarkdown(); }, [active]);
   const hasOpened = useRef(active);
   useEffect(() => { if (active) hasOpened.current = true; }, [active]);
   const [entries, setEntries] = useState<ConversationEntry[]>([]), [ready, setReady] = useState(false);
@@ -368,16 +369,16 @@ export function AssistantView({ active, language, floating, prepare, observeActi
         if (event.target !== event.currentTarget || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return;
         event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openMenu(event.currentTarget, rect.left, rect.bottom);
       }} className={`assistant-message assistant-message-${entry.role}${arriving.has(entry.id) ? ' assistant-message-arriving' : ''}`}>
-    {entry.replyTo && <AssistantQuote source={pageEntries.find(item => item.id === entry.replyTo!.messageId)} excerpt={entry.replyTo.excerpt}
+    {entry.replyTo && <AssistantQuote source={pageEntries.find(item => item.id === entry.replyTo!.messageId)} excerpt={entry.replyTo.excerpt} paraphrase={entry.replyTo.paraphrase}
       language={language} assistantName={profile.name} onJump={moveFocus => jumpToMessage(entry.replyTo!.messageId, moveFocus)}/>}
     {entry.role === 'user' && Boolean(entry.attachments?.length) && <section className="user-message-attachments" aria-label={uiText(language)('image.scope.attachments')}>
       <MessageImageStrip thumbnails images={(entry.attachments ?? []).flatMap(file =>
         file.type === 'image' && file.path ? [{ id: file.id, name: file.name, path: file.path }] : [])} language={language}/>
       <MessageFileAttachmentStrip attachments={(entry.attachments ?? []).filter(file => file.type !== 'image')} language={language}/>
     </section>}
-    {entry.content && <div className="assistant-text-bubble">{entry.role === 'assistant'
-      ? <LiveReply live={arriving.has(entry.id)}><FileMemoScope sessionId={sessionId}><MarkdownContent content={entry.content} language={language} sourceFootnotes/></FileMemoScope></LiveReply>
-      : <UserMessageDisclosure language={language}><UserMessageContent content={entry.content} language={language}/></UserMessageDisclosure>}</div>}
+    {entry.content && (entry.role === 'assistant'
+      ? <div className="assistant-text-bubble"><LiveReply live={arriving.has(entry.id)}><FileMemoScope sessionId={sessionId}><MarkdownContent content={entry.content} language={language} sourceFootnotes/></FileMemoScope></LiveReply></div>
+      : <UserTextBubble className="assistant-text-bubble"><UserMessageDisclosure language={language}><UserMessageContent content={entry.content} language={language}/></UserMessageDisclosure></UserTextBubble>)}
     {reaction && <button type="button" className="assistant-message-reaction" disabled={reacting}
       title={uiText(language)('assistantMessage.removeReaction', { reaction: reactionName(language, reaction) })}
       aria-label={uiText(language)('assistantMessage.removeReaction', { reaction: reactionName(language, reaction) })}
@@ -469,8 +470,8 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       update={{ ...retry, sessionId, state: 'retrying', source: 'provider', reason: retry.code }}/>}
     <div className="assistant-body"><div className="assistant-chat chat-body" ref={chatBody} style={{ '--work-summary-anchor-right': `${summary.workSummaryAnchorRight}px` } as CSSProperties}>
       {summary.workSummaryPresence.mounted && <ConversationWorkSummary language={language} sessionId={sessionId} workspaceRoot={workspaceRoot} messages={pageMessages} changeReports={[]}
-        taskPlan={taskPlan} eventExecution={activeEvent} onOpenEvent={eventId => setEventDialog({ eventId })}
-        onOpenChangeReview={() => {}} subagentTaskSnapshots={subagentObservabilityAvailable ? currentTasks : undefined}
+          taskPlan={taskPlan} eventExecution={activeEvent} onOpenEvent={eventId => setEventDialog({ eventId })}
+          teamRunsSince={firstEntryAt} onOpenChangeReview={() => {}} subagentTaskSnapshots={subagentObservabilityAvailable && firstEntryAt ? currentTasks : undefined}
         hoverProps={summary.workSummaryPanelProps} keepOpenUntil={summary.keepWorkSummaryOpenUntil}
         running={busy} softVisible={summary.workSummaryPresence.visible}/>}
       <div className="chat-content-frame">

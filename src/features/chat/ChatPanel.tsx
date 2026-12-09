@@ -63,6 +63,7 @@ import {
 import {
   MessageBubble,
   MessageFileReferenceScope,
+  preloadMessageMarkdown,
   projectRenderableChatMessages,
 } from '../chatMessages';
 import { QuickContextRail } from './QuickContextRail';
@@ -373,6 +374,7 @@ export function ChatPanel({
   const host = useContext(ConversationHostContext);
   const quickInputTarget = useContext(ComposerPortalContext);
   const pageVisible = useContext(InspectorPageVisible);
+  useEffect(() => { if (pageVisible) preloadMessageMarkdown(); }, [pageVisible]);
   const composerMount = useConversationComposerMount(activeConversationId, host?.id);
   const runtimeSessionId = host?.sessionId ?? activeConversationId;
   const [draftContext, setDraftContext] = useConversationViewState<PromptContext[]>(

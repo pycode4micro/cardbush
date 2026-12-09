@@ -894,7 +894,7 @@ const skillRoots = skillRootsFromEnvironment();
 const pluginRoots = pluginRootsFromEnvironment();
 const automation = runtimeStateRoot ? new AutomationScheduler({
   path: join(runtimeStateRoot, 'scheduler', 'automations.json'),
-  canRun: sessionId => !host.hasActiveSession(sessionId),
+  canRun: sessionId => host.canRunAutomation(sessionId),
   sessionExists: sessionId => host.hasSession(sessionId),
   changed: () => { void mcpHost.request('automation.changed', {}).catch(() => {}); },
   onError: error => process.stderr.write(`${JSON.stringify({ code: 'automation_error', message: errorMessage(error) })}\n`),

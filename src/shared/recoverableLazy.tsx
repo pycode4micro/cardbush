@@ -39,21 +39,29 @@ export function recoverableLazy<P extends object>(
   load: () => Promise<{ default: ComponentType<P> }>,
   fallback: (props: P, retry: () => void) => ReactNode,
 ) {
-  const createLazy = () => lazy(async () => {
-    try {
-      return await load();
-    } catch (cause) {
-      throw new ModuleLoadError(name, cause);
-    }
-  });
+  const createResource = () => {
+    let ready: ComponentType<P> | undefined;
+    let pending: ReturnType<typeof load> | undefined;
+    const request = () => pending ??= (async () => {
+      try {
+        const module = await load();
+        ready = module.default;
+        return module;
+      } catch (cause) {
+        throw new ModuleLoadError(name, cause);
+      }
+    })();
+    const deferred = lazy(request);
+    return { request, component: () => ready ?? deferred };
+  };
   // React discards hooks from an initial suspended render. Share the initial
   // identity outside the render, or every replay would start loading again.
-  let sharedComponent = createLazy();
+  let resource = createResource();
   function DeferredComponent(props: P) {
-    const [{ Loaded, attempt }, setLoad] = useState(() => ({ Loaded: sharedComponent, attempt: 0 }));
+    const [{ Loaded, attempt }, setLoad] = useState(() => ({ Loaded: resource.component(), attempt: 0 }));
     const retry = () => {
-      sharedComponent = createLazy();
-      setLoad({ Loaded: sharedComponent, attempt: attempt + 1 });
+      resource = createResource();
+      setLoad({ Loaded: resource.component(), attempt: attempt + 1 });
     };
     return (
       <ModuleLoadBoundary key={attempt} fallback={() => fallback(props, retry)}>
@@ -61,6 +69,9 @@ export function recoverableLazy<P extends object>(
       </ModuleLoadBoundary>
     );
   }
+  // A new consumer can render synchronously after preloading. A failed preload
+  // is still reported by the boundary when the feature is actually opened.
+  DeferredComponent.preload = () => { void resource.request().catch(() => {}); };
   return DeferredComponent;
 }
 

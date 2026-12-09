@@ -297,6 +297,13 @@ function childPrefixMessages(metadata: Record<string, unknown>): ModelMessage[] 
   return modelMessageSchema.array().parse(candidate);
 }
 
+/** A receipt may delegate again. Carry the bound child policy, never its parent's transcript. */
+export function reportDelegationPrefix(parent: Pick<RuntimeSessionTurnRequest, 'metadata' | 'prefixMessages'>): ModelMessage[] {
+  const child = parent.metadata.subagentChildPrefixMessages;
+  const system = Array.isArray(child) && child[0]?.role === 'system' ? modelMessageSchema.parse(child[0]) : parent.prefixMessages[0];
+  return system?.role === 'system' ? [system] : [];
+}
+
 interface MetadataChildAgentPolicy {
   permissionRouting?: "user" | "parent";
   childPermissionMode?: RuntimePermissionMode;

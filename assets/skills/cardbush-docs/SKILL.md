@@ -1,6 +1,6 @@
 ---
 name: cardbush-docs
-description: CardBush 使用、配置、开发与部署文档。涵盖 Assistant 任务派发和后台汇报、Team、资产库、插件打包与安装、MCP 与 Webhook 接入、主页组件、主题、日历、Agent 服务部署和实时语音。CardBush documentation for Assistant, Team, assets, plugins, MCP, webhook, Home components and deployment. 不用于其他宿主或无关应用的配置与部署。
+description: CardBush 使用、配置、开发与部署文档。涵盖 Assistant 任务派发和后台汇报、Team、资产库、插件打包与安装、MCP 与 Webhook 接入、主页组件、主题、日历导入与万年历和中国农历转换、Agent 服务部署和实时语音。CardBush documentation for Assistant, Team, assets, plugins, MCP, webhook, Home components and deployment. 不用于其他宿主或无关应用的配置与部署。
 license: Apache-2.0
 ---
 

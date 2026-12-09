@@ -28,12 +28,40 @@ app.whenReady().then(async () => {
     process.send('rebuild');
     assert.equal(await rebuilt, 'rebuilt');
     await old.read("window.openFeature('diff')");
-    await old.until("!!document.querySelector('.diff-lines.syntax-highlighted')");
+    await old.until("!!document.querySelector('.diff-lines .syntax-highlighted .token')");
     assert.equal(await old.read('window.syntaxBuildVersion'), 1, 'an open page must still load its own version after an update');
     assert.deepEqual(await old.read('window.fatalErrors'), []);
     old.window.destroy();
 
-    for (const feature of ['diff', 'source', 'markdown']) {
+    // Hold the actual Markdown chunks across paints on the first user message.
+    const cold = await page();
+    const requests = [];
+    let held = true;
+    cold.window.webContents.session.webRequest.onBeforeRequest((details, done) => {
+      if (held && details.url.split('?')[0].endsWith('.js')) requests.push(done);
+      else done({});
+    });
+    try {
+      await cold.read("window.openFeature('user')");
+      await cold.until("!!document.querySelector('.message-row.user')");
+      await cold.read('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      assert.ok(requests.length > 0, 'a real Markdown chunk must still be loading');
+      assert.equal(await cold.read("!!document.querySelector('.user-bubble')"), false, 'do not paint raw text or an empty bubble while waiting');
+      held = false;
+      requests.splice(0).forEach(done => done({}));
+      await cold.until("!!document.querySelector('.user-bubble h2')");
+      assert.equal(await cold.read("document.querySelector('.user-bubble p strong')?.textContent"), 'second');
+      await cold.read("window.heading = document.querySelector('.user-bubble h2'); window.acknowledgeInput()");
+      await cold.until('document.querySelector("#feature").dataset.stored === "true"');
+      assert.equal(await cold.read("document.querySelector('.user-bubble h2') === window.heading"), true, 'journal admission preserves the formatted subtree');
+    } finally {
+      held = false;
+      requests.splice(0).forEach(done => done({}));
+      cold.window.webContents.session.webRequest.onBeforeRequest(null);
+      cold.window.destroy();
+    }
+
+    for (const feature of ['diff', 'source', 'markdown', 'user']) {
       const { window, read, until } = await page();
       let blockedRequests = 0;
       window.webContents.session.webRequest.onBeforeRequest((details, done) => {
@@ -59,8 +87,10 @@ app.whenReady().then(async () => {
       } else if (feature === 'source') {
         assert.match(await read("document.querySelector('.source-code-lines').textContent"), /const preview = 42/);
         assert.equal(await read("document.querySelectorAll('.source-line-number').length"), 2);
-      } else {
+      } else if (feature === 'markdown') {
         assert.match(await read("document.querySelector('.markdown-fallback').textContent"), /任务内容仍在/);
+      } else {
+        assert.match(await read("document.querySelector('.user-bubble .markdown-fallback').textContent"), /Formatted input/);
       }
       window.webContents.session.webRequest.onBeforeRequest(null);
       // Chromium caches failed module URLs for this document. Keep the usable
@@ -70,9 +100,10 @@ app.whenReady().then(async () => {
       assert.deepEqual(await read('window.fatalErrors'), []);
       const fresh = await page();
       await fresh.read(`window.openFeature('${feature}')`);
-      if (feature === 'diff') await fresh.until("!!document.querySelector('.diff-lines.syntax-highlighted')");
+      if (feature === 'diff') await fresh.until("!!document.querySelector('.diff-lines .syntax-highlighted .token')");
       if (feature === 'source') await fresh.until("!!document.querySelector('.source-code-lines.syntax-highlighted')");
       if (feature === 'markdown') await fresh.until("!!document.querySelector('.markdown-content h2')");
+      if (feature === 'user') await fresh.until("!!document.querySelector('.user-bubble h2')");
       assert.deepEqual(await fresh.read('window.fatalErrors'), []);
       fresh.window.destroy();
       window.destroy();
@@ -85,7 +116,7 @@ app.whenReady().then(async () => {
     assert.equal(await panel.read('window.mounts'), 1);
     panel.window.destroy();
     clearTimeout(deadline);
-    console.log('Deferred modules passed: live build retention, failed diff/source/Markdown imports, cached-failure previews, fresh-page recovery, panel retry and uninterrupted workspace state.');
+    console.log('Deferred modules passed: cold user Markdown paint and journal handoff, live build retention, failed diff/source/Markdown imports, cached-failure previews, fresh-page recovery and panel retry.');
     process.send('passed');
     app.exit(0);
   } catch (error) {

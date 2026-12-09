@@ -12,6 +12,23 @@ const temporary = () => mkdtempSync(join(tmpdir(), 'assistant-message-actions-')
 const parent = { protocol: 'bush.session_turn_request.v1', requestId: 'quote-request', sessionId, turnId: 'quote-turn', model: 'fixture', prefixMessages: [], inputMessages: [{ messageId: 'input', message: { role: 'user', content: 'Please explain' } }], tools: [], metadata: {}, permissionMode: 'ask_for_approval' };
 const until = async condition => { for (let i = 0; i < 200; i++) { if (condition()) return; await new Promise(resolve => setTimeout(resolve, 10)); } assert.fail('timed out'); };
 
+test('an Assistant reference must name its own visible user input and cannot label a paraphrase as an excerpt', () => {
+  const journal = new ConversationJournal(temporary());
+  journal.append(sessionId, entry('mine', 'Research the stores'));
+  journal.append(sessionId, entry('other', 'An unrelated request'));
+  journal.append(sessionId, { ...entry('notice', 'Private receipt'), visibility: 'internal' });
+  const reply = { ...entry('answer', 'Here are the findings', 'assistant'), source: 'text', responseTo: ['mine'] };
+  for (const replyTo of [{ messageId: 'mine', excerpt: 'Find some retailers' }, { messageId: 'other', paraphrase: 'Other work' },
+    { messageId: 'notice', excerpt: 'Private receipt' }]) {
+    assert.throws(() => journal.append(sessionId, { ...reply, replyTo }), /assistant_quote_unavailable/);
+  }
+  for (const ref of [{ excerpt: 'the stores' }, { paraphrase: 'Find some retailers' }]) {
+    const saved = { ...reply, id: Object.keys(ref)[0], replyTo: { messageId: 'mine', ...ref } };
+    journal.append(sessionId, saved);
+    assert.deepEqual(journal.read(sessionId).at(-1).replyTo, saved.replyTo);
+  }
+});
+
 test('quotes and reactions persist separately; quote identity cannot be changed by a resend', () => {
   const directory = temporary(), journal = new ConversationJournal(directory);
   journal.append(sessionId, entry('original', 'A useful answer', 'assistant'));

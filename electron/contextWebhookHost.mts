@@ -17,6 +17,8 @@ import { bridgePluginsSchema, bridgeToolCallSchema, bridgeFilePaths, bridgeToolN
 import { applyWebhookTurnPolicy, botContextMessage } from '@cardbush/bush-protocol';
 import { bridgeDeliveryResultSchema } from '@cardbush/bush-protocol';
 import { emptyCleanup } from './cacheMaintenance.js';
+import { bindWebhookRole, roleScope, webhookRoleSchema } from './contextWebhookRole.mjs';
+import type { WebhookRoleBinding } from './contextWebhookTypes.js';
 
 // Old encrypted records keep receipt and token identity across the Assistant merge.
 const owner = (id: string) => id === FRIENDS_SESSION ? PERSONAL_ASSISTANT_SESSION : id;
@@ -24,6 +26,7 @@ type Connection = ContextWebhookConfig & { id: string; token: string; binding: S
   bot?: { capabilities: BotCapabilities; expiresAt: number; plugins?: BridgePlugin[]; instanceId?: string } };
 type Receipt = { id: string; connectionId: string; fingerprint: string; message: WebhookMessage; binding: StoredWebhookBinding;
   inputCompacted?: boolean;
+  previousId?: string;
   guidanceFor?: string;
   status: 'accepted' | 'running' | WebhookResult['status']; reply: string; createdAt: string; errorCode?: string; errorMessage?: string; delivered: boolean; sequence: number; nextDelivery?: number; attempts: number };
 type BotDelivery = { id: string; sessionId: string; sourceRef: string; requestId: string; inputHash: string; fingerprint: string;
@@ -31,6 +34,10 @@ type BotDelivery = { id: string; sessionId: string; sourceRef: string; requestId
   reportable?: boolean; finalResult?: z.infer<typeof bridgeDeliveryResultSchema>; reported?: boolean };
 type State = { version: 1; host: string; port: number; connections: Connection[]; receipts: Receipt[]; pairings: LocalWebhookPairing[]; botDeliveries: BotDelivery[] };
 const terminal = (status: Receipt['status']) => !['accepted', 'running'].includes(status);
+const workerKey = (record: Receipt) => record.binding.kind === 'role' ? roleScope(record.connectionId, record.message) : record.binding.sessionId;
+const targetInfo = (c: Connection) => c.binding.kind === 'role'
+  ? { kind: 'role', sessionId: 'role-' + c.id, title: c.binding.role.name }
+  : { sessionId: owner(c.binding.sessionId), title: c.binding.title };
 const serializeError = (error: unknown) => error instanceof WebhookError ? error.code : error instanceof z.ZodError ? 'invalid_parameters' : 'service_unavailable';
 
 export class ContextWebhookHost {
@@ -46,6 +53,7 @@ export class ContextWebhookHost {
   private guiding = new Set<string>();
   private deliveries = new Set<string>();
   private running = new Set<string>();
+  private roleRuns = new Map<string, AbortController>();
   private abort = new AbortController();
   private timer?: ReturnType<typeof setInterval>;
   private nextMaintenance = Date.now() + 60_000;
@@ -101,7 +109,7 @@ export class ContextWebhookHost {
         }
       }
       for (const receipt of state.receipts) {
-        if (receipt.binding.kind !== 'assistant' && !terminal(receipt.status)) {
+        if (receipt.binding.kind !== 'assistant' && receipt.binding.kind !== 'role' && !terminal(receipt.status)) {
           receipt.status = 'interrupted';
           retired = true;
           receipt.errorCode = 'assistant_only';
@@ -133,7 +141,7 @@ export class ContextWebhookHost {
   }
   private receipt(record: Receipt) {
     return { protocol: 'cardbush.webhook.v1', type: terminal(record.status) ? 'message.completed' : 'message.updated',
-      eventId: `${record.id}:${record.sequence}`, sequence: record.sequence, messageId: record.message.messageId, sessionId: record.binding.sessionId,
+      eventId: `${record.id}:${record.sequence}`, sequence: record.sequence, messageId: record.message.messageId, sessionId: workerKey(record),
       conversationId: record.message.conversationId ?? '', senderId: record.message.senderId ?? '',
       status: record.status, reply: record.reply, errorCode: record.errorCode ?? '', ...(record.errorMessage ? { errorMessage: record.errorMessage } : {}) };
   }
@@ -145,7 +153,7 @@ export class ContextWebhookHost {
         .map(p => ({ requestId: p.requestId, name: p.name, replyUrl: p.replyUrl })),
       onlineElsewhere: [],
       connections: this.state.connections.filter(c => c.binding.kind !== 'conversation').map(c => ({ ...this.config(c), id: c.id,
-        sessionId: PERSONAL_ASSISTANT_SESSION, kind: 'assistant', token: c.token, endpoint: `http://${host}:${port}/api/webhooks/v1/${c.id}/messages`,
+        sessionId: PERSONAL_ASSISTANT_SESSION, ...(c.binding.kind === 'role' ? { kind: 'role' as const, role: c.binding.role } : { kind: 'assistant' as const }), token: c.token, endpoint: `http://${host}:${port}/api/webhooks/v1/${c.id}/messages`,
         status: this.connectionStatus(c),
         pending: this.state.receipts.filter(r => r.connectionId === c.id && (!terminal(r.status) || !r.delivered)).length,
         lastReceivedAt: c.lastReceivedAt, lastDeliveredAt: c.lastDeliveredAt, lastError: c.lastError })) };
@@ -184,6 +192,7 @@ export class ContextWebhookHost {
       : this.abort.signal.aborted || !this.server?.listening || !connection.bot || connection.bot.expiresAt <= Date.now() ? 'bot_offline' : undefined;
   }
   private connectionStatus(connection: Connection) {
+    if (connection.binding.kind === 'role' && connection.enabled) return this.server?.listening ? 'connected' as const : 'offline' as const;
     return !connection.enabled ? 'disabled' as const : this.connectionReason(connection) ? 'offline' as const : 'connected' as const;
   }
   private botSource(record: Receipt): BotSource {
@@ -197,7 +206,7 @@ export class ContextWebhookHost {
         tools: plugin.tools.map(tool => bridgeToolName(connection.id, plugin.id, tool.name)) })) ?? [] };
   }
   private botContext(sessionId: string, sourceRef?: string): BotContext {
-    const records = this.state.receipts.filter(r => r.binding.kind !== 'conversation' && owner(r.binding.sessionId) === owner(sessionId)), seen = new Set<string>(), targets: BotSource[] = [];
+    const records = this.state.receipts.filter(r => (r.binding.kind === 'assistant' || r.binding.kind === 'friends') && owner(r.binding.sessionId) === owner(sessionId)), seen = new Set<string>(), targets: BotSource[] = [];
     for (const record of [...records].reverse()) {
       const key = JSON.stringify([record.connectionId, record.message.senderId, record.message.conversationId]);
       if (seen.has(key)) continue; seen.add(key);
@@ -207,7 +216,7 @@ export class ContextWebhookHost {
     const record = sourceRef && records.find(r => `webhook:${r.id}` === sourceRef);
     const source = record ? this.botSource(record) : undefined;
     const available = sourceRef ? source?.available === true : targets.length > 0;
-    const connections = this.state.connections.filter(c => c.binding.kind !== 'conversation' && owner(c.binding.sessionId) === owner(sessionId))
+    const connections = this.state.connections.filter(c => (c.binding.kind === 'assistant' || c.binding.kind === 'friends') && owner(c.binding.sessionId) === owner(sessionId))
       .map(c => ({ connectionId: c.id, botName: c.name, status: this.connectionStatus(c) }));
     const connected = connections.some(c => c.status === 'connected');
     return { discovery: 'search_plugins', available, ...(source ? { source } : {}), targets, connections,
@@ -246,7 +255,7 @@ export class ContextWebhookHost {
   }
   private pluginCatalog(sessionId: string) {
     if (this.abort.signal.aborted) return [];
-    return this.state.connections.filter(connection => connection.binding.sessionId === sessionId && !this.connectionReason(connection))
+    return this.state.connections.filter(connection => connection.binding.kind !== 'role' && connection.binding.sessionId === sessionId && !this.connectionReason(connection))
       .flatMap(connection => (connection.bot!.plugins ?? []).map(plugin => ({
         connectionId: connection.id, sessionId, expiresAt: connection.bot!.expiresAt, plugin, revision: webhookHash(plugin),
       })));
@@ -309,10 +318,10 @@ export class ContextWebhookHost {
     if (binding && (binding.kind !== 'assistant' || binding.sessionId !== PERSONAL_ASSISTANT_SESSION)) throw new WebhookError('assistant_only', 403);
     const request = z.discriminatedUnion('action', [
       z.object({ action: z.literal('read'), sessionId: z.string().min(1) }).strict(),
-      z.object({ action: z.literal('save'), config: webhookConfigSchema, binding: webhookBindingSchema }).strict(),
+      z.object({ action: z.literal('save'), config: webhookConfigSchema, binding: webhookBindingSchema, role: webhookRoleSchema.optional() }).strict(),
       z.object({ action: z.literal('delete'), id: z.string().uuid(), sessionId: z.string().min(1) }).strict(),
       z.object({ action: z.literal('test'), config: webhookConfigSchema, text: z.string().min(1).max(500) }).strict(),
-      z.object({ action: z.literal('approve_pairing'), requestId: z.string().uuid(), binding: webhookBindingSchema }).strict(),
+      z.object({ action: z.literal('approve_pairing'), requestId: z.string().uuid(), binding: webhookBindingSchema, role: webhookRoleSchema.optional() }).strict(),
       z.object({ action: z.literal('reject_pairing'), requestId: z.string().uuid(), sessionId: z.string().min(1) }).strict(),
       z.object({ action: z.literal('listener'), host: z.enum(['127.0.0.1', '0.0.0.0', '::1']), port: z.number().int().min(1024).max(65535), sessionId: z.string().min(1) }).strict(),
     ]).parse(input);
@@ -326,7 +335,7 @@ export class ContextWebhookHost {
         if (pending.status !== 'pending') throw new WebhookError('pairing_already_handled');
         if (request.action === 'reject_pairing') pending.status = 'rejected';
         else {
-          const connection = this.saveConnection(state, localPairingConfig(pending), request.binding);
+          const connection = this.saveConnection(state, localPairingConfig(pending), request.role ? bindWebhookRole(request.binding.parent, request.role) : request.binding);
           pending.status = 'connected'; pending.connectionId = connection.id;
         }
       });
@@ -349,21 +358,32 @@ export class ContextWebhookHost {
       await this.write(state => {
         const connection = state.connections.find(c => c.id === request.id && owner(c.binding.sessionId) === owner(request.sessionId));
         if (!connection) throw new WebhookError('connection_not_found', 404);
+        if (connection.binding.kind === 'role') this.retireRoleReceipts(state, connection.id);
         state.connections = state.connections.filter(c => c !== connection);
       });
+      this.roleRuns.get(request.id)?.abort(new WebhookError('role_revoked'));
+      this.roleRuns.delete(request.id);
     } else {
       const config = request.config, binding = request.binding;
       if (!await this.runtime.command('runtime.get_session', { sessionId: binding.sessionId })) throw new WebhookError('context_deleted');
-      await this.write(state => this.saveConnection(state, config, binding));
+      await this.write(state => this.saveConnection(state, config, request.role ? bindWebhookRole(binding.parent, request.role) : binding));
+      if (config.id && !config.enabled) this.roleRuns.get(config.id)?.abort(new WebhookError('role_revoked'));
     }
     await this.listen(); this.pump();
     return this.snapshot();
   }
-  private saveConnection(state: State, config: ContextWebhookConfig, binding: WebhookBinding) {
+  private retireRoleReceipts(state: State, connectionId: string) {
+    for (const r of state.receipts) if (r.connectionId === connectionId && !terminal(r.status)) {
+      Object.assign(r, { status: 'stopped', errorCode: 'role_revoked', reply: '', sequence: r.sequence + 1 });
+    }
+  }
+  private saveConnection(state: State, config: ContextWebhookConfig, binding: WebhookBinding | WebhookRoleBinding) {
     const previous = config.id ? state.connections.find(c => c.id === config.id) : undefined;
     if (config.id && (!previous || owner(previous.binding.sessionId) !== owner(binding.sessionId) || (previous.binding.kind !== binding.kind && !(previous.binding.kind === 'friends' && binding.kind === 'assistant')))) throw new WebhookError('binding_mismatch');
     if (!previous && state.connections.filter(c => c.binding.kind !== 'conversation').length >= 32) throw new WebhookError('connection_limit');
-    const parent = applyWebhookTurnPolicy({ ...binding.parent, inputMessages: [{ messageId: 'binding', message: { role: 'user' as const, content: 'Webhook binding' } }] });
+    if (previous?.binding.kind === 'role' && (binding.kind !== 'role' || webhookHash(binding.role) !== webhookHash(previous.binding.role))) throw new WebhookError('binding_mismatch');
+    if (previous?.binding.kind === 'role' && !config.enabled) this.retireRoleReceipts(state, previous.id);
+    const parent = binding.kind === 'role' ? binding.parent : applyWebhookTurnPolicy({ ...binding.parent, inputMessages: [{ messageId: 'binding', message: { role: 'user' as const, content: 'Webhook binding' } }] });
     delete parent.supersession;
     const next: Connection = { ...config, id: previous?.id ?? randomUUID(), token: previous?.token ?? randomBytes(32).toString('hex'),
       binding: { ...binding, parent }, lastReceivedAt: previous?.lastReceivedAt, lastDeliveredAt: previous?.lastDeliveredAt };
@@ -378,7 +398,7 @@ export class ContextWebhookHost {
     if (!connection) return { ...result, status: 'revoked' };
     const view = this.snapshot().connections.find(c => c.id === connection.id)!;
     return { ...result, connection: { id: connection.id, endpoint: view.endpoint, token: connection.token,
-      sessionId: owner(connection.binding.sessionId), title: connection.binding.title } };
+      ...targetInfo(connection) } };
   }
   private listen(): Promise<void> {
     // Local discovery is available before the first connection is configured.
@@ -429,6 +449,7 @@ export class ContextWebhookHost {
         if (!connection || req.headers.origin !== undefined) throw new WebhookError('unauthorized', 401);
         const wanted = Buffer.from(`Bearer ${connection.token}`), received = Buffer.from(req.headers.authorization ?? '');
         if (wanted.length !== received.length || !timingSafeEqual(wanted, received)) throw new WebhookError('unauthorized', 401);
+        if (connection.binding.kind === 'role' && (capabilityPath || deliveryPath)) throw new WebhookError('role_messages_only', 403);
         if (deliveryPath) {
           if (req.method !== 'POST') throw new WebhookError('endpoint_not_found', 404);
           json(200, await this.reportDelivery(connection, await readWebhookJson(req, 16384))); return;
@@ -449,7 +470,7 @@ export class ContextWebhookHost {
           json(200, { protocol: contextWebhookProtocol, status: 'connected', leaseSeconds: 45, features: ['bridge_plugins', 'delivery_events'] }); return;
         }
         if (req.method === 'GET' && !match![2]) {
-          json(200, { protocol: contextWebhookProtocol, type: 'connection.info', sessionId: owner(connection.binding.sessionId), title: connection.binding.title }); return;
+          json(200, { protocol: contextWebhookProtocol, type: 'connection.info', ...targetInfo(connection) }); return;
         }
         if (req.method === 'GET' && match![2]) {
           const messageId = decodeURIComponent(match![2]); const record = this.state.receipts.find(r => r.connectionId === connection.id && r.message.messageId === messageId);
@@ -473,22 +494,35 @@ export class ContextWebhookHost {
             current.binding = { kind: 'assistant', sessionId: PERSONAL_ASSISTANT_SESSION,
               title: assistant.profile.name, parent: assistant.parent, profile: assistant.profile, generation: 0 };
           }
-          if (current.binding.kind !== 'assistant' || current.binding.parent.sessionId !== PERSONAL_ASSISTANT_SESSION)
-            throw new WebhookError('assistant_only', 403);
-          const journal = await this.runtime.command('runtime.assistant_conversation', {
-            action: 'read', sessionId: PERSONAL_ASSISTANT_SESSION, after: Number.MAX_SAFE_INTEGER })
-            .catch(() => { throw new WebhookError('service_unavailable', 503); });
-          if (!Number.isSafeInteger(journal?.generation) || journal.generation < 0) throw new WebhookError('service_unavailable', 503);
-          current.binding = { ...current.binding, generation: journal.generation };
+          if (current.binding.kind === 'role') {
+            roleScope(current.id, message);
+          } else {
+            if (current.binding.kind !== 'assistant' || current.binding.parent.sessionId !== PERSONAL_ASSISTANT_SESSION)
+              throw new WebhookError('assistant_only', 403);
+            const journal = await this.runtime.command('runtime.assistant_conversation', {
+              action: 'read', sessionId: PERSONAL_ASSISTANT_SESSION, after: Number.MAX_SAFE_INTEGER })
+              .catch(() => { throw new WebhookError('service_unavailable', 503); });
+            if (!Number.isSafeInteger(journal?.generation) || journal.generation < 0) throw new WebhookError('service_unavailable', 503);
+            current.binding = { ...current.binding, generation: journal.generation };
+          }
           const record: Receipt = { id: randomUUID(), connectionId: connection.id, message, fingerprint, binding: structuredClone(current.binding),
             status: 'accepted', reply: '', createdAt: new Date().toISOString(), delivered: false, sequence: 1, attempts: 0 };
-          const outstanding = state.receipts.filter(r => !r.guidanceFor && !terminal(r.status) && r.binding.sessionId === record.binding.sessionId);
-          const head = outstanding.find(r => this.running.has(r.id)) ??
-            outstanding.find(r => state.connections.some(c => c.enabled && c.id === r.connectionId));
-          if (head && head.binding.kind === 'assistant' && record.binding.kind === 'assistant' &&
-            head.binding.generation === record.binding.generation && head.connectionId === record.connectionId &&
-            message.senderId && message.senderId === head.message.senderId && message.conversationId && message.conversationId === head.message.conversationId) {
-            record.guidanceFor = head.id;
+          if (record.binding.kind === 'role') {
+            for (let i = state.receipts.length - 1; i >= 0; i--) {
+              const r = state.receipts[i];
+              if (r.connectionId === current.id && r.message.conversationId === message.conversationId && r.message.senderId === message.senderId) {
+                record.previousId = r.id; break;
+              }
+            }
+          } else {
+            const outstanding = state.receipts.filter(r => r.binding.kind === 'assistant' && !r.guidanceFor && !terminal(r.status) && r.binding.sessionId === record.binding.sessionId);
+            const head = outstanding.find(r => this.running.has(r.id)) ??
+              outstanding.find(r => state.connections.some(c => c.enabled && c.id === r.connectionId));
+            if (head?.binding.kind === 'assistant' && record.binding.kind === 'assistant' &&
+              head.binding.generation === record.binding.generation && head.connectionId === record.connectionId &&
+              message.senderId && message.senderId === head.message.senderId && message.conversationId && message.conversationId === head.message.conversationId) {
+              record.guidanceFor = head.id;
+            }
           }
           state.receipts.push(record); current.lastReceivedAt = record.createdAt;
           return this.receipt(record);
@@ -513,7 +547,7 @@ export class ContextWebhookHost {
     if (!this.server && Date.now() >= this.listenerRetryAt) void this.listen();
     if (!this.checkingFollowups) { this.checkingFollowups = true; void this.followups().catch(() => {}).finally(() => { this.checkingFollowups = false; }); }
     for (const record of this.state.receipts) {
-      if (record.binding.kind !== 'assistant') continue;
+      if (record.binding.kind !== 'assistant' && record.binding.kind !== 'role') continue;
       const connection = this.state.connections.find(c => c.id === record.connectionId && c.enabled); if (!connection) continue;
       if (record.guidanceFor && !terminal(record.status)) {
         if (!this.guiding.has(record.guidanceFor)) {
@@ -527,9 +561,10 @@ export class ContextWebhookHost {
         }
         continue;
       }
-      if (!terminal(record.status) && !this.workers.has(record.binding.sessionId)) {
-        this.workers.add(record.binding.sessionId);
-        void this.run(record).finally(() => { this.workers.delete(record.binding.sessionId); });
+      if (!terminal(record.status) && !this.workers.has(workerKey(record))) {
+        const key = workerKey(record);
+        this.workers.add(key);
+        void this.run(record).finally(() => { this.workers.delete(key); });
       } else if (terminal(record.status) && !record.delivered && (record.nextDelivery ?? 0) <= Date.now() && !this.deliveries.has(record.id)) {
         this.deliveries.add(record.id); void this.deliver(record, connection).finally(() => this.deliveries.delete(record.id));
       }
@@ -579,17 +614,31 @@ export class ContextWebhookHost {
   private async run(record: Receipt) {
     const recovering = record.status === 'running' && !this.running.has(record.id);
     this.running.add(record.id);
+    let controller = this.roleRuns.get(record.connectionId);
+    if (record.binding.kind === 'role' && (!controller || controller.signal.aborted)) {
+      controller = new AbortController(); this.roleRuns.set(record.connectionId, controller);
+    }
+    const signal = controller ? AbortSignal.any([this.abort.signal, controller.signal]) : this.abort.signal;
     try {
-      await this.write(state => { const r = state.receipts.find(r => r.id === record.id)!; r.status = 'running'; r.sequence++; });
-      const result = await (this.options.execute ?? runContextWebhook)(this.runtime, record.binding, record.message, record.id, recovering, this.abort.signal, `webhook:${record.id}`,
-        { connectionId: record.connectionId, createdAt: record.createdAt });
-      if (this.abort.signal.aborted) return;
+      const admitted = await this.write(state => {
+        const r = state.receipts.find(r => r.id === record.id)!;
+        if (terminal(r.status)) return false;
+        if (r.binding.kind === 'role' && r.previousId && state.receipts.find(prior => prior.id === r.previousId)?.status !== 'completed') {
+          Object.assign(r, { status: 'interrupted', errorCode: 'role_continuation_unavailable', sequence: r.sequence + 1 });
+          return false;
+        }
+        r.status = 'running'; r.sequence++; return true;
+      });
+      if (!admitted || signal.aborted) return;
+      const result = await (this.options.execute ?? runContextWebhook)(this.runtime, record.binding, record.message, record.id, recovering, signal, `webhook:${record.id}`,
+        { connectionId: record.connectionId, createdAt: record.createdAt, previousId: record.previousId });
+      if (signal.aborted) return;
       if (result.reply.length > 128000) throw new WebhookError('reply_too_large');
-      await this.write(state => { const r = state.receipts.find(r => r.id === record.id)!; Object.assign(r, result); r.sequence++; });
+      await this.write(state => { const r = state.receipts.find(r => r.id === record.id)!; if (!terminal(r.status)) { Object.assign(r, result); r.sequence++; } });
     } catch (error) {
-      if (this.abort.signal.aborted) return;
+      if (signal.aborted) return;
       const busy = (error as { code?: string }).code === 'runtime_session_busy';
-      await this.write(state => { const r = state.receipts.find(r => r.id === record.id)!; r.sequence++;
+      await this.write(state => { const r = state.receipts.find(r => r.id === record.id)!; if (terminal(r.status)) return; r.sequence++;
         Object.assign(r, busy ? { status: 'accepted' } : { status: 'failed', errorCode: serializeError(error) }); }).catch(() => {});
     } finally { this.running.delete(record.id); }
   }

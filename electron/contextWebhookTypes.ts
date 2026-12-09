@@ -4,7 +4,9 @@ export type WebhookBinding = {
   kind: 'assistant'; sessionId: 'personal-assistant'; title: string;
   parent: RuntimeSessionTurnRequest; profile: AssistantProfile; generation: number;
 };
-export type StoredWebhookBinding = WebhookBinding | {
+export type WebhookRole = { name: string; instructions: string };
+export type WebhookRoleBinding = { kind: 'role'; sessionId: 'personal-assistant'; title: string; role: WebhookRole; parent: RuntimeSessionTurnRequest };
+export type StoredWebhookBinding = WebhookBinding | WebhookRoleBinding | {
   kind: 'conversation'; sessionId: string; title: string; parent: RuntimeSessionTurnRequest;
 } | { kind: 'friends'; sessionId: string; title: string };
 export type ContextWebhookConfig = {
@@ -13,7 +15,7 @@ export type ContextWebhookConfig = {
   incoming: { messageId: string; text: string; senderId: string; conversationId: string };
 };
 export type ContextWebhookConnection = ContextWebhookConfig & {
-  id: string; sessionId: string; kind: WebhookBinding['kind']; token: string; endpoint: string;
+  id: string; sessionId: string; kind: 'assistant' | 'role'; role?: WebhookRole; token: string; endpoint: string;
   status: BotConnectionStatus;
   pending: number; lastReceivedAt?: string; lastDeliveredAt?: string; lastError?: string;
 };

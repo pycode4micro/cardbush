@@ -50,8 +50,8 @@ assert.doesNotMatch(summary, /result_ready|in_progress|queued|cancelled|canceled
 assert.match(summary, /left\.toolCallId && right\.toolCallId/);
 assert.match(summary, /left\.taskId && right\.taskId/);
 assert.match(groups, /work-summary-subagents/);
-assert.match(groups, /const \[latest, \.\.\.earlier\] = tasks/);
-assert.match(groups, /popover="auto"/);
+assert.match(groups, /tasks\.map\(task/);
+assert.match(read('src', 'features', 'chat', 'WorkSummaryCountGroup.tsx'), /popover="auto"/);
 assert.match(events, /kind: 'turn-history'/);
 assert.match(summary, /kind: 'subagent-task'/);
 
@@ -92,7 +92,7 @@ assert.match(childAgentProtocol, /"subagent"/);
 assert.match(interactionBridge, /runtimeInteractionBridge\.subagent_permission/);
 assert.match(subagentTool, /childConversationPage/);
 const taskTools = read('packages', 'bush-runtime', 'src', 'taskTools.ts');
-assert.match(taskTools, /excluding private reasoning\/tool logs/);
+assert.match(taskTools, /excluding private reasoning and tool logs/);
 assert.match(taskTools, /name: 'await'/);
 assert.match(taskTools, /input\.action === 'await'/);
 assert.match(productAgent, /subagentPermissionRouting: input\.subagentPermissionRouting \?\? "user"/);

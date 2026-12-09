@@ -9,6 +9,7 @@ import { writePrivateJson } from './atomicJsonFile.mjs';
 import type { ContextWebhookSnapshot, WebhookBinding } from './contextWebhookTypes.js';
 import type { WebhookRuntime } from './contextWebhookRuntime.mjs';
 import { emptyCleanup } from './cacheMaintenance.js';
+import { webhookRoleSchema } from './contextWebhookRole.mjs';
 
 /** Shared App protocol; this adapter owns only headless lifetime and management. */
 export class AgentWebhooks {
@@ -45,7 +46,8 @@ export class AgentWebhooks {
   }
   private async manage(input: unknown, binding: () => Promise<WebhookBinding>) {
     const request = z.object({ action: z.enum(['read', 'start', 'stop', 'connect', 'disconnect', 'listener']), sessionId: z.string().min(1).max(160),
-      id: z.string().uuid().optional(), port: z.number().int().min(1024).max(65535).optional() }).strict().parse(input);
+      id: z.string().uuid().optional(), port: z.number().int().min(1024).max(65535).optional(), role: webhookRoleSchema.optional() }).strict().parse(input);
+    if (request.role && request.action !== 'connect') throw Error('invalid_parameters');
     if (this.#closed) throw Error('webhook_host_closed');
     if (request.sessionId !== PERSONAL_ASSISTANT_SESSION) throw Error('assistant_only');
     if (request.action === 'stop') {
@@ -61,7 +63,7 @@ export class AgentWebhooks {
     if (request.action === 'connect') {
       if (!(await host.command({ action: 'read', sessionId: request.sessionId }) as ContextWebhookSnapshot).listening) throw Error('listener_failed');
       if (!request.id) throw Error('pairing_required');
-      await host.command({ action: 'approve_pairing', requestId: request.id, binding: await binding() });
+      await host.command({ action: 'approve_pairing', requestId: request.id, binding: await binding(), role: request.role });
     }
     if (request.action === 'disconnect') {
       if (!request.id) throw Error('connection_required');
@@ -70,7 +72,8 @@ export class AgentWebhooks {
     const state = await host.command({ action: 'read', sessionId: request.sessionId }) as ContextWebhookSnapshot;
     // Management clients never need tokens, callback headers or request templates.
     return { enabled: true, listening: state.listening, host: state.host, port: state.port, error: state.error,
-      connections: state.connections.map(c => ({ id: c.id, name: c.name, enabled: c.enabled, status: c.status, pending: c.pending })),
+      connections: state.connections.map(c => ({ id: c.id, name: c.name, enabled: c.enabled, status: c.status, pending: c.pending,
+        ...(c.role ? { roleName: c.role.name } : {}) })),
       pairings: state.pairings.map(p => ({ requestId: p.requestId, name: p.name })) };
   }
   async close() { this.#closed = true; await this.#commands; await (await this.#host)?.close(); this.#host = undefined; }

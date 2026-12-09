@@ -1,6 +1,6 @@
 # 通过对话接入 CardBush Webhook
 
-Webhook 连接只能绑定所在宿主的 Assistant（`personal-assistant`）。从普通会话发起设置时，告诉用户外部消息将出现在 Assistant。已有微信／飞书桥走下方快捷流程，自建 Bot 或另一个 Agent 走[通用 HTTP 接口](webhook-http.md)。
+Webhook 默认绑定所在宿主的 Assistant（`personal-assistant`）。在桌面「连接服务」里，用户也可以为新连接选择「独立子代理」，填写角色名称与说明。角色的来信和回复只走该连接，不进入个人 Assistant 或普通会话。已有微信／飞书桥默认仍走 Assistant；实现游戏席位、客服入口等文本角色，见[通用 HTTP 接口](webhook-http.md)。
 
 ## 微信和飞书快捷接入
 

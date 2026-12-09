@@ -1,8 +1,22 @@
 import { uiText } from '../../i18n';
 import { ChevronDown } from 'lucide-react';
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, Suspense, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { AppLanguage } from '../../types';
 import { preserveScrollPositionForToggle } from '../preserveScrollPosition';
+
+export const UserTextBubbleContext = createContext(false);
+
+// On a cold send, commit the bubble and its formatted content together. This
+// also lets the disclosure measure the actual text on its first layout pass.
+export function UserTextBubble({ className, children }: { className: string; children: ReactNode }) {
+  return (
+    <Suspense fallback={null}>
+      <UserTextBubbleContext.Provider value={true}>
+        <div className={className}>{children}</div>
+      </UserTextBubbleContext.Provider>
+    </Suspense>
+  );
+}
 
 export function UserMessageDisclosure({ children, language }: {
   children: ReactNode;
@@ -30,8 +44,8 @@ export function UserMessageDisclosure({ children, language }: {
       if (!overflows) setExpanded(false);
     };
     measure();
-    // Observe the natural content height, including lazy Markdown, and the
-    // viewport for changes in pane width or font size. Never measure clipped text.
+    // Media, pane width and font size can change after the first measurement.
+    // Always measure the natural content height, even while collapsed.
     const observer = new ResizeObserver(measure);
     observer.observe(content);
     observer.observe(viewport);

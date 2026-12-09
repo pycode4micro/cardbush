@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { StoredWebhookBinding } from './contextWebhookTypes.js';
 import type { WebhookMessage } from './contextWebhookProtocol.mjs';
 import { WebhookError, webhookHash } from './contextWebhookProtocol.mjs';
+import { runWebhookRole, webhookRoleSchema } from './contextWebhookRole.mjs';
 
 const bindingFields = { title: z.string().max(300), parent: runtimeSessionTurnRequestSchema };
 export const webhookBindingSchema = z.object({
@@ -13,6 +14,7 @@ export const webhookBindingSchema = z.object({
 
 export const storedWebhookBindingSchema = z.union([
   webhookBindingSchema,
+  z.object({ ...bindingFields, kind: z.literal('role'), sessionId: z.literal(PERSONAL_ASSISTANT_SESSION), role: webhookRoleSchema }).strict(),
   z.object({ ...bindingFields, kind: z.literal('conversation'), sessionId: z.string().min(1).max(220),
     profile: assistantProfileSchema.optional(), generation: z.number().int().nonnegative().optional(),
   }).strict().refine(value => value.parent.sessionId === value.sessionId && value.sessionId !== PERSONAL_ASSISTANT_SESSION && value.sessionId !== FRIENDS_SESSION),
@@ -45,7 +47,8 @@ export async function prepareWebhookParentModels(parent: RuntimeSessionTurnReque
 
 /** Uses the bound desktop identity. The external request never supplies policy, model or session. */
 export async function runContextWebhook(runtime: WebhookRuntime, binding: StoredWebhookBinding, message: WebhookMessage,
-  id: string, recovering: boolean, signal: AbortSignal, sourceRef?: string, origin?: { connectionId: string; createdAt: string }): Promise<WebhookResult> {
+  id: string, recovering: boolean, signal: AbortSignal, sourceRef?: string, origin?: { connectionId: string; createdAt: string; previousId?: string }): Promise<WebhookResult> {
+  if (binding.kind === 'role' && origin) return runWebhookRole(runtime, binding, message, id, recovering, signal, origin);
   if (binding.kind !== 'assistant' || binding.sessionId !== PERSONAL_ASSISTANT_SESSION || binding.parent.sessionId !== PERSONAL_ASSISTANT_SESSION)
     throw new WebhookError('assistant_only', 403);
   const sessionId = binding.sessionId, turnId = `webhook-${id}`, inputId = `webhook-input-${id}`;

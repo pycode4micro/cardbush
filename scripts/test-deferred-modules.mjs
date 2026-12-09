@@ -20,7 +20,7 @@ import React, { Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ToolFileChangeView } from '${local('src/features/tools/ToolChangeBlock.tsx')}';
 import { SourceInspectorPreview } from '${local('src/features/inspector/TextInspectorPreview.tsx')}';
-import { MarkdownContent } from '${local('src/features/chatMessages/MessageBubble.tsx')}';
+import { MarkdownContent, MessageBubble } from '${local('src/features/chatMessages/MessageBubble.tsx')}';
 import { DeferredModuleNotice, recoverableLazy } from '${local('src/shared/recoverableLazy.tsx')}';
 import '${local('src/styles/theme.css')}';
 import '${local('src/styles/app.css')}';
@@ -49,6 +49,8 @@ const file = {path:'fixture.py', additions:1, deletions:1, lines:[
 const noop = () => {};
 function Harness() {
   const [opened, setOpened] = useState('');
+  const [stored, setStored] = useState(false);
+  window.acknowledgeInput = () => setStored(true);
   const [draft, setDraft] = useState('未发送的草稿');
   const [ticks, setTicks] = useState(0);
   useEffect(() => {window.mounts++; const timer = setInterval(() => setTicks(n => n+1), 50); return () => clearInterval(timer);}, []);
@@ -56,9 +58,13 @@ function Harness() {
   return <div className="app theme-light" style={{height:'100vh',display:'block',padding:24}}>
     <textarea id="draft" value={draft} onChange={e=>setDraft(e.target.value)} />
     <p id="live">运行中 <span>{ticks}</span></p>
-    <main id="feature"><Suspense fallback={<p>Loading</p>}>
+    <main id="feature" data-stored={stored}><Suspense fallback={<p>Loading</p>}>
       {opened === 'diff' && <ToolFileChangeView file={file} language="zh" />}
       {opened === 'source' && <SourceInspectorPreview path="fixture.ts" language="zh" onLoadingChange={noop} />}
+      {opened === 'user' && <MessageBubble message={{id:stored?'journal-id':'local-id',renderKey:stored?'local-id':undefined,
+        role:'user',content:'## Formatted input\\n\\nA **second** paragraph.',conversationId:'fixture'}}
+        language="zh" sending={false} activeTurnId="" activeAssistantMessageId=""
+        onRegenerate={noop} onEditUserMessage={noop} onRetryGuidance={noop} onRevertChangeReport={noop}/>}
       {opened === 'markdown' && <MarkdownContent content="## 任务内容仍在\\n\\n请继续处理。" language="zh" />}
       {opened === 'panel' && <Panel />}
     </Suspense></main>

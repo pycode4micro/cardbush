@@ -6,21 +6,24 @@ import type { ChatStreamRequest } from '../../backend/api';
 import type { ContextWebhookApi, ContextWebhookConfig, ContextWebhookConnection, ContextWebhookSnapshot, WebhookBinding } from '../../../electron/contextWebhookTypes';
 import { SettingsFormDialog } from '../settings/SettingsFormDialog';
 import './webhooks.css';
+import { WebhookRoleFields } from './WebhookRoleFields';
+import type { WebhookRole } from '../../../electron/contextWebhookTypes';
 import { contextWebhookBody, contextWebhookIncoming, contextWebhookPort } from '../../../electron/contextWebhookDefaults';
 
 const defaultBody = contextWebhookBody;
 const defaults = (): ContextWebhookConfig => ({ name: 'Webhook', enabled: true, url: '', headers: {}, parameters: {}, body: defaultBody,
   incoming: contextWebhookIncoming });
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
-const prepareWebhookBinding = async (prepare: () => Promise<ChatStreamRequest>, title: string): Promise<WebhookBinding> =>
-  (await import('./webhookBinding')).prepareWebhookBinding(prepare, title);
+const prepareWebhookBinding = async (prepare: () => Promise<ChatStreamRequest>, title: string, role?: WebhookRole): Promise<WebhookBinding> =>
+  (await import('./webhookBinding')).prepareWebhookBinding(prepare, title, role ? 'role' : 'assistant');
 const connectionStatusKey = (connection: ContextWebhookConnection) => !connection.enabled ? 'webhook.disabled'
-  : connection.status === 'connected' ? 'webhook.connected' : 'webhook.offline';
+  : connection.status === 'connected' ? connection.role ? 'webhook.roleReady' : 'webhook.connected' : 'webhook.offline';
 type Props = { language: string; title: string; prepare: () => Promise<ChatStreamRequest> };
 export function QuickWebhookDialog(props: Props & { onClose(): void }) {
   const t = uiText(props.language), mounted = useRef(true), operation = useRef(false);
   const [snapshot, setSnapshot] = useState<ContextWebhookSnapshot>(), [manual, setManual] = useState<string | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [roles, setRoles] = useState<Record<string, WebhookRole | undefined>>({});
   const command = (input: Parameters<ContextWebhookApi['command']>[0]) => window.cardbushDesktop!.webhooks!.command(input);
   useEffect(() => {
     mounted.current = true;
@@ -48,17 +51,20 @@ export function QuickWebhookDialog(props: Props & { onClose(): void }) {
     {snapshot?.error && <p role="alert">{t('webhook.operationFailed', { code: snapshot.error })}</p>}
     {!!snapshot?.pairings?.length && <section className="webhook-service-list" aria-label={t('webhook.availableServices')}>
       <h3>{t('webhook.availableServices')}</h3>
-      {snapshot.pairings.map(pairing => <div key={pairing.requestId} className="webhook-service" data-pairing={pairing.requestId}>
+      {snapshot.pairings.map(pairing => <div key={pairing.requestId} data-pairing={pairing.requestId}>
+        <WebhookRoleFields language={props.language} value={roles[pairing.requestId]} locked={busy}
+          onChange={role => setRoles(current => ({ ...current, [pairing.requestId]: role }))}/>
+        <div className="webhook-service">
         <div className="webhook-service-name"><Webhook aria-hidden="true"/><div><strong>{pairing.name}</strong><span>{t('webhook.localService')}</span></div></div>
-        <button type="button" disabled={busy} className="webhook-pair-action" onClick={() => void perform(async () => command({ action: 'approve_pairing', requestId: pairing.requestId,
-          binding: await prepareWebhookBinding(props.prepare, props.title) }))}>{t('webhook.connect')}</button>
+        <button type="button" disabled={busy || !!roles[pairing.requestId] && !(roles[pairing.requestId]?.name.trim() && roles[pairing.requestId]?.instructions.trim())} className="webhook-pair-action" onClick={() => void perform(async () => command({ action: 'approve_pairing', requestId: pairing.requestId, role: roles[pairing.requestId],
+          binding: await prepareWebhookBinding(props.prepare, props.title, roles[pairing.requestId]) }))}>{t('webhook.connect')}</button>
         <button type="button" disabled={busy} onClick={() => void perform(() => command({ action: 'reject_pairing', requestId: pairing.requestId, sessionId: PERSONAL_ASSISTANT_SESSION }))}>{t('webhook.dismiss')}</button>
-      </div>)}
+      </div></div>)}
     </section>}
     {!!snapshot?.connections.length && <section className="webhook-service-list" aria-label={t('webhook.savedServices')}>
       <h3>{t('webhook.savedServices')}</h3>
       {snapshot.connections.map(connection => <div key={connection.id} className="webhook-service" data-connection={connection.id} data-status={connection.status}>
-        <div className="webhook-service-name"><Webhook aria-hidden="true"/><div><strong>{connection.name}</strong><span role="status">{t(connectionStatusKey(connection))}</span></div></div>
+        <div className="webhook-service-name"><Webhook aria-hidden="true"/><div><strong>{connection.name}</strong><span role="status">{connection.role ? t('webhook.roleStatus', { name: connection.role.name, status: t(connectionStatusKey(connection)) }) : t(connectionStatusKey(connection))}</span></div></div>
         <button type="button" disabled={busy} onClick={() => setManual(connection.id)}>{t('webhook.manage')}</button>
         <button type="button" disabled={busy} onClick={() => void perform(() => command({ action: 'delete', id: connection.id, sessionId: PERSONAL_ASSISTANT_SESSION }))}>{t('webhook.delete')}</button>
       </div>)}
@@ -73,6 +79,7 @@ function WebhookConnectionDialog({ language, title, prepare, onClose, initialId 
   const t = uiText(language), mounted = useRef(true), operation = useRef(false);
   const [snapshot, setSnapshot] = useState<ContextWebhookSnapshot>();
   const [config, setConfig] = useState<ContextWebhookConfig>(defaults);
+  const [role, setRole] = useState<WebhookRole>();
   const [headers, setHeaders] = useState('{}'), [parameters, setParameters] = useState('{}');
   const [body, setBody] = useState(pretty(defaultBody)), [mapping, setMapping] = useState(pretty(defaults().incoming));
   const [busy, setBusy] = useState(false), [loading, setLoading] = useState(true), [error, setError] = useState('');
@@ -81,6 +88,7 @@ function WebhookConnectionDialog({ language, title, prepare, onClose, initialId 
   const selected = snapshot?.connections.find(c => c.id === config.id);
   const command = (input: Parameters<ContextWebhookApi['command']>[0]) => window.cardbushDesktop!.webhooks!.command(input);
   const choose = (connection?: ContextWebhookConnection) => {
+    setRole(connection?.role);
     const value = connection ?? defaults();
     setConfig({ id: value.id, name: value.name, enabled: value.enabled, url: value.url, headers: value.headers,
       parameters: value.parameters, body: value.body, incoming: value.incoming });
@@ -115,8 +123,8 @@ function WebhookConnectionDialog({ language, title, prepare, onClose, initialId 
     finally { operation.current = false; if (mounted.current) setBusy(false); }
   };
   const save = () => perform(async () => {
-    const value = draft(); const binding = await prepareWebhookBinding(prepare, title);
-    const next = await command({ action: 'save', config: value, binding }) as ContextWebhookSnapshot;
+    const value = draft(); const binding = await prepareWebhookBinding(prepare, title, role);
+    const next = await command({ action: 'save', config: value, binding, role }) as ContextWebhookSnapshot;
     if (!mounted.current) return;
     const connection = next.connections.find(c => c.id === value.id) ?? next.connections.at(-1);
     setSnapshot(next); choose(connection); setNotice('webhook.saved');
@@ -135,6 +143,7 @@ function WebhookConnectionDialog({ language, title, prepare, onClose, initialId 
     </>}>
     {loading && <p role="status">{t('common.loading')}</p>}
     <fieldset disabled={busy || loading}>
+      <WebhookRoleFields language={language} value={role} onChange={setRole} locked={!!selected}/>
       <div className="webhook-name-row"><label>{t('webhook.name')}<input name="webhook-name" value={config.name} maxLength={80} required onChange={event => setConfig({ ...config, name: event.target.value })}/></label>
         <label className="webhook-toggle"><input type="checkbox" role="switch" checked={config.enabled} onChange={event => setConfig({ ...config, enabled: event.target.checked })}/><span>{t('webhook.enabled')}</span></label></div>
       <label>{t('webhook.replyUrl')}<input name="webhook-url" type="url" value={config.url} onChange={event => setConfig({ ...config, url: event.target.value })}/></label>
