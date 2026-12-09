@@ -1,12 +1,12 @@
 ---
 name: cardbush-docs
-description: CardBush 使用、配置、开发与部署文档。用于通过对话创建、编辑和发布主页交互组件、Webhook 配置、将微信或飞书 Bot 接入当前会话、外部 Agent 与 Assistant 双向对话，以及插件打包、本机或远程 Agent 的插件安装与更新、环境与依赖配置、MCP、主题、日历导入与万年历/中国农历转换、Agent 服务部署、创作文档与 Team 协作、assistant 通话和实时语音接入。CardBush docs, webhook bridge setup, local and remote plugin installation, agent deployment, Create and Team. 不用于其他宿主或无关应用的配置与部署。
+description: CardBush 使用、配置、开发与部署文档。涵盖 Assistant 任务派发和后台汇报、Team、资产库、插件打包与安装、MCP 与 Webhook 接入、主页组件、主题、日历、Agent 服务部署和实时语音。CardBush documentation for Assistant, Team, assets, plugins, MCP, webhook, Home components and deployment. 不用于其他宿主或无关应用的配置与部署。
 license: Apache-2.0
 ---
 
 # CardBush 文档
 
-按任务读取下面对应的文档，无需一次读取全部。以当前宿主实际暴露的工具、配置及执行结果为准；文档中的内部 API 不代表模型已获得调用入口。
+按任务读取对应的文档，以当前宿主实际暴露的工具、配置和回执为准。需要找可调用的工具时，用 `search_plugins` 的 `mcp` 模式；查本机安装包用 `plugins`，找说明用 `skill`。文档中的内部 API 不代表当前会话已获得调用入口。
 
 | 任务 | 读取文档 |
 |---|---|
@@ -22,6 +22,7 @@ license: Apache-2.0
 | 导入日历、转换万年历/农历、查看每天安排 | [日历转换协议](references/calendar-protocol.md)；可用 [日期转换脚本](scripts/convert-date.mjs) |
 | 设置闹钟、定时任务，理解独立执行会话 | [会话事件与订阅](references/automations.md) |
 | 通过 npm 或源码现场构建部署纯净 Agent、后台服务启停、Ubuntu 沙箱排障、低内存配置、更新和恢复 | [Agent 部署](references/agent-deploy.md)，具体命令见 [部署与更新](references/agent-deployment.md) |
+| 文字 Assistant 派发任务、隔离子 Agent 上下文、接收异步结果、继续原任务及重试汇报 | [Assistant 与子 Agent](references/assistant.md) |
 | 将远程服务注册为子 Agent，分配任务、追加引导、回答问题，验收续接、文件任务与重启恢复 | [远程 worker 与交互协议](references/remote-workers.md) |
 | 切换语音服务/模型、解释 assistant 的子任务摘要和播报 | [语音与 assistant](references/voice-assistant.md) |
 | 接入新的流式语音模型，实现本地适配器或兼容服务 | [实时语音接入](references/realtime-provider.md)，协议细节读 [CardBush Realtime v1](references/realtime-protocol.md) |

@@ -57,7 +57,7 @@ test('individuation changes append user context without altering system/tools or
   }
   assert.doesNotMatch(ROOT_AGENT_SYSTEM_PROMPT, /Before every final user-facing answer, call summary_for_user/);
   assertFinalDisplayContract(ROOT_AGENT_SYSTEM_PROMPT);
-  assert.match(ROOT_AGENT_SYSTEM_PROMPT, /do not prepare an extra tool_summary/);
+  assert.doesNotMatch(ROOT_AGENT_SYSTEM_PROMPT, /tool_summary/);
   assert.doesNotMatch(ROOT_AGENT_SYSTEM_PROMPT, /Use habit only|prediction.text/, 'the memory guidance owns its optional fields');
   const summaryDescription = seen[0].tools.find(tool => tool.name === 'summary_for_user').description;
   assertFinalDisplayContract(summaryDescription);

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agentToolActivity, resolveSubagentName, OUTCOME_VERIFICATION_MESSAGE } from '@cardbush/bush-protocol';
+import { agentToolActivity, resolveSubagentName } from '@cardbush/bush-protocol';
 import { FileSubagentTaskPersistence, SubagentTaskStore, ToolExecutionCoordinator, ToolRegistry, registerSubagentTool } from '../dist/index.js';
 import { registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
 import { summarizeExecution } from '../dist/executionHistory.js';
@@ -39,7 +39,7 @@ test('the common model catalog exposes child naming without advanced schema reca
   const subagent = projected.find(tool => tool.name === 'subagent');
   assert.deepEqual(subagent.inputSchema.properties.name, f.registry.resolve('subagent').definition.inputSchema.properties.name);
   assert.equal(subagent.inputSchema.properties.name.type, 'string');
-  assert.match(subagent.description, /short responsibility name/);
+  assert.match(subagent.inputSchema.properties.name.description, /Short responsibility label in the user's language/);
   assert.equal(subagent.inputSchema.properties.system_prompt, undefined, 'advanced clean configuration stays deferred');
   const result = await f.invoke({ name: '接口检查', prompt: 'Inspect every changed API and report the findings.' });
   assert.equal(result.kind, 'returned');
@@ -54,7 +54,7 @@ test('a named ad-hoc fork retains its exact inherited prefix, name and identity 
   assert.equal(first.kind, 'returned');
   assert.equal(first.result.agentName, '接口审查');
   assert.equal(first.result.agentProfileId, undefined, 'a label does not register an employee');
-  const expectedPrefix = [...f.prefix, OUTCOME_VERIFICATION_MESSAGE];
+  const expectedPrefix = f.prefix;
   assert.deepEqual(f.requests[0].prefixMessages, expectedPrefix);
   assert.equal(f.requests[0].metadata.subagentName, '接口审查');
   const second = await f.invoke({ task_id: first.result.taskId, prompt: 'Review the next change' });
@@ -82,7 +82,7 @@ test('unsupported memory fails before dispatch and a corrected named clean call 
   assert.equal(accepted.kind, 'returned');
   assert.equal(accepted.result.agentName, '视觉设计');
   assert.equal(f.tasks.list('parent').length, 1);
-  assert.deepEqual(f.requests[0].prefixMessages, [{ role: 'system', content: args.system_prompt }, OUTCOME_VERIFICATION_MESSAGE]);
+  assert.deepEqual(f.requests[0].prefixMessages, [{ role: 'system', content: args.system_prompt }]);
   assert.deepEqual(f.requests[0].tools, []);
   assert.equal(f.requests[0].metadata.registeredAgent, undefined);
 });

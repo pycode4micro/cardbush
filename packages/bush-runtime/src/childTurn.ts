@@ -1,7 +1,5 @@
 import {
   BUSH_SESSION_TURN_REQUEST_PROTOCOL,
-  OUTCOME_VERIFICATION_INSTRUCTIONS,
-  OUTCOME_VERIFICATION_MESSAGE,
   PERSONAL_ASSISTANT_SESSION,
   REPORT_DELIVERY_INSTRUCTIONS,
   SOURCE_BINDING_INSTRUCTIONS,
@@ -24,7 +22,8 @@ import type { ToolHandlerContext, ToolRegistry } from "./toolRegistry.js";
 import { assertParentAgent, CHILD_AGENT_ASSIGNMENT_PREFIX } from './childAgentPolicy.js';
 import { decodeCleanAgentSettings, type CleanAgentSettings, type SubagentModelSelection } from './cleanAgentSettings.js';
 import { childSubmission, childExecutionFacts } from './teamSubmission.js';
-import { hasDeliveryPolicy } from './deliveryGuidance.js';
+import { hasReportDeliveryPolicy } from './deliveryGuidance.js';
+import type { ForkContextPool } from './forkContext.js';
 
 export interface ChildTurnResult {
   terminal: RuntimeEvent;
@@ -79,10 +78,11 @@ export function resolveSubagentPermissions(parent: ModelRequest, configured = DE
 export function inheritedChildMessages(
   context: ToolHandlerContext<unknown>,
   inheritContext: boolean,
+  forks?: ForkContextPool,
 ): ModelMessage[] {
   if (!context.turn || !inheritContext) return [];
   // Preserve the exact pre-dispatch prefix, including system and developer messages.
-  return structuredClone(context.turn.contextMessages);
+  return forks ? forks.share(context.turn.contextMessages) : structuredClone(context.turn.contextMessages);
 }
 
 export function buildChildTurnRequest(input: {
@@ -101,10 +101,11 @@ export function buildChildTurnRequest(input: {
   /** Parent-selected clean-mode constraint, also enforced after plugin setup. */
   toolAllowlist?: string[];
   permissionPolicy?: SubagentPermissionPolicy;
+  nested?: true;
 }): RuntimeSessionTurnRequest {
   if (!input.context.turn) throw new Error("Child dispatch requires the parent Turn context.");
   const parentRequest = input.context.turn.request;
-  assertParentAgent(parentRequest);
+  if (!input.nested) assertParentAgent(parentRequest);
   const settings = input.cleanSettings === undefined ? {} : decodeCleanAgentSettings(input.cleanSettings);
   if ((input.cleanSettings || input.cleanModel) && input.inherited.length) throw new Error('Clean settings cannot be combined with inherited conversation history.');
   if (settings.model_id && input.cleanModel?.id !== settings.model_id) throw new Error('The requested clean model has not been resolved by the host.');
@@ -122,12 +123,16 @@ export function buildChildTurnRequest(input: {
       configuredPolicy.disabledTools ??
       DEFAULT_SUBAGENT_DISABLED_TOOLS,
   );
+  if (input.nested && Array.isArray(parentRequest.metadata.disabledTools)) {
+    for (const name of parentRequest.metadata.disabledTools) if (typeof name === 'string') disabledTools.add(name);
+  }
   for (const name of settings.disabled_tools ?? []) disabledTools.add(name);
   const unfilteredRequestedNames = input.allowedToolNames
     ? [...new Set(input.allowedToolNames)]
     : parentRequest.tools.map((tool) => tool.name);
   const unavailable = [...(input.allowedToolNames ?? []), ...(input.toolAllowlist ?? [])].filter(
-        (name) => !parentVisibleNames.has(name) || !childVisible.has(name),
+        (name) => name === 'request_subagent' ? Boolean(input.nested) || !childVisible.has(name) :
+          !parentVisibleNames.has(name) || !childVisible.has(name),
       );
   if (unavailable.length > 0) {
     throw new Error(`Child Tools are not exposed by the parent Turn: ${unavailable.join(", ")}.`);
@@ -136,12 +141,20 @@ export function buildChildTurnRequest(input: {
   // Reuse the parent's frozen definitions and order. Explicit role allowlists may
   // narrow the catalog; default child restrictions are enforced at execution.
   const toolAllowlist = input.toolAllowlist === undefined ? undefined : new Set(input.toolAllowlist);
-  const childTools = structuredClone(parentRequest.tools.filter((tool) => requestedNames.has(tool.name) && (!toolAllowlist || toolAllowlist.has(tool.name))));
+  const childTools = structuredClone(parentRequest.tools.filter((tool) => (!input.nested || tool.name !== 'request_subagent') &&
+    requestedNames.has(tool.name) && (!toolAllowlist || toolAllowlist.has(tool.name))));
+  const requestSubagent = childVisible.get('request_subagent');
+  if (requestSubagent && !input.nested && !disabledTools.has(requestSubagent.name) &&
+      (!input.allowedToolNames || requestedNames.has(requestSubagent.name)) &&
+      (!toolAllowlist || toolAllowlist.has(requestSubagent.name)) && !childTools.some(tool => tool.name === requestSubagent.name)) {
+    childTools.push(requestSubagent);
+  }
   // Team submission is an assignment lifecycle capability, not access to a file,
   // plugin or workspace. Explicit user-disabled tools still take precedence.
   const submissionTool = input.metadata.teamRunId && !disabledTools.has('team_submit') ? childVisible.get('team_submit') : undefined;
   if (submissionTool && !childTools.some(tool => tool.name === submissionTool.name)) childTools.push(structuredClone(submissionTool));
-  const { permissionRouting, permissionCeiling } = resolveSubagentPermissions(parentRequest, configuredPolicy, settings.permission_routing);
+  const { permissionRouting, permissionCeiling: configuredCeiling } = resolveSubagentPermissions(parentRequest, configuredPolicy, settings.permission_routing);
+  const permissionCeiling = input.nested ? capPermissionMode(configuredCeiling, parentRequest.permissionMode) : configuredCeiling;
   const permissionMode = settings.permission_mode ?? permissionCeiling;
   if (capPermissionMode(permissionMode, permissionCeiling) !== permissionMode) throw new Error('Clean permission_mode exceeds the configured child permission ceiling.');
   const permissionScopeSessionId = permissionRouting === "user"
@@ -166,14 +179,11 @@ export function buildChildTurnRequest(input: {
   const prefixMessages: ModelMessage[] = [
     ...(input.cleanSystemPrompt !== undefined
       ? [{ role: 'system' as const, content: input.cleanSystemPrompt }]
-      : input.inherited.length ? structuredClone(input.inherited) : childPrefixMessages(parentRequest.metadata)),
+      : input.inherited.length ? input.inherited : childPrefixMessages(parentRequest.metadata)),
     ...(input.additionalPrefixMessages ?? []),
   ];
-  if (!hasDeliveryPolicy(prefixMessages, OUTCOME_VERIFICATION_INSTRUCTIONS)) {
-    prefixMessages.push({ ...OUTCOME_VERIFICATION_MESSAGE });
-  }
   const guidance = [
-    ...(hasDeliveryPolicy(prefixMessages, REPORT_DELIVERY_INSTRUCTIONS) ? [] : [REPORT_DELIVERY_INSTRUCTIONS]),
+    ...(hasReportDeliveryPolicy(prefixMessages) ? [] : [REPORT_DELIVERY_INSTRUCTIONS]),
     SOURCE_BINDING_INSTRUCTIONS,
   ];
   return {
@@ -215,6 +225,7 @@ export function buildChildTurnRequest(input: {
     metadata: {
       ...parentRequest.metadata,
       ...input.metadata,
+      subagentDepth: input.nested ? 2 : 1,
       agentRole: "child",
       inheritedPluginDiscovery: !input.allowedToolNames && !input.toolAllowlist && !input.metadata.pluginAgentId &&
         parentRequest.metadata.mcpCatalogUpdates === 'additions' && parentRequest.metadata.mcpPluginDiscovery !== false,

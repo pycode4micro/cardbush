@@ -1,7 +1,13 @@
 import { DEFAULT_CHILD_AGENT_DISABLED_TOOLS, type ModelRequest } from '@cardbush/bush-protocol';
-import type { ToolRegistration } from './toolRegistry.js';
+import type { ToolPermissionRequest, ToolRegistration } from './toolRegistry.js';
 
 export { CHILD_AGENT_ASSIGNMENT_PREFIX } from '@cardbush/bush-protocol';
+
+export const CHILD_DELEGATION_ACTION = 'agent.delegate_child';
+
+export function isChildDelegationApproval(request: Pick<ToolPermissionRequest, 'actions'>) {
+  return request.actions.includes(CHILD_DELEGATION_ACTION);
+}
 
 export function childAgentDispatchDenial(request?: Pick<ModelRequest, 'metadata'>) {
   if (request?.metadata.agentRole !== 'child') return undefined;

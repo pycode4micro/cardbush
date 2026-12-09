@@ -429,11 +429,12 @@ test('Assistant webhook uses the same journal, correlates replies and rejects a 
     const result = await runContextWebhook(bridge, selected, message('a'), 'unique', false, new AbortController().signal);
     assert.equal(result.status, 'completed'); assert.match(result.reply, /olive/); assert.match(JSON.stringify(calls[0].messages), /Remember olive/);
     assert.equal(calls[0].permissionMode, 'all_free'); assert.equal(calls[0].requestCapabilities.interactiveRequests, false);
-    assert.match(calls[0].messages[0].content, /question in your final reply/);
+    assert.match(calls[0].messages[0].content, /ask in the final reply and finish the turn/);
     const journal = await bridge.command('runtime.assistant_conversation', { action: 'read', sessionId });
     assert.ok(journal.entries.find(e => e.role === 'assistant').responseTo.includes('webhook-input-unique'));
     const clocks = calls[0].messages.filter(m => m.name === 'turn_runtime_context');
     assert.equal(clocks.length, 2, 'historical input and the webhook message each keep their own timestamp');
+    assert.match(clocks.at(-1).content, /"structuredQuestions":false/);
     assert.ok(clocks.at(-1).content.includes(journal.entries.find(e => e.id === 'webhook-input-unique').createdAt));
     const resumed = await runContextWebhook(bridge, selected, message('a'), 'unique', true, new AbortController().signal);
     assert.equal(resumed.reply, result.reply); assert.equal(calls.length, 1);

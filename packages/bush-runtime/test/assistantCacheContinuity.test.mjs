@@ -33,11 +33,11 @@ async function* reply(request, { calls = [], text = '', reasoning = '', replay, 
   yield event(request, sequence, 'response_completed', { finishReason: calls.length ? 'tool_calls' : 'stop', ...(replay ? { providerReplay: replay } : {}) });
 }
 const until = async predicate => { for (let i = 0; i < 400; i++) { if (predicate()) return; await new Promise(r => setTimeout(r, 5)); } assert.fail('timed out'); };
-function fixture(t, provider, delegate = async () => ({ status: 'accepted' }), checkpoint = () => ({}), environment, eventLog) {
+function fixture(t, provider, delegate = async () => ({ status: 'accepted' }), checkpoint = () => ({}), environment, eventLog, preferences) {
   const root = mkdtempSync(join(tmpdir(), 'assistant-cache-')), instances = [];
   const create = () => {
     const journal = new ConversationJournal(root);
-    const assistant = new AssistantConversation(journal, { provider, delegate, exists: () => true, tasks: () => [], checkpoint, environment, eventLog });
+    const assistant = new AssistantConversation(journal, { provider, delegate, exists: () => true, tasks: () => [], checkpoint, environment, eventLog, ...preferences });
     instances.push(assistant);
     return { assistant, journal, send: (key, outputMode = 'text') => assistant.command({ action: 'turn', sessionId: id,
       entry: { ...entry(key), source: outputMode }, parent: { ...parent, turnId: 'turn-' + key,
@@ -47,6 +47,42 @@ function fixture(t, provider, delegate = async () => ({ status: 'accepted' }), c
   t.after(() => { instances.forEach(a => a.close()); assert.equal(dirname(resolve(root)), resolve(tmpdir())); rmSync(root, { recursive: true, force: true }); });
   return { root, create };
 }
+
+for (const protocol of ['chat', 'responses']) test(`${protocol}: settings and reply route change without replacing the Assistant's cached prefix`, async t => {
+  const requests = [];
+  let preferredName = 'Lin';
+  const enabled = { recognition: { topic: 'useful updates' }, confirmedAt: '2026-12-01T08:00:00Z', beforeExecution: 'ask', report: 'important' };
+  let preferences = enabled;
+  const wire = request => protocol === 'chat' ? toChatCompletionsParams(request).messages : toResponsesCreateParams(request).input;
+  const f = fixture(t, { async *stream(request) {
+    requests.push(structuredClone(request));
+    yield* reply(request, { text: 'Reply ' + requests.length });
+  } }, undefined, undefined, undefined, undefined, { preferredName: async () => preferredName, eventPreferences: () => preferences });
+  let app = f.create();
+  const send = (key, profile, extra = {}) => app.assistant.command({ action: 'turn', sessionId: id,
+    parent: { ...parent, turnId: key }, profile: assistantProfileSchema.parse(profile), entry: { ...entry(key), ...extra } });
+  send('first', { persona: 'Original personality' });
+  await until(() => requests.length === 1 && !app.read().busy);
+  preferredName = '';
+  preferences = { ...enabled, confirmedAt: undefined };
+  send('bridge', { persona: '  Revised persona {{value:sample}}  ' }, { botSourceRef: 'webhook:fixture' });
+  await until(() => requests.length === 2 && !app.read().busy);
+  app.assistant.close();
+  app = f.create();
+  send('local', { persona: '  Revised persona {{value:sample}}  ' });
+  await until(() => requests.length === 3 && !app.read().busy);
+  assert.ok(requests.every(request => request.messages[0].content === requests[0].messages[0].content));
+  for (let i = 1; i < requests.length; i++) {
+    const previous = wire(requests[i - 1]);
+    assert.deepEqual(wire(requests[i]).slice(0, previous.length), previous);
+  }
+  const latest = name => requests[2].messages.filter(message => message.name === name).map(message => JSON.parse(message.content));
+  assert.deepEqual(latest('registered_user_profile'), [{ preferredName: 'Lin' }, { preferredName: '' }]);
+  assert.deepEqual(latest('confirmed_preferences').map(item => item.proactive), [true, false]);
+  assert.equal(latest('assistant_profile').at(-1).persona, '  Revised persona {{value:sample}}  ');
+  assert.match(requests[1].messages.findLast(message => message.name === 'turn_runtime_context').content, /"structuredQuestions":false/);
+  assert.doesNotMatch(requests[2].messages.findLast(message => message.name === 'turn_runtime_context').content, /"structuredQuestions":false/);
+});
 
 for (const protocol of ['chat', 'responses']) test(`${protocol}: assistant preserves actual provider prefix, reasoning and tool exchanges across turns and restart`, async t => {
   const requests = [], calls = [{ id: 'page', name: 'page_write', args: { content: '## Result\nA written result.' } },
@@ -109,6 +145,95 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: assistant prese
   restarted.assistant.command({ action: 'reset', sessionId: id });
   assert.deepEqual(new ConversationJournal(f.root).modelHistory(id).read().messages, []);
   assert.equal(new ConversationJournal(f.root).readCacheChain(id), undefined);
+});
+
+for (const protocol of ['chat', 'responses']) test(`${protocol}: a late report appends its published reply and preserves the foreground cache prefix`, async t => {
+  const requests = [];
+  const eventLog = new InMemoryRuntimeEventLog();
+  const params = request => protocol === 'chat' ? toChatCompletionsParams(request) : toResponsesCreateParams(request);
+  const wire = request => protocol === 'chat' ? params(request).messages : params(request).input;
+  const f = fixture(t, { async *stream(request, options) {
+    requests.push(structuredClone(request));
+    options.onInputProjection({ format: protocol, transport: 'full', parameterDigests: {},
+      inputDigests: wire(request).map(item => createHash('sha256').update(JSON.stringify(item)).digest('hex')) });
+    if (request.metadata.assistantReportId) {
+      assert.equal(request.providerState, undefined);
+      if (!request.messages.some(message => message.role === 'tool')) {
+        yield* reply(request, { calls: [{ id: 'private-inspection', name: 'tasks', args: { action: 'inspect' } }] });
+        return;
+      }
+      yield* reply(request, { text: 'Final update for the original request.' });
+    } else yield* reply(request, { text: 'Foreground reply.' });
+  } }, undefined, undefined, undefined, eventLog);
+  const app = f.create();
+  app.assistant.command({ action: 'turn', sessionId: id, entry: entry('original'), profile: assistantProfileSchema.parse({}),
+    parent: { ...parent, turnId: 'original-turn',
+      providerState: { strategy: 'response_chain', previousResponseId: 'old-response', inputMessageOffset: 1 } } });
+  await until(() => requests.length === 1 && !app.read().busy);
+  app.send('newer');
+  await until(() => requests.length === 2 && !app.read().busy);
+  const prefix = wire(requests[1]);
+  const cacheBefore = app.journal.readCacheChain(id);
+  assert.equal(cacheBefore.requestOrdinal, 2);
+  const before = app.read().entries;
+
+  const at = new Date().toISOString();
+  app.assistant.notifyTeamResult({ id: 'completed-run', teamId: 'team', parentSessionId: id, parentTurnId: 'original-turn',
+    originMessageIds: ['original'], status: 'completed', createdAt: at, updatedAt: at, workflow: { nodes: [] }, nodes: [] });
+  await until(() => requests.length === 4 && !app.read().busy);
+  const published = app.read().entries.at(-1);
+  assert.equal(published.content, 'Final update for the original request.');
+  assert.deepEqual(published.responseTo, ['original']);
+  assert.deepEqual(app.read().entries.slice(0, before.length), before);
+  assert.deepEqual(app.journal.readCacheChain(id), cacheBefore);
+  assert.equal(params(requests[2]).previous_response_id, undefined);
+
+  app.assistant.close();
+  const restarted = f.create();
+  restarted.send('later-user-message');
+  await until(() => requests.length === 5 && !restarted.read().busy);
+  const latest = requests[4];
+  assert.deepEqual(wire(latest).slice(0, prefix.length), prefix);
+  assert.equal(params(latest).prompt_cache_key, params(requests[1]).prompt_cache_key);
+  assert.equal(restarted.journal.readCacheChain(id).requestOrdinal, 3);
+  assert.deepEqual(latest.messages.slice(-5).map(message => message.name ?? message.content), [
+    'Foreground reply.', 'published_report_reference', published.content, 'turn_runtime_context', 'later-user-message',
+  ]);
+  assert.ok(!latest.messages.some(message => message.name === 'background_task_result' ||
+    message.role === 'tool' && message.toolCallId === 'private-inspection'));
+});
+
+test('a same-task result received during a foreground tool travels with its receipt into the next request', async t => {
+  const requests = [];
+  const tool = Promise.withResolvers();
+  let executing = false;
+  t.after(tool.resolve);
+  const f = fixture(t, { async *stream(request) {
+    requests.push(structuredClone(request));
+    if (requests.length === 1) yield* reply(request, { calls: [{ id: 'dispatch', name: 'subagent', args: { prompt: 'Check A' } }] });
+    else yield* reply(request, { text: 'The tool and background result are ready.' });
+  } }, async () => {
+    executing = true;
+    await tool.promise;
+    return { status: 'accepted' };
+  });
+  const app = f.create();
+  app.send('original');
+  await until(() => executing);
+  const at = new Date().toISOString();
+  app.assistant.notifyTeamResult({ id: 'completed-during-tool', teamId: 'team', parentSessionId: id, parentTurnId: 'turn-original',
+    originMessageIds: ['original'], status: 'completed', createdAt: at, updatedAt: at, workflow: { nodes: [] }, nodes: [] });
+  assert.equal(requests.length, 1);
+  tool.resolve();
+  await until(() => requests.length === 2 && !app.read().busy);
+  const wire = request => toChatCompletionsParams(request).messages;
+  assert.deepEqual(wire(requests[1]).slice(0, wire(requests[0]).length), wire(requests[0]));
+  const messages = requests[1].messages;
+  const receipt = messages.findIndex(message => message.role === 'tool' && message.toolCallId === 'dispatch');
+  assert.ok(receipt > 0 && messages[receipt - 1].toolCalls.some(call => call.id === 'dispatch'));
+  assert.ok(messages.findIndex(message => message.name === 'background_task_result') > receipt);
+  assert.equal(requests[1].metadata.assistantReportId, undefined);
+  assert.deepEqual(app.read().entries.filter(message => message.role === 'assistant').map(message => message.responseTo), [['original']]);
 });
 
 test('new input arriving during a tool preserves the cache prefix and enters the current response once', async t => {
@@ -182,8 +307,9 @@ test('verification reuses its assignment brief and retains new corrections or a 
     return messages.filter(m => m.name === 'delegated_user_request').map(m => JSON.parse(m.content));
   };
   const original = await finish('result');
-  assert.deepEqual(original, [], 'a receipt for the current, uncompacted input must not reissue the user request');
-  assert.equal(requests.at(-1).messages.filter(m => m.role === 'user' && !m.name && m.content === 'assignment').length, 1);
+  assert.equal(original.length, 1);
+  assert.deepEqual(original[0].conversation.map(({role, text}) => [role, text]), [['user', 'assignment'], ['assistant', 'Acknowledged.']]);
+  assert.equal(requests.at(-1).messages.filter(m => m.role === 'user' && !m.name && m.content === 'assignment').length, 0);
   const request = requests.at(-1), wake = request.messages.at(-2), fact = request.messages.at(-1);
   assert.equal(wake.name, 'async_task_delivery');
   assert.match(wake.content, /shown to the user = true/);
@@ -205,17 +331,28 @@ test('verification reuses its assignment brief and retains new corrections or a 
   const parts = last.content.map(part => part.text);
   assert.ok(parts.findIndex(text => text.includes(wake.content)) >= 0);
   assert.ok(parts.findIndex(text => text.includes(wake.content)) < parts.findIndex(text => text.includes('background_task_result')));
-  assert.deepEqual(await finish('verification'), original);
+  const verification = await finish('verification');
+  assert.equal(verification.length, 1);
+  assert.deepEqual(verification[0].conversation.slice(0, 2), original[0].conversation);
+  assert.deepEqual(verification[0].conversation.slice(2).map(({role, text}) => [role, text]), [['assistant', 'Acknowledged.']]);
   app.send('separate-task'); await until(() => !app.read().busy);
   app.assistant.command({ action: 'turn', sessionId: id, entry: { ...entry('correction'), replyTo: { messageId: 'assignment' } },
     parent: { ...parent, turnId: 'correction-turn' }, profile: assistantProfileSchema.parse({}) });
   await until(() => !app.read().busy);
   const corrected = await finish('revised-result');
-  assert.deepEqual(corrected.slice(0, -1), original, 'the original published context remains in order');
-  assert.deepEqual(corrected.at(-1).laterUserMessages.map(m => m.messageId), ['correction']);
+  assert.equal(corrected.length, 1);
+  assert.deepEqual(corrected[0].conversation.filter(message => message.role === 'user').map(message => message.messageId), ['assignment', 'correction']);
+  assert.deepEqual(corrected[0].conversation.slice(0, 3), verification[0].conversation);
+  assert.equal(corrected[0].conversation.at(-2).messageId, 'correction');
+  assert.equal(corrected[0].conversation.at(-1).role, 'assistant');
+  assert.ok(!corrected[0].conversation.some(message => message.text === 'separate-task' ||
+    message.messageId === app.read().entries.find(reply => reply.responseTo?.includes('separate-task')).id));
   const history = app.journal.modelHistory(id);
   history.checkpoint(history.read().messages.length, 'Prior work');
-  assert.deepEqual(await finish('post-checkpoint'), [corrected.at(-1)]);
+  const compacted = await finish('post-checkpoint');
+  assert.equal(compacted.length, 1);
+  assert.deepEqual(compacted[0].conversation.filter(message => message.role === 'user'), corrected[0].conversation.filter(message => message.role === 'user'));
+  assert.ok(!requests.at(-1).messages.some(m => m.name === 'conversation_memory'));
 });
 
 test('an identical user prompt in a later assignment cannot claim an earlier file verification', async t => {
@@ -236,9 +373,9 @@ test('an identical user prompt in a later assignment cannot claim an earlier fil
   await until(() => !app.read().busy);
   assert.equal(app.read().error, '');
   const messages = requests.at(-1).messages;
-  assert.equal(messages.filter(m => m.role === 'user' && !m.name && m.content === 'Verify the file').length, 2);
+  assert.equal(messages.filter(m => m.role === 'user' && !m.name && m.content === 'Verify the file').length, 0);
   const brief = JSON.parse(messages.findLast(m => m.name === 'delegated_user_request').content);
-  assert.deepEqual(brief.requests.map(m => m.messageId), ['first-file']);
+  assert.deepEqual(brief.conversation.filter(message => message.role === 'user').map(message => message.messageId), ['first-file']);
   assert.equal(messages.at(-1).content, 'first-file-result');
 });
 

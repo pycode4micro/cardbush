@@ -1,7 +1,7 @@
 import { compactConversationTitle, MESSAGE_ATTACHMENT_LIMIT } from '@cardbush/bush-protocol';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { CHECKPOINT_CONTINUATION_INSTRUCTIONS, DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS, collectTurnAttachments, formatTurnAttachmentContext } from "@cardbush/bush-protocol";
-import { OUTCOME_VERIFICATION_MESSAGE, REPORT_DELIVERY_INSTRUCTIONS, TASK_CONTINUATION_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import { AGENT_CORE_POLICY, TASK_CONTINUATION_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import { FINAL_RESPONSE_SIGNAL_INSTRUCTIONS, individuationPreferenceText, normalizeIndividuation, type IndividuationSettings } from '@cardbush/bush-protocol';
 import { createTurnTimeContext } from "@cardbush/bush-protocol";
 export { createTurnTimeContext } from "@cardbush/bush-protocol";
@@ -16,12 +16,12 @@ import {
   type ToolDefinition,
 } from "@cardbush/bush-protocol";
 
-const COMMUNICATION_INSTRUCTIONS = renderPromptTemplate('communication-instructions', { conversationStyleInstructions: CONVERSATION_STYLE_INSTRUCTIONS })
-  + '\n\n' + renderPromptTemplate('tool-display-instructions') + '\n\n' + renderPromptTemplate('coordination-tool-boundaries');
-
-const LOCAL_DELIVERABLE_INSTRUCTIONS = renderPromptTemplate('local-deliverable-instructions', { reportDeliveryInstructions: REPORT_DELIVERY_INSTRUCTIONS });
-
-export const ROOT_AGENT_SYSTEM_PROMPT = renderPromptTemplate('root-agent-system-prompt', { communicationInstructions: COMMUNICATION_INSTRUCTIONS, checkpointContinuationInstructions: CHECKPOINT_CONTINUATION_INSTRUCTIONS, finalResponseSignalInstructions: FINAL_RESPONSE_SIGNAL_INSTRUCTIONS, localDeliverableInstructions: LOCAL_DELIVERABLE_INSTRUCTIONS });
+export const ROOT_AGENT_SYSTEM_PROMPT = renderPromptTemplate('root-agent-system-prompt', {
+  corePolicy: AGENT_CORE_POLICY,
+  conversationStyleInstructions: CONVERSATION_STYLE_INSTRUCTIONS,
+  checkpointContinuationInstructions: CHECKPOINT_CONTINUATION_INSTRUCTIONS,
+  finalResponseSignalInstructions: FINAL_RESPONSE_SIGNAL_INSTRUCTIONS,
+});
 
 // Keep one stable policy for both roles; child identity belongs to the appended assignment.
 export const CHILD_AGENT_SYSTEM_PROMPT = ROOT_AGENT_SYSTEM_PROMPT;
@@ -200,7 +200,6 @@ function createBaseProductAgentTurnRequest(
           name: "communication_context",
           content: languageFallback(input),
         }] : []),
-        OUTCOME_VERIFICATION_MESSAGE,
       ],
     },
   });
@@ -235,7 +234,6 @@ export function createProductAgentTurnRequest(
         name: "runtime_context",
         content: stableContext,
       }] : []),
-      OUTCOME_VERIFICATION_MESSAGE,
     ],
     inputMessages: [
       ...(preferences ? [{

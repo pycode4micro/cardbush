@@ -720,7 +720,8 @@ export class AssistantEvents {
   }
   private registerAssistantTool() {
     const schema = z.object({ action: z.enum(['list', 'read', 'create', 'subscribe', 'continue', 'pause', 'resume', 'run', 'stop', 'results', 'delete']),
-      topic: z.string().trim().min(1).max(160).optional(), include_archived: z.boolean().optional(), eventId: z.string().min(1).optional(), text: z.string().trim().min(1).max(8000).optional(),
+      topic: z.string().trim().min(1).max(160).optional(), include_archived: z.boolean().optional(), eventId: z.string().min(1).optional(),
+      text: z.string().trim().min(1).max(8000).optional().describe('Full event intent, including unchanged requirements during edits. Omit timing fields on a content-only edit to keep the schedule.'),
       run_ids: z.array(z.string().min(1)).min(1).max(20).optional().describe('Results only. Load the saved output for these exact execution IDs.'),
       offset: z.int().min(0).optional().describe('Continue a list or results page.'),
       query: z.string().trim().min(1).max(500).optional().describe('List only. Find a matching saved event.'),
@@ -731,7 +732,7 @@ export class AssistantEvents {
       at: z.string().datetime({ offset: true }).optional(),
       recurrence: eventRecurrenceSchema.optional().describe('Fixed cadence for subscribe, or an explicitly requested schedule change with continue. Use instead of at. Runtime calculates each due time.'),
       session_hook: z.object({ event: z.enum(['Stop','PostToolUse','PostToolUseFailure']), tool: z.string().max(256).default(''), cooldownSeconds: z.int().min(60).max(86400).default(60) }).strict().optional().describe('Regular conversations only. Subscribe to an outcome of the originating conversation.'),
-      trigger: eventPredicateSchema.optional().describe('Agent-authored local condition without a date. interval sees time, runtime sees local outcome metadata, collector reuses a successful child tool receipt and sees fresh observation.value. Return 0, 1, or return match(stableKey, conciseEvidence) for a qualifying collector update.'),
+      trigger: eventPredicateSchema.optional().describe(renderPromptTemplate('assistant-event-trigger')),
       presentation: eventPresentationSchema.optional(),
       reminderText: reminderTextSchema,
       destination: z.enum(['here','external']).optional().describe('here means the originating conversation. Use external only for an explicitly requested bridge.'),

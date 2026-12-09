@@ -4,8 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { createProductAgentTurnRequest } from '@cardbush/bush-product-agent';
-import { renderPromptTemplate } from '@cardbush/platform/prompts';
-import { OUTCOME_VERIFICATION_INSTRUCTIONS, PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
+import { REPORT_DELIVERY_INSTRUCTIONS, PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
 
 import {
   SubagentTaskStore,
@@ -54,7 +53,7 @@ for (const clean of [false, true]) test(`ordinary conversation ${clean ? 'recall
   assert.equal(parents.length - completionRequests.length, clean ? 3 : 2, 'schema lookup is the only extra foreground round');
   assert.equal(children.length, 1); assert.equal(tasks.list('ordinary').length, 1);
   assert.equal(parents[0].tools.find(tool => tool.name === 'subagent').inputSchema.properties.mode, undefined);
-  assert.ok(parents[0].messages.some(message => message.role === 'system' && message.content.includes(renderPromptTemplate('coordination-tool-boundaries'))));
+  assert.match(parents[0].messages[0].content, /original task identity/);
   assert.deepEqual(parents.at(-1).tools, parents[0].tools);
   if (clean) {
     const receipt = JSON.parse(parents[1].messages.findLast(message => message.role === 'tool').content);
@@ -136,11 +135,10 @@ test("forks the exact pre-dispatch context and tool declarations and returns the
     { role: "system", content: "root delegation instructions" },
     { role: "user", content: "original objective" },
     { role: "assistant", content: "evidence", toolCalls: [] },
-    { role: "developer", name: "outcome_verification", content: OUTCOME_VERIFICATION_INSTRUCTIONS },
   ]);
   const childMessages = [...childRequest.prefixMessages, ...childRequest.inputMessages.map(item => item.message)];
-  assert.equal(childMessages.filter(message => message.content.includes(OUTCOME_VERIFICATION_INSTRUCTIONS)).length, 1,
-    "fork injects the outcome verification instructions exactly once");
+  assert.equal(childMessages.filter(message => message.content.includes(REPORT_DELIVERY_INSTRUCTIONS)).length, 1,
+    "the fork receives one report delivery policy");
   assert.deepEqual(childRequest.inputMessages.filter(item => item.message.visibility !== 'internal').map((item) => item.message.content), [
     "You are currently a child Agent.\n\nbounded assignment",
   ]);

@@ -1,1 +1,0 @@
-For text _display_title, provide one concise action title in the user's current conversation language, honoring explicit preferences. Do not generate a second translation. Describe intent, not outcome/reasoning/internal steps. For batches, title the outer call only, never third-party arguments. Honor older frozen catalog shapes without rewriting history.

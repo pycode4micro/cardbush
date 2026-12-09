@@ -15,7 +15,7 @@ import { assistantAssetTools } from './assetTools.js';
 const allowed = new Set<string>(ASSISTANT_MANAGEMENT_TOOLS);
 const disclosureNames = ['get_tool_schema', 'call_tool'] as const;
 const disclosureDescriptions = {
-  get_tool_schema: 'Read complete definitions for Assistant-owned management tools and advanced actions. Pass one exact name or up to 16 names. Use the returned invocation.',
+  get_tool_schema: 'Read complete definitions for Assistant-owned management tools and advanced actions, including local asset tools (asset_search, asset_submit, asset_checkout, asset_assign_project) and local plugin changes (mcp__cardbush_management__install_plugin, mcp__cardbush_management__uninstall_plugin) when available. Pass one exact name or up to 16 names. Use the returned invocation.',
   call_tool: 'Invoke an Assistant-owned management tool or advanced action using its exact name and the arguments returned by the complete definition. Load that definition in an earlier round. All existing permissions and receipts apply.',
 } satisfies Record<(typeof disclosureNames)[number], string>;
 // The parent owns requested lifecycle changes. The child owns package discovery
@@ -81,13 +81,12 @@ export class AssistantManagement {
     return registration?.registrationOwner === 'runtime_mcp' && registration.mcpHook?.server === 'cardbush_management' &&
       registration.mcpHook.modelVisible !== false && productPluginMutationTools.has(registration.mcpHook.tool);
   }
-  projectModelDefinitions(parent: RuntimeSessionTurnRequest, tools: ToolDefinition[]) {
-    const hasDeferredProductPlugins = tools.some(tool => this.isProductPluginMutation(tool.name, parent));
+  projectModelDefinitions(parent: RuntimeSessionTurnRequest, tools: ToolDefinition[], fallbackTools: ReadonlySet<ToolDefinition>) {
     const hasDisclosure = disclosureNames.every(name => tools.some(tool => tool.name === name));
     const visible = tools.filter(tool => !this.isProductPluginMutation(tool.name, parent) &&
       !(hasDisclosure && assistantAssetTools.has(tool.name) && this.options.registry.resolve(tool.name)?.deferredSchema));
     const request: ModelRequest = { ...parent, protocol: 'bush.model_request.v1', messages: [], tools: visible };
-    return { tools: projectBuiltinDefinitions(this.options.registry, request, visible), hasDeferredProductPlugins };
+    return projectBuiltinDefinitions(this.options.registry, request, visible, fallbackTools);
   }
   private disclosureDefinitions(parent: RuntimeSessionTurnRequest) {
     if (parent.sessionId !== PERSONAL_ASSISTANT_SESSION || parent.metadata.agentRole === 'child' ||

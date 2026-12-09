@@ -6,7 +6,7 @@ import type { ToolRegistry } from './toolRegistry.js';
 import { ToolExecutionCoordinator, type ToolExecutionHooks, type ToolExecutionOutcome } from './toolExecutionCoordinator.js';
 import { childConversationPage, type ChildConversationSource } from './subagentConversation.js';
 import { createHash } from 'node:crypto';
-import { resultDelivery, transferResultDelivery } from './taskResultDelivery.js';
+import { resultDelivery } from './taskResultDelivery.js';
 
 /** Runtime-owned delegation for a realtime parent, independent of the parent's text turn lock. */
 export class RealtimeAgentDispatcher {
@@ -64,9 +64,10 @@ export class RealtimeAgentDispatcher {
     const native = input.nativeArguments && { ...input.nativeArguments };
     if (native && input.action === 'subagent' && (!native.action || native.action === 'run') && !native.target_agent) native.run_in_background = true;
     const outcome = await coordinator.execute({ protocol: BUSH_TOOL_CALL_PROTOCOL, id: input.callId, name: input.action,
-      argumentsText: JSON.stringify(native ?? (task ? { prompt: input.prompt, task_id: task.taskId, delivery: input.delivery, run_in_background: true }
+      argumentsText: JSON.stringify(native ?? { origin_message_ids: input.originMessageIds,
+        ...(task ? { prompt: input.prompt, task_id: task.taskId, delivery: input.delivery, run_in_background: true }
         : input.targetAgent ? { prompt: input.prompt, target_agent: input.targetAgent }
-        : { prompt: input.prompt, run_in_background: true })) },
+        : { prompt: input.prompt, run_in_background: true }) }) },
       { requestId: request.requestId, sessionId: request.sessionId, turnId: request.turnId, round: 1, ordinal: 0 },
       signal, { request, contextMessages: messages });
     signal?.throwIfAborted();
@@ -76,12 +77,7 @@ export class RealtimeAgentDispatcher {
     if (outcome.rejectToolResult) throw delegationError('plugin_hook_result_blocked', `The tool ran, but its result was withheld by policy. Do not repeat the action. ${outcome.hookFeedback ?? ''}`);
     if (outcome.kind !== 'returned') throw delegationError(outcome.error.code, outcome.error.message);
     if (outcome.hookFeedback !== undefined) return outcome.hookFeedback;
-    if (native) return outcome.result;
-    if (outcome.result && typeof outcome.result === 'object' && 'status' in outcome.result &&
-      ['completed', 'failed', 'stopped', 'unavailable', 'queued'].includes(String(outcome.result.status))) return outcome.result;
-    const result = { ...(outcome.result as Record<string, unknown>), instructions: 'Request accepted; execution continues in the background. Continue the call. tasks action=inspect registers a non-blocking result notification.' };
-    transferResultDelivery(outcome.result, result);
-    return result;
+    return outcome.result;
   }
 }
 

@@ -40,7 +40,7 @@ assert.match(appSource, /const messageRows = useMemo\(\(\) => renderMessages\.ma
   'The complete native message list is retained when only scroll controls change');
 assert.match(
   appSource,
-  /scrollMotion\.move\(scroller, \(\) => absoluteBottomScrollTop\(scroller\), 'jump'[\s\S]*?strategy: 'native-message-list'/,
+  /scrollMotion\.move\(scroller, \(\) => absoluteBottomScrollTop\(scroller\), \(\) =>[\s\S]*?strategy: 'native-message-list'/,
   'A bottom jump must use the cancellable animation and resolve the live bottom',
 );
 assert.match(
@@ -112,8 +112,8 @@ assert.match(
 );
 assert.match(
   appSource,
-  /const nextTop = updateResponseSpacer\(scroller, rowKey\);[\s\S]*?scrollMotion\.move\(scroller, nextTop, 'submission',/,
-  'Submission motion uses the same measured destination that reserves space for the reply',
+  /const focusSubmittedUserMessage[\s\S]*?const readingTop = updateResponseSpacer\(scroller, rowKey\)[\s\S]*?const top = responseFollowScrollTop\(scroller, readingTop\)[\s\S]*?scroller\.scrollTo\(\{ top, behavior: 'instant' \}\)/,
+  'Submission reserves available room and settles its reading position in one layout pass',
 );
 assert.match(
   styles,
@@ -145,24 +145,10 @@ assert.doesNotMatch(
   /assistant-atomic-reveal|@keyframes assistant-stream-segment-enter/,
   'Released text must not be hidden behind a second atomic reveal or geometry animation',
 );
-assert.match(
-  appSource,
-  /pendingSubmittedUserEntryUntilRef[\s\S]*?user-message-entering/,
-  'Only a freshly submitted user message should receive the entry animation class',
-);
-assert.match(
-  styles,
-  /\.message-list-item\.user-message-entering \.user-bubble[\s\S]*?animation:\s*user-message-enter 220ms/,
-  'A submitted user bubble should enter with a short, low-impact transition',
-);
-assert.match(
-  styles,
-  /@keyframes user-message-enter\s*\{\s*from\s*\{\s*transform:\s*translateY\(4px\)/,
-);
-assert.match(
-  styles,
-  /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.message-list-item\.user-message-entering \.user-bubble/,
-  'The user-message entry transition must respect reduced-motion preferences',
+assert.doesNotMatch(
+  appSource + styles,
+  /user-message-entering|@keyframes user-message-enter|\.move\([^\n]*'submission'/,
+  'A submitted bubble is visible at its settled position on its first frame',
 );
 assert.match(
   appSource,

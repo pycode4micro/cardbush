@@ -23,7 +23,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
           const reply = list?.querySelector('[data-message-id="submit-reply"]');
           const guide = list?.querySelector('[data-message-id="submit-guide"]');
           if (old) submissionFrames.push({ top: list.scrollTop, oldHeight: old.getBoundingClientRect().height,
-            userTop: user ? user.getBoundingClientRect().top - list.getBoundingClientRect().top : null,
+            userTop: user ? user.querySelector('.user-bubble').getBoundingClientRect().top - list.getBoundingClientRect().top : null,
             userOpacity: user ? +getComputedStyle(user.querySelector('.user-bubble')).opacity : null,
             guideGap: guide && reply ? guide.getBoundingClientRect().top - reply.querySelector('.message-row').getBoundingClientRect().bottom : null,
             spacer: list.querySelector('.assistant-response-spacer')?.getBoundingClientRect().height ?? 0,
@@ -65,15 +65,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
       assert.ok(frames.every(frame => Math.abs(frame.oldHeight - oldHeight) < 2),
         'starting a task never stretches the previous reply: ' + JSON.stringify({ oldHeight, heights: [...new Set(frames.map(frame => frame.oldHeight))] }));
       assert.ok(frames.filter(frame => frame.userOpacity != null).every(frame => frame.userOpacity === 1),
-        'submission never fades the new bubble during its scroll');
+        'submission shows the new bubble at full opacity');
       const positions = frames.filter(frame => frame.userTop != null).map(frame => frame.userTop);
-      assert.ok(positions.every((top, i) => i === 0 || top <= positions[i - 1] + 2),
-        'submission scroll does not reverse or get restarted by stream following');
+      assert.ok(positions.length > 1 && positions.every(top => Math.abs(top - positions[0]) < 3),
+        'the normal send is already at its reading position on the first visible frame: ' + JSON.stringify(positions));
       assert.ok(positions.at(-1) > 100, 'the new short bubble does not occupy the top of the viewport');
-      assert.ok(positions[0] - positions.at(-1) > 80,
-        'the bubble travels from the composer toward its reading position');
-      assert.ok(positions.filter(top => top > positions.at(-1) + 8 && top < positions[0] - 8).length >= 4,
-        'submission has visible intermediate positions instead of an immediate jump');
+      assert.ok(frames.every(frame => frame.motion !== 'submission'), 'normal send never runs a positioning animation');
       require('node:fs').writeFileSync(require('node:path').join(root, 'tmp', `submission-position-${theme}.png`),
         (await window.capturePage()).toPNG());
 
@@ -121,7 +118,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
         const tail = list.querySelector('[data-message-id="submit-reply"]').getBoundingClientRect();
         const composer = document.querySelector('.composer-surface').getBoundingClientRect();
         return tail.bottom <= composer.top && tail.bottom >= list.getBoundingClientRect().top;
-      })()`), true, 'a fast response is followed after placement completes, without losing its final update');
+      })()`), true, 'a fast response remains visible after consuming the reserved space');
       await run(`updateChat({ messages: chatProps.messages.map(message => message.id === 'submit-reply'
         ? { ...message, content: 'Compact response' } : message) });`);
       await pause(100);
@@ -149,11 +146,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await until('document.querySelector("textarea[data-composer-input]")?.value === "Use the same data"', 'early guidance draft');
     await run('submitFromComposer()');
     await until('!!document.querySelector(".message-list [data-message-id=submit-guide] .user-bubble")', 'early guidance is visible in the transcript');
-    assert.equal(await run('!!document.querySelector("[data-message-id=submit-guide].user-message-entering, .composer-runtime-rail .runtime-queue-item")'), false,
-      'immediate guidance neither uses normal-send motion nor appears in the queue');
+    assert.equal(await run('!!document.querySelector(".composer-runtime-rail .runtime-queue-item, .message-list[data-scroll-animating=submission]")'), false,
+      'immediate guidance goes straight to the transcript');
     await run(`updateChat({messages:[...submissionHistory,
       {id:'delayed-original',role:'user',content:'Start a new task',turnId:'submission-turn'},chatProps.messages.at(-1)]});`);
-    await until('!!document.querySelector("[data-message-id=delayed-original].user-message-entering")', 'the original message still uses normal-send motion');
+    await until('document.querySelector(".assistant-response-spacer")?.dataset.anchorKey === "delayed-original"',
+      'only the delayed original message establishes the reading position');
     await run(`submissionHistory=[]; submissionFast=false;
       updateChat({activeConversationId:'submission-empty',messages:[],sending:false,activeTurnId:'',draft:'Start a new task',onSend:submissionAnimatedSend});`);
     await until('!!document.querySelector("textarea[data-composer-input]")', 'empty conversation composer');
@@ -304,5 +302,5 @@ module.exports = async ({ run, until, pause, window, root }) => {
   } finally {
     await run('cancelAnimationFrame(window.submissionFrame); viewTheme = submissionTheme; updateChat(submissionSaved);');
   }
-  console.log('Submission motion passed: delayed admission, opaque stable bubbles, compact guidance, and consumed tail space in both themes.');
+  console.log('Submission placement passed: settled first frame, delayed admission, compact guidance, and consumed tail space in both themes.');
 };

@@ -1,27 +1,13 @@
 [
   {
-    "name": "communication-instructions",
-    "slots": [
-      "conversationStyleInstructions"
-    ],
-    "sha256": "159fb9a7c82cc7ab143876af1513d9b1afe45e1a7676864beaed521e7cf282b9"
-  },
-  {
-    "name": "local-deliverable-instructions",
-    "slots": [
-      "reportDeliveryInstructions"
-    ],
-    "sha256": "462822c8acbd7a721b453399aff931982cf07111aac17caf690187de61b27647"
-  },
-  {
     "name": "root-agent-system-prompt",
     "slots": [
-      "communicationInstructions",
+      "corePolicy",
+      "conversationStyleInstructions",
       "checkpointContinuationInstructions",
-      "finalResponseSignalInstructions",
-      "localDeliverableInstructions"
+      "finalResponseSignalInstructions"
     ],
-    "sha256": "3dddbca73b9d35c400643b6409f4d27ebd13a81edef1a4c2606c5a69bd1382a9"
+    "sha256": "a753c06e8f370b5200616e6731279263ecf5501c4b96a7c20803b3172f6bd3b9"
   },
   {
     "name": "goal-continuation-prompt",
@@ -78,54 +64,21 @@
   {
     "name": "assistant-system",
     "slots": [
-      "name",
-      "persona",
-      "host",
-      "eventPolicy"
+      "corePolicy"
     ],
-    "sha256": "16ff42a05c7730214075b2cab94a63503843286dbc2737d488254dd5f48514ee"
-  },
-  {
-    "name": "assistant-events-enabled",
-    "slots": [],
-    "sha256": "dbd02a753f5ff7d806921f5ebf03d9e6381183b788e7aa0c73d0337ab3d1b73d"
-  },
-  {
-    "name": "assistant-events-requested-only",
-    "slots": [],
-    "sha256": "ef7250a5b48e971a53685e3d58618c7dab317f61a2e2a78904fda5a33f54f5e3"
-  },
-  {
-    "name": "assistant-memory",
-    "slots": [],
-    "sha256": "d460cbfb6077dc44c995023c23a70204d4e8e22ec5c13ca3aed6a817a8a3d764"
+    "sha256": "0b13d58c154cf6f53b1b4751d0a33d76f74255fa3d96f17ca7c4a3b936203286"
   },
   {
     "name": "assistant-report",
     "slots": [],
-    "sha256": "9e6eb7aa83c134231d935f52d5ffd2cc3829c0bf5adbce98daff8a3ba9ac1ea1"
+    "sha256": "a45b201fe176dd74770a008cf3cc8cda61f5ddb12815028c45662dc3d423ac00"
   },
   {
     "name": "assistant-task-delivery",
     "slots": [
       "previouslyPublished"
     ],
-    "sha256": "90f1cc98668e4169a64a5c28d416b6fcacd92931cf1689ce95a801f9ee964bee"
-  },
-  {
-    "name": "outcome-verification",
-    "slots": [],
-    "sha256": "ad49c5a01c810a9ddae06eb5ac62249f1a14104878773837508de670a9348718"
-  },
-  {
-    "name": "assistant-execution",
-    "slots": [],
-    "sha256": "390461bc8980bf43275369362482ba2331cedfec8059bdf85f48c1a186eace0a"
-  },
-  {
-    "name": "assistant-management",
-    "slots": [],
-    "sha256": "dee0b5f85c3343770bececfbe49fb84ec8b9548be50e9c493877e6ad29cca5ce"
+    "sha256": "63b4f2e6e1be1b69cdf8254fc8a23eef767ebf5aef696eadd7ae4e64353a29b5"
   },
   {
     "name": "tone-natural",
@@ -207,7 +160,7 @@
     "slots": [
       "reportConversationPolicy"
     ],
-    "sha256": "484dafab83515f0148f1dfbcd4059bbca64002ec5825902dc0ad9482b0b07c9d"
+    "sha256": "c44a62253a82ae1cc6d136648844c4b1f5190c42d1094d8e72d3e365003b789f"
   },
   {
     "name": "subagent-name-description",
@@ -232,33 +185,30 @@
     "sha256": "b1d80f3270c687e5283e27ec72d53152b03b628a14b30e356681d8b8982d9258"
   },
   {
-    "name": "tool-display-instructions",
-    "slots": [],
-    "sha256": "46a52c735b5f67fe837c6280ad83a2bf2fba536b73929ceb358edaaa28df4879"
-  },
-  {
-    "name": "coordination-tool-boundaries",
-    "slots": [],
-    "sha256": "df49c6ee1f93b697659fe23891a2ce723ab73b9eaf52050207dbee2b8a57f076"
-  },
-  {
     "name": "runtime-environment-observation",
     "slots": [],
     "sha256": "7ff055e5414e18e7255c95b6645eb6b23c83f569d55fcb56195b8ecf385b64cb"
   },
   {
-    "name": "assistant-tool-disclosure",
-    "slots": [],
-    "sha256": "423b7268b70ee08b430ba725900175d04ad6f3974eb6bd5e518d42c7b2449398"
-  },
-  {
-    "name": "assistant-plugin-management",
-    "slots": [],
-    "sha256": "f2ece680ba76c14517e1df5ea35b9c1d919f0d37e595faadeebe988ab4f8fb36"
-  },
-  {
     "name": "subagent-result-delivery",
     "slots": [],
     "sha256": "43f1946fab1a7f24fa4e2bfadfa014c514c06de577bc2d872ac02bdedc828ca9"
+  },
+  {
+    "name": "agent-core-policy",
+    "slots": [
+      "reportDelivery"
+    ],
+    "sha256": "8f6ad3785e493027dbaf1b827cfa5e8e6b52c7a41b275cf0cab8d690f5f18017"
+  },
+  {
+    "name": "report-file-delivery",
+    "slots": [],
+    "sha256": "a2058ae5408d1064e2ba520338cbf75c12386ad3cfb6fd75ac2a6003920fcebf"
+  },
+  {
+    "name": "assistant-event-trigger",
+    "slots": [],
+    "sha256": "caa932228f4e666dcb965309f8404f24aca0da95ffdb445a3b1462bd4693f99a"
   }
 ]

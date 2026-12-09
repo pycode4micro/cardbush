@@ -5,7 +5,7 @@ import test from 'node:test';
 import { mkdtemp, rm, readFile, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { teamWorkflowSchema, developmentDesktop } from '@cardbush/bush-protocol';
+import { teamWorkflowSchema, developmentDesktop, PERSONAL_ASSISTANT_SESSION, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import { RegisteredAgentStore, TeamWorkflowManager, ToolRegistry, registerSubagentTool, SubagentTaskStore } from '../dist/index.js';
 import { teamCompletionAlreadyRead, teamCompletionNotice, teamRunResult } from '../dist/teamResults.js';
 
@@ -34,7 +34,7 @@ async function setup(t, run, options = {}) {
   const call = async (input, overrides = {}, signal = parent.signal, invokeTool = async () => { throw Error('unexpected nested tool'); }) => {
     const request = { protocol: 'bush.model_request.v1', requestId: 'r', sessionId: 'parent', turnId: 'turn', model: 'model', tools: registry.definitions(), permissionMode: 'all_free', messages: [{ role: 'system', content: 'PRIVATE PARENT' }], metadata: {}, ...overrides };
     const registration = registry.resolve('team');
-    return registration.execute({ input: registration.decodeInput(input), requestId: 'r', sessionId: 'parent', turnId: 'turn', toolCall: { id: `call-${++serial}` },
+    return registration.execute({ input: registration.decodeInput(input), requestId: request.requestId, sessionId: request.sessionId, turnId: request.turnId, toolCall: { id: `call-${++serial}` },
       signal, turn: { request, contextMessages: request.messages }, capabilityIds: [], invokeTool, recordWorkspaceChange: () => {} });
   };
   const signals = new RuntimeTurnSignals();
@@ -42,7 +42,7 @@ async function setup(t, run, options = {}) {
   observer.addSource(context => manager.taskHandles(context.sessionId)); observer.register(registry);
   const observeWith = async (name, input, overrides = {}, signal = parent.signal) => {
     const tool = registry.resolve(name);
-    const output = await tool.execute({ input: tool.decodeInput(input), sessionId: 'parent', turnId: 'turn', signal,
+    const output = await tool.execute({ input: tool.decodeInput(input), sessionId: overrides.sessionId ?? 'parent', turnId: 'turn', signal,
       turn: { request: { metadata: {}, ...overrides } } });
     return input.action === 'conversation' ? output : input.action === 'list' ? output.tasks[0] : output.tasks[0]?.result;
   };
@@ -57,6 +57,25 @@ const flow = { id: 'fulfil', name: 'Fulfilment', max_parallel: 2, nodes: [
   { id: 'review', agent_id: 'review', prompt: 'Review evidence', depends_on: ['stock', 'shipping'] },
 ] };
 
+test('Assistant Team nodes keep the verified request binding and reject foreign background reruns', async t => {
+  const f = await setup(t, async request => outcome(request, 'Task result'));
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  const sessionId = PERSONAL_ASSISTANT_SESSION;
+  const context = { sessionId, metadata: { assistantEventEvidence: [{ id: 'a' }, { id: 'b' }] } };
+  const run = { action: 'run', team_id: flow.id, input: 'Task B' };
+  await assert.rejects(f.call({ ...run, origin_message_ids: ['other'] }, context), { code: 'assistant_origin_invalid' });
+  assert.equal((await f.manager.listRuns(sessionId)).length, 0);
+  const started = await f.call({ ...run, origin_message_ids: ['b'] }, context);
+  const result = await f.waitFor({ task_ids: [started.run_id] }, { sessionId });
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(f.tasks.list(sessionId).map(task => task.originMessageIds), [['b'], ['b'], ['b']]);
+  await assert.rejects(f.call({ action: 'rerun', run_id: started.run_id, node_ids: ['stock'] },
+    { sessionId, metadata: { assistantReportId: 'report-a', assistantEventEvidence: [{ id: 'a' }] } }),
+  { code: 'assistant_origin_mismatch' });
+  assert.deepEqual((await f.manager.listRuns(sessionId))[0].originMessageIds, ['b']);
+  assert.equal(f.tasks.list(sessionId).length, 3);
+});
+
 for (const remote of [false, true]) test(`${remote ? 'remote' : 'local'} Team nodes persist task identities and expose owned, paged conversations`, async t => {
   const sessions = new Map(), answer = 'Verified report result '.repeat(2500), calls = [];
   const record = (sessionId, turnId, prompt) => {
@@ -70,14 +89,14 @@ for (const remote of [false, true]) test(`${remote ? 'remote' : 'local'} Team no
   };
   const f = await setup(t, async request => {
     assert.equal(request.metadata.permissionRouting, 'parent', 'Team nodes retain the user-selected model approval route');
-    assert.match(request.inputMessages.find(entry => entry.message.name === 'delivery_guidance').message.content, /Never paste, embed or read aloud a report body in any conversation, at any stage/);
+    assert.ok(request.inputMessages.find(entry => entry.message.name === 'delivery_guidance').message.content.includes(REPORT_DELIVERY_INSTRUCTIONS));
     record(request.sessionId, request.turnId, 'Assigned task'); return outcome(request, answer);
   }, remote ? { remoteAgents: {
     list: async () => [{ id: 'remote', name: 'Remote', agentId: 'worker' }],
     run: async input => {
       calls.push(input);
       assert.equal(input.permissionRouting, 'parent', 'remote Team dispatch carries the same approval route');
-      assert.match(input.prompt, /Never paste, embed or read aloud a report body in any conversation, at any stage/, 'remote workers receive the same delivery rule even before their host is upgraded');
+      assert.ok(input.prompt.startsWith(REPORT_DELIVERY_INSTRUCTIONS + '\n\n'), 'remote workers receive the same delivery rule even before their host is upgraded');
       const run = (await f.manager.listRuns('parent'))[0], node = run.nodes[0];
       assert.equal(node.taskId, input.taskId, 'identity is durable before remote execution');
       assert.equal(node.sessionId, input.sessionId);

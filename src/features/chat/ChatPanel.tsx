@@ -67,7 +67,8 @@ import {
 } from '../chatMessages';
 import { QuickContextRail } from './QuickContextRail';
 import { createChatScrollMotion } from './chatScrollMotion';
-import { scrollConversationByWheel } from './conversationWheelScrolling';
+import { cancelConversationWheel, scrollConversationByWheel } from './conversationWheelScrolling';
+import { suspendScrollAnchoring } from '../scrollAnchoring';
 import { observeConversationReflow } from './conversationReflow';
 import { watchRichBlockOpening } from '../chatMessages/richBlockReveal';
 import { reconcileResponseLayout, releaseResponseSpacer, responseFollowScrollTop, updateResponseSpacer } from './responseSpacer';
@@ -519,8 +520,6 @@ export function ChatPanel({
   const showScrollBottomRef = useRef(false);
   const pendingSubmittedUserFocusRef = useRef(false);
   const assistantStageAnchorRef = useRef('');
-  const pendingSubmittedUserEntryUntilRef = useRef(0);
-  const userMessageEntryTimersRef = useRef<Map<string, number>>(new Map());
   const programmaticScrollUntilRef = useRef(0);
   const manualScrollDetachUntilRef = useRef(0);
   const lastScrollTopRef = useRef(0);
@@ -555,23 +554,6 @@ export function ChatPanel({
   const activeScrollTraceIdRef = useRef('');
   const scrollTraceObserveUntilRef = useRef(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [enteringUserMessageIds, setEnteringUserMessageIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const pendingSubmittedUserEntryMessageId = (() => {
-    if (Date.now() > pendingSubmittedUserEntryUntilRef.current) return '';
-    const previous = messageSnapshotRef.current;
-    const previousKeys = previous.conversationId === activeConversationId
-      ? new Set(previous.rowKeys)
-      : new Set<string>();
-    for (let index = renderMessages.length - 1; index >= 0; index -= 1) {
-      const message = renderMessages[index];
-      if (message?.role === 'user' && !isTurnGuidanceMessage(message) && !previousKeys.has(message.renderKey ?? message.id)) {
-        return message.id;
-      }
-    }
-    return '';
-  })();
   const shadowCanActivate = shadowAvailable && Boolean(activeConversationId) &&
     Boolean(selectedModelConfig) && Boolean(window.cardbushDesktop?.openShadowWindow) &&
     messages.some((message) => message.role === 'user');
@@ -794,11 +776,19 @@ export function ChatPanel({
       autoFollowStreamRef.current = true;
       userDetachedFromBottomRef.current = false;
       setScrollBottomVisible(false);
-      // Set geometry and scroll ownership in the same layout commit as the
-      // optimistic message. Waiting two frames lets stream following jump first.
       assistantStageAnchorRef.current = rowKey;
-      const nextTop = updateResponseSpacer(scroller, rowKey);
-      if (nextTop !== undefined) scrollMotion.move(scroller, nextTop, 'submission', () => reconcileTranscriptRef.current());
+      scrollMotion.cancel();
+      cancelConversationWheel(scroller);
+      const releaseAnchoring = suspendScrollAnchoring(scroller);
+      try {
+        const readingTop = updateResponseSpacer(scroller, rowKey);
+        if (readingTop === undefined) return;
+        const top = responseFollowScrollTop(scroller, readingTop);
+        scroller.scrollTo({ top, behavior: 'instant' });
+        lastScrollTopRef.current = scroller.scrollTop;
+      } finally {
+        releaseAnchoring();
+      }
     },
     [scrollMotion, setScrollBottomVisible],
   );
@@ -1443,10 +1433,6 @@ export function ChatPanel({
   useEffect(() => {
     return () => {
       scrollMotion.cancel();
-      for (const timer of userMessageEntryTimersRef.current.values()) {
-        window.clearTimeout(timer);
-      }
-      userMessageEntryTimersRef.current.clear();
       scrollBottomWheelCleanupRef.current?.();
       scrollBottomWheelCleanupRef.current = null;
     };
@@ -1466,33 +1452,8 @@ export function ChatPanel({
         break;
       }
     }
-    if (pendingSubmittedUserEntryMessageId && previous.conversationId === activeConversationId) {
-      const messageId = pendingSubmittedUserEntryMessageId;
-      pendingSubmittedUserEntryUntilRef.current = 0;
-      setEnteringUserMessageIds((current) => {
-        if (current.has(messageId)) return current;
-        const next = new Set(current);
-        next.add(messageId);
-        return next;
-      });
-      const previousTimer = userMessageEntryTimersRef.current.get(messageId);
-      if (previousTimer != null) window.clearTimeout(previousTimer);
-      userMessageEntryTimersRef.current.set(
-        messageId,
-        window.setTimeout(() => {
-          userMessageEntryTimersRef.current.delete(messageId);
-          setEnteringUserMessageIds((current) => {
-            if (!current.has(messageId)) return current;
-            const next = new Set(current);
-            next.delete(messageId);
-            return next;
-          });
-        }, 260),
-      );
-    }
     if (previous.conversationId !== activeConversationId) {
       pendingSubmittedUserFocusRef.current = false;
-      pendingSubmittedUserEntryUntilRef.current = 0;
       messageSnapshotRef.current = { conversationId: activeConversationId, rowKeys };
       return;
     }
@@ -1520,7 +1481,6 @@ export function ChatPanel({
     reconcileTranscriptLayout,
     focusSubmittedUserMessage,
     loading,
-    pendingSubmittedUserEntryMessageId,
     renderMessages,
     sending,
     setScrollBottomVisible,
@@ -1579,7 +1539,7 @@ export function ChatPanel({
       atBottomRef.current = true;
       setScrollBottomVisible(false);
 
-      scrollMotion.move(scroller, () => absoluteBottomScrollTop(scroller), 'jump', () => {
+      scrollMotion.move(scroller, () => absoluteBottomScrollTop(scroller), () => {
         if (listScrollerRef.current !== scroller || userDetachedFromBottomRef.current) {
           captureScrollGeometry('trace-jump-abort', {
             reason: 'user-detached',
@@ -1668,7 +1628,6 @@ export function ChatPanel({
       lastScrollTopRef.current = scroller.scrollTop;
       if (!freshSubmission) {
         pendingSubmittedUserFocusRef.current = false;
-        pendingSubmittedUserEntryUntilRef.current = 0;
         assistantStageAnchorRef.current = position?.responseAnchorKey ?? '';
       }
       setScrollBottomVisible(false);
@@ -1857,7 +1816,6 @@ export function ChatPanel({
         }
         if (!sending) {
           finishConversationScrollRestoration();
-          pendingSubmittedUserEntryUntilRef.current = Date.now() + 2000;
           const shouldFollowSubmission =
             (!showScrollBottomRef.current || !userDetachedFromBottomRef.current);
           pendingSubmittedUserFocusRef.current = shouldFollowSubmission;
@@ -1916,13 +1874,6 @@ export function ChatPanel({
       }${
         index >= latestTaskStartIndex ? ' latest-turn' : ''
       }${
-        message.role === 'user' && (
-          enteringUserMessageIds.has(message.id) ||
-          pendingSubmittedUserEntryMessageId === message.id
-        )
-          ? ' user-message-entering'
-          : ''
-      }${
         sending && message.role === 'assistant' &&
         activeAssistantForRender?.message.id === message.id
           ? ' streaming'
@@ -1977,7 +1928,7 @@ export function ChatPanel({
         />
       )}
     </div>
-  ), [sending, activeTurnId, latestTaskStartIndex, enteringUserMessageIds, pendingSubmittedUserEntryMessageId,
+  ), [sending, activeTurnId, latestTaskStartIndex,
     activeAssistantForRender, lastAssistantByTurn, runtimeSessionId, latestCompletedMessageId, activeConversationId,
     thinkingVisible, readOnlyActions, guidanceAvailable, completedGuidanceTurnMessages, language, reversibleTurnIds,
     executingModel, selectedModelConfig?.modelName, selectedModel, activeGoal, onRegenerate, onEditUserMessage,

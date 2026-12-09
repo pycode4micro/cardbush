@@ -1,8 +1,8 @@
 import { subagentControlSchema, remoteObservationSchema, subagentExecutionQueued, type SubagentControl,
   type SubagentTask, type SubagentInteractionCapabilities } from '@cardbush/bush-protocol';
-import { assertParentAgent } from './childAgentPolicy.js';
 import type { ToolHandlerContext } from './toolRegistry.js';
 import type { SubagentTaskStore } from './subagentTaskStore.js';
+import { assertParentAgent } from './childAgentPolicy.js';
 
 export interface SubagentInteractionAdapter {
   capabilities: SubagentInteractionCapabilities;
@@ -18,8 +18,8 @@ export class SubagentInteractions {
 
   capabilities(task: SubagentTask): SubagentInteractionCapabilities { return this.adapter(task).capabilities; }
 
-  async control(context: ToolHandlerContext<unknown>, value: SubagentControl): Promise<unknown> {
-    assertParentAgent(context.turn?.request);
+  async control(context: ToolHandlerContext<unknown>, value: SubagentControl, nested = false): Promise<unknown> {
+    if (!nested) assertParentAgent(context.turn?.request);
     context.signal?.throwIfAborted();
     const control = subagentControlSchema.parse(value);
     const task = this.tasks.get(context.sessionId, control.taskId);

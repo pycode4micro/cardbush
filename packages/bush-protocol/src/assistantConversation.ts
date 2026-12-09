@@ -61,7 +61,14 @@ export const conversationEntrySchema = z.object({
   }).strict()).max(64).optional(),
 }).strict();
 export type ConversationEntry = z.infer<typeof conversationEntrySchema>;
-export type AssistantReportIssue = { id: string; messageIds: string[]; taskIds: string[]; error: string };
+export type AssistantReportIssue = {
+  id: string;
+  messageIds: string[];
+  taskIds: string[];
+  error: string;
+  state?: 'empty_reply' | 'round_limit' | 'failed' | 'interrupted';
+  createdAt?: string;
+};
 /** Historical speech entries were private, including some saved with default visibility. */
 export function isAssistantPageMessage(entry: ConversationEntry) {
   return entry.visibility === 'conversation' && (entry.source !== 'voice' || entry.voiceMode !== undefined);

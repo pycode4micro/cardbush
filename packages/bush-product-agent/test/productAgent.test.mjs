@@ -93,16 +93,14 @@ test("builds one stable explicit product Turn for desktop and transport callers"
     assert.match(instructions, /do not repeat external side effects/);
     assert.doesNotMatch(instructions, /context_pressure|updates are supported/);
   }
-  assert.match(request.prefixMessages[0].content, /Before waiting on children or other background tasks, complete useful independent work/);
-  assert.match(request.prefixMessages[0].content, /reconcile child results before finishing/);
+  assert.match(request.prefixMessages[0].content, /Continue existing work under its original task identity/);
   assert.doesNotMatch(
     request.prefixMessages[0].content,
     /last-resort|prefer any purpose-built|use the direct read_file|chrome_devtools Tools as the primary route/i,
   );
   assert.doesNotMatch(request.prefixMessages[0].content, /consult_logic|learn_logic|\bLEM\b/);
   assert.doesNotMatch(request.metadata.subagentChildPrefixMessages[0].content, /consult_logic|learn_logic|\bLEM\b/);
-  assert.equal(request.prefixMessages.length, 3);
-  assert.equal(request.prefixMessages.at(-1).name, 'outcome_verification');
+  assert.equal(request.prefixMessages.length, 2);
   assert.equal(request.prefixMessages[1].name, "runtime_context");
   assert.doesNotMatch(request.prefixMessages[1].content, /Local date/);
   assert.match(request.prefixMessages[1].content, /Desktop: C:\\Users\\fixture\\Desktop/);

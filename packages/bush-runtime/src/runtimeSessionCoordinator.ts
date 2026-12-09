@@ -1,3 +1,4 @@
+import type { ForkContextPool } from './forkContext.js';
 import {
   taskPlanWaitingSchema,
   BUSH_MODEL_REQUEST_PROTOCOL,
@@ -241,8 +242,9 @@ export class RuntimeSessionCoordinator {
     });
   }
 
-  prepare(candidate: RuntimeSessionTurnRequest): PreparedSessionTurn {
+  prepare(candidate: RuntimeSessionTurnRequest, forks?: ForkContextPool): PreparedSessionTurn {
     const request = runtimeSessionTurnRequestSchema.parse(candidate);
+    if (forks) request.prefixMessages = forks.share(request.prefixMessages);
     const activeTurnId = this.#activeSessions.get(request.sessionId);
     if (activeTurnId) {
       throw Object.assign(new Error(`Session ${request.sessionId} already has active Turn ${activeTurnId}.`), { code: 'runtime_session_busy' });
@@ -276,6 +278,7 @@ export class RuntimeSessionCoordinator {
       protocol: BUSH_MODEL_REQUEST_PROTOCOL,
       messages: [...history, ...inputMessages.map(item => item.message)],
     });
+    if (forks) modelRequest.messages = forks.share(modelRequest.messages);
     const createdAt = this.#now();
     const prepared = {
       modelRequest,

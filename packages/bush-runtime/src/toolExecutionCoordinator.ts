@@ -24,7 +24,7 @@ import { BUSH_TOOL_CALL_PROTOCOL } from "@cardbush/bush-protocol";
 import { settleAtAbort } from "./abortSettlement.js";
 import type { PluginHookResult } from './pluginExtensions.js';
 import { pluginCommandDeniesTool } from './pluginCommandTools.js';
-import { childAgentToolDenial } from './childAgentPolicy.js';
+import { childAgentToolDenial, isChildDelegationApproval } from './childAgentPolicy.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
 import { webToolDenial } from './webToolPolicy.js';
 import { ToolResourceScheduler, toolResourceScheduler } from './toolResourceScheduler.js';
@@ -367,14 +367,15 @@ export class ToolExecutionCoordinator {
         const outsideParentScope = request.outsideParentScope && (!parent || !this.#capabilities?.hasAll(parent.sessionId, permissionGrantKeys(request)));
         const permission = outsideParentScope ? { ...request, requiresHuman: true } : request;
         const humanRequired = permission.requiresHuman === true;
-        const fullControl = !humanRequired && turn?.request.permissionMode === "all_free";
+        const parentRequired = isChildDelegationApproval(permission);
+        const fullControl = !parentRequired && !humanRequired && turn?.request.permissionMode === "all_free";
         const capabilitySessionId = this.#capabilitySessionId ?? identity.sessionId;
         const grantKeys = permissionGrantKeys(permission);
         const turnGrant = admission.request.reuseApprovalForTurn
           ? JSON.stringify([identity.sessionId, identity.turnId, grantKeys]) : undefined;
         if (fullControl) {
           capabilityIds = [...admission.request.capabilityIds];
-        } else if (turnGrant ? this.#turnGrants.has(turnGrant) : this.#capabilities?.hasAll(capabilitySessionId, grantKeys)) {
+        } else if (!parentRequired && (turnGrant ? this.#turnGrants.has(turnGrant) : this.#capabilities?.hasAll(capabilitySessionId, grantKeys))) {
           capabilityIds = [...admission.request.capabilityIds];
         } else {
           if (turn?.request.metadata.pluginAgentDontAsk === true) return failedResult('plugin_agent_permission_denied', 'This Agent is configured to deny requests that need additional permission.', actionManifest, {}, 'permission');
@@ -384,7 +385,7 @@ export class ToolExecutionCoordinator {
             const hookPermission = await hooks?.permission?.({ toolCall, input: parsedArguments, reason: admission.request.reason, signal });
             if (hookPermission) hookResult.messages.push(...hookPermission.messages);
             if (hookPermission?.permissionDecision === 'deny') return failedResult('plugin_hook_permission_rejected', hookPermission.blocked ?? 'Permission denied by a trusted hook.', actionManifest, {}, 'permission');
-            approvedByHook = !humanRequired && hookPermission?.permissionDecision === 'allow';
+            approvedByHook = !parentRequired && !humanRequired && hookPermission?.permissionDecision === 'allow';
             answer = approvedByHook
               ? { decision: 'allow_once', grantedCapabilityIds: [...admission.request.capabilityIds] }
               : await requestPermission(permission);

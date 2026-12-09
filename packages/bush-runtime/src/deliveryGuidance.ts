@@ -1,12 +1,12 @@
-import { REPORT_DELIVERY_INSTRUCTIONS, withoutReportDeliveryPreface, type ModelMessage } from '@cardbush/bush-protocol';
+import { containsReportDeliveryPolicy, withoutReportDeliveryPreface, type ModelMessage } from '@cardbush/bush-protocol';
 
 export function isDeliveryGuidance(message: ModelMessage): message is Extract<ModelMessage, { role: 'user' }> {
   return message.role === 'user' && message.name === 'delivery_guidance' && message.visibility === 'internal';
 }
 
-export function hasDeliveryPolicy(messages: readonly ModelMessage[], policy: string): boolean {
+export function hasReportDeliveryPolicy(messages: readonly ModelMessage[]): boolean {
   return messages.some(message => (message.role === 'system' || message.role === 'developer' || isDeliveryGuidance(message))
-    && message.content.includes(policy));
+    && containsReportDeliveryPolicy(message.content));
 }
 
 export function withoutReportDeliveryPolicy(message: ModelMessage): ModelMessage {
@@ -16,10 +16,12 @@ export function withoutReportDeliveryPolicy(message: ModelMessage): ModelMessage
 }
 
 export function projectReportDeliveryPrefix(messages: ModelMessage[]): ModelMessage[] {
-  let seen = hasDeliveryPolicy(messages.filter(message => !isDeliveryGuidance(message)), REPORT_DELIVERY_INSTRUCTIONS);
-  return messages.flatMap(message => {
-    if (!isDeliveryGuidance(message) || !message.content.startsWith(REPORT_DELIVERY_INSTRUCTIONS)) return [message];
+  let seen = hasReportDeliveryPolicy(messages.filter(message => !isDeliveryGuidance(message)));
+  return messages.flatMap<ModelMessage>(message => {
+    if (!isDeliveryGuidance(message)) return [message];
+    const remaining = withoutReportDeliveryPreface(message.content);
+    if (remaining === message.content) return [message];
     if (!seen) { seen = true; return [message]; }
-    return message.content === REPORT_DELIVERY_INSTRUCTIONS ? [] : [withoutReportDeliveryPolicy(message)];
+    return remaining ? [{ ...message, content: remaining }] : [];
   });
 }

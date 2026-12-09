@@ -44,7 +44,7 @@ export const realtimeAgentTools = [...conversationalSubagentTools.map(({ name, d
   type: 'function', name, description, parameters: inputSchema,
 })), hangUp, recallConversation];
 export const realtimeExecutionInstructions = renderPromptTemplate('realtime-execution-instructions', {
-  reportConversationPolicy: renderPromptTemplate('report-conversation-policy'),
+  reportConversationPolicy: renderPromptTemplate('assistant-report'),
 });
 
 export function realtimeConversationInstructions(settings: Pick<RealtimeVoiceSettings, 'instructions'>): string {

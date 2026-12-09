@@ -1,5 +1,4 @@
 @media (prefers-reduced-motion: reduce) {
-  :where(html:not([data-motion-preference="off"])) .message-list-item.user-message-entering .user-bubble,
   :where(html:not([data-motion-preference="off"])) .assistant-thinking,
   :where(html:not([data-motion-preference="off"])) .assistant-thinking-process.running-mask .assistant-thinking-label,
   :where(html:not([data-motion-preference="off"])) .message-actions button.feedback-pop,

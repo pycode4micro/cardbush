@@ -10,7 +10,6 @@ import { ModelProviderRegistry, createModelProvider } from '@cardbush/bush-provi
 import { createProductAgentTurnRequest } from '@cardbush/bush-product-agent';
 import { PERSONAL_ASSISTANT_SESSION, assistantProfileSchema } from '@cardbush/bush-protocol';
 import { unprotectConfiguration } from '@cardbush/platform/credentials';
-import { ConversationJournal } from '../packages/bush-runtime/dist/conversationJournal.js';
 
 if (!process.argv.includes('--run')) throw Error('Pass --run to call the configured DeepSeek API.');
 const configPath = resolve(process.env.BUSH_LIVE_MODEL_CONFIG_PATH || join(process.env.APPDATA || '', 'cardbush/product-host/config/models.json'));
@@ -244,8 +243,11 @@ async function scenario(name, advanced, ordinaryChat = false) {
     assert.ok(executions.some(entry => entry.sessionId !== sessionId && entry.name === 'read_file' && entry.status === 'returned'), 'real child reads with the real file tool');
     assert.equal(await readFile(source, 'utf8'), sourceContent, 'read-only source stays unchanged');
     await Promise.all(ordinaryRuns);
+    // Assistant keeps isolated report exchanges on disk after publication.
+    // Read both the foreground and report appends exactly once.
     const history = ordinaryChat ? sessions.snapshot(sessionId).turns.flatMap(turn => turn.messages.map(record => record.message))
-      : new ConversationJournal(join(dataRoot, 'conversation-journal')).modelHistory(sessionId).read().messages;
+      : (await readFile(join(dataRoot, 'conversation-journal', digest(sessionId) + '.model.jsonl'), 'utf8')).split('\n')
+        .filter(Boolean).map(line => JSON.parse(line)).flatMap(event => event.type === 'append' ? event.messages : []);
     if (ordinaryChat) assert.deepEqual(history.filter(message => message.role === 'assistant' && !message.toolCalls.length && message.content.trim()).map(message => message.content),
       parents().filter(request => !request.tools.length && request.text.trim()).map(request => request.text), 'all observed ordinary replies are committed once');
     const calls = history.flatMap(message => message.role === 'assistant' ? message.toolCalls : []);

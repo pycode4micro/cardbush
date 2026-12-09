@@ -2,7 +2,6 @@ import {
   BUSH_CONTEXT_SNAPSHOT_PROTOCOL,
   contextSnapshotSchema,
   modelMessageSchema,
-  REPORT_DELIVERY_INSTRUCTIONS,
   type ContextSnapshot,
   type ModelMessage,
   type SessionSnapshot,
@@ -14,7 +13,7 @@ import { isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
 import { preparedToolHandoffText, preparedToolHandoffEvidence } from './preparedToolHandoff.js';
 import { isRecordedToolHandoff, recordedToolHandoffMessages } from './recordedToolHandoff.js';
 import { conversationHistoryLocator, type ContextHistoryReference } from './conversationHistory.js';
-import { hasDeliveryPolicy, withoutReportDeliveryPolicy } from './deliveryGuidance.js';
+import { hasReportDeliveryPolicy, withoutReportDeliveryPolicy } from './deliveryGuidance.js';
 
 export interface AssembleContextInput {
   session: SessionSnapshot;
@@ -137,7 +136,7 @@ export function assembleContextProjection(input: AssembleContextInput): {
 } {
   const prefix = (input.prefix ?? []).map((message) => modelMessageSchema.parse(message));
   const current = (input.current ?? []).map((message) => modelMessageSchema.parse(message));
-  const reportPolicyInContext = hasDeliveryPolicy([...prefix, ...current], REPORT_DELIVERY_INSTRUCTIONS);
+  const reportPolicyInContext = hasReportDeliveryPolicy([...prefix, ...current]);
   const lastSequence = input.session.turns.at(-1)?.turnSequence ?? 0;
   const through = input.throughTurnSequence ?? lastSequence;
   if (!Number.isInteger(through) || through < 0 || through > lastSequence) {

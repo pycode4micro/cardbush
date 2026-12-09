@@ -2,6 +2,15 @@ import type { RuntimeSessionTurnRequest, SessionSnapshot, SessionMessage, ChildE
 import { childExecutionFacts } from './teamSubmission.js';
 import { capPermissionMode, childAgentAssignmentText } from '@cardbush/bush-protocol';
 
+/** Intersect with live capabilities while keeping the original provider order. */
+export function continuedChildTools(saved: RuntimeSessionTurnRequest, current: RuntimeSessionTurnRequest['tools']) {
+  const live = new Map(current.map(tool => [tool.name, tool]));
+  return saved.tools.flatMap(tool => {
+    const definition = live.get(tool.name);
+    return definition ? [definition] : [];
+  });
+}
+
 export function childConversationReadHint(taskId?: string): string {
   const target = taskId ? JSON.stringify(taskId) : 'task_id';
   return `Use tasks(action="conversation", task_ids=[${target}]) and conversation.nextCursor for ordered child inputs and final replies. If conversation is absent from the declared actions, load get_tool_schema(name="tasks") and use call_tool with the current schema.`;
@@ -10,12 +19,11 @@ export function childConversationReadHint(taskId?: string): string {
 /** A human continuation stays in the child identity and its original execution boundary. */
 export function continueChildConversation(input: RuntimeSessionTurnRequest, saved: RuntimeSessionTurnRequest): RuntimeSessionTurnRequest {
   if (saved.sessionId !== input.sessionId || saved.metadata.agentRole !== 'child') throw new Error('The original child execution configuration is unavailable.');
-  const originalTools = new Set(saved.tools.map(tool => tool.name));
   return { ...saved, requestId: input.requestId, turnId: input.turnId,
     model: input.model, providerBinding: input.providerBinding, reasoningEffort: input.reasoningEffort,
     inputMessages: input.inputMessages.map(entry => ({ ...entry, metadata: { ...entry.metadata, subagentAuthor: 'user' } })),
     supersession: input.supersession,
-    tools: input.tools.filter(tool => originalTools.has(tool.name)),
+    tools: continuedChildTools(saved, input.tools),
     permissionMode: capPermissionMode(input.permissionMode, saved.permissionMode),
     sessionMetadata: { ...saved.sessionMetadata, agentRole: 'child' },
     metadata: { ...saved.metadata, individuation: input.metadata.individuation, subagentUserContinuation: true,

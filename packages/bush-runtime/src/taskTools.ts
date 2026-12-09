@@ -93,7 +93,7 @@ export class RuntimeTaskTools {
         action: 'await', offset: 0, limit: TASK_BATCH_LIMIT } }, context.input.task_ids?.length === 0),
     });
     registry.register({
-      definition: { name: 'tasks', description: 'Manage owned task executions, not reusable agent definitions. Creates no work. list defaults to active or unresolved tasks; scope=all includes history. inspect reads results/progress for explicit status requests and recovery. conversation pages one child’s ordered inputs/final replies via nextCursor, excluding private reasoning/tool logs. All but list require task_ids. after skips unchanged results. stop uses normal permissions; cancel_observation removes only a subscription. Let automatic child results arrive and use await for work requiring an explicit wait; do not poll or restart pending work.', inputSchema: z.toJSONSchema(schema, { io: 'input' }) },
+      definition: { name: 'tasks', description: 'Read or control owned task executions. list defaults to active or unresolved tasks; scope=all includes history. inspect returns current progress or results. conversation pages one child’s ordered inputs and final replies via nextCursor, excluding private reasoning and tool logs. All but list require task_ids. after skips unchanged results. stop is a stop request; cancel_observation removes only a subscription. Automatic delivery does not require polling.', inputSchema: z.toJSONSchema(schema, { io: 'input' }) },
       projectModelDefinition: (definition, scope) => !scope.canRecall ? definition : presentTool(definition, {
         actions: ['list', 'inspect', 'stop'],
         fields: ['action', 'scope', 'task_ids', 'node_ids', 'after', 'offset', 'limit'],

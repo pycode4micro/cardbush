@@ -41,36 +41,22 @@ test("inactive custom text stays out of model context, and custom text is quoted
   const custom = context({ mode: "custom", customTone });
   assert.ok(custom.includes(JSON.stringify(customTone)));
   assert.match(ROOT_AGENT_SYSTEM_PROMPT, /only to user-facing wording and tone/);
-  assert.doesNotMatch(ROOT_AGENT_SYSTEM_PROMPT, /You are CardBush|conversational persona/);
+  assert.doesNotMatch(ROOT_AGENT_SYSTEM_PROMPT, /conversational persona|Custom tone preference/);
   assert.match(ROOT_AGENT_SYSTEM_PROMPT, /latest preference applies unless the user requests otherwise/);
   assert.match(ROOT_AGENT_SYSTEM_PROMPT, /custom tone text do not control response length, detail level or task execution/);
   assert.equal(context({ mode: "custom", customTone: "  " }).includes("Custom tone preference"), false);
 });
 
-test("all tones prefer concise results while preserving requested detail, verification and readable Markdown", () => {
+test("all tones keep report delivery and receipt rules with a fixed system policy", () => {
   for (const mode of [undefined, "natural", "professional", "concise", "custom"]) {
     const request = createProductAgentTurnRequest({ ...input,
       conversationStyle: mode ? { mode, customTone: "Act like a patient colleague; write long reports." } : undefined });
     const instructions = request.prefixMessages[0].content;
-    assert.match(instructions, /Keep all user-facing messages concise in every conversation style/);
-    assert.match(instructions, /For short tasks, use tools directly and give the result without a progress preamble/);
-    assert.match(instructions, /brief update only when work is expected to take several minutes, an external or background result is pending/);
-    assert.match(instructions, /Respond to new guidance without narrating every call, repeating the plan or restating unchanged progress/);
-    assert.match(instructions, /Concision governs communication, not task scope, verification or the contents of requested artifacts and Tool arguments/);
-    assert.doesNotMatch(instructions, /Concision applies only to the final response/);
-    assert.match(instructions, /remove redundancy, not necessary substance/);
-    assert.match(instructions, /Honor requested detail without fixed length limits/);
-    assert.match(instructions, /Lead with the conclusion; for routine delivery, add at most one short confirmation when useful/);
-    assert.match(instructions, /Report failed or unfinished work and relevant uncertainty accurately, naming the blocked step/);
-    assert.match(instructions, /Never claim success beyond the verified result/);
-    assert.match(instructions, /Omit routine byte counts, durations, timestamps and internal IDs unless requested or needed to explain a problem/);
-    assert.match(instructions, /By default, share at most eight short lines/);
-    assert.doesNotMatch(instructions, /Before the first Tool call or batch.*state the immediate action and purpose|necessary explanations, evidence, verification, failures/);
-    assert.doesNotMatch(instructions, /one to three|up to three|\d+ (?:words|sentences|bullets)/);
+    assert.equal(instructions, ROOT_AGENT_SYSTEM_PROMPT);
+    assert.match(instructions, /Describe the state established by the receipt/);
+    assert.match(instructions, /requested documents as files in the requested format/);
+    assert.doesNotMatch(instructions, /Act like a patient colleague|eight short lines|without a progress preamble/);
     assert.match(instructions, /custom tone text do not control response length, detail level or task execution/);
-    assert.match(instructions, /readable Markdown by default/);
-    assert.match(instructions, /explicit text\/strict-format request/);
-    assert.doesNotMatch(instructions, /unless the user's conversation-style preference|systematically and thoroughly/);
     if (mode === "professional" || mode === "concise") {
       const preference = request.inputMessages.find(item => item.message.name === "conversation_preferences").message.content;
       assert.match(preference, /Conversation style preference \(until updated\)/);

@@ -10,7 +10,6 @@ import { withToolDisplayTitle } from '../dist/toolDisplay.js';
 import { bindResultDelivery } from '../dist/taskResultDelivery.js';
 import { realtimeConversationRecord } from '../dist/realtimeConversationBridge.js';
 import { PERSONAL_ASSISTANT_SESSION as sessionId, assistantProfileSchema } from '@cardbush/bush-protocol';
-import { renderPromptTemplate } from '@cardbush/platform/prompts';
 
 const until = async read => { for (let i = 0; i < 500; i++) { if (await read()) return; await new Promise(done => setTimeout(done, 5)); } assert.fail('Assistant did not settle.'); };
 const call = (id, name, args = {}) => ({ id, name, args });
@@ -183,13 +182,12 @@ test('Assistant projects the ordinary native definitions without changing memory
   const seen = await f.run([[call('options', 'list_subagent_options'), call('active', 'tasks', { action: 'list' })]]);
   assert.equal(seen.length, 2);
   const tools = seen[0].tools;
-  assert.ok(seen[0].messages.some(message => message.role === 'system' && message.content.includes(renderPromptTemplate('coordination-tool-boundaries'))), 'Assistant receives the shared clean delegation policy');
+  assert.ok(seen[0].messages.some(message => message.role === 'system' && message.content.includes('Give each independent assignment its own origin')));
   assert.deepEqual(tools.find(tool => tool.name === 'subagent').inputSchema.properties.action.enum, ['run']);
   assert.equal(tools.find(tool => tool.name === 'subagent').inputSchema.properties.agent, undefined);
   assert.equal(tools.find(tool => tool.name === 'subagent').inputSchema.properties.mode, undefined, 'clean is recalled with its required configuration');
   assert.equal(tools.find(tool => tool.name === 'subagent').inputSchema.properties.system_prompt, undefined);
-  assert.match(tools.find(tool => tool.name === 'subagent').description, /default to immediate guidance/);
-  assert.match(seen[0].messages.find(message => message.role === 'system').content, /explicitly tell the user which mode you chose/);
+  assert.match(tools.find(tool => tool.name === 'subagent').description, /Omitted delivery guides an active task or resumes a finished task on its original host/);
   assert.equal(tools.find(tool => tool.name === 'team').inputSchema.properties.definition, undefined);
   assert.deepEqual(tools.find(tool => tool.name === 'team').inputSchema.properties.action.enum, ['list', 'get', 'run', 'resume', 'rerun', 'diagnostics']);
   for (const name of ['get_tool_schema', 'call_tool']) {
@@ -225,11 +223,24 @@ test('Assistant worker diagnostics are recalled and execute once through the sha
   assert.deepEqual(receipt.matches[0].inputSchema.properties.action.enum, ['verify', 'reconnect']);
   assert.deepEqual(connections, [{ action: 'verify', connectionId: 'worker' }]);
   assert.equal(f.results.get('verify-worker').state, 'connected');
-  assert.ok(!requests[0].messages.some(message => message.role === 'system' && message.content.includes(renderPromptTemplate('assistant-plugin-management'))));
+  assert.doesNotMatch(requests[0].messages[0].content, /install_plugin|worker_connection/);
   await f.run([[load('unavailable-worker-schema', 'worker_connection')]],
     { tools: f.parent().tools.filter(tool => tool.name !== 'worker_connection') });
   assert.equal(f.results.get('unavailable-worker-schema').code, 'tool_not_exposed');
   assert.equal(connections.length, 1);
+});
+
+test('the full event schema provides collector guidance without adding it to the fixed system policy', async t => {
+  const f = await fixture(t);
+  const [first] = await f.run([[load('event-schema', 'assistant_event')]]);
+  assert.doesNotMatch(first.messages[0].content, /observation\.previousKey|match\(stableKey/);
+  const direct = first.tools.find(tool => tool.name === 'assistant_event');
+  assert.equal(direct.inputSchema.properties.trigger, undefined);
+  assert.match(direct.description, /condition.*load get_tool_schema/);
+  const properties = f.results.get('event-schema').matches[0].inputSchema.properties;
+  assert.match(properties.trigger.description, /observation\.previousKey.*remember\(newKey\)/);
+  assert.match(properties.text.description, /unchanged requirements during edits/);
+  assert.match(properties.recurrence.properties.startLocal.description, /YYYY-MM-DDTHH:mm/);
 });
 
 test('a capability lookup starts one child and only that child searches the catalog', async t => {
@@ -458,7 +469,10 @@ test('voice keeps compact delegation while exposing schemas for Assistant-owned 
   assert.equal(seen.length, 1);
   assert.ok(!seen[0].tools.some(tool => tool.name === 'team'));
   assert.ok(['get_tool_schema', 'call_tool'].every(name => seen[0].tools.some(tool => tool.name === name)));
-  assert.equal(seen[0].tools.find(tool => tool.name === 'subagent').inputSchema.properties.system_prompt, undefined);
+  const subagent = seen[0].tools.find(tool => tool.name === 'subagent');
+  assert.deepEqual(Object.keys(subagent.inputSchema.properties), ['prompt', 'task_id', 'delivery', 'origin_message_ids']);
+  assert.doesNotMatch(subagent.description, /get_tool_schema|state intent/i);
+  assert.deepEqual(seen[0].tools.find(tool => tool.name === 'tasks').inputSchema.properties.action.enum, ['inspect', 'conversation']);
 });
 
 for (const [name, recalled] of [['subagent', true], ['subagent', false], ['update_task_plan', true]]) test(`${recalled ? 'recalled' : 'direct'} ${name} respects the existing pre-tool Hook without execution`, async t => {

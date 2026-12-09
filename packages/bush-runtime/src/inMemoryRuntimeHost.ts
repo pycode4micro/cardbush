@@ -5,7 +5,7 @@ import type { RuntimeGuidanceRequest } from '@cardbush/bush-protocol';
 import { remoteAgentFacts, registerSandboxEnvironment, registerTerminalEnvironment } from './environmentResources.js';
 import { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import { ASSISTANT_CONVERSATION_COMMAND, assistantConversationRequestSchema } from '@cardbush/bush-protocol';
-import { readUserPrompt, promptContextMetadata, OUTCOME_VERIFICATION_INSTRUCTIONS, OUTCOME_VERIFICATION_MESSAGE, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import { readUserPrompt, promptContextMetadata, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, registeredAgentSchema, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
 import { RegisteredAgentStore, registeredAgentProfile, validateRegisteredHooks } from './registeredAgents.js';
 import { TeamWorkflowManager } from './teamWorkflow.js';
@@ -20,7 +20,7 @@ import { FRIENDS_COMMAND, FRIENDS_SESSION, type FriendsSnapshot } from '@cardbus
 import { AssistantManagement } from './assistantManagement.js';
 import { ConversationJournal } from './conversationJournal.js';
 import { restoreSessionModelPolicy, systemPolicyIdentity } from './sessionModelPolicy.js';
-import { hasDeliveryPolicy, isDeliveryGuidance, projectReportDeliveryPrefix, withoutReportDeliveryPolicy } from './deliveryGuidance.js';
+import { hasReportDeliveryPolicy, isDeliveryGuidance, projectReportDeliveryPrefix, withoutReportDeliveryPolicy } from './deliveryGuidance.js';
 import { executionWorkspace, isSshExecution, sshExecutionTools, sshTerminalTools } from './workspaceExecutionMode.js';
 import { uiText } from '@cardbush/platform/i18n';
 import { withToolDisplayTitle } from './toolDisplay.js';
@@ -230,6 +230,7 @@ import {
 } from "./subagentTool.js";
 import { SubagentTaskStore } from "./subagentTaskStore.js";
 import { SubagentResumeStore } from './subagentResumeStore.js';
+import { ForkContextPool } from './forkContext.js';
 import { BackgroundToolCalls } from './backgroundToolCalls.js';
 import { RuntimeTurnSignals, type TurnWakeReason } from './turnSignals.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
@@ -443,6 +444,7 @@ export class InMemoryRuntimeHost {
   readonly #remoteAgents?: InMemoryRuntimeHostOptions['remoteAgents'];
   #voiceMaintenance = new Map<string, AbortController>();
   readonly #subagentResume: SubagentResumeStore;
+  readonly #forkContexts = new ForkContextPool();
   readonly #registeredAgents: RegisteredAgentStore;
   readonly #teams: TeamWorkflowManager;
   readonly #backgroundTools: BackgroundToolCalls;
@@ -566,6 +568,8 @@ export class InMemoryRuntimeHost {
         options.onAssistantAttention?.({ id: entry.id, text: entry.content.slice(0, 500), interaction: false });
     }), {
       provider: this.#provider, checkpoint: () => this.#toolRegistry.definitions().find(tool => tool.name === 'checkpoint_context')!,
+      // Continue recording teardown receipts, then let the next Runtime deliver them.
+      shuttingDown: () => this.#shuttingDown,
       wait: (milliseconds, signal) => this.#wait(milliseconds, signal),
       releaseTurnResources: (sessionId, turnId) => this.#toolTurnResources.release(sessionId, turnId),
       onMaintenanceError: options.onRecoveryError,
@@ -733,7 +737,7 @@ export class InMemoryRuntimeHost {
     this.#createPermissionId = options.createPermissionId;
     this.#recovery = new RuntimeRecoveryCoordinator({
       eventLog: this.#eventLog,
-      checkpoints: options.checkpointStore ?? new InMemoryRuntimeCheckpointStore(),
+      checkpoints: options.checkpointStore ?? new InMemoryRuntimeCheckpointStore(this.#forkContexts),
       now: options.checkpointNow,
     });
     this.#onRecoveryError = options.onRecoveryError;
@@ -773,7 +777,7 @@ export class InMemoryRuntimeHost {
           fetch: options.pythonDependencyFetch, loadSandbox: options.loadCommandSandbox });
       }
     }
-    this.#subagentResume = new SubagentResumeStore(options.dataRoot ? join(runtimeDataRoot, 'subagent-context') : undefined);
+    this.#subagentResume = new SubagentResumeStore(options.dataRoot ? join(runtimeDataRoot, 'subagent-context') : undefined, this.#forkContexts);
     this.#registeredAgents = new RegisteredAgentStore(options.dataRoot ? join(runtimeDataRoot, 'registered-agents') : undefined);
     this.#backgroundTools = new BackgroundToolCalls(this.#toolRegistry, (session, turn, id, result) =>
       this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result),
@@ -785,7 +789,7 @@ export class InMemoryRuntimeHost {
       DEFAULT_SUBAGENT_PERMISSION_POLICY;
     const localChildren = new LocalSubagentInteractions(this.#subagentTasks, this.#eventLog, {
       answerQuestion: (sessionId, turnId, selectionId, text) => this.#solutions.answer({ sessionId, turnId, selectionId, kind: 'text', text }),
-      answerPermission: answer => this.#answerPermission(answer),
+      answerPermission: answer => this.#answerPermission(answer, true),
       hasPermission: (session, turn, id) => [...this.#toolLoops].some(loop => loop.matches(session, turn) && loop.hasPendingPermission(id)),
       stop: (sessionId, turnId) => this.sendCommand({ kind: STOP_RUNTIME_TURN_COMMAND, payload: { sessionId, turnId } }),
     });
@@ -815,10 +819,10 @@ export class InMemoryRuntimeHost {
             : { status: 'stopped' as const, finalResponse: '', errorMessage: 'Local child was interrupted by a runtime restart; no work was replayed.', usage: task.usage };
           this.#subagentTasks.finish({ parentSessionId: task.parentSessionId, taskId: task.taskId, ...result });
         },
-        onInteraction: (parentSessionId, taskId, observation) => {
+        onInteraction: (parentSessionId, taskId, observation, controlTool) => {
           const assistantTask = parentSessionId === PERSONAL_ASSISTANT_SESSION ? this.#subagentTasks.get(parentSessionId, taskId) : undefined;
           for (const interaction of observation.interactions) {
-            const content = `${renderPromptTemplate('child-interaction-instructions', { taskId })}\n${JSON.stringify(interaction)}`;
+            const content = `${renderPromptTemplate('child-interaction-instructions', { taskId, controlTool })}\n${JSON.stringify(interaction)}`;
             if (assistantTask) {
               if (interaction.kind === 'question' || interaction.authority === 'parent_delegate')
                 this.#assistant.notifyChildInteraction(assistantTask, interaction.interactionId, content);
@@ -827,6 +831,7 @@ export class InMemoryRuntimeHost {
           }
         },
         readChildConversation: sessionId => this.#childConversation(sessionId),
+        forkContexts: this.#forkContexts,
         saveChildRequest: request => this.#subagentResume.save(request),
         loadChildRequest: session => this.#sessions.hasSession(session) ? this.#subagentResume.load(session) : Promise.resolve(undefined),
         eventWorkSignal: request => this.#assistantEvents.workSignal(request),
@@ -2142,17 +2147,14 @@ export class InMemoryRuntimeHost {
     options: { signal?: AbortSignal; parentWorkspaceAuthority?: ParentWorkspaceAuthority },
   ): Promise<RuntimeEvent> {
     const candidate = runtimeSessionTurnRequestSchema.parse(input);
+    const forks = candidate.metadata.agentRole === 'child' && candidate.metadata.subagentMode === 'fork' ? this.#forkContexts : undefined;
     const savedPolicy = this.#sessions.modelContract(candidate.sessionId);
     restoreSessionModelPolicy(candidate, savedPolicy);
     const delivery = candidate.inputMessages.find(({ message }) => isDeliveryGuidance(message));
     if (delivery) {
       candidate.prefixMessages = projectReportDeliveryPrefix(candidate.prefixMessages);
-      const child = candidate.metadata.agentRole === 'child';
-      if (child && !hasDeliveryPolicy(candidate.prefixMessages, OUTCOME_VERIFICATION_INSTRUCTIONS)) {
-        candidate.prefixMessages.push({ ...OUTCOME_VERIFICATION_MESSAGE });
-      }
-      if (!hasDeliveryPolicy(candidate.prefixMessages, REPORT_DELIVERY_INSTRUCTIONS) &&
-        (child || savedPolicy?.policyId === 'cardbush.product' || hasDeliveryPolicy([delivery.message], REPORT_DELIVERY_INSTRUCTIONS))) {
+      if (!hasReportDeliveryPolicy(candidate.prefixMessages) &&
+        (candidate.metadata.agentRole === 'child' || savedPolicy?.policyId === 'cardbush.product' || hasReportDeliveryPolicy([delivery.message]))) {
         // A clean or previously bound system keeps its original role and text.
         candidate.prefixMessages.push({ role: 'user', name: 'delivery_guidance', visibility: 'internal', content: REPORT_DELIVERY_INSTRUCTIONS });
       }
@@ -2229,9 +2231,7 @@ export class InMemoryRuntimeHost {
       }
       candidate.tools = [...candidate.tools, maintenanceTool];
     }
-    const prepared = this.#sessions.prepare(
-      candidate,
-    );
+    const prepared = this.#sessions.prepare(candidate, forks);
     const conversation = this.#conversations.begin(candidate, input);
     const memorySettings = normalizeIndividuation(candidate.metadata.individuation);
     // Persist exactly what is sent. New inbox observations never replace old history.
@@ -2306,6 +2306,9 @@ export class InMemoryRuntimeHost {
   ): Promise<RuntimeEvent> {
     const parsed = modelRequestSchema.parse(input);
     const request = resolveModelRequestContextLimits(options.internalTask ? parsed : await this.#bridgePlugins.prepare(parsed, options.signal));
+    if (request.metadata.agentRole === 'child' && request.metadata.subagentMode === 'fork') {
+      request.messages = this.#forkContexts.share(request.messages);
+    }
     delete request.metadata.mcpDiscoveredToolNames;
     delete request.metadata.mcpDiscoveredToolVersions;
     delete request.metadata.mcpModelToolSnapshot;
@@ -4955,7 +4958,7 @@ export class InMemoryRuntimeHost {
     };
   }
 
-  #answerPermission(answer: RuntimePermissionAnswer): RuntimePermissionAnswer {
+  #answerPermission(answer: RuntimePermissionAnswer, parentDecision = false): RuntimePermissionAnswer {
     if (this.#assistantManagement.hasPermission(answer.permissionId)) return this.#assistantManagement.answerPermission(answer);
     const matches = [...this.#toolLoops].filter((toolLoop) =>
       toolLoop.hasPendingPermission(answer.permissionId),
@@ -4965,7 +4968,7 @@ export class InMemoryRuntimeHost {
         `Permission ${answer.permissionId} is ambiguous across active Turns.`,
       );
     }
-    if (matches.length === 1) return matches[0].answerPermission(answer);
+    if (matches.length === 1) return matches[0].answerPermission(answer, parentDecision);
     throw Object.assign(new Error(`Permission ${answer.permissionId} is not pending.`), { code: 'permission_not_pending' });
   }
 

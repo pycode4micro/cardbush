@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { individuationPreferenceText, OUTCOME_VERIFICATION_MESSAGE, REPORT_DELIVERY_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import { individuationPreferenceText, REPORT_DELIVERY_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import {
   buildChildTurnRequest, CacheChainTracker, inheritedChildMessages, InMemoryRuntimeHost,
   SubagentTaskStore, ToolExecutionCoordinator, ToolRegistry, registerSubagentTool,
@@ -38,7 +38,6 @@ test('inherited child input extends the exact cached prefix with frozen definiti
       { role: 'system', content: `Shared system instructions.\n\n${REPORT_DELIVERY_INSTRUCTIONS}` },
       { role: 'user', name: 'global_instructions', content: 'User AGENTS.md preferences.' },
       { role: 'developer', name: 'runtime_context', content: 'Workspace: C:/fixture' },
-      OUTCOME_VERIFICATION_MESSAGE,
       { role: 'user', name: 'turn_runtime_context', visibility: 'internal', content: 'ui_language_fallback: zh-CN\nMode: concise' },
       { role: 'user', content: '修复并验证这个问题。' },
       { role: 'assistant', content: '已经读取实现。', toolCalls: [{ id: 'read', name: 'read_file', argumentsText: '{}' }] },
@@ -159,15 +158,15 @@ test('runtime child receives a restriction result and finishes without starting 
   assert.equal(terminal.payload.status, 'completed');
   assert.equal(counts.size, 2, 'only the parent and one child may call the provider');
   const parent = requests.find(req => req.sessionId === 'parent'), child = requests.find(req => req.metadata.agentRole === 'child');
-  assert.deepEqual(child.tools, parent.tools);
+  assert.deepEqual(child.tools.filter(tool => tool.name !== 'request_subagent'), parent.tools);
+  assert.ok(child.tools.some(tool => tool.name === 'request_subagent'), 'child can ask for explicitly approved nested delegation');
   assert.deepEqual(child.messages.slice(0, parent.messages.length), parent.messages);
   const appended = child.messages.slice(parent.messages.length);
-  assert.deepEqual(appended[0], OUTCOME_VERIFICATION_MESSAGE);
+  assert.equal(appended[0].name, 'delivery_guidance');
+  assert.equal(appended[0].content, REPORT_DELIVERY_INSTRUCTIONS);
   assert.equal(appended[1].name, 'delivery_guidance');
-  assert.equal(appended[1].content, REPORT_DELIVERY_INSTRUCTIONS);
-  assert.equal(appended[2].name, 'delivery_guidance');
-  assert.match(appended[2].content, /self-contained Markdown footnotes/);
-  assert.equal(appended[3].name, 'individuation_preference');
-  assert.equal(appended[3].content, individuationPreferenceText());
-  assert.ok(appended[4].content.startsWith('You are currently a child Agent.\n'));
+  assert.match(appended[1].content, /self-contained Markdown footnotes/);
+  assert.equal(appended[2].name, 'individuation_preference');
+  assert.equal(appended[2].content, individuationPreferenceText());
+  assert.ok(appended[3].content.startsWith('You are currently a child Agent.\n'));
 });

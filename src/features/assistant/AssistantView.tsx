@@ -103,8 +103,8 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     (task.createdAt || task.startedAt || '') >= firstEntryAt), [allTasks, firstEntryAt]);
   const taskSummaries = useMemo(() => childConversationSummaries(currentTasks), [currentTasks]);
   const activeTasks = taskSummaries.filter(task => !task.terminal);
-  const timeline = useMemo(() => pageEntries.map(entry => ({ key: entry.id, at: entry.createdAt, entry }))
-    .sort((a, b) => a.at.localeCompare(b.at)), [pageEntries]);
+  // The Runtime journal cursor orders published messages. Timestamps label them.
+  const timeline = useMemo(() => pageEntries.map(entry => ({ key: entry.id, at: entry.createdAt, entry })), [pageEntries]);
   const lastPageEntry = timeline.at(-1)?.key;
   const pageMessages = useMemo(() => journalMessages(pageEntries, sessionId), [pageEntries]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [draft, setDraft] = useState('');
@@ -390,25 +390,40 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   </article></div>;
   };
   const renderTimeline = (items: typeof timeline, quick = false) => {
-    const separators = assistantTimeSeparators(items);
-    const reportRows = new Map<string, typeof reportIssues>();
-    for (const issue of reportIssues) {
-      const message = items.filter(item => issue.messageIds.includes(item.entry.id)).at(-1);
-      const relatedTurns = message ? [] : currentTasks.filter(task => task.taskId && issue.taskIds.includes(task.taskId)).map(task => task.parentTurnId);
-      const anchor = message ?? items.filter(item => item.entry.originTurnId && relatedTurns.includes(item.entry.originTurnId)).at(-1);
-      const key = anchor?.key ?? '';
-      reportRows.set(key, [...reportRows.get(key) ?? [], issue]);
+    const reportRows = new Map<string | undefined, Array<{ key: string; at: string; issue: typeof reportIssues[number] }>>();
+    for (const issue of [...reportIssues].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))) {
+      const at = issue.createdAt;
+      if (quick && items.length < timeline.length && at && at < items[0].at) continue;
+      // A report is its own timeline event. The source request is context for
+      // the notice, even if other tasks finished while this report was running.
+      let target = at ? items.find(item => item.at > at) : undefined;
+      if (!at) {
+        const message = items.filter(item => issue.messageIds.includes(item.entry.id)).at(-1);
+        const relatedTurns = message ? [] : currentTasks.filter(task => task.taskId && issue.taskIds.includes(task.taskId)).map(task => task.parentTurnId);
+        const anchor = message ?? items.filter(item => item.entry.originTurnId && relatedTurns.includes(item.entry.originTurnId)).at(-1);
+        if (anchor) target = items[items.indexOf(anchor) + 1];
+      }
+      const group = reportRows.get(target?.key) ?? [];
+      group.push({ key: 'report:' + issue.id, at: issue.createdAt ?? '', issue });
+      reportRows.set(target?.key, group);
     }
-    const renderReports = (key: string) => reportRows.get(key)?.map(issue => <div key={issue.id} className="message-list-item assistant-message-row" data-report-id={issue.id}>
-      <RuntimeStatusBanner language={language} tone="error" message={issue.error}
-        actionLabel={!busy && !submitting ? uiText(language)('assistantView.retryReport') : undefined}
-        onAction={!busy && !submitting ? () => retryReply(issue.id) : undefined}/>
-    </div>);
-    return <>{items.map(row => <Fragment key={row.key}>
+    const rows = [...items.flatMap(item => [...reportRows.get(item.key) ?? [], item]), ...reportRows.get(undefined) ?? []];
+    const separators = assistantTimeSeparators(rows);
+    const renderReport = (issue: typeof reportIssues[number]) => {
+      const origin = issue.createdAt && pageEntries.filter(entry => issue.messageIds.includes(entry.id)).at(-1);
+      const preview = origin ? Array.from(origin.content.trim().replace(/\s+/g, ' ')) : [];
+      const request = preview.length > 48 ? preview.slice(0, 48).join('') + '…' : preview.join('');
+      const message = request ? uiText(language)('assistantView.reportForRequest', { request, status: issue.error }) : issue.error;
+      return <div className="message-list-item assistant-message-row assistant-report-row" data-report-id={issue.id}>
+        <RuntimeStatusBanner language={language} tone={issue.state === 'interrupted' ? 'notice' : 'error'} message={message}
+          actionLabel={!busy && !submitting ? uiText(language)('assistantView.retryReport') : undefined}
+          onAction={!busy && !submitting ? () => retryReply(issue.id) : undefined}/>
+      </div>;
+    };
+    return <>{rows.map(row => <Fragment key={row.key}>
       {separators.has(row.key) && <div className="assistant-time-separator"><time dateTime={row.at}>{assistantTimeLabel(row.at, language)}</time></div>}
-      {renderTimelineMessage(row.entry, quick)}
-      {renderReports(row.key)}
-    </Fragment>)}{renderReports('')}</>;
+      {'issue' in row ? renderReport(row.issue) : renderTimelineMessage(row.entry, quick)}
+    </Fragment>)}</>;
   };
   const typingBubble = replying && <div className="message-list-item assistant-message-row assistant-activity-row" data-message-role="status">
     <div className="assistant-typing-bubble" role="status" aria-label={uiText(language)('assistantView.replying')}>

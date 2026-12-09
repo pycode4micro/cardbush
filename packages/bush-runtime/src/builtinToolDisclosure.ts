@@ -14,12 +14,12 @@ function available(registry: ToolRegistry, request: ModelRequest, name: string) 
 }
 
 /** Bind presentation from each registration once; never refresh a frozen catalog. */
-export function projectBuiltinDefinitions(registry: ToolRegistry, request: ModelRequest, definitions: ToolDefinition[]) {
+export function projectBuiltinDefinitions(registry: ToolRegistry, request: ModelRequest, definitions: ToolDefinition[], fixedDefinitions?: ReadonlySet<ToolDefinition>) {
   const hasTool = (name: string) => definitions.some(tool => tool.name === name);
   const scope = { hasTool, canRecall: hasTool('get_tool_schema') && hasTool('call_tool') };
   return definitions.flatMap(definition => {
     if (!available(registry, request, definition.name)) return [];
-    const project = registry.resolve(definition.name)?.projectModelDefinition;
+    const project = fixedDefinitions?.has(definition) ? undefined : registry.resolve(definition.name)?.projectModelDefinition;
     const presented = project ? project(structuredClone(definition), scope) : definition;
     return presented ? [presented] : [];
   });

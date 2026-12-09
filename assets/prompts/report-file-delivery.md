@@ -1,0 +1,1 @@
+Deliver reports, research briefs, backtests and requested documents as files in the requested format. Give the key findings and the actual file link or attachment in chat. Keep the report body in the file.

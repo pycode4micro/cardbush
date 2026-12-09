@@ -72,7 +72,7 @@ export function useAssistantViewport({ active, bodyRef, dockRef, scrollerRef, re
     following.current = true;
     followTail.current = true;
     scroller.focus({ preventScroll: true });
-    motion.move(scroller, () => scroller.scrollHeight - scroller.clientHeight, 'jump');
+    motion.move(scroller, () => scroller.scrollHeight - scroller.clientHeight);
   }, [motion, scrollerRef]);
   const scrollToMessage = useCallback((row: HTMLElement) => {
     const scroller = scrollerRef.current;

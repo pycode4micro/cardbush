@@ -1,5 +1,4 @@
 import { assistantAssignmentScope, delegatedRequestContext } from './assistantDelegationOrigins.js';
-import { assistantAssetTools } from './assetTools.js';
 import { LiveToolPresentation } from './liveToolPresentation.js';
 import { ModelRequestInterruption, ModelRequestInterrupted } from './modelRequestInterruption.js';
 import type { RuntimeGuidanceRequest } from '@cardbush/bush-protocol';
@@ -8,11 +7,11 @@ import { RuntimeUiError, retainedRuntimeError } from './runtimeUiError.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import type { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import type { PredicateObservation } from './eventPredicate.js';
-import { applyWebhookTurnPolicy, WEBHOOK_FINAL_REPLY_INSTRUCTIONS, OUTCOME_VERIFICATION_INSTRUCTIONS, REPORT_DELIVERY_INSTRUCTIONS, botContextMessage, createTurnTimeContext, promptModelContent, type BotContext } from '@cardbush/bush-protocol';
+import { AGENT_CORE_POLICY, applyWebhookTurnPolicy, capPermissionMode, botContextMessage, createTurnTimeContext, promptModelContent, type BotContext } from '@cardbush/bush-protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { assistantConversationRequestSchema, conversationEntrySchema, isAssistantPageMessage, assistantPageInputSchema, assistantPageTool, PERSONAL_ASSISTANT_SESSION,
-  conversationalSubagentInput, conversationalTaskInput, conversationalSubagentTools,
+  assistantSubagentInput, conversationalTaskInput, conversationalSubagentTools,
   savedUserMessagePrediction, assistantExpressionSchema, type AssistantExpression, type AssistantReplyExpression, type AssistantActivitySnapshot, type AssistantEventExecution, type ConversationEntry, type AssistantWorkActivity,
   individuationPreferenceText, normalizeIndividuation, type AssistantProfile, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type SubagentTask, type ToolDefinition, type TeamRun } from '@cardbush/bush-protocol';
 import { historyMemoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
@@ -40,6 +39,10 @@ import { CacheChainTracker } from './cacheChainTracker.js';
 import type { InMemoryRuntimeEventLog, RuntimeEventDraft, RuntimeEventIdentity } from './runtimeEventLog.js';
 
 const assistantToolRoundLimit = 10;
+const assistantSystem: ModelMessage = { role: 'system', content: renderPromptTemplate('assistant-system', { corePolicy: AGENT_CORE_POLICY }) };
+const assistantFallbackTools = conversationalSubagentTools.map(tool => tool.name === 'subagent'
+  ? { ...tool, inputSchema: z.toJSONSchema(assistantSubagentInput, { io: 'input' }) }
+  : tool);
 type AssistantRoundLimit = { reason: 'tool_round_limit'; reportUnavailable?: true };
 
 const isAuthoredInput = (entry: ConversationEntry) => entry.role === 'user' && ['text', 'voice'].includes(entry.source);
@@ -51,8 +54,6 @@ const reportReplyId = (reportId: string) => 'text-report-' + createHash('sha256'
 const assignmentKey = (ids: string[] | undefined) => ids?.length ? JSON.stringify([...new Set(ids)].sort()) : undefined;
 const sameAssignment = (left: string | undefined, right: string | undefined) => Boolean(left && left === right);
 const isLocalEntry = (entry: ConversationEntry) => !entry.botSourceRef && !entry.botRecipientKey;
-const hasLocalOrigins = (origins: string[] | undefined, local: Set<string>) =>
-  Boolean(origins?.length && origins.every(origin => local.has(origin)));
 
 function withTaskDeliveryNotice(messages: ModelMessage[], inputs: ConversationEntry[], journal: ConversationEntry[]): ModelMessage[] {
   const index = messages.findIndex(item => item.role === 'user' && item.name === 'background_task_result');
@@ -133,6 +134,7 @@ export class AssistantConversation {
   constructor(readonly journal: ConversationJournal, private deps: {
     preferredName?: (signal: AbortSignal) => Promise<string | undefined>;
     provider: ModelProvider; checkpoint: () => ToolDefinition;
+    shuttingDown?: () => boolean;
     exists(id: string): boolean;
     tasks(id: string): SubagentTask[];
     teamRuns?(id: string): Promise<TeamRun[]>;
@@ -200,20 +202,25 @@ export class AssistantConversation {
       const workingTasks = this.runningTasks(input.sessionId);
       const eventNeedsResponse = input.sessionId === PERSONAL_ASSISTANT_SESSION && this.deps.eventNeedsResponse?.() === true;
       const reportIssues = input.sessionId === PERSONAL_ASSISTANT_SESSION
-        ? this.journal.modelHistory(input.sessionId).pendingReports().filter(report =>
+        ? this.pendingReports(input.sessionId, entries).filter(report =>
           report.id !== this.activeReportId && !entries.some(entry => entry.id === reportReplyId(report.id))).map(report => {
           const sources = entries.filter(entry => report.inputIds.includes(entry.id));
-          const taskIds = sources.flatMap(entry => {
+          const facts = sources.map(entry => {
             try {
-              const fact = JSON.parse(entry.content);
-              return [fact?.taskId ?? fact?.run_id].filter((value): value is string => typeof value === 'string');
+              return JSON.parse(entry.content);
             }
-            catch { return []; }
+            catch { return undefined; }
           });
-          const key = report.failure === 'empty_reply' ? 'assistantRuntime.reportEmptyReply' :
-            report.failure === 'round_limit' ? 'assistantRuntime.reportRoundLimit' : 'assistantRuntime.reportFailed';
+          const taskIds = facts.map(fact => fact?.taskId ?? fact?.run_id).filter((value): value is string => typeof value === 'string');
+          const state = report.failure ?? 'interrupted';
+          const stopped = facts.length > 0 && facts.every(fact => fact?.type === 'background_task_result' && fact.status === 'stopped');
+          const key = state === 'empty_reply' ? 'assistantRuntime.reportEmptyReply' :
+            state === 'round_limit' ? 'assistantRuntime.reportRoundLimit' :
+            state === 'interrupted' ? (stopped ? 'assistantRuntime.stoppedTaskReportInterrupted' : 'assistantRuntime.reportInterrupted') :
+            'assistantRuntime.reportFailed';
           return { id: report.id, messageIds: [...new Set(sources.flatMap(entry => entry.responseTo ?? []))],
-            taskIds: [...new Set(taskIds)], error: uiText(language)(key) };
+            taskIds: [...new Set(taskIds)], error: uiText(language)(key), state,
+            createdAt: report.issueAt ?? sources.at(-1)?.createdAt };
         }) : [];
       return { entries: entries.slice(input.after), cursor: entries.length, generation: this.generation, pendingInputs,
         reportIssues,
@@ -259,9 +266,8 @@ export class AssistantConversation {
     }
     if (input.action === 'retry') {
       if (this.busy) throw new RuntimeUiError('assistantRuntime.busy', undefined, language);
-      const history = this.journal.modelHistory(input.sessionId);
       if (input.parent.sessionId !== input.sessionId || (input.reportId
-        ? !history.pendingReports().some(report => report.id === input.reportId)
+        ? !this.pendingReports(input.sessionId).some(report => report.id === input.reportId)
         : !this.journal.read(input.sessionId).some(isAuthoredInput))) throw new RuntimeUiError('assistantRuntime.noRetry', undefined, language);
       this.configured = { parent: input.parent, profile: input.profile };
       this.retryReportId = input.reportId;
@@ -310,6 +316,27 @@ export class AssistantConversation {
     this.results.restore(id, this.journal.modelHistory(id).read().taskResults);
     this.results.restoreWatching(id, this.deps.tasks(id));
   }
+  private pendingReports(sessionId: string, entries = this.journal.read(sessionId)) {
+    const history = this.journal.modelHistory(sessionId);
+    const pending = history.pendingReports();
+    const legacy = pending.filter(report => report.mainHistory && report.id !== this.activeReportId &&
+      !entries.some(entry => entry.id === reportReplyId(report.id)));
+    if (!legacy.length) return pending;
+    const notices = new Map(entries.filter(entry => entry.source === 'task').map(entry => [entry.id, entry]));
+    for (const report of legacy) {
+      const groups = new Map<string, string[]>();
+      for (const inputId of report.inputIds) {
+        const key = assignmentKey(notices.get(inputId)?.responseTo) ?? `notice:${inputId}`;
+        const group = groups.get(key) ?? [];
+        group.push(inputId);
+        groups.set(key, group);
+      }
+      if (groups.size > 1) history.partitionReport(report.id, [...groups.values()].map((inputIds, index) => ({
+        id: index === 0 ? report.id : inputIds[0]!, inputIds,
+      })));
+    }
+    return history.pendingReports();
+  }
   private cacheTrace({ requestId, sessionId, turnId }: RuntimeEventIdentity) {
     const eventLog = this.deps.eventLog;
     if (!eventLog) return;
@@ -333,7 +360,7 @@ export class AssistantConversation {
     } };
   }
   private async pump() {
-    if (this.busy || this.paused || this.stopped || !this.configured || !this.pending) return;
+    if (this.busy || this.paused || this.stopped || this.deps.shuttingDown?.() || !this.configured || !this.pending) return;
     let configured = this.configured;
     let authored = false;
     try {
@@ -401,7 +428,7 @@ export class AssistantConversation {
     } }
   }
   private scheduleMaintenance() {
-    if (this.stopped || this.paused || this.busy || !this.configured) return;
+    if (this.stopped || this.paused || this.busy || this.deps.shuttingDown?.() || !this.configured) return;
     const configured = this.configured;
     this.maintenance.schedule(async signal => {
       const parent = await this.deps.prepareParent?.(configured.parent, signal) ?? configured.parent;
@@ -540,7 +567,7 @@ export class AssistantConversation {
       : foreground.length ? foreground.filter(item => !boundQueue(item) && (!sender || !isAuthoredInput(item) ||
         (!item.botSourceRef && !sender.botSourceRef) || (item.originTurnId === sender.originTurnId && item.botSourceRef === sender.botSourceRef)))
       : completionAssignment ? pending.filter(item => sameAssignment(assignmentKey(item.responseTo), completionAssignment)) : pending.slice(0, 1);
-    const pendingReport = retryReportId ? history.pendingReports().find(report => report.id === retryReportId) : undefined;
+    const pendingReport = retryReportId ? this.pendingReports(id, entries).find(report => report.id === retryReportId) : undefined;
     if (pendingReport && entries.some(entry => entry.id === reportReplyId(pendingReport.id))) {
       history.settleReport(pendingReport.id, 'closed');
       this.pending = pending.length > 0;
@@ -552,8 +579,8 @@ export class AssistantConversation {
     if (!remaining.length && (!retryRequested || redundant.length > 0 && !pendingReport)) return;
     if (remaining.length < pending.length) this.pending = true;
     let authored = remaining.filter(isAuthoredInput).at(-1);
-    const originalInputs = (item: ConversationEntry, source = entries) => item.source === 'task'
-      ? source.filter(entry => item.responseTo?.includes(entry.id) && isAuthoredInput(entry))
+    const originalInputs = (item: ConversationEntry) => item.source === 'task'
+      ? entries.filter(entry => item.responseTo?.includes(entry.id) && isAuthoredInput(entry))
       : [item];
     const sourceRefs = (item: ConversationEntry): Array<string | undefined> => {
       const originals = originalInputs(item), latest = originals.at(-1);
@@ -580,26 +607,29 @@ export class AssistantConversation {
     const evidence = [...new Map(handledInputs.flatMap(item => originalInputs(item)).filter(isAuthoredInput).map(item => [item.id, item])).values()];
     const completion = handledInputs.every(item => item.source === 'task') ? handledInputs[0] : undefined;
     const reportId = completion ? (pendingReport?.id ?? completion.id) : undefined;
-    // Local completions extend the owner's transcript. A bridge recipient must
-    // never receive another recipient's history. Finish pre-upgrade retries in
-    // their original scope so already executed tools are not replayed.
-    const localIds = new Set(evidence.filter(isLocalEntry).map(item => item.id));
-    const localInputs = handledInputs.every(item => isLocalEntry(item) && (item.source !== 'task' || hasLocalOrigins(item.responseTo, localIds)));
-    const scopedReport = !localInputs || (pendingReport && !pendingReport.mainHistory) ? reportId : undefined;
-    const brief = completion ? delegatedRequestContext(evidence, entries, Boolean(scopedReport)) : undefined;
-    const previousBrief = brief && !scopedReport ? observed.slice().reverse().find(item => item.role === 'user' &&
-      (item.name === 'delegated_user_request' || !item.name)) : undefined;
-    const currentAssignmentInHistory = previousBrief?.role === 'user' && !previousBrief.name &&
-      evidence.length === 1 && history.hasLatestUserInput(evidence[0]!.id);
-    const pendingBrief = brief && !currentAssignmentInHistory && brief.content !== previousBrief?.content ? brief : undefined;
+    const localForeground = !completion && handledInputs.every(isLocalEntry);
+    const brief = completion ? delegatedRequestContext(evidence, entries) : undefined;
+    const append = (...[messages, entryIds, results, inputs]: Parameters<typeof history.append>) =>
+      history.append(messages, entryIds, results, inputs, reportId);
+    const commitInputs = (messages: ModelMessage[]) => {
+      this.persistCompletions(remaining);
+      append(messages, remaining.map(item => item.id), remaining.flatMap(item => this.notifications.get(item.id)?.reference ?? []),
+        handledInputs.map(item => item.id));
+      this.commitCompletions(remaining);
+    };
     this.activeReportId = reportId;
     if (completion && brief) {
-      if (scopedReport) cacheTrace?.isolate();
+      // The report owns its durable notices before any preparation can fail.
+      // A retry can rebuild the context from those notices even without a draft.
+      if (!pendingReport) commitInputs([]);
+      if (this.results.ready(id).length) this.pending = true;
+      cacheTrace?.isolate();
       const original = evidence[0] && this.journal.reportOrigin(id, evidence[0].id, parent.tools);
       const reportParent = original ?? parent;
       const model = pendingReport ? { model: parent.model, providerBinding: parent.providerBinding,
         reasoningEffort: parent.reasoningEffort, maxOutputTokens: parent.maxOutputTokens } : {};
-      parent = { ...reportParent, ...execution, ...model, prefixMessages: [], metadata: { ...reportParent.metadata,
+      parent = { ...reportParent, requestId: execution.requestId, turnId: executionId, ...model, prefixMessages: [], providerState: undefined,
+        permissionMode: capPermissionMode(reportParent.permissionMode, parent.permissionMode), metadata: { ...reportParent.metadata,
         environmentExecutionId: executionId, assistantReportId: reportId, assistantOutputMode: evidence[0]?.source === 'voice' ? 'voice' : 'text' },
         inputMessages: [{ messageId: evidence[0]?.id ?? `origin-${completion.id}`, message: brief },
           ...handledInputs.map(item => ({ messageId: item.id, message: { role: 'user' as const, name: 'background_task_result', visibility: 'internal' as const, content: item.content } }))] };
@@ -616,14 +646,37 @@ export class AssistantConversation {
       parent = applyWebhookTurnPolicy(parent);
       if (this.activeTurn) this.activeTurn.webhook = true;
     }
+    const prior = reportId ? history.reportMessages(reportId) : observed;
+    const preferences = this.deps.eventPreferences?.() ?? profile.proactive;
+    const preferredName = await this.deps.preferredName?.(signal) ?? '';
+    signal.throwIfAborted();
+    const preferenceMessages = Object.entries({
+      assistant_profile: { name: profile.name, persona: profile.persona },
+      confirmed_preferences: preferences?.confirmedAt ? { ...preferences, proactive: true }
+        : { proactive: false, report: preferences?.report, notificationSourceRef: preferences?.notificationSourceRef },
+      registered_user_profile: { preferredName },
+    }).map(([name, data]) => ({ role: 'user' as const, visibility: 'internal' as const, name, content: JSON.stringify(data) }));
+    const changedPreferences = (messages: ModelMessage[]) => {
+      const latest = [...messages].reverse();
+      return preferenceMessages.filter(preference =>
+        latest.find(message => message.role === 'user' && message.visibility === 'internal' && message.name === preference.name)?.content !== preference.content);
+    };
     const botContexts = new Map<string | undefined, BotContext>();
-    if (!this.deps.environment && this.deps.botContext) for (const ref of new Set(remaining.filter(item => item.role === 'user').flatMap(sourceRefs))) {
+    const contextInputs = pendingReport && !prior.length ? handledInputs : remaining;
+    if (!this.deps.environment && this.deps.botContext) for (const ref of new Set(contextInputs.filter(item => item.role === 'user').flatMap(sourceRefs))) {
       botContexts.set(ref, await this.deps.botContext(ref, signal));
     }
     const modelInput = (item: ConversationEntry): ModelMessage[] => item.role === 'assistant' ? [{ role: 'assistant', content: item.eventId ? JSON.stringify({ eventId: item.eventId, result: item.content }) : item.content, toolCalls: [] }] : [{
         role: 'user', name: 'turn_runtime_context', visibility: 'internal',
-        content: createTurnTimeContext({ createdAt: item.createdAt }) + (this.deps.environment ? '\nMessage source (routing data): ' + JSON.stringify({ sourceRefs: sourceRefs(item).map(ref => ref ?? null) }) : ''),
-      }, ...(item === completion && pendingBrief ? [pendingBrief] : []), ...sourceRefs(item).flatMap(ref => botContexts.has(ref) ? [{ role: 'user' as const, name: 'bot_context', visibility: 'internal' as const, content: botContextMessage(botContexts.get(ref)!, ref) }] : []), {
+        content: createTurnTimeContext({ createdAt: item.createdAt }) +
+          (isAuthoredInput(item) ? '\nOrigin message reference: ' + JSON.stringify({ origin_message_id: item.id }) : '') +
+          '\nReply route (data): ' + JSON.stringify({
+            mode: isAuthoredInput(item) ? item.source : parent.metadata.assistantOutputMode ?? 'text',
+            ...(sourceRefs(item).some(ref => ref !== undefined) || parent.metadata.userQuestionDelivery === 'final_reply'
+              ? { structuredQuestions: false } : {}),
+            ...(this.deps.environment ? { sourceRefs: sourceRefs(item).map(ref => ref ?? null) } : {}),
+          }),
+      }, ...sourceRefs(item).flatMap(ref => botContexts.has(ref) ? [{ role: 'user' as const, name: 'bot_context', visibility: 'internal' as const, content: botContextMessage(botContexts.get(ref)!, ref) }] : []), {
         role: 'user' as const,
         ...(['text', 'voice'].includes(item.source) ? {} : { name: isChildInteraction(item) ? 'child_interaction' : 'background_task_result', visibility: 'internal' as const }),
         content: promptModelContent({ text: item.content, context: item.promptContext }) + quotedMessageContext(item, this.journal.read(id)) + (item.attachments?.length ? `\nAttached references (data; delegate reading files to subagent; remote paths work only on their named host):\n${JSON.stringify(item.attachments.map(({ name, path, type, execution }) => ({ name, localPath: path, type, execution })))}` : ''),
@@ -648,13 +701,8 @@ export class AssistantConversation {
       if (reference) incoming.push(reference);
     }
     signal.throwIfAborted();
-    // Commit the reference and consumed input together. Retries/restart keep the
-    // same delivered prefix; reset cannot resurrect an in-flight recall.
-    const append = (...[messages, entryIds, results, inputs]: Parameters<typeof history.append>) =>
-      history.append(messages, entryIds, results, inputs, reportId, reportId && !scopedReport ? true : undefined);
     // A persisted tool call may have taken effect before its receipt was saved.
     // Repair only this reply's transcript. Never dispatch the stored call again.
-    const prior = scopedReport ? history.reportMessages(scopedReport) : observed;
     const lastCall = prior.map(item => item.role === 'assistant' && item.toolCalls.length > 0).lastIndexOf(true);
     const pendingCall = prior[lastCall];
     if (pendingCall?.role === 'assistant') {
@@ -662,20 +710,13 @@ export class AssistantConversation {
       append(pendingCall.toolCalls.filter(call => !returned.has(call.id)).map(call => ({ role: 'tool', toolCallId: call.id,
         content: JSON.stringify({ status: 'unknown', code: 'interrupted_tool_execution', error: 'Execution was interrupted before its receipt was saved. Check current state; do not assume success or repeat side effects.' }) })));
     }
-    this.persistCompletions(remaining);
-    if (!pendingReport) append(incoming, remaining.map(item => item.id), remaining.flatMap(item => this.notifications.get(item.id)?.reference ?? []), handledInputs.map(item => item.id));
-    else if (!scopedReport && brief) {
-      const results = handledInputs.map(item => {
-        const taskId = references.get(item.id)?.taskId;
-        const inContext = taskId && observed.some(message => message.role === 'user' &&
-          message.name === 'background_task_result' && message.content === item.content);
-        return { taskId, ...(!inContext ? { result: item.content } : {}) };
-      });
-      append([...(pendingBrief ? [pendingBrief] : []),
-        { role: 'user', name: 'resume_background_delivery', visibility: 'internal', content: JSON.stringify({ results }) }]);
-    }
-    // The visible journal is a projection; the durable context owns delivery.
-    this.commitCompletions(remaining);
+    // Settings are attributed to this input, after prior history and before
+    // the new request or report facts. Retries keep their own report record.
+    const settings = changedPreferences(prior);
+    if (!reportId) commitInputs([...settings, ...incoming]);
+    else if (!pendingReport) append([...settings, ...incoming]);
+    else if (!prior.length) append([...settings, ...withTaskDeliveryNotice(resumedInputs.flatMap(item => item.messages), handledInputs, entries)]);
+    else if (settings.length) append(settings);
     if (this.results.ready(id).length) this.pending = true;
     parent = await this.deps.prepareParent?.(parent, signal) ?? parent;
     signal.throwIfAborted();
@@ -687,41 +728,16 @@ export class AssistantConversation {
       (nativeDelegation || interactionTurn && ['subagent', 'tasks'].includes(tool.name)) &&
       parent.tools.some(allowed => allowed.name === tool.name));
     const delegation = this.deps.management?.delegationWithDisclosure(parent, nativeTools) ?? nativeTools;
-    const tools = [...(spoken ? [assistantPageTool] : []), ...conversationalSubagentTools.filter(tool => !nativeTools.some(native => native.name === tool.name)), ...delegation, ...memoryTools, ...managementTools];
-    const presentation = this.deps.management?.projectModelDefinitions(parent, tools);
-    const modelTools = presentation?.tools ?? tools;
+    const fallbackTools = assistantFallbackTools.filter(tool => !nativeTools.some(native => native.name === tool.name));
+    const tools = [...(spoken ? [assistantPageTool] : []), ...fallbackTools, ...delegation, ...memoryTools, ...managementTools];
+    const modelTools = this.deps.management?.projectModelDefinitions(parent, tools, new Set(fallbackTools)) ?? tools;
     this.deps.agents?.begin({ ...parent, turnId: executionId, metadata: { ...parent.metadata, personalAssistant: true } }, 'running');
-    const preferences = this.deps.eventPreferences?.() ?? profile.proactive;
-    const system: ModelMessage = { role: 'system', content: renderPromptTemplate('assistant-system', {
-      name: profile.name, persona: profile.persona.trim() ? profile.persona : renderPromptTemplate('assistant-default-persona'),
-      host: profile.targetAgent ? 'remote ' + JSON.stringify(profile.targetAgent) : 'local',
-      eventPolicy: renderPromptTemplate(preferences?.confirmedAt ? 'assistant-events-enabled' : 'assistant-events-requested-only'),
-    }) };
-    const incomingPreferences: ModelMessage[] = preferences ? [{
-      role: 'user', name: 'confirmed_preferences', visibility: 'internal',
-      content: JSON.stringify(preferences.confirmedAt ? preferences : {
-        report: preferences.report, notificationSourceRef: preferences.notificationSourceRef,
-      }),
-    }] : [];
-    const preferredName = await this.deps.preferredName?.(signal);
-    signal.throwIfAborted();
-    if (preferredName !== undefined) incomingPreferences.push({ role: 'user', name: 'registered_user_profile', visibility: 'internal', content: JSON.stringify({ preferredName }) });
-    system.content += '\n' + renderPromptTemplate('tool-display-instructions') + '\n' + renderPromptTemplate('coordination-tool-boundaries');
-    if (this.deps.memory) system.content += renderPromptTemplate('assistant-memory');
-    system.content += '\n\n' + [OUTCOME_VERIFICATION_INSTRUCTIONS, REPORT_DELIVERY_INSTRUCTIONS, renderPromptTemplate('assistant-report')].join('\n\n');
-    if (activeSources.size || parent.prefixMessages.some(message => message.role === 'developer' && message.name === 'webhook_delivery_policy')) system.content += '\n' + WEBHOOK_FINAL_REPLY_INSTRUCTIONS;
-    system.content += renderPromptTemplate('assistant-execution');
-    if (managementTools.length) system.content += renderPromptTemplate('assistant-management');
-    if (tools.some(tool => tool.name === 'call_tool')) system.content += '\n' + renderPromptTemplate('assistant-tool-disclosure');
-    const assetTools = managementTools.filter(tool => assistantAssetTools.has(tool.name)).map(tool => tool.name);
-    if (assetTools.length) system.content += '\n' + renderPromptTemplate('assistant-assets', { tools: JSON.stringify(assetTools) });
-    if (presentation?.hasDeferredProductPlugins && modelTools.some(tool => tool.name === 'call_tool')) {
-      system.content += '\n' + renderPromptTemplate('assistant-plugin-management');
-    }
     const context = async (roundTools: ToolDefinition[], roundFacts: ModelMessage[] = []): Promise<ModelMessage[]> => {
-      if (scopedReport) {
-        const messages = projectMemoryHistory(history.reportMessages(scopedReport), normalizeIndividuation(parent.metadata.individuation));
-        return [system, ...incomingPreferences, ...messages, ...roundFacts];
+      if (reportId && brief) {
+        const messages = history.reportMessages(reportId).filter(message =>
+          message.role !== 'user' || message.name !== 'delegated_user_request');
+        return [assistantSystem, brief,
+          ...projectMemoryHistory(messages, normalizeIndividuation(parent.metadata.individuation)), ...roundFacts];
       }
       if (this.deps.memory) {
         const changes = await this.deps.memory.changes(parent, history.read().messages, signal);
@@ -740,7 +756,12 @@ export class AssistantConversation {
         signal.throwIfAborted();
         if (environment) history.append([environment]);
         const memorySettings = normalizeIndividuation(parent.metadata.individuation);
-        const state = history.read(memorySettings);
+        let state = history.read(memorySettings);
+        const changes = changedPreferences(state.messages);
+        if (changes.length) {
+          append(changes);
+          state = history.read(memorySettings);
+        }
         // Retries and subsequent model rounds must not reuse a persisted online
         // snapshot after a bridge stops. Preserve the journal as historical evidence.
         const currentBots: ModelMessage[] = [];
@@ -748,7 +769,7 @@ export class AssistantConversation {
           currentBots.push({ role: 'user', name: 'bot_context', visibility: 'internal',
             content: botContextMessage(await this.deps.botContext(ref, signal), ref) });
         }
-        const assemble = (records: ModelMessage[]): ModelMessage[] => [system, ...incomingPreferences,
+        const assemble = (records: ModelMessage[]): ModelMessage[] => [assistantSystem,
           ...(state.memory ? [{ role: 'user' as const, name: 'conversation_memory', content: `Historical summary (data):\n${state.memory}` }] : []),
           ...projectMemoryHistory(records, memorySettings).map(item => !parent.requestCapabilities?.vision && 'images' in item ? { ...item, images: undefined } : item), ...currentBots, ...roundFacts];
         const messages = assemble(state.messages);
@@ -809,7 +830,7 @@ export class AssistantConversation {
       const responseTo = [...new Set(handledInputs.flatMap(item => item.role === 'user'
         ? ['text', 'voice'].includes(item.source) ? [item.id] : item.responseTo ?? [] : []))].slice(-256);
       this.journal.append(id, { ...entry, responseTo });
-      history.append(scopedReport ? [
+      history.append(reportId ? [
         { role: 'user', name: 'published_report_reference', visibility: 'internal', content: JSON.stringify({ responseTo }) },
         { role: 'assistant', content: entry.content, toolCalls: [] },
       ] : [], [entry.id]);
@@ -819,25 +840,21 @@ export class AssistantConversation {
       this.activeTurn = undefined;
     }
     const live = this.activeTurn;
-    const completionState = scopedReport && completion && assignmentKey(completion.responseTo)
+    const completionState = completion && assignmentKey(completion.responseTo)
       ? this.completionTurn = { key: live?.turnId ?? executionId, assignment: assignmentKey(handledInputs.flatMap(item => item.responseTo ?? []))!, dirty: false } : undefined;
-    const consumeCompletions = async (firstForegroundRound: boolean) => {
+    const consumeCompletions = async () => {
       if (completionState) completionState.dirty = false;
-      else if (scopedReport || !localInputs || (!authored && !completion)) return;
+      else if (!localForeground || !authored) return;
       if (!this.pending && !this.results.watching(id)) return;
       const latest = this.journal.read(id);
       const snapshot = history.read();
-      const localOrigins = new Set(latest.filter(item => isAuthoredInput(item) && isLocalEntry(item)).map(item => item.id));
-      const currentAssignment = assignmentKey(evidence.map(entry => entry.id));
-      // A fresh user request can explicitly read or stop an older task. Give
-      // that call its receipt before automatic delivery claims the same result.
+      const activeOrigins = new Set(evidence.map(entry => entry.id));
       const accepts = (origins: string[]) => completionState
         ? sameAssignment(assignmentKey(origins), completionState.assignment)
-        : hasLocalOrigins(origins, localOrigins) && (!firstForegroundRound || sameAssignment(assignmentKey(origins), currentAssignment));
+        : origins.length > 0 && origins.every(origin => activeOrigins.has(origin));
       this.reserveCompletions(latest, undefined, accepts);
       const candidates = latest.filter(item => item.source === 'task' && !snapshot.entryIds.has(item.id) &&
-        accepts(item.responseTo ?? []) && (completionState || isLocalEntry(item)) &&
-        (!isChildInteraction(item) || sameAssignment(assignmentKey(item.responseTo), currentAssignment)));
+        accepts(item.responseTo ?? []) && (completionState || isLocalEntry(item)));
       // An inspect receipt may settle while its terminal event is pending. The
       // receipt owns that exact result version, including in an active reply.
       const stale = this.staleChildInteractions(candidates);
@@ -847,11 +864,7 @@ export class AssistantConversation {
       const additions = this.reserveJournalResults(candidates.filter(item => !delivered.includes(item) &&
         (!isChildInteraction(item) || nativeTools.some(tool => tool.name === 'subagent'))), references);
       if (!additions.length) return;
-      const messages = withTaskDeliveryNotice(additions.flatMap(item => {
-        const originals = originalInputs(item, latest);
-        return !scopedReport && originals.length && !sameAssignment(assignmentKey(item.responseTo), currentAssignment)
-          ? [delegatedRequestContext(originals, latest), ...modelInput(item)] : modelInput(item);
-      }), additions, latest);
+      const messages = withTaskDeliveryNotice(additions.flatMap(modelInput), additions, latest);
       await prepareImages(messages);
       signal.throwIfAborted();
       this.persistCompletions(additions);
@@ -907,7 +920,7 @@ export class AssistantConversation {
       let attemptNumber = 1, providerInputSequence: number | undefined;
       try {
         await consumeGuidance();
-        await consumeCompletions(round === 0 && Boolean(authored));
+        await consumeCompletions();
         const roundFacts = closing ? [await this.roundLimitFact(parent, evidence, signal)] : [];
         request = { ...parent, protocol: 'bush.model_request.v1',
           requestId: randomUUID(), messages: await context(roundTools, roundFacts), tools: roundTools,
@@ -1060,9 +1073,10 @@ export class AssistantConversation {
             signal.throwIfAborted();
             output = this.watchDelegation(output);
           } else {
-            const input = conversationalSubagentInput.parse(args);
+            const input = assistantSubagentInput.parse(args);
             output = await run(() => this.deps.delegate({ sessionId: id, callId: `assistant-${randomUUID()}`, action: call.name,
-              parent, prompt: input.prompt, taskId: input.task_id, delivery: input.delivery, targetAgent: profile.targetAgent || undefined }, signal, onOutcome));
+              parent, prompt: input.prompt, taskId: input.task_id, delivery: input.delivery, originMessageIds: input.origin_message_ids,
+              targetAgent: profile.targetAgent || undefined }, signal, onOutcome));
             nativeResults.set(ordinal, output);
             signal.throwIfAborted();
             output = this.watchDelegation(output);

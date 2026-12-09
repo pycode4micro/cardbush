@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { basename, join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileCacheEntry, type CacheEntry } from './cacheMaintenance.js';
-import { creationCanvasSchema, teamWorkflowSchema, teamRunSchema, type ModelRequest, type TeamWorkflow, type TeamRun } from '@cardbush/bush-protocol';
+import { assistantOriginMessageIdsSchema, creationCanvasSchema, teamWorkflowSchema, teamRunSchema, type ModelRequest, type TeamWorkflow, type TeamRun } from '@cardbush/bush-protocol';
 import { DefinitionStore } from './definitionStore.js';
 import type { RegisteredAgentStore } from './registeredAgents.js';
 import type { SubagentDispatcher, SubagentInput } from './subagentTool.js';
@@ -24,7 +24,7 @@ import { teamDeliveryStatus } from './teamResults.js';
 const teamActions = {
   list: { required: [], optional: ['section', 'query', 'offset', 'limit'] }, get: { required: ['team_id'] },
   save: { required: ['definition', 'expected_revision'] }, delete: { required: ['team_id', 'expected_revision'] },
-  run: { required: ['team_id', 'input'], optional: ['canvas_path'] }, resume: { required: ['run_id'] },
+  run: { required: ['team_id', 'input'], optional: ['canvas_path', 'origin_message_ids'] }, resume: { required: ['run_id'] },
   rerun: { required: ['run_id', 'node_ids'] }, diagnostics: { required: ['run_id'], optional: ['node_ids'] },
 } as const;
 
@@ -35,6 +35,7 @@ interface TeamInput extends CatalogQuery {
   action: keyof typeof teamActions;
   team_id?: string; run_id?: string; definition?: unknown; expected_revision?: number; input?: string;
   canvas_path?: string;
+  origin_message_ids?: string[];
   node_ids?: string[];
   section?: 'teams' | 'runs';
 }
@@ -84,6 +85,7 @@ export class TeamWorkflowManager {
           run_id: { type: 'string', description: 'Execution ID returned by team run or list with section=runs. Used by resume, rerun and diagnostics. The same run is exposed as task_id with kind=team in tasks; never substitute team_id or a node ID.' },
           node_ids: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: { type: 'string' }, description: 'rerun selects nodes and invalidates all transitive dependents in the same run. Retains previous attempts and independent nodes. Only an idle run can be rerun. diagnostics optionally selects current nodes.' },
           input: { type: 'string', description: 'Explicit task input for this run. Parent conversation history is not copied.' },
+          origin_message_ids: structuredClone(z.toJSONSchema(assistantOriginMessageIdsSchema, { io: 'input' })),
           canvas_path: { type: 'string', description: 'run only: optional canvas manifest. Each node receives the path and its assigned region IDs, then inspects current layout/content through design. Assign regions before running; parent integrates unassigned results.' },
           section: { type: 'string', enum: ['teams', 'runs'], default: 'teams', description: 'list only.' }, ...catalogPageProperties,
         } } },
@@ -249,6 +251,7 @@ export class TeamWorkflowManager {
     }
     if (input.action === 'run') {
       if (this.closed || !context.turn) throw new Error('Team execution is unavailable.');
+      const origins = assistantDelegationOrigins(context.turn.request, input.origin_message_ids);
       const team = await this.definitions.get(input.team_id!);
       if (!team) throw new Error('Team definition is unavailable. Use team_id from team list/save; run_id identifies an execution, not a workflow definition.');
       const id = `team-run-${createHash('sha256').update(JSON.stringify([context.sessionId, context.turnId, context.toolCall.id])).digest('hex').slice(0, 32)}`;
@@ -256,7 +259,7 @@ export class TeamWorkflowManager {
       if (prior) return this.result(await this.readRun(id, context.sessionId));
       const canvas = input.canvas_path ? await this.canvasContext(input.canvas_path, context) : undefined;
       const now = new Date().toISOString();
-      const run: TeamRun = { id, ...assistantDelegationOrigins(context.turn.request), teamId: team.definition.id, teamRevision: team.revision, parentSessionId: context.sessionId, parentTurnId: context.turnId,
+      const run: TeamRun = { id, ...origins, teamId: team.definition.id, teamRevision: team.revision, parentSessionId: context.sessionId, parentTurnId: context.turnId,
         status: 'running', input: input.input!, createdAt: now, updatedAt: now, workflow: team.definition, agents: await this.resolveAgents(team.definition),
         ...(canvas ? { canvas: { path: canvas.path, assignments: Object.fromEntries(team.definition.nodes.map(node => [node.id, canvas.document.items.filter(item => !item.fixed && item.assignment?.teamId === team.definition.id && item.assignment.nodeId === node.id).map(item => item.id)])) } } : {}),
         nodes: team.definition.nodes.map(node => ({ id: node.id, status: 'pending', output: '', error: '', attempt: 0, delivery: { status: 'unsubmitted' } })), error: '' };
@@ -284,8 +287,9 @@ export class TeamWorkflowManager {
     if (input.action !== 'rerun' && run.status === 'completed') return this.result(run);
     if (this.active.has(run.id)) return { run_id: run.id, status: 'running' };
     if (this.closed || !context.turn) throw new Error('Team execution is unavailable.');
+    const origins = assistantDelegationOrigins(context.turn.request, undefined, run.originMessageIds);
     await this.resolveAgents(run.workflow);
-    Object.assign(run, assistantDelegationOrigins(context.turn.request));
+    Object.assign(run, origins);
     run.status = 'running'; run.error = '';
     if (input.action === 'resume') for (const node of run.nodes) if (node.status !== 'completed' || node.delivery?.status !== 'submitted') {
       this.archiveAttempt(node); node.status = 'pending'; node.error = '';
@@ -363,7 +367,8 @@ export class TeamWorkflowManager {
       // Keep ownership until the dispatcher settles. Stopping a waiter cannot
       // certify worker termination or allow a new attempt to overlap it.
       const result = await this.dispatch({ ...context, input, signal } as ToolHandlerContext<SubagentInput>, {
-        waitForResult: true, taskId, agent: run.agents.find(agent => agent.definition.id === node.agent_id), team: { id: run.teamId, runId: run.id, nodeId: id },
+        waitForResult: true, taskId, agent: run.agents.find(agent => agent.definition.id === node.agent_id),
+        team: { id: run.teamId, runId: run.id, nodeId: id, originMessageIds: run.originMessageIds },
         onStarted: async identity => { signal.throwIfAborted(); if (state.attemptId !== attemptId) throw Error('Team attempt is no longer active.'); state.taskId = identity.taskId; state.sessionId = identity.sessionId; await this.persist(run); },
       }) as { status: 'completed' | 'failed' | 'stopped' | 'unavailable'; childSessionId?: string; finalResponse?: string; errorMessage?: string; submission?: unknown; diagnostics?: unknown };
       state.status = result.status; if (result.childSessionId) state.sessionId = result.childSessionId;
@@ -399,10 +404,11 @@ export function decodeTeamInput(value: unknown): TeamInput {
   }
   const rule = teamActions[action];
   for (const key of [...rule.required, ...('optional' in rule ? rule.optional : [])]) {
-    if (key === 'canvas_path' && input[key] === undefined) continue;
+    if ((key === 'canvas_path' || key === 'origin_message_ids') && input[key] === undefined) continue;
     if (key === 'expected_revision') { if (!Number.isSafeInteger(input[key]) || Number(input[key]) < 0) throw new Error('expected_revision is required.'); }
     else if (key === 'definition') teamWorkflowSchema.parse(input[key]);
     else if (key === 'node_ids') { if (input[key] !== undefined) z.array(z.string().min(1)).min(1).max(64).refine(ids => new Set(ids).size === ids.length).parse(input[key]); }
+    else if (key === 'origin_message_ids') assistantOriginMessageIdsSchema.parse(input[key]);
     else if (typeof input[key] !== 'string' || !String(input[key]).trim()) throw new Error(`${key} is required.`);
   }
   return input as unknown as TeamInput;

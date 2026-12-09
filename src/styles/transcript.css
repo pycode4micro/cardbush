@@ -131,8 +131,7 @@
    Older turns retain lazy layout with their last measured dimensions. */
 .message-list-item.streaming,
 .message-list-item.live-turn,
-.message-list-item.latest-turn,
-.message-list-item.user-message-entering {
+.message-list-item.latest-turn {
   content-visibility: visible;
   contain-intrinsic-block-size: none;
 }
@@ -156,22 +155,6 @@
   flex-shrink: 0;
   overflow-anchor: none;
   pointer-events: none;
-}
-
-.message-list-item.user-message-entering .user-bubble {
-  transform-origin: right bottom;
-  animation: user-message-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform;
-}
-
-@keyframes user-message-enter {
-  from {
-    transform: translateY(4px);
-  }
-
-  to {
-    transform: translateY(0);
-  }
 }
 
 .message-list-footer {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, appendFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, appendFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { delegatedRequestContext } from '../dist/assistantDelegationOrigins.js';
@@ -8,7 +8,8 @@ import { ConversationJournal } from '../dist/conversationJournal.js';
 import { validateConversation } from '../dist/sessionStore.js';
 import { AssistantConversation } from '../dist/assistantConversation.js';
 import { InMemoryRuntimeEventLog, InMemoryRuntimeHost, SessionStore, ToolRegistry, SubagentTaskStore } from '../dist/index.js';
-import { assistantProfileSchema, conversationalSubagentTools, isAssistantPageMessage, PERSONAL_ASSISTANT_SESSION as id, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import { assistantProfileSchema, conversationalSubagentTools, isAssistantPageMessage, PERSONAL_ASSISTANT_SESSION as id } from '@cardbush/bush-protocol';
+import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { withToolDisplayTitle } from '../dist/toolDisplay.js';
 
 const temporary = () => mkdtempSync(join(tmpdir(), 'assistant-conversation-'));
@@ -204,10 +205,8 @@ test('assistant journals keep authored text and selection identity while the mod
     assert.equal(assistant.command({ action: 'read', sessionId: id }).error, '');
     assert.ok(requests[0].messages.some(message => message.role === 'user' && message.content.includes(promptContext[0].content)));
     const system = requests[0].messages.find(message => message.role === 'system').content;
-    assert.match(system, /one concise action title in the user's current conversation language/);
-    assert.match(system, /Do not generate a second translation/);
-    assert.match(system, /Use team for a saved dependency workflow/);
-    assert.match(system, /Use worker_connection verify for a fresh authenticated check/);
+    assert.match(system, /user's request, language and explicit preferences/);
+    assert.doesNotMatch(system, /worker_connection|one concise action title/);
     const saved = new ConversationJournal(directory).read(id)[0];
     assert.equal(saved.content, '修改这一处'); assert.deepEqual(saved.promptContext, promptContext);
     assert.throws(() => journal.append(id, { ...input, promptContext: [{ ...promptContext[0], content: 'different target' }] }), /different content/);
@@ -289,8 +288,22 @@ test('a delayed result gets later corrections only from its originating bridge a
   const other = { ...entry('foreign'), botSourceRef: 'webhook:3', botRecipientKey: 'account-room-B', replyTo: { messageId: original.id } };
   const journal = [original, other, entry('desktop'), newer];
   const brief = JSON.parse(delegatedRequestContext([original], journal).content);
-  assert.deepEqual(brief.laterUserMessages.map(item => item.messageId), ['correction']);
-  assert.deepEqual(JSON.parse(delegatedRequestContext([], journal).content).requests, []);
+  assert.deepEqual(brief.conversation.map(item => item.messageId), ['original', 'correction']);
+  assert.deepEqual(JSON.parse(delegatedRequestContext([], journal).content).conversation, []);
+});
+
+test('a scoped report keeps quoted corrections in order and excludes shared and unrelated turns', () => {
+  const original = { ...entry('original'), originTurnId: 'common-turn' };
+  const unrelated = { ...entry('unrelated'), originTurnId: original.originTurnId, delivery: 'insert' };
+  const shared = { ...entry('shared', 'Both tasks started', 'assistant'), responseTo: [original.id, unrelated.id] };
+  const firstReply = { ...entry('progress', 'Checking your original request', 'assistant'), responseTo: [original.id] };
+  const sharedQuote = { ...entry('mixed-quote'), replyTo: { messageId: shared.id } };
+  const correction = { ...entry('correction'), replyTo: { messageId: firstReply.id } };
+  const secondReply = { ...entry('progress-after-correction', 'Checking the corrected source', 'assistant'), responseTo: [correction.id] };
+  const brief = JSON.parse(delegatedRequestContext([original],
+    [original, unrelated, shared, firstReply, sharedQuote, correction, secondReply]).content);
+  assert.deepEqual(brief.conversation.map(({ messageId, role }) => [messageId, role]),
+    [['original', 'user'], ['progress', 'assistant'], ['correction', 'user'], ['progress-after-correction', 'assistant']]);
 });
 
 for (const native of [false, true]) for (const scenario of [
@@ -372,13 +385,16 @@ for (const native of [false, true]) for (const scenario of [
     assert.equal(payload.visibility, 'internal');
     assert.equal(JSON.parse(payload.content).taskId, task.taskId);
     assert.equal(requests.at(-1).messages.filter(message => message.name === 'background_task_result').length, 1);
-    if (laterWake) assert.ok(requests.at(-1).messages.some(message => message.role === 'assistant' && message.content === 'Initial receipt reported.'));
+    if (laterWake) {
+      const brief = requests.at(-1).messages.find(message => message.name === 'delegated_user_request');
+      assert.deepEqual(JSON.parse(brief.content).conversation.filter(message => message.role === 'assistant').map(reply => reply.text), ['Initial receipt reported.']);
+    }
     assert.equal(JSON.parse(notices[0].content).result, task.finalResponse);
     assert.deepEqual(state.entries.at(-1).responseTo, ['receipt-input']);
   }
 });
 
-test('research then file verification continues the same Assistant transcript across a restart', async t => {
+test('research then file verification retains the assignment and its published replies across a restart', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const root = temporary(), requests = [], tasks = [], profile = assistantProfileSchema.parse({});
   const tool = conversationalSubagentTools.find(tool => tool.name === 'subagent');
@@ -424,11 +440,15 @@ test('research then file verification continues the same Assistant transcript ac
   await tick();
   const messages = requests[4].messages;
   const facts = messages.filter(m => m.name === 'background_task_result');
-  assert.deepEqual(facts.map(m => JSON.parse(m.content).taskId), ['research', 'verify']);
+  assert.deepEqual(facts.map(m => JSON.parse(m.content).taskId), ['verify']);
   assert.ok(facts.every(m => m.role === 'user' && m.visibility === 'internal'));
-  assert.ok(messages.indexOf(facts[0]) < messages.findIndex(m => m.content === finding));
-  assert.ok(messages.findIndex(m => m.content === finding) < messages.indexOf(facts[1]));
-  assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.toolCallId), ['call-1', 'call-3']);
+  const brief = messages.find(m => m.name === 'delegated_user_request');
+  assert.deepEqual(JSON.parse(brief.content).conversation.map(({ role, text }) => [role, text]), [
+    ['user', '核查 UE 游戏并给我报告'], ['assistant', '正在核查。'], ['assistant', finding],
+  ]);
+  assert.ok(messages.indexOf(brief) < messages.indexOf(facts[0]));
+  assert.ok(facts[0].content.includes(link));
+  assert.ok(!messages.some(m => m.role === 'tool'));
   assert.deepEqual(app.journal.read(id).filter(isAssistantPageMessage).map(e => e.content),
     ['核查 UE 游戏并给我报告', '正在核查。', finding, link]);
   assert.equal(app.journal.modelHistory(id).read().taskResults.length, 2);
@@ -512,13 +532,13 @@ test('text assistant dispatch reaches the actual child loop and reports completi
       } else {
         const original = request.messages.findLast(message => message.name === 'delegated_user_request');
         assert.equal(original.role, 'user'); assert.equal(original.visibility, 'internal');
-        assert.deepEqual(JSON.parse(original.content).requests.map(({ messageId, text }) => ({ messageId, text })),
-          [{ messageId: 'actual-child', text: '请帮我检查文件' }]);
-        assert.deepEqual(JSON.parse(original.content).laterUserMessages, []);
-        assert.deepEqual(request.messages.filter(message => message.role === 'assistant' && !message.toolCalls.length)
-          .map(message => message.content), ['已交给后台处理。', '已了解新话题。']);
-        assert.ok(request.messages.some(message => message.role === 'user' && message.content === '换一个话题'));
+        assert.deepEqual(JSON.parse(original.content).conversation.map(({ role, text }) => [role, text]),
+          [['user', '请帮我检查文件'], ['assistant', '已交给后台处理。']]);
+        assert.equal(JSON.parse(original.content).conversation[0].messageId, 'actual-child');
+        assert.ok(!JSON.stringify(request.messages).includes('已了解新话题。'));
+        assert.ok(!JSON.stringify(request.messages).includes('换一个话题'));
         assert.equal(request.metadata.fixtureSource, 'first');
+        assert.equal(request.permissionMode, 'ask_for_approval');
         assert.deepEqual(request.metadata.assistantEventEvidence.map(item => item.id), ['actual-child']);
         assert.equal(request.metadata.assistantUserRequest, false);
         yield* response(request, { text: '后台已核实插件参数。' });
@@ -536,7 +556,7 @@ test('text assistant dispatch reaches the actual child loop and reports completi
     assert.equal(childRequests[0].model, 'fixture');
     assert.equal(childRequests[0].permissionMode, 'ask_for_approval');
     assert.ok(childRequests[0].messages.some(message => message.content.includes('Read only: inspect')));
-    await command({ action: 'turn', entry: entry('new-topic', '换一个话题'), parent: { ...parent(registry), turnId: 'second-turn',
+    await command({ action: 'turn', entry: entry('new-topic', '换一个话题'), parent: { ...parent(registry), turnId: 'second-turn', permissionMode: 'all_free',
       metadata: { ...originalParent.metadata, fixtureSource: 'second' } }, profile: assistantProfileSchema.parse({}) });
     await until(async () => (await command({ action: 'read' })).entries.some(item => item.content === '已了解新话题。'));
     childGate.resolve();
@@ -546,6 +566,110 @@ test('text assistant dispatch reaches the actual child loop and reports completi
     assert.equal(tasks.list(id)[0].status, 'completed');
     assert.equal((await command({ action: 'read' })).error, '');
   } finally { childGate.resolve(); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
+});
+
+for (const first of ['algs', 'riemann']) test(`same-turn ALGS and Riemann dispatches retain separate context when ${first} completes first`, async () => {
+  const root = temporary(), sessions = new SessionStore(), registry = new ToolRegistry(), tasks = new SubagentTaskStore();
+  const firstDraft = gate(), algs = gate(), riemann = gate(), review = gate();
+  const reports = [];
+  let firstStarted = false;
+  const questions = { algs: '帮我查 ALGS 赛程', riemann: '然后帮我看看黎曼猜想的近况' };
+  const outputs = { algs: 'Fixture ALGS result', riemann: 'Fixture Riemann finding', review: 'Fixture verification result' };
+  const spoken = { algs: 'ALGS 赛程查到了。', riemann: '我再请原代理核一下验证范围。', review: '刚才说的验证范围已经核清了。' };
+  sessions.ensureSession(id);
+  const host = new InMemoryRuntimeHost({ dataRoot: root, sessionStore: sessions, toolRegistry: registry, subagentTaskStore: tasks,
+    provider: { async *stream(request) {
+      if (request.metadata.agentRole === 'child') {
+        const check = Boolean(tasks.get(id, request.metadata.subagentTaskId)?.resumedFromTaskId);
+        const job = check ? 'review' : request.metadata.subagentName === 'ALGS' ? 'algs' : 'riemann';
+        await { algs, riemann, review }[job].promise;
+        yield* response(request, { text: outputs[job] });
+        return;
+      }
+      if (request.metadata.assistantReportId) {
+        const fact = JSON.parse(request.messages.find(message => message.name === 'background_task_result').content);
+        const job = Object.keys(outputs).find(key => outputs[key] === fact.result);
+        assert.ok(job);
+        const source = job === 'algs' ? 'algs' : 'riemann';
+        const brief = JSON.parse(request.messages.find(message => message.name === 'delegated_user_request').content).conversation;
+        assert.deepEqual(brief.map(({ role, text }) => [role, text]), [
+          ['user', questions[source]], ...(job === 'review' ? [['assistant', spoken.riemann]] : []),
+        ]);
+        const receipts = request.messages.filter(message => message.role === 'tool');
+        if (!receipts.length) reports.push(job);
+        if (job === 'riemann' && !receipts.length) {
+          const separate = tasks.list(id).find(task => task.agentName === 'ALGS');
+          yield* response(request, { calls: [
+            { id: 'wrong-followup', name: 'subagent', args: { task_id: separate.taskId, prompt: 'Cross-assignment follow-up' } },
+            { id: 'own-followup', name: 'subagent', args: { task_id: fact.taskId, prompt: 'Verify the original Riemann finding' } },
+          ] });
+        } else {
+          if (job === 'riemann') {
+            const getReceipt = id => JSON.parse(receipts.find(message => message.toolCallId === id).content);
+            assert.equal(getReceipt('wrong-followup').code, 'assistant_origin_mismatch');
+            assert.equal(getReceipt('own-followup').status, 'running');
+          }
+          yield* response(request, { text: spoken[job] });
+        }
+        return;
+      }
+      if (request.messages.some(message => message.role === 'tool')) {
+        const getReceipt = id => JSON.parse(request.messages.find(message => message.role === 'tool' && message.toolCallId === id).content);
+        assert.equal(getReceipt('missing-origin').code, 'assistant_origin_required');
+        assert.equal(getReceipt('foreign-origin').code, 'assistant_origin_invalid');
+        assert.equal(getReceipt('dispatch-a').status, 'running');
+        assert.equal(getReceipt('dispatch-b').status, 'running');
+        yield* response(request, { text: '两项都在后台查。' });
+      } else if (request.messages.some(message => message.content === questions.riemann)) {
+        const references = request.messages.filter(message => message.name === 'turn_runtime_context')
+          .flatMap(message => message.content.split('\n').filter(line => line.startsWith('Origin message reference: ')))
+          .map(line => JSON.parse(line.slice('Origin message reference: '.length)).origin_message_id);
+        assert.deepEqual(references, ['algs', 'riemann']);
+        yield* response(request, { calls: [
+          { id: 'missing-origin', name: 'subagent', args: { name: 'Missing', prompt: 'No binding' } },
+          { id: 'foreign-origin', name: 'subagent', args: { name: 'Foreign', prompt: 'Unknown binding', origin_message_ids: ['not-in-turn'] } },
+          { id: 'dispatch-a', name: 'subagent', args: { name: 'ALGS', prompt: 'Check ALGS fixtures', origin_message_ids: ['algs'] } },
+          { id: 'dispatch-b', name: 'subagent', args: { name: 'Riemann', prompt: 'Check Riemann fixtures', origin_message_ids: ['riemann'] } },
+        ] });
+      } else {
+        firstStarted = true;
+        await firstDraft.promise;
+        yield* response(request, { text: 'Interrupted first draft' });
+      }
+    } } });
+  const command = payload => host.sendCommand({ kind: 'runtime.assistant_conversation', payload: { ...payload, sessionId: id } });
+  const send = key => command({ action: 'turn', delivery: 'insert', entry: entry(key, questions[key]),
+    parent: { ...parent(registry), turnId: 'turn-' + key }, profile: assistantProfileSchema.parse({}) });
+  const waitForReply = text => until(async () => (await command({ action: 'read' })).entries.some(message => message.content === text));
+  try {
+    await send('algs');
+    await until(() => firstStarted);
+    await send('riemann');
+    await waitForReply('两项都在后台查。');
+    assert.deepEqual(tasks.list(id).map(task => [task.agentName, task.status, task.originMessageIds]), [
+      ['ALGS', 'running', ['algs']], ['Riemann', 'running', ['riemann']],
+    ]);
+    const order = [first, first === 'algs' ? 'riemann' : 'algs'];
+    for (const job of order) {
+      ({ algs, riemann })[job].resolve();
+      await waitForReply(spoken[job]);
+    }
+    const followup = tasks.list(id).find(task => task.resumedFromTaskId);
+    assert.equal(tasks.list(id).length, 3);
+    assert.equal(followup.agentName, 'Riemann');
+    assert.deepEqual(followup.originMessageIds, ['riemann']);
+    review.resolve();
+    await waitForReply(spoken.review);
+    assert.deepEqual(reports, [...order, 'review']);
+    const { entries, reportIssues } = await command({ action: 'read' });
+    assert.deepEqual(entries.filter(message => message.role === 'assistant').slice(1).map(message => [message.content, message.responseTo]),
+      [...order, 'review'].map(job => [spoken[job], [job === 'review' ? 'riemann' : job]]));
+    assert.deepEqual(reportIssues, []);
+  } finally {
+    firstDraft.resolve(); algs.resolve(); riemann.resolve(); review.resolve();
+    await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 for (const voice of [false, true]) test(`assistant ${voice ? 'conversational' : 'native'} tool queues a later turn and interrupts only child reasoning`, async () => {
@@ -779,7 +903,7 @@ test('text assistant reports a child deliverable in one final reply even if the 
     assert.equal(tasks[0].status, 'running', 'main response finishes while child still executes');
     assert.equal(round, 3); assistant.command(command); await new Promise(r => setTimeout(r, 20)); assert.equal(round, 3, 'retry does not re-execute');
     assert.deepEqual(seen[0].tools.map(tool => tool.name).sort(), ['subagent', 'tasks']);
-    assert.ok(seen[0].messages.some(m => m.role === 'system' && m.content.includes(REPORT_DELIVERY_INSTRUCTIONS)));
+    assert.ok(seen[0].messages.some(m => m.role === 'system' && m.content.includes(renderPromptTemplate('report-file-delivery'))));
     assert.ok(!journal.read(id).some(item => item.content === '我会检查文件。'), 'loop commentary is not a page message');
     tasks[0].status = 'completed'; tasks[0].finalResponse = 'Verified C:/work/report.html';
     await until(() => journal.read(id).some(item => item.source === 'text' && item.content.includes('report.html')));
@@ -930,7 +1054,7 @@ test('reset forgets memory and isolates late replies and transcripts without del
     assistant.command({action:'turn',sessionId:id,entry:entry('new-input','fresh start'),parent:parent(),profile,generation:1});
     await until(()=>requests.length===2);
     assert.ok(!requests[1].messages.some(message=>message.content?.includes('old private context')));
-    assert.match(requests[1].messages[0].content,/Lumi/);
+    assert.equal(JSON.parse(requests[1].messages.find(message => message.name === 'assistant_profile').content).name, 'Lumi');
     old.resolve();await new Promise(resolve=>setTimeout(resolve,30));
     assert.equal(assistant.command({action:'read',sessionId:id}).busy,true,'old cleanup cannot clear the new response');
     assert.equal(assistant.command({action:'read',sessionId:id}).error,'');
@@ -961,14 +1085,12 @@ test('ordinary chat follows the current initiative setting even when a saved pro
       await until(() => !assistant.command({ action: 'read', sessionId: id }).busy);
       assert.equal(requests.length, index + 1, 'initiative is part of the ordinary model request');
       const messages = requests[index].messages, system = messages.find(m => m.role === 'system').content;
-      assert.ok(system.includes(`Proactive follow-ups in ordinary chat are ${enabled ? 'enabled' : 'disabled'}.`));
-      assert.equal(system.includes('whether a later check would help'), enabled, 'an opted-out turn never receives suggestions for taking initiative');
+      assert.equal(system, requests[0].messages[0].content);
       assert.ok(!system.includes(settings.recognition.boundaries));
-      const supplied = messages.find(m => m.name === 'confirmed_preferences');
-      if (preference) {
-        assert.equal(supplied.role, 'user'); assert.equal(supplied.visibility, 'internal');
-        assert.deepEqual(JSON.parse(supplied.content), enabled ? confirmed : { report: settings.report, notificationSourceRef: settings.notificationSourceRef });
-      } else assert.equal(supplied, undefined);
+      const supplied = messages.findLast(m => m.name === 'confirmed_preferences');
+      assert.equal(supplied.role, 'user'); assert.equal(supplied.visibility, 'internal');
+      assert.deepEqual(JSON.parse(supplied.content), enabled ? { ...confirmed, proactive: true }
+        : { proactive: false, ...(preference && { report: settings.report, notificationSourceRef: settings.notificationSourceRef }) });
     }
   } finally { assistant.close(); }
 });
@@ -985,16 +1107,11 @@ test('assistant defaults are English model instructions and custom personas rema
       await until(() => !assistant.command({ action: 'read', sessionId: id }).busy);
       assert.equal(assistant.command({ action: 'read', sessionId: id }).error, '');
       const system = requests[0].messages.find(message => message.role === 'system').content;
-      if (persona) assert.ok(system.includes(persona));
-      else { assert.doesNotMatch(system, /\p{Script=Han}/u); assert.match(system, /Respect the user's pauses and thinking time/); }
-      assert.match(system, /For short tasks, give the result directly/);
-      assert.match(system, /brief status only when work is expected to take several minutes, an external or background result is pending/);
-      assert.match(system, /for routine delivery, add at most one short confirmation when useful/);
-      assert.match(system, /Do not claim completion from a running receipt/);
-      assert.match(system, /Report failed or unfinished work accurately, naming the blocked step/);
-      assert.match(system, /By default, share at most eight short lines/);
-      assert.match(system, /After file verification, call summary_for_user alone when available/);
-      assert.doesNotMatch(system, /Explain intent briefly, dispatch|the execution status and only the essential finding/);
+      assert.equal(JSON.parse(requests[0].messages.find(message => message.name === 'assistant_profile').content).persona, persona);
+      assert.doesNotMatch(system, /\p{Script=Han}/u);
+      assert.match(system, /Describe the state established by the receipt/);
+      assert.match(system, /requested documents as files in the requested format/);
+      assert.doesNotMatch(system, /After file verification|eight short lines|for short tasks|match\(stableKey/);
       assert.ok(requests[0].messages.some(message => message.role === 'user' && message.content.includes('请帮我检查文件')));
     } finally { assistant.close(); }
   }
@@ -1010,7 +1127,7 @@ test('Assistant reads the current registered profile even with proactive events 
     for(const key of ['first','second']){
       assistant.command({action:'turn',sessionId:id,entry:entry(key),parent:parent(new ToolRegistry()),profile:{name:'Fixture'}});
       await until(()=>requests.length===(key==='first'?1:2)&&!assistant.command({action:'read',sessionId:id}).busy);
-      const input=requests.at(-1).messages.find(m=>m.name==='registered_user_profile');
+      const input=requests.at(-1).messages.findLast(m=>m.name==='registered_user_profile');
       assert.equal(input.role,'user');assert.deepEqual(JSON.parse(input.content),{preferredName:registered.preferredName});
       registered.preferredName='Lee';
     }

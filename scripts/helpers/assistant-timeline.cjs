@@ -16,6 +16,23 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
   await until('document.querySelectorAll(".assistant-messages .assistant-message").length===7');
   assert.equal(await read('document.querySelectorAll(".assistant-messages .assistant-time-separator").length'),4,'long gaps and midnight add separators');
   assert.deepEqual(await read('Array.from(document.querySelectorAll(".assistant-messages .assistant-time-separator time")).map(node=>node.dateTime)'),await read('[timelineFixture[0],timelineFixture[4],timelineFixture[5],timelineFixture[6]].map(item=>item.createdAt)'));
+  await read(`fixture.reportIssues=[{id:'stopped-b',messageIds:['time-2'],taskIds:['b'],state:'interrupted',
+    createdAt:new Date(Date.parse(timelineFixture[4].createdAt)+60000).toISOString(),error:'后台任务已停止，汇报已中断。执行记录已保留。'}];void 0`);
+  await until('document.querySelector(".assistant-messages [data-report-id=stopped-b] [role=status]")');
+  assert.deepEqual(await read(`(() => {
+    const report=document.querySelector('[data-report-id=stopped-b]');
+    const rows=[...document.querySelectorAll('.assistant-messages .assistant-message-row')];
+    return [rows[rows.indexOf(report)-1].dataset.messageId,rows[rows.indexOf(report)+1].dataset.messageId,report.textContent.includes('「聊天消息 2」')];
+  })()`), ['time-4', 'time-5', true]);
+  win.setContentSize(640, 720);
+  await until('innerWidth===640');
+  assert.ok(await read(`(() => {
+    const report=document.querySelector('[data-report-id=stopped-b]');
+    const row=report.getBoundingClientRect(), banner=report.querySelector('.runtime-status-banner').getBoundingClientRect();
+    return Math.abs(row.left-banner.left)<1 && Math.abs(row.right-banner.right)<1 && report.scrollWidth<=report.clientWidth;
+  })()`),'report aligns with the conversation track in a narrow window');
+  await click('.assistant-messages [data-report-id=stopped-b] button');
+  await until('fixture.retriedReport==="stopped-b"&&!document.querySelector("[data-report-id=stopped-b]")');
   for(const theme of ['dark','bright']){
     await read('fixture.theme('+JSON.stringify(theme)+');void 0');win.setSize(640,720);await pause(150);
     const positions=await read(`Array.from(document.querySelectorAll('.assistant-messages .assistant-time-separator')).map(node=>{const r=node.getBoundingClientRect(),p=node.parentElement.querySelector('.assistant-message-row').getBoundingClientRect();return {delta:(r.left+r.right-p.left-p.right)/2,align:getComputedStyle(node).textAlign}})`);
@@ -112,5 +129,17 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
   await openHistory(employees);
   await read(`fixture.tasks = [fixture.tasks[0]];window.dispatchEvent(new Event('fixture-tasks'));void 0`);
   await until(`document.querySelector('${employees} .work-summary-subagent-task') && !document.querySelector('${employees} .work-summary-history-more')`);
-  console.log('Assistant timeline passed: timestamps, quick transcript grouping, first-frame task history placement, split-pane resizing and narrow-window reopening. Screenshots: '+directory);
+
+  await read(`{
+    const original = fixture.entries[0];
+    fixture.entries.push({ id:'text-report-late', role:'assistant', source:'text', visibility:'conversation',
+      content:'已完成原任务', responseTo:[original.id], createdAt:new Date(Date.parse(original.createdAt) - 1000).toISOString() });
+  }void 0`);
+  await until('document.querySelectorAll(".assistant-messages .assistant-message-row").length === 21');
+  for (const surface of ['.assistant-messages', '.quick-input-transcript']) {
+    const ids = await read(`Array.from(document.querySelectorAll('${surface} .assistant-message-row'), row => row.dataset.messageId)`);
+    assert.equal(ids.at(-1), 'text-report-late', 'new background reports follow journal order even when their timestamp goes backward');
+    assert.equal(ids.at(-2), 'recent-19');
+  }
+  console.log('Assistant timeline passed: timestamps, report append order, quick transcript grouping, first-frame task history placement, split-pane resizing and narrow-window reopening. Screenshots: '+directory);
 };

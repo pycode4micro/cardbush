@@ -86,7 +86,7 @@ test('registered clean identities persist, reject stale edits and stay separate 
   assert.equal(f.tasks.get('parent', clean.result.taskId).agentName, 'Warehouse');
   const first = f.requests[0];
   assert.deepEqual(first.prefixMessages.filter(message => message.role === 'system'), [{ role: 'system', content: role().system_prompt }]);
-  assert.ok(first.prefixMessages.some(message => message.role === 'developer' && message.name === 'outcome_verification'));
+  assert.ok(!first.prefixMessages.some(message => message.name === 'outcome_verification'));
   assert.doesNotMatch(JSON.stringify(first.prefixMessages), /Parent-only instructions|Private parent history/);
   assert.equal(first.metadata.registeredAgent.definition.id, 'warehouse');
   assert.equal(first.metadata.individuation.habits, false);

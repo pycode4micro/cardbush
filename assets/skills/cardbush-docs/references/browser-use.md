@@ -2,7 +2,7 @@
 
 Browser Use 的打开、导航、选中和列表结果会返回可直接用于 Markdown 的 `reference`。点击它按标签身份定位 CardBush 或对应 Chrome / Edge 配置中的现有页面，页面已导航也不会回退到旧网址。点击仅改变显示，不切换 Agent 的操作目标或浏览器绑定；已关闭标签显示状态和独立的重新打开按钮。
 
-设置入口：应用中心 → 设置 → 浏览器 → Browser Use。
+从 CardBush 的「设置 → 浏览器 → Browser Use」打开连接设置。
 
 本机 Chrome/Edge 首次由用户在 CardBush 风格的扩展窗口确认一次连接，无需输入配对码；不要代替用户确认。本机 App 和 CLI 共用连接，断线或重启后自动重连，CLI 使用 Chrome/Edge 不依赖桌面 App。输入 `/browser status` 查看连接和扩展目录。Agent 用 `list_browsers` 找到对应配置 ID 后再 `select_browser`，不能将 `chrome`/`edge` 名称当作 ID。`/browser default ID` 设置默认连接，`/browser revoke ID` 撤销单条连接。
 

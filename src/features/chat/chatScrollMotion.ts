@@ -2,12 +2,10 @@ import { prefersReducedMotion } from '../../shared/motionPreference';
 import { suspendScrollAnchoring } from '../scrollAnchoring';
 import { cancelConversationWheel } from './conversationWheelScrolling';
 
-type MotionKind = 'submission' | 'jump';
 type Target = number | (() => number);
 type Motion = {
   scroller: HTMLElement;
   target: Target;
-  kind: MotionKind;
   start: number;
   startedAt: number;
   duration: number;
@@ -55,14 +53,14 @@ export function createChatScrollMotion() {
   const controller = {
     cancel,
     isActive: () => motion != null,
-    move(scroller: HTMLElement, target: Target, kind: MotionKind, complete?: () => void) {
+    move(scroller: HTMLElement, target: Target, complete?: () => void) {
       cancelConversationWheel(scroller);
       const now = performance.now();
       cancel();
       const start = scroller.scrollTop;
       const destination = typeof target === 'function' ? target() : target;
-      const item: Motion = { scroller, target, kind, start, startedAt: now,
-        duration: kind === 'jump' ? Math.min(360, 180 + Math.sqrt(Math.abs(destination - start)) * 3) : 500,
+      const item: Motion = { scroller, target, start, startedAt: now,
+        duration: Math.min(360, 180 + Math.sqrt(Math.abs(destination - start)) * 3),
         complete };
       if (prefersReducedMotion() || Math.abs(destination - start) < 0.75) {
         scroller.scrollTo({ top: targetTop(item), behavior: 'instant' });
@@ -71,7 +69,7 @@ export function createChatScrollMotion() {
       }
       motion = item;
       item.releaseAnchoring = suspendScrollAnchoring(scroller);
-      scroller.dataset.scrollAnimating = kind;
+      scroller.dataset.scrollAnimating = 'jump';
       frame = window.requestAnimationFrame(tick);
     },
   };

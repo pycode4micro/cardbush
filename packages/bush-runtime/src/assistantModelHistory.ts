@@ -12,7 +12,11 @@ import { historyMemoryScope, isMemoryHistoryCall, memoryScope, projectMemoryEvid
 
 const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('append'), messages: z.array(modelMessageSchema), entryIds: z.array(z.string()), taskResults: z.array(taskResultReferenceSchema).default([]), replyInputs: z.array(z.string()).optional(), reportId: z.string().optional(), mainHistory: z.literal(true).optional() }),
-  z.object({ type: z.literal('report_state'), id: z.string(), state: z.enum(['empty_reply', 'round_limit', 'failed', 'interrupted', 'closed']) }),
+  z.object({ type: z.literal('report_state'), id: z.string(), state: z.enum(['empty_reply', 'round_limit', 'failed', 'interrupted', 'closed']),
+    at: z.string().datetime().optional() }),
+  z.object({ type: z.literal('report_partition'), id: z.string(), reports: z.array(z.object({
+    id: z.string(), inputIds: z.array(z.string()).min(1),
+  })).min(2) }),
   z.object({ type: z.literal('checkpoint'), through: z.number().int().nonnegative(), summary: z.string(), entryIds: z.array(z.string()).default([]),
     generation: z.string().uuid().optional(), memoryScope: z.number().int().min(0).max(3).optional(),
     evidence: z.array(z.object({ index: z.number().int().nonnegative(),
@@ -23,13 +27,12 @@ const eventSchema = z.discriminatedUnion('type', [
 ]);
 type HistoryEvent = z.infer<typeof eventSchema>;
 export type AssistantReportFailure = Exclude<Extract<HistoryEvent, { type: 'report_state' }>['state'], 'closed'>;
-type Report = { id: string; inputIds: string[]; messages: ModelMessage[]; mainHistory?: true; failure?: AssistantReportFailure };
+type Report = { id: string; inputIds: string[]; messages: ModelMessage[]; mainHistory?: true; failure?: AssistantReportFailure; issueAt?: string };
 
 /** Host-only, append-only model exchanges. UI/voice transcripts are a separate projection. */
 export class AssistantModelHistory {
   private loaded = false;
   private records: ModelMessage[] = [];
-  private latestUserInput?: { id: string; index: number };
   private consumed = new Set<string>();
   private taskResults = new Map<string, TaskResultReference>();
   private callIds = new Set<string>();
@@ -46,7 +49,7 @@ export class AssistantModelHistory {
 
   read(settings?: IndividuationSettings) {
     if (!this.loaded) {
-      this.records = []; this.latestUserInput = undefined; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = '';
+      this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = '';
       this.hasArchiveLocator = false; this.evidence = []; this.reports.clear();
       this.summaryScope = 0;
       if (existsSync(this.path)) {
@@ -90,10 +93,6 @@ export class AssistantModelHistory {
         JSON.stringify(evidence)] : [])].filter(Boolean).join('\n');
   }
   archiveGeneration() { if (!this.loaded) this.read(); return this.generation; }
-  hasLatestUserInput(id: string) {
-    if (!this.loaded) this.read();
-    return this.latestUserInput?.id === id && this.latestUserInput.index >= this.through;
-  }
   replyInputs(): string[] | undefined {
     if (!this.loaded) this.read();
     return this.activeReplyInputs && [...this.activeReplyInputs];
@@ -108,14 +107,17 @@ export class AssistantModelHistory {
   }
   pendingReports() {
     if (!this.loaded) this.read();
-    return [...this.reports.values()].map(({ id, inputIds, failure, mainHistory }) => ({ id, inputIds: [...inputIds], failure, mainHistory }));
+    return [...this.reports.values()].map(({ id, inputIds, failure, mainHistory, issueAt }) => ({ id, inputIds: [...inputIds], failure, mainHistory, issueAt }));
   }
   reportMessages(id: string): ModelMessage[] {
     if (!this.loaded) this.read();
     return structuredClone(this.reports.get(id)?.messages ?? []);
   }
   settleReport(id: string, state: AssistantReportFailure | 'closed') {
-    if (this.reports.has(id)) this.write({ type: 'report_state', id, state });
+    if (this.reports.has(id)) this.write({ type: 'report_state', id, state, at: new Date().toISOString() });
+  }
+  partitionReport(id: string, reports: Array<{ id: string; inputIds: string[] }>) {
+    this.write({ type: 'report_partition', id, reports });
   }
   append(messages: ModelMessage[], entryIds: string[] = [], taskResults: TaskResultReference[] = [], replyInputs?: string[], reportId?: string, mainHistory?: true) {
     if (messages.length || entryIds.length || taskResults.length || replyInputs !== undefined)
@@ -193,23 +195,32 @@ export class AssistantModelHistory {
     if (event.type === 'report_state') {
       const report = this.reports.get(event.id);
       if (event.state === 'closed') this.reports.delete(event.id);
-      else if (report) report.failure = event.state;
+      else if (report) {
+        report.failure = event.state;
+        report.issueAt = event.at;
+      }
+      return;
+    }
+    if (event.type === 'report_partition') {
+      const original = this.reports.get(event.id);
+      this.reports.delete(event.id);
+      // Preserve the historical record on disk. Mixed tool exchanges cannot be
+      // attributed to an individual assignment by the original notice IDs.
+      for (const report of event.reports) this.reports.set(report.id, {
+        ...report, messages: [], failure: (report.id === event.id ? original?.failure : undefined) ?? 'interrupted',
+        issueAt: report.id === event.id ? original?.issueAt : undefined,
+      });
       return;
     }
     if (event.type === 'append') {
       for (const id of modelToolCallIds(event.messages)) this.callIds.add(id);
       if (event.reportId) {
         const report = this.reports.get(event.reportId) ?? { id: event.reportId, inputIds: [], messages: [], mainHistory: event.mainHistory };
-        if (!event.mainHistory) report.messages.push(...event.messages);
+        report.messages.push(...event.messages);
         if (event.replyInputs) report.inputIds = [...event.replyInputs];
         this.reports.set(event.reportId, report);
       }
       if (!event.reportId || event.mainHistory) {
-        // The journal already associates each input batch with its entry IDs.
-        // Ambiguous batches keep the explicit assignment brief on a later wake.
-        const authored = event.messages.findIndex(message => message.role === 'user' && !message.name);
-        if (authored >= 0) this.latestUserInput = event.entryIds.length === 1
-          ? { id: event.entryIds[0]!, index: this.through + this.records.length + authored } : undefined;
         this.records.push(...event.messages);
         if (!event.reportId && event.replyInputs !== undefined) this.activeReplyInputs = [...event.replyInputs];
       }
@@ -235,6 +246,6 @@ export class AssistantModelHistory {
   clear() {
     rmSync(this.path, { force: true });
     this.generation = randomUUID(); this.hasArchiveLocator = false; this.evidence = []; this.reports.clear();
-    this.records = []; this.latestUserInput = undefined; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = ''; this.summaryScope = 0; this.loaded = true;
+    this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = ''; this.summaryScope = 0; this.loaded = true;
   }
 }

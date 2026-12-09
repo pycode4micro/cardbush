@@ -5,6 +5,7 @@ import { withFileSourceLocator } from './fileSourceReceipt.js';
 import { DEFAULT_TOOL_RESULT_MAX_CHARS } from './toolResultBudget.js';
 import { toolCallDisplay } from './toolDisplay.js';
 import { silentChildApproval } from './childApproval.js';
+import { isChildDelegationApproval } from './childAgentPolicy.js';
 import { modelMcpAppReference } from './mcpAppReference.js';
 import type { ToolNameScope } from './toolReferenceNames.js';
 import { scheduledToolName as resolveScheduledToolName, toolExecutionPhases } from './toolScheduling.js';
@@ -92,6 +93,7 @@ export class RuntimeToolLoop {
   readonly #permissionEventIdentity: RuntimeEventIdentity;
   readonly #permissionSource?: RuntimeToolLoopOptions["permissionSource"];
   readonly #humanPermissions = new Set<string>();
+  readonly #delegationApprovals = new Set<string>();
   readonly #nestedExecutingCalls = new Map<string, ToolCall>();
   readonly #activeToolControllers = new Map<
     string,
@@ -109,7 +111,8 @@ export class RuntimeToolLoop {
       createPermissionId: options.createPermissionId,
       onRequested: (permission) => {
         this.#cancelActiveDesktopControls(permission.toolCallId);
-        this.#eventLog.append(this.#permissionEventIdentity, {
+        if (isChildDelegationApproval(permission)) this.#delegationApprovals.add(permission.permissionId);
+        this.#eventLog.append(this.#permissionIdentity(permission.permissionId), {
           kind: "permission_requested",
           payload: {
             permissionId: permission.permissionId,
@@ -119,7 +122,7 @@ export class RuntimeToolLoop {
             targets: permission.targets,
             requestedCapabilityIds: permission.capabilityIds,
             scope: permission.scope,
-            ...this.#permissionSource,
+            ...this.#permissionEventSource(permission.permissionId),
             ...(permission.requiresHuman ? { permissionRouting: 'user' as const } : {}),
           },
         });
@@ -128,20 +131,22 @@ export class RuntimeToolLoop {
       onAnswered: (answer) => {
         this.#appendPermissionAnswer(answer);
         this.#humanPermissions.delete(answer.permissionId);
+        this.#delegationApprovals.delete(answer.permissionId);
       },
       onCancelled: (permission) => {
-        this.#eventLog.append(this.#permissionEventIdentity, {
+        this.#eventLog.append(this.#permissionIdentity(permission.permissionId), {
           kind: "permission_cancelled",
           payload: { ...permission, ...this.#permissionEventSource(permission.permissionId) },
         });
         this.#humanPermissions.delete(permission.permissionId);
+        this.#delegationApprovals.delete(permission.permissionId);
       },
     });
     this.#coordinator = new ToolExecutionCoordinator({
       registry: options.registry,
       permissions: { request: (input, signal) => {
         const external = options.externalPermissions;
-        return external && external.handles?.(input) !== false
+        return !isChildDelegationApproval(input) && external && external.handles?.(input) !== false
           ? external.request(input, signal) : this.#permissions.request(input, signal);
       } },
       observer: {
@@ -193,14 +198,16 @@ export class RuntimeToolLoop {
   permissionWaitPhase(): 'waiting_user' | 'waiting_parent' | undefined {
     const requests = this.#permissions.pendingRequests();
     if (!requests.length) return;
-    return this.#permissionSource?.permissionRouting === 'parent' &&
-      !this.#permissionSource.permissionEscalationReason && !requests.some(request => request.requiresHuman) ? 'waiting_parent' : 'waiting_user';
+    return requests.every(request => isChildDelegationApproval(request) ||
+      this.#permissionSource?.permissionRouting === 'parent' && !this.#permissionSource.permissionEscalationReason && !request.requiresHuman)
+      ? 'waiting_parent' : 'waiting_user';
   }
 
   pendingChildPermissions(parentSessionId: string): AssistantManagementSnapshot['permissions'] {
     const source = this.#permissionSource;
     if (source?.parentSessionId !== parentSessionId) return [];
     return this.#permissions.pendingRequests().flatMap(permission => {
+      if (isChildDelegationApproval(permission)) return [];
       if (!permission.requiresHuman && source.permissionRouting !== 'user' && !source.permissionEscalationReason) return [];
       return [{
         permissionId: permission.permissionId, toolCallId: permission.toolCallId,
@@ -212,7 +219,11 @@ export class RuntimeToolLoop {
     });
   }
 
-  answerPermission(answer: RuntimePermissionAnswer): RuntimePermissionAnswer {
+  answerPermission(answer: RuntimePermissionAnswer, parentDecision = false): RuntimePermissionAnswer {
+    if (this.#delegationApprovals.has(answer.permissionId) &&
+        (!parentDecision || answer.answeredBy !== 'parent' || answer.decision === 'allow_session')) {
+      throw Object.assign(new Error('This delegation request requires a one-time decision from the owning parent Agent.'), { code: 'parent_approval_required' });
+    }
     return this.#permissions.answer(answer);
   }
 
@@ -511,7 +522,7 @@ export class RuntimeToolLoop {
     const source = this.#permissionEventSource(answer.permissionId);
     const answeredBy = answer.answeredBy ?? 'user';
     if (answer.decision === "deny") {
-      return this.#eventLog.append(this.#permissionEventIdentity, {
+      return this.#eventLog.append(this.#permissionIdentity(answer.permissionId), {
         kind: "permission_rejected",
         payload: {
           permissionId: answer.permissionId,
@@ -523,7 +534,7 @@ export class RuntimeToolLoop {
       });
     }
     if (answer.decision === "cancel") {
-      return this.#eventLog.append(this.#permissionEventIdentity, {
+      return this.#eventLog.append(this.#permissionIdentity(answer.permissionId), {
         kind: "permission_cancelled",
         payload: {
           permissionId: answer.permissionId,
@@ -534,7 +545,7 @@ export class RuntimeToolLoop {
         },
       });
     }
-    return this.#eventLog.append(this.#permissionEventIdentity, {
+    return this.#eventLog.append(this.#permissionIdentity(answer.permissionId), {
       kind: "permission_answered",
       payload: {
         permissionId: answer.permissionId,
@@ -548,8 +559,13 @@ export class RuntimeToolLoop {
   }
 
   #permissionEventSource(permissionId: string) {
+    if (this.#delegationApprovals.has(permissionId)) return { ...this.#permissionSource, permissionRouting: 'parent' as const };
     return this.#humanPermissions.has(permissionId)
       ? { ...this.#permissionSource, permissionRouting: 'user' as const } : this.#permissionSource;
+  }
+
+  #permissionIdentity(permissionId: string) {
+    return this.#delegationApprovals.has(permissionId) ? this.#identity : this.#permissionEventIdentity;
   }
 
   #appendToolOutcome(
