@@ -1,17 +1,25 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
-/** Keep short prompts inline; give wrapped prompts the full width above the toolbar. */
+/** Keep the toolbar below the draft once it wraps, until the input is cleared. */
 export function useComposerMultiline(
   surfaceRef: RefObject<HTMLDivElement | null>,
   value: string,
   mode: 'simple' | 'input-only' | null,
 ) {
-  const [multiline, setMultiline] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const measureRef = useRef<(() => void) | null>(null);
+  const hasDraft = value.length > 0;
+  const hasNewline = value.includes('\n');
+  const needsMeasurement = hasDraft && !hasNewline && !expanded;
+
+  useLayoutEffect(() => {
+    if (!hasDraft) setExpanded(false);
+    else if (mode && hasNewline) setExpanded(true);
+  }, [hasDraft, hasNewline, mode]);
 
   useLayoutEffect(() => {
     const surface = surfaceRef.current;
-    if (!mode || !surface) return;
+    if (!mode || !surface || !needsMeasurement) return;
     const actions = surface.querySelector<HTMLElement>('.composer-actions');
     if (!actions) return;
 
@@ -20,12 +28,10 @@ export function useComposerMultiline(
       if (!input || !surface.clientWidth) return;
       // A rendered table is multiline even though textContent joins its cells.
       // Measuring it at the compact width reflows every cell and shifts its scroll.
-      if (input.hasAttribute('data-markdown-table')) { setMultiline(true); return; }
+      if (input.hasAttribute('data-markdown-table')) { setExpanded(true); return; }
       const text = input instanceof HTMLTextAreaElement ? input.value : input.textContent ?? '';
-      if (!text || text.includes('\n')) {
-        setMultiline(Boolean(text));
-        return;
-      }
+      if (!text) return;
+      if (text.includes('\n')) { setExpanded(true); return; }
       const style = getComputedStyle(surface);
       const gap = parseFloat(style.columnGap) || 0;
       const leadingWidth = mode === 'simple' ? parseFloat(style.gridTemplateColumns) : 0;
@@ -33,8 +39,6 @@ export function useComposerMultiline(
         - actions.getBoundingClientRect().width - leadingWidth - gap * (mode === 'simple' ? 2 : 1);
       if (!Number.isFinite(width) || width <= 0) return;
 
-      // Always measure at the compact width. Measuring the expanded width would
-      // toggle between layouts when a prompt fits one full-width line only.
       // The same mounted editor measures rich chips and text with native font
       // metrics; restore its styles and scroll before the browser paints.
       const { width: previousWidth, whiteSpace } = input.style;
@@ -44,7 +48,7 @@ export function useComposerMultiline(
         input.style.whiteSpace = 'pre';
         const oneLineHeight = input.scrollHeight;
         input.style.whiteSpace = whiteSpace;
-        setMultiline(input.scrollHeight > oneLineHeight + 1);
+        if (input.scrollHeight > oneLineHeight + 1) setExpanded(true);
       } finally {
         input.style.width = previousWidth;
         input.style.whiteSpace = whiteSpace;
@@ -65,8 +69,8 @@ export function useComposerMultiline(
       cancelAnimationFrame(frame);
       measureRef.current = null;
     };
-  }, [mode, surfaceRef]);
+  }, [mode, needsMeasurement, surfaceRef]);
 
-  useLayoutEffect(() => { measureRef.current?.(); }, [value, mode]);
-  return Boolean(mode && value && (value.includes('\n') || multiline));
+  useLayoutEffect(() => { measureRef.current?.(); }, [value, mode, needsMeasurement]);
+  return Boolean(mode && hasDraft && (hasNewline || expanded));
 }

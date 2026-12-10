@@ -42,7 +42,10 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await pause();
   fs.writeFileSync(path.join(root, 'tmp/composer-multiline-light.png'), (await window.webContents.capturePage()).toPNG());
   await run('document.querySelector(".app").classList.replace("theme-light","theme-dark");updateChat({draft:"短句"})');
-  await until('!composerLayout().stacked', 'deleting multiline text restores the compact row');
+  await until('multilineInput.value === "短句"', 'the draft now fits on one line');
+  assert.equal(await run('composerLayout().stacked && composerLayout().fullWidth'), true, 'deleting authored newlines keeps the toolbar below the draft');
+  await run('updateChat({draft:""})');
+  await until('!composerLayout().stacked', 'empty draft restores the compact row');
   // This text fits a full-width line, but not the compact input beside its buttons.
   await run(`(() => {
     const input=multilineInput, surface=input.parentElement, style=getComputedStyle(surface);
@@ -55,6 +58,13 @@ module.exports = async ({ run, until, pause, window, root }) => {
   const stable = await run(`(async()=>{const samples=[];for(let i=0;i<12;i++){await new Promise(requestAnimationFrame);samples.push(composerLayout());}return samples;})()`);
   assert.ok(stable.every(sample => sample.stacked && sample.fullWidth && sample.height === stable[0].height), 'a one-line expanded prompt never oscillates between layouts');
   assert.ok(stable[0].inputHeight < stable[0].lineHeight * 1.5, 'boundary fixture fits one expanded line');
+  await run('multilineInput.focus();multilineInput.setSelectionRange(1, multilineInput.value.length)');
+  window.webContents.sendInputEvent({type:'keyDown',keyCode:'Backspace'});
+  window.webContents.sendInputEvent({type:'keyUp',keyCode:'Backspace'});
+  await until('chatProps.draft === "测"', 'native Backspace shortens the wrapped draft');
+  await pause();
+  assert.deepEqual(await run('composerLayout()'), stable[0], 'shrinking a soft-wrapped draft keeps its layout and height');
+  assert.equal(await run('document.activeElement === multilineInput && multilineInput.selectionStart === 1 && multilineInput.selectionEnd === 1'), true, 'deletion preserves the editor focus and caret');
   await run('document.querySelector(".composer-stack").style.setProperty("--ui-font-scale","1.4")');
   await pause(100);
   assert.equal(await run('composerLayout().stacked && composerLayout().fullWidth && composerLayout().contained'), true, 'larger fonts retain the stacked layout');
@@ -81,5 +91,5 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.ok(await run('composerLayout().inputHeight <= 220 && composerLayout().contained'), 'long prompts remain bounded with the toolbar visible');
   await run('updateChat({draft:""})');
   await until('!composerLayout().stacked', 'compact after clearing a long prompt');
-  console.log('Composer multiline passed: full-width text above toolbar, soft-wrap stability, rich references, native newline, narrow panes, font scaling, caret retention, bounded height and both themes.');
+  console.log('Composer multiline passed: full-width text above toolbar, retained layout after deletion, reset on empty, rich references, native newline, narrow panes, font scaling, caret retention, bounded height and both themes.');
 };

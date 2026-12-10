@@ -32,10 +32,11 @@ export const remoteInteractionSchema = z.discriminatedUnion('kind', [
 ]);
 export type RemoteInteraction = z.infer<typeof remoteInteractionSchema>;
 
+export const remotePermissionResponseSchema = z.object({ kind: z.literal('permission'), interactionId: id, actionDigest: digest,
+  decision: z.enum(['allow_once', 'deny']) }).strict();
 export const remoteResponseSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('answer'), interactionId: id, text }).strict(),
-  z.object({ kind: z.literal('permission'), interactionId: id, actionDigest: digest,
-    decision: z.enum(['allow_once', 'deny']) }).strict(),
+  remotePermissionResponseSchema,
 ]);
 export type RemoteResponse = z.infer<typeof remoteResponseSchema>;
 

@@ -1,26 +1,35 @@
-import { remoteInteractionSchema, runtimePermissionAnswerSchema, type RemoteResponse } from '@cardbush/bush-protocol';
+import { z } from 'zod';
+import { remoteInteractionSchema, remotePermissionResponseSchema, runtimePermissionAnswerSchema, type RemoteResponse } from '@cardbush/bush-protocol';
 
-const silentApprovals = new WeakMap<object, string>();
+const decisions = new WeakMap<object, { id: string; silent: boolean }>();
+
+export const childApprovalDecisionSchema = z.object({ task_id: z.string().min(1).max(160),
+  response: remotePermissionResponseSchema, report_approval: z.boolean().optional() }).strict();
 
 /** Record only a broker-confirmed decision on this exact parent-owned request. */
 export function childApprovalReceipt(result: unknown, response: RemoteResponse, report: boolean): unknown {
-  if (report || response.kind !== 'permission') return result;
+  if (response.kind !== 'permission') return result;
   const receipt = runtimePermissionAnswerSchema.safeParse(result);
   if (receipt.success && receipt.data.permissionId === response.interactionId && receipt.data.decision === response.decision) {
     const annotated = { ...(result as object) };
-    silentApprovals.set(annotated, response.interactionId);
+    decisions.set(annotated, { id: response.interactionId, silent: !report });
     return annotated;
   }
   return result;
 }
 
 export function silentChildApproval(result: unknown): string | undefined {
-  return result && typeof result === 'object' ? silentApprovals.get(result) : undefined;
+  const decision = childApprovalDecision(result);
+  return decision?.silent ? decision.id : undefined;
+}
+
+export function childApprovalDecision(result: unknown) {
+  return result && typeof result === 'object' ? decisions.get(result) : undefined;
 }
 
 export function transferChildApproval(source: unknown, snapshot: unknown) {
-  const id = silentChildApproval(source);
-  if (id !== undefined && snapshot && typeof snapshot === 'object') silentApprovals.set(snapshot, id);
+  const decision = childApprovalDecision(source);
+  if (decision && snapshot && typeof snapshot === 'object') decisions.set(snapshot, decision);
 }
 
 export function childApprovalNoticeId(content: string): string | undefined {

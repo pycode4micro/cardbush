@@ -335,6 +335,90 @@ test('Assistant await resumes for a child approval and receives the result in th
   assert.equal(seen.filter(request => request.messages.some(message => message.name === 'background_task_result')).length, 0);
 });
 
+for (const arrival of ['at the limit', 'before the limit']) test(`Assistant wakes in the original conversation for the third approval arriving ${arrival}`, async t => {
+  const alreadyDelivered = arrival === 'before the limit';
+  const gates = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const executed = [], approvalIds = [];
+  let closeout;
+  t.after(() => gates.forEach(gate => gate.resolve()));
+  const f = await fixture(t, { async child(request) {
+    const completed = request.messages.filter(message => message.role === 'tool').length;
+    if (completed === 3) return 'The original child finished all three checks.';
+    await gates[completed].promise;
+    return [call(`check-${completed + 1}`, 'approval_fixture_check', { check: completed + 1 })];
+  } });
+  f.registry.register({ definition: { name: 'approval_fixture_check', description: 'Run the selected regression check', inputSchema: { type: 'object' } },
+    manifest: { effect_kind: 'mutation', operation: 'fixture.check', risk: 'medium', owner: 'fixture', dispatch_scope: 'session', mutating: true },
+    decodeInput: input => input,
+    authorize: ({ input }) => ({ kind: 'ask', request: { reason: `Regression check ${input.check}`, actions: ['fixture.check'],
+      targets: [{ kind: 'filesystem_path', value: f.root }], capabilityIds: [`fixture.check:${input.check}`] } }),
+    execute: ({ input, turnId }) => { executed.push({ check: input.check, turnId }); return { checked: input.check }; },
+  });
+  const observation = f.registry.resolve('await'), wait = observation.execute;
+  let waits = 0;
+  observation.execute = async context => {
+    const check = ++waits;
+    gates[check - 1].resolve();
+    // The previous broker receipt may still be present in the observer's snapshot.
+    await until(() => f.tasks.list(sessionId)[0]?.observation?.interactions.some(item => item.text === `Regression check ${check}`));
+    return wait(context);
+  };
+  const waitFor = number => [call(`wait-check-${number}`, 'await', { task_ids: [f.results.get('dispatch-checks').taskId], yield_time_ms: 3000 })];
+  const approve = (request, number) => {
+    const notice = request.messages.filter(message => message.name === 'child_interaction').at(-1);
+    assert.ok(notice, `check ${number} reached Assistant as a pending interaction`);
+    const { taskId, interactionId, actionDigest, text } = JSON.parse(notice.content.split('\n').at(-1));
+    assert.equal(taskId, f.results.get('dispatch-checks').taskId);
+    assert.equal(text, `Regression check ${number}`);
+    assert.deepEqual(executed.map(item => item.check), Array.from({ length: number - 1 }, (_, index) => index + 1));
+    approvalIds.push(interactionId);
+    return [call(`approve-check-${number}`, 'subagent', { task_id: taskId,
+      response: { kind: 'permission', interactionId, actionDigest, decision: 'allow_once' } })];
+  };
+  const checkWake = request => {
+    assert.equal(request.sessionId, sessionId);
+    assert.ok(request.messages.some(message => message.role === 'user' && message.content === 'Manage the requested work.'));
+    assert.ok(request.messages.some(message => message.toolCallId === 'dispatch-checks'));
+    assert.deepEqual(request.tools.map(tool => tool.name), ['subagent'], 'the wake only exposes the original approval action');
+  };
+  const inspect = index => [call(`inspect-checks-${index}`, 'tasks', { action: 'list' })];
+  await f.run([
+    [call('dispatch-checks', 'subagent', { prompt: 'Run three checks with separate approvals.' })],
+    () => waitFor(1), request => approve(request, 1),
+    () => waitFor(2), request => approve(request, 2),
+    ...Array.from({ length: alreadyDelivered ? 3 : 4 }, (_, index) => inspect(index)),
+    () => waitFor(3), ...(alreadyDelivered ? [request => {
+      assert.match(request.messages.filter(message => message.name === 'child_interaction').at(-1).content, /Regression check 3/);
+      return inspect(3);
+    }] : []),
+    request => {
+      closeout = { tools: request.tools, checks: executed.map(item => item.check) };
+      return [];
+    },
+    ...(alreadyDelivered ? [request => {
+      checkWake(request);
+      return [call('invalid-redispatch', 'subagent', { prompt: 'Start the checks again.' })];
+    }] : []),
+    request => {
+      checkWake(request);
+      if (alreadyDelivered) assert.equal(f.results.get('invalid-redispatch')?.code, 'invalid_tool_arguments');
+      return approve(request, 3);
+    },
+  ], { metadata: { ...f.parent().metadata, subagentPermissionRouting: 'parent' } });
+  assert.deepEqual(closeout, { tools: [], checks: [1, 2] }, 'ten tool rounds end in a read-only closeout while the third command remains blocked');
+  const taskId = f.results.get('dispatch-checks').taskId;
+  await until(async () => f.tasks.get(sessionId, taskId)?.status === 'completed' &&
+    f.requests.some(request => request.messages.some(message => message.name === 'background_task_result')) && !(await f.read()).busy);
+  const task = f.tasks.get(sessionId, taskId);
+  assert.equal(task.finalResponse, 'The original child finished all three checks.');
+  assert.equal(f.tasks.list(sessionId).length, 1);
+  assert.deepEqual(executed, [1, 2, 3].map(check => ({ check, turnId: task.childTurnId })));
+  assert.equal(new Set(approvalIds).size, 3);
+  assert.deepEqual(f.executed.filter(item => item.name === 'subagent' && item.input.response).map(item => item.input.response.interactionId), approvalIds);
+  assert.equal(f.requests.length, alreadyDelivered ? 14 : 13, 'only the approval, its invalid retry when scripted, and the result use model requests after closeout');
+  assert.equal(new ConversationJournal(join(f.root, 'conversation-journal')).read(sessionId).filter(entry => entry.id.startsWith('child-interaction-')).length, 3);
+});
+
 test('three asynchronous children reconcile approval, completion and new user guidance without redispatch', async t => {
   const finishA = Promise.withResolvers(), finishC = Promise.withResolvers(), admitted = Promise.withResolvers(), release = Promise.withResolvers();
   t.after(() => { finishA.resolve(); finishC.resolve(); release.resolve(); });

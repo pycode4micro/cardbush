@@ -195,12 +195,15 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await run('predKey("Tab")'), true);
   await until('predProps.draft===prediction.text', 'assistant Tab also inserts without sending');
   assert.equal(await run('predSends.length'), 5);
+  await until('!!document.querySelector(".composer-surface.is-multiline")', 'the authored long draft expands');
   await run('predType("短句")');
-  await until('!document.querySelector(".composer-surface.is-multiline")','shortening the authored text restores the compact row');
+  await until('predProps.draft === "短句"', 'assistant draft now fits on one line');
+  assert.equal((await run(geometry)).stacked, true, 'shortening the assistant draft keeps the toolbar on its own row');
   await run('predType(badPrediction.text);');
   await pause(30);await run('predKey()');
   await until('predSends.length===6','prediction checks never block the user\'s own text');
   assert.equal(await run('predSends[5]'),await run('badPrediction.text'));
+  await until('predProps.draft === "" && !document.querySelector(".composer-surface.is-multiline")', 'sending resets assistant to the compact row');
   await run('renderView(null);views.saveIndividuation({habits:false,predictions:false})');
   console.log('Prediction composer: Tab/Enter insert without sending, empty loop never cancels, native Tab navigation, IME/modifier/repeat guards, draft/attachment priority, assistant and narrow layout passed.');
 };

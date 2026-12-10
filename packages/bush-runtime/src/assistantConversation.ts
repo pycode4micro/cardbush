@@ -36,7 +36,7 @@ import { settleAtAbort } from './abortSettlement.js';
 import { DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS } from '@cardbush/bush-protocol';
 import type { RuntimeEnvironment } from './runtimeEnvironment.js';
 import { AssistantContextMaintenance, assistantWorkingSetPolicy, tryAssistantReceiptProjection } from './assistantContextMaintenance.js';
-import { childApprovalNoticeId, finishedChildApprovals, silentChildApproval } from './childApproval.js';
+import { childApprovalDecision, childApprovalDecisionSchema, childApprovalNoticeId, finishedChildApprovals, silentChildApproval } from './childApproval.js';
 import { CacheChainTracker } from './cacheChainTracker.js';
 import type { InMemoryRuntimeEventLog, RuntimeEventDraft, RuntimeEventIdentity } from './runtimeEventLog.js';
 import { presetOptions } from './registeredAgentPresets.js';
@@ -140,6 +140,7 @@ export class AssistantConversation {
   private activeReportId?: string;
   private readonly results: TaskResultDelivery;
   private notifications = new Map<string, ResultLease>();
+  private readonly deferredApprovals = new Set<string>();
   private completionTurn?: { key: string; turnId: string; interruptDraft: boolean; accepts: (origins: string[], kind: 'task' | 'interaction' | 'bridge') => boolean; dirty: boolean; pendingInteraction: boolean };
   private readonly maintenance = new AssistantContextMaintenance();
   private cacheChain?: CacheChainTracker;
@@ -386,7 +387,7 @@ export class AssistantConversation {
     let authored = false;
     try {
       const sessionId = configured.parent.sessionId, history = this.journal.modelHistory(sessionId).read();
-      const waiting = this.journal.read(sessionId).filter(entry => !history.entryIds.has(entry.id));
+      const waiting = this.journal.read(sessionId).filter(entry => !history.entryIds.has(entry.id) || this.deferredApprovals.has(entry.id));
       this.results.restore(sessionId, history.taskResults);
       this.results.restoreWatching(sessionId, this.deps.tasks(sessionId));
       if (!this.retryRequested && !this.results.ready(sessionId).length && !waiting.length) {
@@ -471,6 +472,18 @@ export class AssistantConversation {
       .filter(task => task.status === 'running').flatMap(task =>
         (task.observation?.interactions ?? []).map(item => childInteractionId(task.taskId, item.interactionId))));
     return new Set(entries.filter(entry => isChildInteraction(entry) && !live.has(entry.id)).map(entry => entry.id));
+  }
+  private deferChildApprovals(entries: ConversationEntry[], decided: ReadonlySet<string>) {
+    const approvals = entries.filter(entry => {
+      const id = isChildInteraction(entry) ? childApprovalNoticeId(entry.content) : undefined;
+      return id !== undefined && !decided.has(id);
+    });
+    const stale = this.staleChildInteractions(approvals);
+    for (const entry of approvals) {
+      if (stale.has(entry.id)) continue;
+      this.deferredApprovals.add(entry.id);
+      this.pending = true;
+    }
   }
   private invalidateCompletion(origins: string[] | undefined, kind: 'task' | 'interaction' | 'bridge' = 'task') {
     const turn = this.completionTurn;
@@ -569,25 +582,28 @@ export class AssistantConversation {
       if (!notice || assignmentKey(notice.responseTo)) this.reserveCompletions(entries, assignmentKey(notice?.responseTo));
     }
     const consumed = history.read().entryIds;
-    const unconsumed = entries.filter(item => !consumed.has(item.id));
+    const unconsumed = entries.filter(item => !consumed.has(item.id) || this.deferredApprovals.has(item.id));
     const queued = unconsumed.filter(item => item.delivery !== 'queue' || this.activeTurn?.initialIds.has(item.id));
     if (queued.length < unconsumed.length) this.pending = true;
     const stale = this.staleChildInteractions(queued);
     const references = this.journal.resultReferences(id), observed = history.read().messages;
     const redundant = queued.filter(item => stale.has(item.id) || this.completionAlreadyRead(item, references, observed));
     const redundantIds = new Set(redundant.map(item => item.id));
+    for (const id of redundantIds) this.deferredApprovals.delete(id);
     if (redundant.length) history.append([], [...redundantIds]);
     const pending = queued.filter(item => !redundantIds.has(item.id));
     if (!pending.length && !retryRequested) return;
     // Give fresh instructions (including cancellations) their own reply. A
     // completion belongs to one assignment, even when several finish together.
     const foreground = pending.filter(item => item.source !== 'task');
+    const deferred = pending.filter(item => this.deferredApprovals.has(item.id));
     const sender = foreground.find(isAuthoredInput);
     const completionAssignment = assignmentKey(pending[0]?.responseTo);
     const boundQueue = (entry: ConversationEntry) => entry.delivery === 'queue' && this.journal.hasQueuedSubmission(id, entry.id);
     const selected = sender && boundQueue(sender) ? [sender]
       : foreground.length ? foreground.filter(item => !boundQueue(item) && (!sender || !isAuthoredInput(item) ||
         (!item.botSourceRef && !sender.botSourceRef) || (item.originTurnId === sender.originTurnId && item.botSourceRef === sender.botSourceRef)))
+      : deferred.length ? deferred.filter(item => item === deferred[0] || sameAssignment(assignmentKey(item.responseTo), assignmentKey(deferred[0]?.responseTo)))
       : completionAssignment ? pending.filter(item => sameAssignment(assignmentKey(item.responseTo), completionAssignment)) : pending.slice(0, 1);
     const pendingReport = retryReportId ? this.pendingReports(id, entries).find(report => report.id === retryReportId) : undefined;
     if (pendingReport && entries.some(entry => entry.id === reportReplyId(pendingReport.id))) {
@@ -600,6 +616,7 @@ export class AssistantConversation {
     // notice must not start another model reply or discard concurrent user input.
     if (!remaining.length && (!retryRequested || redundant.length > 0 && !pendingReport)) return;
     if (remaining.length < pending.length) this.pending = true;
+    const resumedApprovals = new Set(remaining.filter(item => this.deferredApprovals.delete(item.id)).map(item => item.id));
     let authored = remaining.filter(isAuthoredInput).at(-1);
     const originalInputs = (item: ConversationEntry) => item.source === 'task'
       ? entries.filter(entry => item.responseTo?.includes(entry.id) && isAuthoredInput(entry))
@@ -627,7 +644,7 @@ export class AssistantConversation {
       .flatMap(sourceRefs).filter((ref): ref is string => typeof ref === 'string'));
     parent = { ...parent, metadata: { ...parent.metadata, environmentExecutionId: executionId } };
     const evidence = [...new Map(handledInputs.flatMap(item => originalInputs(item)).filter(isAuthoredInput).map(item => [item.id, item])).values()];
-    const completion = handledInputs.every(item => item.source === 'task') ? handledInputs[0] : undefined;
+    const completion = !resumedApprovals.size && handledInputs.every(item => item.source === 'task') ? handledInputs[0] : undefined;
     const reportId = completion ? (pendingReport?.id ?? completion.id) : undefined;
     const localForeground = !completion && handledInputs.every(isLocalEntry);
     const brief = completion ? delegatedRequestContext(evidence, entries) : undefined;
@@ -753,8 +770,12 @@ export class AssistantConversation {
     const delegation = this.deps.management?.delegationWithDisclosure(parent, nativeTools) ?? nativeTools;
     const fallbackTools = (localService?.tools ?? assistantFallbackTools)
       .filter(tool => !nativeTools.some(native => native.name === tool.name));
-    const tools = [...(spoken ? [assistantPageTool] : []), ...fallbackTools, ...delegation, ...memoryTools, ...managementTools];
-    const modelTools = this.deps.management?.projectModelDefinitions(parent, tools, new Set(fallbackTools)) ?? tools;
+    const tools = resumedApprovals.size ? nativeTools.filter(tool => tool.name === 'subagent').map(tool => ({ ...tool,
+      description: 'Decide the pending parent-owned child permissions supplied in this conversation. Use the existing task_id, interactionId and actionDigest. Do not dispatch another task.',
+      inputSchema: z.toJSONSchema(childApprovalDecisionSchema, { io: 'input' }) }))
+      : [...(spoken ? [assistantPageTool] : []), ...fallbackTools, ...delegation, ...memoryTools, ...managementTools];
+    if (resumedApprovals.size && !tools.length) return;
+    const modelTools = resumedApprovals.size ? tools : this.deps.management?.projectModelDefinitions(parent, tools, new Set(fallbackTools)) ?? tools;
     this.deps.agents?.begin({ ...parent, turnId: executionId, metadata: { ...parent.metadata, personalAssistant: true } }, 'running');
     const context = async (roundTools: ToolDefinition[], roundFacts: ModelMessage[] = []): Promise<ModelMessage[]> => {
       if (reportId && brief) {
@@ -872,7 +893,8 @@ export class AssistantConversation {
       ? this.completionTurn = { key: live?.turnId ?? executionId, turnId: parent.turnId, interruptDraft: Boolean(reportAssignment), dirty: false, pendingInteraction: false,
         accepts: (origins, kind) => acceptsOrigins(origins) && (kind !== 'bridge' || Boolean(reportAssignment)) &&
           (kind !== 'interaction' || canHandleInteraction) } : undefined;
-    const consumeCompletions = async () => {
+    const decidedApprovals = new Set<string>();
+    const consumeCompletions = async (closing: boolean) => {
       if (!completionState) return;
       completionState.dirty = false;
       completionState.pendingInteraction = false;
@@ -888,7 +910,9 @@ export class AssistantConversation {
       const references = this.journal.resultReferences(id);
       const delivered = candidates.filter(item => stale.has(item.id) || this.completionAlreadyRead(item, references, snapshot.messages));
       if (delivered.length) history.append([], delivered.map(item => item.id));
+      if (closing && canHandleInteraction) this.deferChildApprovals(candidates, decidedApprovals);
       const additions = this.reserveJournalResults(candidates.filter(item => !delivered.includes(item) &&
+        !this.deferredApprovals.has(item.id) &&
         (!isChildInteraction(item) || canHandleInteraction)), references);
       if (!additions.length) return;
       const messages = withTaskDeliveryNotice(additions.flatMap(modelInput), additions, latest);
@@ -948,7 +972,10 @@ export class AssistantConversation {
       let attemptNumber = 1, providerInputSequence: number | undefined;
       try {
         await consumeGuidance();
-        await consumeCompletions();
+        await consumeCompletions(closing);
+        // A journal entry can have reached the model while its broker request is
+        // still open. The read-only closeout cannot settle it.
+        if (closing && canHandleInteraction && !resumedApprovals.size) this.deferChildApprovals(handledInputs, decidedApprovals);
         const roundFacts = closing ? [await this.roundLimitFact(parent, evidence, signal)] : [];
         request = { ...parent, protocol: 'bush.model_request.v1',
           requestId: randomUUID(), messages: await context(roundTools, roundFacts), tools: roundTools,
@@ -986,7 +1013,7 @@ export class AssistantConversation {
       // not fired. Give it the last unpublished draft boundary, without waiting.
       if (result.status === 'completed' && !result.toolCalls.length && completionState &&
           (this.pending || this.results.watching(id))) {
-        const joined = await consumeCompletions();
+        const joined = await consumeCompletions(closing);
         signal.throwIfAborted();
         if (joined || live?.entries.length || completionState.dirty) { round--; continue; }
       }
@@ -1100,9 +1127,19 @@ export class AssistantConversation {
           } else if (nativeTools.some(tool => tool.name === call.name)) {
             // Preserve registration-before-assembly order within one model batch.
             // Dispatch receipts are immediate; the child work remains independent.
-            const execution = delegationQueue.then(() => {
+            const execution = delegationQueue.then(async () => {
               if (hookStopped) throw hookStopped;
-              return run(() => this.deps.delegate({ sessionId: id, callId: `assistant-${randomUUID()}`, action: call.name, parent, nativeArguments: args }, signal, onOutcome));
+              if (resumedApprovals.size) {
+                const approval = childApprovalDecisionSchema.parse(args);
+                const { interactionId } = approval.response;
+                if (!resumedApprovals.has(childInteractionId(approval.task_id, interactionId)) || decidedApprovals.has(interactionId)) {
+                  throw Object.assign(Error('This child permission is no longer pending in this turn.'), { code: 'interaction_not_pending' });
+                }
+              }
+              const result = await run(() => this.deps.delegate({ sessionId: id, callId: `assistant-${randomUUID()}`, action: call.name, parent, nativeArguments: args }, signal, onOutcome));
+              const decision = childApprovalDecision(result);
+              if (decision) decidedApprovals.add(decision.id);
+              return result;
             });
             delegationQueue = execution.catch(() => undefined);
             output = await execution;
@@ -1250,6 +1287,7 @@ export class AssistantConversation {
     if (sessionId === PERSONAL_ASSISTANT_SESSION) { this.activeTurn = undefined; this.completionTurn = undefined; this.generation++; this.controller?.abort(); this.controller = undefined; this.busy = false; this.error = ''; this.retry = undefined; this.pending = false; this.paused = false; this.configured = undefined; for (const lease of this.notifications.values()) lease.release(); this.notifications.clear(); this.results.forget(sessionId); this.requestIds.clear(); clearTimeout(this.timer); this.timer = undefined; }
     if (sessionId === PERSONAL_ASSISTANT_SESSION) {
       this.activeReportId = this.retryReportId = undefined; this.retryRequested = false;
+      this.deferredApprovals.clear();
       const entries = this.journal.read(sessionId);
       this.deps.management?.reset(entries.filter(entry => isAuthoredInput(entry) || entry.source === 'task' && !entry.responseTo?.length)
         .map(entry => assistantAssignmentScope(entry, entries)));
