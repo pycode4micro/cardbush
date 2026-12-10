@@ -11,6 +11,7 @@ export const childExecutionReceiptSchema = z.object({
   toolReceipts: z.array(z.object({
     tool: z.string().min(1),
     reference: z.string().max(4096),
+    result_text: z.string().max(2048).optional(),
   }).strict()).max(16),
   terminals: z.array(z.object({
     terminalSessionId: z.string().min(1),

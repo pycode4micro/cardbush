@@ -69,7 +69,8 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
         if (context.input.agentId === CARDBUSH_AGENT_ID && !canDispatchCardBushAgent(context.turn.request)) throw new Error('Registered Agent is unavailable.');
         const agent = await options.agents?.get(context.input.agentId);
         if (!agent) throw new Error('Registered Agent is unavailable.');
-        return agent;
+        const builtin = context.input.agentId === CARDBUSH_AGENT_ID && cardBushAgentOption(context.turn.request);
+        return builtin ? { ...agent, invocation: builtin.invocation } : agent;
       }
       if (context.input.agentType) {
         const role = (await options.loadPluginAgents?.())?.find(agent => agent.id === context.input.agentType);

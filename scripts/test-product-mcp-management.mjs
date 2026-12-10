@@ -99,11 +99,55 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
           assert.ok(request.tools.find(tool => tool.name === tools.edit_home_component)?.inputSchema.properties.id);
         }
         let output;
-        if (mode === 'blocked') {
+        if (mode === 'desktop-widget' || mode === 'desktop-deny') {
+          const widget = `fixture-${mode}`;
+          if (child) {
+            if (n === 0) output = round(request, tools.read_home_component);
+            else if (n === 1) output = round(request, tools.edit_home_component, {
+              mode: 'create', id: widget, title: widget, html: '<p>ready</p>', expectedRevision: mcpResult(last).revision,
+            });
+            else if (mode === 'desktop-deny') {
+              assert.equal(last.runtimeError.code, 'permission_rejected');
+              assert.deepEqual(last.runtimeError.details.execution, { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'do_not_retry' });
+              output = `Denied ${widget}.`;
+            } else output = `Saved ${mcpResult(last).id}.`;
+          } else if (n === 0) {
+            const dispatch = request.tools.find(tool => tool.name === 'subagent');
+            assert.match(dispatch.inputSchema.properties.agent_id.description, /builtin\.cardbush/);
+            output = round(request, 'subagent', { agent_id: 'builtin.cardbush', name: 'Fixture widget task', prompt: 'Create the isolated fixture widget.' });
+          } else if (n === 1) {
+            const notices = request.messages.filter(message => message.name === 'child_interaction');
+            assert.equal(notices.length, 1);
+            const interaction = JSON.parse(notices[0].content.split('\n').at(-1));
+            assert.equal(interaction.taskId, last.taskId);
+            assert.equal(interaction.authority, 'parent_delegate');
+            assert.ok(!home.snapshot().items.some(item => item.id === widget));
+            taskId = last.taskId;
+            output = round(request, 'subagent', { task_id: taskId, response: { kind: 'permission',
+              interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision: mode === 'desktop-deny' ? 'deny' : 'allow_once' } });
+          } else {
+            assert.equal(n, 2);
+            assert.equal(last.decision, mode === 'desktop-deny' ? 'deny' : 'allow_once');
+            const completions = request.messages.filter(message => message.name === 'subagent_result');
+            assert.equal(completions.length, 1);
+            assert.ok(completions[0].content.includes(`task_id="${taskId}"`));
+            assert.ok(completions[0].content.includes(`${mode === 'desktop-deny' ? 'Denied' : 'Saved'} ${widget}.`), completions[0].content);
+            if (mode === 'desktop-widget') {
+              const receipt = JSON.parse(completions[0].content.split('\n').find(line => line.startsWith('{"receipt":'))).receipt;
+              const write = receipt.toolReceipts.find(tool => tool.tool === tools.edit_home_component);
+              assert.match(write.reference, /^tool-result:\/\//);
+              const saved = mcpResult(JSON.parse(write.result_text));
+              assert.equal(saved.id, widget);
+              assert.equal(saved.revision, home.snapshot().revision);
+            }
+            output = 'Received the child result.';
+          }
+        } else if (mode === 'blocked') {
           if (n === 0) output = round(request, 'get_tool_schema', { names: [tools.inspect_plugin, tools.list_plugin_marketplaces, tools.edit_home_component] });
           else if (n === 1) {
             assert.deepEqual(last.matches, []);
             assert.deepEqual(last.errors.map(error => error.name), [tools.inspect_plugin, tools.list_plugin_marketplaces, tools.edit_home_component]);
+            for (const error of last.errors) assert.equal(error.agent.invocation.arguments.agent_id, 'builtin.cardbush');
             output = round(request, 'call_tool', { name: tools.inspect_plugin, arguments: packageArgs('0.9.0') });
           } else { assert.equal(last.code, 'tool_not_exposed'); output = 'Only the CardBush Agent can read plugin versions.'; }
         } else if (!child && n === 0) {
@@ -203,6 +247,17 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
     await run('widget', 'Create the fixture Home component.', 'Saved fixture-widget.');
     assert.equal(widgetApprovals, 1);
     assert.equal(home.snapshot().items[0].html, '<p>ready</p>');
+    for (const phase of ['desktop-widget', 'desktop-deny']) {
+      mode = phase; taskId = undefined; stages.length = 0; queries.length = 0; calls.length = 0;
+      const terminal = await runtime.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: phase, sessionId: phase, turnId: phase,
+        model: 'scripted', prefixMessages: [], inputMessages: [{ messageId: phase, message: { role: 'user', content: 'Change the isolated fixture widget.' } }],
+        tools: registry.definitions(), permissionMode: 'ask_for_approval', metadata: { desktopConversation: true, subagentPermissionRouting: 'parent',
+          individuation: { habits: false, predictions: false } } }, { signal: AbortSignal.timeout(6_000) });
+      assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
+      assert.equal(stages.length, 3, 'dispatch, parent decision, and final receipt');
+      assert.ok(!calls.includes('await'));
+      assert.equal(home.snapshot().items.some(item => item.id === `fixture-${phase}`), phase === 'desktop-widget');
+    }
     const provided = await run('runtime', 'Prepare a managed Node interpreter for the task.', 'Managed Node is ready.');
     assert.equal(calls[0], 'subagent');
     assert.equal(calls.filter(call => call === 'call_tool').length, 1);

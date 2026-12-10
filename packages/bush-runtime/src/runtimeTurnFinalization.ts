@@ -4,6 +4,8 @@ import type { TurnTerminalPayload } from './runtimeSessionCoordinator.js';
 
 interface TurnFinalization<Title> {
   child?: {
+    includeSuccessfulReceipts?: boolean;
+    readToolResult?(record: ToolExecutionSummary): string | undefined;
     stopObserving(): void;
     settleTerminals(): Promise<ChildExecutionReceipt['terminals']>;
     runningTerminals(): ChildExecutionReceipt['terminals'];
@@ -36,7 +38,10 @@ export async function finalizeRuntimeTurn<Title>(payload: TurnTerminalPayload, e
     const unsuccessful = payload.status === 'failed' || payload.status === 'stopped';
     if (unsuccessful) child.stopObserving();
     const terminals = unsuccessful ? await child.settleTerminals() : child.runningTerminals();
-    if (unsuccessful || terminals.length) payload = { ...payload, childReceipt: childExecutionReceipt(payload, terminals, child.toolReceipts()) };
+    if (unsuccessful || terminals.length || child.includeSuccessfulReceipts) {
+      const receipt = childExecutionReceipt(payload, terminals, child.toolReceipts(), child.readToolResult);
+      if (unsuccessful || terminals.length || receipt.toolReceipts.length) payload = { ...payload, childReceipt: receipt };
+    }
   }
   const workspace = effects.workspace;
   let descriptor: WorkspaceDescriptor | undefined;

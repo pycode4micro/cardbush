@@ -6,6 +6,7 @@ import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.j
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { resolveToolReferenceName, unknownToolReferenceError } from './toolReferenceNames.js';
 import { loadMcpToolSchema, mcpInvocationTarget, synchronizeMcpDiscovery } from './mcpToolDiscovery.js';
+import { cardBushToolAvailable, cardBushToolRoute } from './cardbushAgent.js';
 
 const protocol = TOOL_SCHEMA_PROTOCOL;
 const revision = (definition: ToolDefinition) => createHash('sha256').update(JSON.stringify(definition)).digest('hex');
@@ -20,7 +21,7 @@ export function projectBuiltinDefinitions(registry: ToolRegistry, request: Model
   return definitions.flatMap(definition => {
     if (!available(registry, request, definition.name)) return [];
     const project = fixedDefinitions?.has(definition) ? undefined : registry.resolve(definition.name)?.projectModelDefinition;
-    const presented = project ? project(structuredClone(definition), scope) : definition;
+    const presented = project ? project(structuredClone(definition), scope, request) : definition;
     return presented ? [presented] : [];
   });
 }
@@ -74,6 +75,11 @@ function callableDefinition(registry: ToolRegistry, request: ModelRequest | unde
     !available(registry, request, name) || registration.sessionScope && registration.sessionScope !== request.sessionId) {
     throw Object.assign(new Error('This tool is not available to this turn. Loading a schema grants no access.'), { code: 'tool_not_exposed' });
   }
+  if (!cardBushToolAvailable(request, registration)) {
+    const agent = cardBushToolRoute(request, registration);
+    throw Object.assign(new Error(agent ? 'This product capability is owned by the built-in CardBush Agent.' : 'This tool is not available to this turn.'),
+      { code: 'tool_not_exposed', ...(agent ? { details: { agent } } : {}) });
+  }
   if (!discovery && (registration.forwardToolCall || registry.resolve(name)?.directInvocation)) {
     throw Object.assign(new Error(`Call ${name} directly using its declared schema. Do not put it inside call_tool.`), {
       code: 'tool_requires_direct_call', details: { invocation: nativeToolInvocation(registry, name), definition: registration.definition },
@@ -96,8 +102,10 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
       const matches = [], errors = [];
       let hostCapabilities;
       for (const reference of new Set(context.input.names ?? [context.input.name!])) {
+        let name: string | undefined;
         try {
-          const definition = callableDefinition(registry, context.turn?.request, resolveToolReferenceName(reference, context.turn), true);
+          name = resolveToolReferenceName(reference, context.turn);
+          const definition = callableDefinition(registry, context.turn?.request, name, true);
           const loaded = registry.resolve(definition.name)?.mcpHook ? loadMcpToolSchema(registry, context.turn!.request, definition.name) : undefined;
           if (loaded?.hostCapabilities) hostCapabilities = loaded.hostCapabilities;
           matches.push(loaded ? { ...loaded.matches[0]!, invocation: loaded.invocation } : {
@@ -105,7 +113,9 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
           });
         } catch (error) {
           if (!context.input.names) throw error;
-          errors.push({ name: reference, error: error instanceof Error ? error.message : String(error) });
+          const registration = name && registry.resolve(name);
+          const agent = registration && context.turn && cardBushToolRoute(context.turn.request, registration);
+          errors.push({ name: reference, error: error instanceof Error ? error.message : String(error), ...(agent ? { agent } : {}) });
         }
       }
       return { protocol, sessionId: context.sessionId, action: 'load', matches,

@@ -137,7 +137,7 @@ export class AssistantConversation {
   private activeReportId?: string;
   private readonly results: TaskResultDelivery;
   private notifications = new Map<string, ResultLease>();
-  private completionTurn?: { key: string; turnId: string; interruptDraft: boolean; accepts: (origins: string[], kind: 'task' | 'interaction' | 'bridge') => boolean; dirty: boolean; pendingInteraction: boolean };
+  private completionTurn?: { key: string; turnId: string; interruptDraft: boolean; accepts: (origins: string[], kind: 'task' | 'interaction' | 'bridge') => boolean; dirty: boolean; pendingInteraction: boolean; waitInTurn: boolean };
   private readonly maintenance = new AssistantContextMaintenance();
   private cacheChain?: CacheChainTracker;
   private requestIds = new Set<string>();
@@ -156,6 +156,7 @@ export class AssistantConversation {
     delegate(input: unknown, signal?: AbortSignal, onOutcome?: (outcome: ToolExecutionOutcome) => void): Promise<unknown>;
     delegationTools?: () => ToolDefinition[];
     wakeTurn?: (sessionId: string, turnId: string, reason: Extract<TurnWakeReason, 'user_message' | 'peer_message'>) => void;
+    waitForSubagentHandoff?: (sessionId: string, turnId: string, signal: AbortSignal) => Promise<boolean>;
     memory?: AssistantMemory;
     environment?: RuntimeEnvironment;
     agents?: AgentExecutionRegistry;
@@ -175,6 +176,9 @@ export class AssistantConversation {
   pendingWaitWake(turnId: string): 'user_message' | 'peer_message' | undefined {
     if (this.activeTurn?.turnId === turnId && this.activeTurn.entries.length) return 'user_message';
     if (this.completionTurn?.turnId === turnId && this.completionTurn.pendingInteraction) return 'peer_message';
+  }
+  canWaitInTurn(turnId: string) {
+    return this.completionTurn?.turnId === turnId && this.completionTurn.waitInTurn && !this.controller?.signal.aborted;
   }
   private runningTasks(sessionId: string) {
     return this.deps.runningTaskCount?.(sessionId) ?? this.deps.tasks(sessionId).filter(task => task.status === 'running').length;
@@ -741,6 +745,8 @@ export class AssistantConversation {
     const managementTools = this.deps.management?.definitions(parent) ?? [];
     const spoken = parent.metadata.assistantOutputMode === 'voice';
     const nativeDelegation = !profile.targetAgent && !spoken;
+    const waitInTurn = Boolean(nativeDelegation && localForeground && authored && !reportId && this.deps.waitForSubagentHandoff);
+    parent = { ...parent, metadata: { ...parent.metadata, assistantWaitInTurn: waitInTurn } };
     const localServiceFallback = !profile.targetAgent && canDispatchCardBushAgent(parent);
     const interactionTurn = handledInputs.some(isChildInteraction);
     const nativeTools = (this.deps.delegationTools?.() ?? []).filter(tool =>
@@ -865,7 +871,7 @@ export class AssistantConversation {
     const acceptsOrigins = (origins: string[]) => reportAssignment ? sameAssignment(assignmentKey(origins), reportAssignment)
       : origins.length > 0 && origins.every(origin => evidence.some(entry => entry.id === origin));
     const completionState = reportAssignment || (localForeground && authored)
-      ? this.completionTurn = { key: live?.turnId ?? executionId, turnId: parent.turnId, interruptDraft: Boolean(reportAssignment), dirty: false, pendingInteraction: false,
+      ? this.completionTurn = { key: live?.turnId ?? executionId, turnId: parent.turnId, interruptDraft: Boolean(reportAssignment), dirty: false, pendingInteraction: false, waitInTurn,
         accepts: (origins, kind) => acceptsOrigins(origins) && (kind !== 'bridge' || Boolean(reportAssignment)) &&
           (kind !== 'interaction' || canHandleInteraction) } : undefined;
     const consumeCompletions = async () => {
@@ -1152,6 +1158,7 @@ export class AssistantConversation {
           toolName: executedNames.get(ordinal) ?? call.name, status: failed ? 'failed' : 'completed' }, executionId + ':' + call.id);
       }
       if (hookStopped) throw hookStopped;
+      if (waitInTurn && await this.deps.waitForSubagentHandoff?.(id, parent.turnId, signal)) continue;
       if (approvalBatch && !published && !live?.entries.length && finishedChildApprovals(
         handledInputs.map(item => isChildInteraction(item) ? childApprovalNoticeId(item.content) : undefined), approvedInteractions,
       )) {

@@ -4,6 +4,7 @@ import type { ToolRegistration } from './toolRegistry.js';
 import { isSshExecution } from './workspaceExecutionMode.js';
 
 export const CARDBUSH_AGENT_ID = 'builtin.cardbush';
+export const CARDBUSH_MANAGEMENT_SERVER = 'cardbush_management';
 const description = 'Manage the local asset library, Home components, plugins, MCP connections, managed runtimes and saved Worker connections.';
 
 const assetTools = ['asset_search', 'asset_submit', 'asset_checkout', 'asset_assign_project'];
@@ -22,7 +23,7 @@ export function cardBushAgentDefinition(): RegisteredAgent {
     id: CARDBUSH_AGENT_ID, name: 'CardBush', enabled: true, hooks: [], guards: [],
     description,
     system_prompt: renderPromptTemplate('cardbush-agent'),
-    allowed_tools: [...nativeTools, ...[...desktopTools].map(name => `mcp__cardbush_management__${name}`)],
+    allowed_tools: [...nativeTools, ...[...desktopTools].map(name => `mcp__${CARDBUSH_MANAGEMENT_SERVER}__${name}`)],
     settings: { allowed_skills: [] },
   };
 }
@@ -47,7 +48,8 @@ export function isLocalDesktopConversation(request: AgentRequest) {
 
 export function cardBushAgentOption(request: AgentRequest) {
   if (!request.tools.some(tool => tool.name === 'subagent') || !canDispatchCardBushAgent(request)) return;
-  return { id: CARDBUSH_AGENT_ID, name: 'CardBush', mode: 'clean' as const, description };
+  return { id: CARDBUSH_AGENT_ID, name: 'CardBush', mode: 'clean' as const, server: CARDBUSH_MANAGEMENT_SERVER, description,
+    invocation: { tool: 'subagent', arguments: { agent_id: CARDBUSH_AGENT_ID }, required: ['prompt'] } };
 }
 
 export function isCardBushManagedConversation(request: AgentRequest) {
@@ -65,15 +67,15 @@ type ScopedTool = Pick<ToolRegistration<unknown>, 'definition' | 'mcpHook' | 're
 export function cardBushToolScope(tool: ScopedTool) {
   if (assetTools.includes(tool.definition.name)) return 'asset';
   if (tool.definition.name === 'list_installed_plugins') return 'agent';
-  if (tool.registrationOwner === 'runtime_mcp' && tool.mcpHook?.server === 'cardbush_management' &&
+  if (tool.registrationOwner === 'runtime_mcp' && tool.mcpHook?.server === CARDBUSH_MANAGEMENT_SERVER &&
     managementTools.includes(tool.mcpHook.tool)) return 'desktop';
 }
 
 export function cardBushToolAvailable(request: AgentRequest, tool: ScopedTool) {
   if (isCardBushAgent(request)) {
     const mcp = tool.mcpHook;
-    return mcp ? tool.registrationOwner === 'runtime_mcp' && mcp.server === 'cardbush_management' &&
-      desktopTools.has(mcp.tool) && tool.definition.name === `mcp__cardbush_management__${mcp.tool}` : nativeTools.has(tool.definition.name);
+    return mcp ? tool.registrationOwner === 'runtime_mcp' && mcp.server === CARDBUSH_MANAGEMENT_SERVER &&
+      desktopTools.has(mcp.tool) && tool.definition.name === `mcp__${CARDBUSH_MANAGEMENT_SERVER}__${mcp.tool}` : nativeTools.has(tool.definition.name);
   }
   const scope = cardBushToolScope(tool);
   if (!scope) return true;
@@ -84,4 +86,8 @@ export function cardBushToolAvailable(request: AgentRequest, tool: ScopedTool) {
     return request.sessionId !== PERSONAL_ASSISTANT_SESSION && tool.definition.name !== 'asset_submit';
   }
   return request.metadata.parentSessionId !== PERSONAL_ASSISTANT_SESSION && !isCardBushManagedConversation(request);
+}
+
+export function cardBushToolRoute(request: AgentRequest, tool: ScopedTool) {
+  return cardBushToolScope(tool) && !cardBushToolAvailable(request, tool) ? cardBushAgentOption(request) : undefined;
 }

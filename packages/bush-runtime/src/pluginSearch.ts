@@ -7,7 +7,7 @@ import { rankPluginText } from './pluginTextSearch.js';
 import { resolveSearchResultLimit, type SearchResultLimitProvider } from './searchResultLimit.js';
 import type { ToolAdmissionContext, ToolRegistry } from './toolRegistry.js';
 import { fitToolResultPage } from './toolResultBudget.js';
-import { cardBushAgentOption } from './cardbushAgent.js';
+import { CARDBUSH_MANAGEMENT_SERVER, cardBushAgentOption } from './cardbushAgent.js';
 
 const modeSchema = z.enum(['mcp', 'skill', 'plugins', 'all']);
 const querySchema = z.string().trim().min(1).max(MCP_SEARCH_QUERY_LIMIT);
@@ -159,7 +159,7 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
       if (page && (page.fingerprint !== fingerprint || page.offset >= ranked.length)) throw Object.assign(
         new Error('Plugin search results changed or belong to another conversation. Restart with query.'), { code: 'plugin_search_cursor_stale' });
       const offset = page?.offset ?? 0;
-      const cardBush = !server && selected('mcp') ? cardBushAgentOption(request) : undefined;
+      const cardBush = (!server || server === CARDBUSH_MANAGEMENT_SERVER) && selected('mcp') ? cardBushAgentOption(request) : undefined;
       const result: Result = { query, mode, matches: ranked.slice(offset, offset + limit).map(item => item.card), total: ranked.length,
         ...(cardBush ? { builtin_agents: [cardBush] } : {}),
         ...(standby.length && !server ? { available_servers: standby } : {}), ...(unavailable.length ? { unavailable_modes: unavailable } : {}),

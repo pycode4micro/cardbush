@@ -2,7 +2,7 @@ import { parseToolResultReference, type ChildExecutionReceipt, type SubagentTask
 import type { TurnTerminalPayload } from './runtimeSessionCoordinator.js';
 
 export function childExecutionReceipt(payload: TurnTerminalPayload, terminals: ChildExecutionReceipt['terminals'],
-  records: ToolExecutionSummary[]): ChildExecutionReceipt {
+  records: ToolExecutionSummary[], readResult?: (record: ToolExecutionSummary) => string | undefined): ChildExecutionReceipt {
   const { round, status, providerRequestId } = payload.details;
   const failure: ChildExecutionReceipt['failure'] = payload.status === 'failed' ? {
     stage: payload.details.stage === 'model_input_preparation' || payload.reason === 'provider_input_token_count_failed' ? 'model_input'
@@ -13,13 +13,19 @@ export function childExecutionReceipt(payload: TurnTerminalPayload, terminals: C
     ...(typeof providerRequestId === 'string' && /^[a-zA-Z0-9._:/-]{1,200}$/.test(providerRequestId) ? { providerRequestId } : {}),
   } : undefined;
   const toolReceipts: ChildExecutionReceipt['toolReceipts'] = [];
-  for (const record of records) {
+  let resultBudget = 4096;
+  for (const record of [...records].reverse()) {
     if (record.outcome !== 'returned' || record.resultError || record.resultWithheld || !record.resultAvailable || !record.actionManifest?.mutating ||
         record.actionManifest.operation.startsWith('memory.')) continue;
     const reference = `tool-result://${[record.sessionId, record.turnId, record.toolCall.id].map(encodeURIComponent).join('/')}`;
-    if (parseToolResultReference(reference)) toolReceipts.push({ tool: record.toolCall.name, reference });
+    if (!parseToolResultReference(reference)) continue;
+    const text = readResult?.(record);
+    const result = text && text.length <= 2048 && text.length <= resultBudget ? text : undefined;
+    if (result) resultBudget -= result.length;
+    toolReceipts.push({ tool: record.toolCall.name, reference, ...(result ? { result_text: result } : {}) });
+    if (toolReceipts.length === 16) break;
   }
-  return { ...(failure ? { failure } : {}), toolReceipts: toolReceipts.slice(-16), terminals };
+  return { ...(failure ? { failure } : {}), toolReceipts: toolReceipts.reverse(), terminals };
 }
 
 export function childTaskReceipt(task: SubagentTask, terminals = task.diagnostics?.receipt?.terminals) {

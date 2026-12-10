@@ -1,11 +1,11 @@
-import type { ToolDefinition } from '@cardbush/bush-protocol';
+import type { ModelRequest, ToolDefinition } from '@cardbush/bush-protocol';
 
 /** Read only when binding a new model catalog. Recall never reprojects it. */
 export interface ToolPresentationScope {
   hasTool(name: string): boolean;
   canRecall: boolean;
 }
-export type ToolDefinitionProjector = (definition: ToolDefinition, scope: ToolPresentationScope) => ToolDefinition | null;
+export type ToolDefinitionProjector = (definition: ToolDefinition, scope: ToolPresentationScope, request?: ModelRequest) => ToolDefinition | null;
 
 /** Select an envelope from the authoritative definition; execution keeps the full decoder. */
 export function presentTool(definition: ToolDefinition, options: {

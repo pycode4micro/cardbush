@@ -9,7 +9,7 @@ import { MCP_HOST_CAPABILITIES } from './mcpHostCapabilities.js';
 import { resolveToolReferenceName, unknownToolReferenceError, wrongToolRouteError } from './toolReferenceNames.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
-import { cardBushToolAvailable, isCardBushAgent } from './cardbushAgent.js';
+import { cardBushToolAvailable, cardBushToolRoute, isCardBushAgent } from './cardbushAgent.js';
 import { DEFAULT_TOOL_RESULT_MAX_CHARS, fitToolResultPage } from './toolResultBudget.js';
 import { discoveryDescription } from './catalogPage.js';
 import { resolveSearchResultLimit, type SearchResultLimitProvider } from './searchResultLimit.js';
@@ -110,7 +110,7 @@ function revision(registry: ToolRegistry, definition: ToolDefinition): string {
 }
 function available(registry: ToolRegistry, request: ModelRequest, name: string, visible?: Set<string>): ToolDefinition | undefined {
   const registration = registry.resolve(name);
-  if (!registration?.mcpHook || registration.mcpHook.modelVisible === false ||
+  if (!registration?.mcpHook || registration.mcpHook.modelVisible === false || !cardBushToolAvailable(request, registration) ||
     registration.modelAvailable?.(request) === false ||
     (registration.sessionScope && registration.sessionScope !== request.sessionId) ||
     !(visible ? visible.has(name) : request.tools.some(tool => tool.name === name))) return undefined;
@@ -163,6 +163,11 @@ export function mcpInvocationTarget(registry: ToolRegistry, turn: ToolHandlerCon
     registration.modelAvailable?.(turn.request) === false ||
     registration.sessionScope && registration.sessionScope !== turn.request.sessionId) {
     throw withToolFailureFacts(Object.assign(new Error('This MCP tool is not available to this turn. Use search_plugins to check the current catalog; loading a schema cannot restore an unavailable tool.'), { code: 'tool_not_exposed' }), { effects: 'none', result: 'known' });
+  }
+  if (!cardBushToolAvailable(turn.request, registration)) {
+    const agent = cardBushToolRoute(turn.request, registration);
+    throw withToolFailureFacts(Object.assign(new Error(agent ? 'This product capability is owned by the built-in CardBush Agent.' : 'This tool is not available to this turn.'),
+      { code: 'tool_not_exposed', ...(agent ? { details: { agent } } : {}) }), { dispatch: 'not_started', effects: 'none', result: 'known' });
   }
   if (!registration.mcpHook) throw wrongToolRouteError(name, 'native');
   if (readOnly && !registration.mcpHook.readOnly) throw withToolFailureFacts(Object.assign(

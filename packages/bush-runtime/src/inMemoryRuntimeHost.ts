@@ -376,6 +376,8 @@ export interface RuntimeHostCommand {
   payload: unknown;
 }
 
+const FOREGROUND_AGENT_WAIT_MS = 45_000;
+
 interface PendingAgentGuidance {
   taskId: string;
   reference?: TaskResultReference;
@@ -475,6 +477,7 @@ export class InMemoryRuntimeHost {
     webhook?: RuntimeGuidanceRequest['webhook'];
   }>>();
   readonly #pendingAgentGuidance = new Map<string, PendingAgentGuidance[]>();
+  readonly #subagentHandoffs = new Map<string, Map<string, boolean>>();
   readonly #conversations: RuntimeConversations;
   readonly #agentExecutions = new AgentExecutionRegistry();
   readonly #environment = new RuntimeEnvironment({
@@ -573,7 +576,12 @@ export class InMemoryRuntimeHost {
       // Continue recording teardown receipts, then let the next Runtime deliver them.
       shuttingDown: () => this.#shuttingDown,
       wait: (milliseconds, signal) => this.#wait(milliseconds, signal),
-      releaseTurnResources: (sessionId, turnId) => this.#toolTurnResources.release(sessionId, turnId),
+      releaseTurnResources: (sessionId, turnId) => {
+        const key = JSON.stringify([sessionId, turnId]);
+        this.#subagentHandoffs.delete(key);
+        this.#pendingAgentGuidance.delete(key);
+        return this.#toolTurnResources.release(sessionId, turnId);
+      },
       onMaintenanceError: options.onRecoveryError,
       eventLog: this.#eventLog,
       exists: id => this.#sessions.hasSession(id), tasks: id => this.#subagentTasks.list(id),
@@ -594,6 +602,7 @@ export class InMemoryRuntimeHost {
       delegate: (payload, signal, onOutcome) => this.sendCommand({ kind: REALTIME_AGENT_TOOL_COMMAND, payload }, signal, onOutcome),
       delegationTools: () => this.#toolRegistry.definitions().filter(tool => ['subagent', 'list_subagent_options', 'team', 'tasks', 'await', 'worker_connection'].includes(tool.name)),
       wakeTurn: (session, turn, reason) => this.#turnSignals.wake(session, turn, reason),
+      waitForSubagentHandoff: (session, turn, signal) => this.#waitForSubagentHandoff(session, turn, signal),
       eventNeedsResponse: () => {
         const turnId = this.#assistantEvents.store.select(state => state.active?.turnId);
         return Boolean(turnId && this.#agentExecutions.get(FRIENDS_SESSION, turnId)?.status === 'waiting');
@@ -844,6 +853,9 @@ export class InMemoryRuntimeHost {
           this.#trackAgentGuidance(key, taskId, result);
           return this.#activeTurns.has(key);
         },
+        canWaitInTurn: request => this.#activeTurns.has(JSON.stringify([request.sessionId, request.turnId])) ||
+          (request.sessionId === PERSONAL_ASSISTANT_SESSION && this.#assistant.canWaitInTurn(request.turnId)),
+        onHandoff: (session, turn, taskId, phase) => this.#noteSubagentHandoff(session, turn, taskId, phase),
         permissionPolicy: subagentPermissionPolicy,
         models: options.subagentModels,
         ...(options.loadPluginExtensions ? { loadPluginAgents: async () => (await options.loadPluginExtensions!()).agents } : {}),
@@ -2919,6 +2931,12 @@ export class InMemoryRuntimeHost {
       const finalizeWorkspace = input.finalizeWorkspace;
       return finalizeRuntimeTurn(payload, {
         child: child ? {
+          includeSuccessfulReceipts: fixedCardBush,
+          ...(fixedCardBush ? { readToolResult: ({ toolCall }) => {
+            const record = this.#toolExecutions.get(sessionId, turnId, toolCall.id);
+            if (!record || record.outcome !== 'returned') return;
+            return omitToolImageDataFromText(record.modelText ?? JSON.stringify(modelFacingNativeToolResult(record.result, toolCall.name)) ?? 'null');
+          } } : {}),
           stopObserving: () => this.#terminalNotifications.endTurn(sessionId, turnId),
           settleTerminals: () => this.#workspaceTerminals.settleTurn(sessionId, turnId),
           runningTerminals: () => this.#workspaceTerminals.runningForTurn(sessionId, turnId),
@@ -4377,6 +4395,7 @@ export class InMemoryRuntimeHost {
             message: 'Model output reached its limit; continuing from the completed tool results.',
           } });
         }
+        await this.#waitForSubagentHandoff(request.sessionId, request.turnId, input.signal);
         const readyAgentResults = this.#takeSettledAgentGuidance(turnKey);
         if (readyAgentResults.length > 0) {
           messages = this.#appendAgentGuidance(
@@ -4438,6 +4457,7 @@ export class InMemoryRuntimeHost {
       clearMcpDiscovery(this.#toolRegistry, request);
       this.#guidanceQueues.delete(turnKey);
       this.#pendingAgentGuidance.delete(turnKey);
+      this.#subagentHandoffs.delete(turnKey);
       this.#toolLoops.delete(toolLoop);
       this.#contextCompactionAuthorizations.delete(turnKey);
       this.#finalizingTurns.delete(turnKey);
@@ -4741,6 +4761,38 @@ export class InMemoryRuntimeHost {
     const pending = this.#pendingAgentGuidance.get(turnKey) ?? [];
     pending.push(entry);
     this.#pendingAgentGuidance.set(turnKey, pending);
+  }
+
+  #noteSubagentHandoff(sessionId: string, turnId: string, taskId: string, phase: 'dispatch' | 'response') {
+    const key = JSON.stringify([sessionId, turnId]);
+    const handoffs = this.#subagentHandoffs.get(key);
+    if (phase === 'response') {
+      if (handoffs?.has(taskId)) handoffs.set(taskId, true);
+      return;
+    }
+    if (!this.#activeTurns.has(key) && (sessionId !== PERSONAL_ASSISTANT_SESSION || !this.#assistant.canWaitInTurn(turnId))) return;
+    const next = handoffs ?? new Map<string, boolean>();
+    next.set(taskId, true);
+    this.#subagentHandoffs.set(key, next);
+  }
+
+  async #waitForSubagentHandoff(sessionId: string, turnId: string, signal?: AbortSignal) {
+    const key = JSON.stringify([sessionId, turnId]);
+    const handoffs = this.#subagentHandoffs.get(key);
+    if (!handoffs) return false;
+    const ids = [...handoffs].filter(([, armed]) => armed).map(([id]) => id);
+    // An interaction wakes the model once. Only its accepted response can
+    // re-arm that task in the same owning turn.
+    for (const id of ids) handoffs.set(id, false);
+    if (!ids.length) return false;
+    const pending = this.#undeliveredAgentGuidance(key);
+    if (pending.some(entry => entry.settled)) return true;
+    const observer = new AbortController();
+    const waitSignal = signal ? AbortSignal.any([signal, observer.signal]) : observer.signal;
+    const results = ids.map(id => pending.find(entry => entry.taskId === id)?.promise ?? this.#subagentTasks.waitForCompletion(sessionId, id, waitSignal));
+    try { await this.#turnSignals.wait(sessionId, turnId, results, 'any', waitSignal, FOREGROUND_AGENT_WAIT_MS); }
+    finally { observer.abort(); }
+    return true;
   }
 
   #takeSettledAgentGuidance(turnKey: string, includePassive = false): SettledAgentGuidance[] {

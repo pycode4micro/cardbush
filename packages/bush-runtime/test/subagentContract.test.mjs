@@ -9,7 +9,7 @@ const title = 'Continue review';
 function schemas() {
   const registry = new ToolRegistry();
   registerSubagentTool(registry, new SubagentTaskStore(), async () => { throw Error('No execution permitted'); }, {
-    agents: {}, guideChild: async () => {}, runBackground: async () => {}, remoteAgents: {}, loadPluginAgents: async () => [],
+    agents: {}, guideChild: async () => {}, runBackground: async () => {}, remoteAgents: {}, loadPluginAgents: async () => [], onHandoff() {},
   });
   const registration = registry.resolve('subagent'), full = registration.definition;
   const compact = registration.projectModelDefinition(full, { canRecall: true });
@@ -46,7 +46,16 @@ test('documented variants validate and invalid cross-field combinations fail bef
     [{}, false], [{ prompt: '   ' }, false], [{ prompt: 'read', name: 'a\nb' }, false],
     [{ prompt: 'read', mode: 'clean' }, false], [{ prompt: 'read', settings: {} }, false],
     [{ prompt: 'read', system_prompt: 'wrong mode' }, false], [{ prompt: 'read', inherit_context: true }, false],
-    [{ prompt: 'read', agent_id: 'employee', name: 'override' }, false],
+    [{ prompt: 'read', agent_id: 'employee', name: 'display label' }, true],
+    [{ prompt: 'read', agent_id: 'employee', system_prompt: 'override' }, false],
+    [{ prompt: 'read', wait_in_turn: true }, true],
+    [{ prompt: 'read', agent_id: 'employee', wait_in_turn: true }, true],
+    [{ prompt: 'read', target_agent: 'remote', wait_in_turn: true }, true],
+    [{ prompt: 'continue', task_id: 'finished', wait_in_turn: true }, true],
+    [{ prompt: 'read', wait_in_turn: true, run_in_background: true }, false],
+    [{ prompt: 'read', wait_in_turn: 'true' }, false],
+    [{ prompt: 'continue', task_id: 'running', delivery: 'queue', wait_in_turn: true }, false],
+    [{ task_id: 'running', response: { kind: 'answer', interactionId: 'question', text: 'yes' }, wait_in_turn: true }, false],
     [{ prompt: 'read', target_agent: 'remote', run_in_background: true }, true],
     [{ prompt: 'read', target_agent: 'remote', run_in_background: 'true' }, false],
     [{ action: 'save', expected_revision: 0 }, false], [{ action: 'delete', agent_id: 'reviewer' }, false],
@@ -58,4 +67,5 @@ test('documented variants validate and invalid cross-field combinations fail bef
     }
     else assert.throws(() => decodeSubagentInput(input), JSON.stringify(input));
   }
+  assert.equal(decodeSubagentInput({ prompt: 'read', agent_id: 'employee', name: 'display label' }).name, undefined);
 });

@@ -298,6 +298,102 @@ test('Assistant await resumes for a child approval and receives the result in th
   assert.equal(seen.filter(request => request.messages.some(message => message.name === 'background_task_result')).length, 0);
 });
 
+test('text Assistant can opt a regular child into same-turn approval and result delivery', async t => {
+  let writes = 0;
+  const f = await fixture(t, { child(request) {
+    const result = request.messages.find(message => message.toolCallId === 'handoff-edit');
+    if (!result) return [call('handoff-edit', 'handoff_fixture')];
+    assert.deepEqual(JSON.parse(result.content), { saved: true });
+    return 'Saved through the handoff.';
+  } });
+  f.registry.register({ definition: { name: 'handoff_fixture', description: 'Save isolated fixture', inputSchema: { type: 'object' } },
+    manifest: { effect_kind: 'mutation', operation: 'fixture.edit', risk: 'medium', owner: 'fixture', dispatch_scope: 'session', mutating: true },
+    decodeInput: value => value, authorize: () => ({ kind: 'ask', request: { reason: 'Fixture edit', actions: ['fixture.edit'],
+      targets: [{ kind: 'opaque', value: 'fixture' }], capabilityIds: ['fixture.edit'] } }), execute: () => { writes++; return { saved: true }; },
+  });
+  const seen = await f.run([request => {
+    assert.equal(request.tools.find(tool => tool.name === 'subagent').inputSchema.properties.wait_in_turn.type, 'boolean');
+    return [call('foreground-dispatch', 'subagent', { prompt: 'Save the fixture.', wait_in_turn: true })];
+  }, request => {
+    assert.equal(f.results.get('foreground-dispatch').wait_in_turn, true);
+    assert.equal(writes, 0);
+    const notice = request.messages.find(message => message.name === 'child_interaction');
+    assert.ok(notice, 'the first parent request after dispatch must have the pending approval');
+    const interaction = JSON.parse(notice.content.split('\n').at(-1));
+    assert.equal(interaction.taskId, f.results.get('foreground-dispatch').taskId);
+    return [call('foreground-answer', 'subagent', { task_id: interaction.taskId, response: { kind: 'permission',
+      interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision: 'allow_once' } })];
+  }, request => {
+    assert.equal(f.results.get('foreground-answer').decision, 'allow_once');
+    const replies = request.messages.filter(message => message.name === 'background_task_result');
+    assert.equal(replies.length, 1);
+    assert.equal(JSON.parse(replies[0].content).taskId, f.results.get('foreground-dispatch').taskId);
+    assert.match(replies[0].content, /Saved through the handoff/);
+    return [];
+  }], { metadata: { ...f.parent().metadata, subagentPermissionRouting: 'parent' } });
+  assert.equal(seen.length, 3, 'dispatch, approve, final reply');
+  assert.equal(writes, 1);
+  assert.deepEqual((await f.read()).management.permissions, []);
+});
+
+for (const location of ['local', 'remote']) test(`ordinary turns can wait for a ${location} task while a detached child stays independent`, { timeout: 8000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cardbush-handoff-'));
+  const registry = new ToolRegistry(), tasks = new SubagentTaskStore();
+  const selectedStarted = Promise.withResolvers(), detachedStarted = Promise.withResolvers();
+  const selectedFinish = Promise.withResolvers(), detachedFinish = Promise.withResolvers();
+  const session = 'ordinary-parent', turn = 'dispatch';
+  let rounds = 0;
+  const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, subagentTaskStore: tasks,
+    ...(location === 'remote' ? { remoteAgents: {
+      list: async () => [{ id: 'worker', agentId: 'remote-agent', name: 'Test worker' }],
+      run: async (_input, _signal, accepted) => {
+        accepted(); selectedStarted.resolve();
+        await selectedFinish.promise;
+        return { status: 'completed', finalResponse: 'Selected result.', errorMessage: '', usage: {} };
+      },
+    } } : {}),
+    provider: { async *stream(request) {
+      if (request.metadata.agentRole === 'child') {
+        const detached = tasks.get(session, request.metadata.subagentTaskId)?.prompt === 'Detached work.';
+        (detached ? detachedStarted : selectedStarted).resolve();
+        await (detached ? detachedFinish : selectedFinish).promise;
+        yield* response(request, [], detached ? 'Detached result.' : 'Selected result.');
+        return;
+      }
+      if (++rounds === 1) {
+        yield* response(request, [call('chosen-work', 'subagent', { prompt: 'Selected work.', wait_in_turn: true,
+          ...(location === 'remote' ? { target_agent: 'worker' } : {}) }),
+        call('independent-work', 'subagent', { prompt: 'Detached work.', run_in_background: true })]);
+        return;
+      }
+      assert.equal(rounds, 2);
+      const receipt = JSON.parse(request.messages.find(message => message.toolCallId === 'chosen-work').content);
+      assert.equal(receipt.wait_in_turn, true);
+      const result = request.messages.filter(message => message.name === 'subagent_result');
+      assert.equal(result.length, 1);
+      assert.match(result[0].content, /Selected result\./);
+      assert.ok(result[0].content.includes(receipt.taskId));
+      assert.equal(tasks.list(session).find(task => task.prompt === 'Detached work.').status, 'running');
+      yield* response(request, [], 'Observed the selected result.');
+    } },
+  });
+  const running = host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: turn, sessionId: session, turnId: turn, model: 'fixture',
+    prefixMessages: [], inputMessages: [{ messageId: turn, message: { role: 'user', content: 'Wait for the selected work.' } }],
+    tools: registry.definitions(), metadata: { individuation: { habits: false, predictions: false } } }, { signal: AbortSignal.timeout(5500) });
+  t.after(async () => {
+    selectedFinish.resolve(); detachedFinish.resolve(); await running.catch(() => {});
+    await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+    await rm(root, { recursive: true, force: true });
+  });
+  await Promise.race([Promise.all([selectedStarted.promise, detachedStarted.promise]), running.then(terminal => {
+    assert.fail(JSON.stringify({ terminal: terminal.payload, rounds, childTasks: tasks.list(session).map(task => [task.prompt, task.status, task.errorMessage]),
+      errors: host.events(session, turn).filter(event => event.kind === 'tool_failed').map(event => event.payload.error) }));
+  })]);
+  selectedFinish.resolve();
+  assert.equal((await running).payload.status, 'completed');
+  assert.equal(rounds, 2);
+});
+
 test('new Assistant input wakes await without cancelling the owned child', async t => {
   const gate = Promise.withResolvers(), waiting = Promise.withResolvers();
   t.after(() => gate.resolve('Child finished separately.'));
