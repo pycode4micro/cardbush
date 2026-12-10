@@ -62,7 +62,7 @@ export class RealtimeAgentDispatcher {
       throw Error('Delegation cannot request extra permission; the child retains the configured execution policy.');
     } } });
     const native = input.nativeArguments && { ...input.nativeArguments };
-    if (native && input.action === 'subagent' && (!native.action || native.action === 'run') && !native.target_agent && native.wait_in_turn !== true) native.run_in_background = true;
+    if (native && input.action === 'subagent' && (!native.action || native.action === 'run') && !native.target_agent) native.run_in_background = true;
     const outcome = await coordinator.execute({ protocol: BUSH_TOOL_CALL_PROTOCOL, id: input.callId, name: input.action,
       argumentsText: JSON.stringify(native ?? { origin_message_ids: input.originMessageIds,
         ...(task ? { prompt: input.prompt, task_id: task.taskId, delivery: input.delivery, run_in_background: true }

@@ -180,7 +180,6 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
   const dataRoot = temporary(t), registry = new ToolRegistry(), sessions = new SessionStore(), tasks = new SubagentTaskStore();
   const assistant = sessionId === id;
   const childGate = gate();
-  const parentAcknowledged = gate();
   const parentRequests = [], childRequests = [], catalogReads = [];
   const host = new InMemoryRuntimeHost({ dataRoot, toolRegistry: registry, sessionStore: sessions, subagentTaskStore: tasks,
     loadPluginPackages: async () => {
@@ -209,9 +208,9 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
       } else if (parentRequests.length === 2) {
         const receipt = JSON.parse(request.messages.find(message => message.role === 'tool' && message.toolCallId === 'delegate').content);
         assert.equal(receipt.result_delivery, 'automatic');
-        assert.match(receipt.instructions, /Do not call tasks inspect, await/);
+        assert.match(receipt.instructions, /delivers the completed result/);
+        assert.match(receipt.instructions, /Use await.+when the current reply depends on a pending result/);
         yield* response(request, 'Started.');
-        parentAcknowledged.release();
       } else {
         const results = request.messages.filter(message => message.name === (assistant ? 'background_task_result' : 'subagent_result'));
         assert.equal(results.length, 1);
@@ -238,11 +237,10 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
       assert.ok(state.entries.some(entry => entry.role === 'assistant' && entry.content === 'Started.'));
     } else {
       running = host.runSessionTurn(parent, { signal: t.signal });
-      await Promise.race([parentAcknowledged.promise, running.then(terminal => {
-        assert.fail(`Parent turn finished before acknowledging the child: ${JSON.stringify(terminal.payload)}`);
-      })]);
+      assert.equal((await running).payload.status, 'completed');
+      assert.ok(sessions.snapshot(sessionId).turns[0].messages.some(({ message }) => message.content === 'Started.'));
     }
-    assert.equal(parentRequests.length, 2, 'Waiting does not require a model status request');
+    assert.equal(parentRequests.length, 2, 'Dispatch and acknowledgement take only two model requests');
     const [task] = tasks.list(sessionId);
     assert.equal(task.resultWatched, true);
     childGate.release();
@@ -255,7 +253,12 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
       assert.equal(state.entries.filter(entry => entry.source === 'task').length, 1);
       assert.equal(state.entries.filter(entry => entry.content === 'Version 0.8.0.').length, 1);
     } else {
-      assert.equal((await running).payload.status, 'completed');
+      await tasks.waitForCompletion(sessionId, task.taskId, t.signal);
+      assert.equal(parentRequests.length, 2, 'An idle project conversation picks up the result on its next turn');
+      const next = { ...parent, requestId: 'followup-request', turnId: 'followup', inputMessages: [
+        { messageId: 'followup', message: { role: 'user', content: 'Continue with the result.' } },
+      ] };
+      assert.equal((await host.runSessionTurn(next, { signal: t.signal })).payload.status, 'completed');
       const history = sessions.snapshot(sessionId).turns.flatMap(turn => turn.messages.map(item => item.message));
       assert.equal(history.filter(message => message.name === 'subagent_result').length, 1);
       assert.equal(history.filter(message => message.content === 'Version 0.8.0.').length, 1);

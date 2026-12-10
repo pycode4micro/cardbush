@@ -1,3 +1,4 @@
+import { hasFixedChildCatalog } from './hostAgentContext.js';
 import { configurePluginSearch, type PluginPackageSource } from './pluginSearch.js';
 import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
 import { createHash } from 'node:crypto';
@@ -9,7 +10,7 @@ import { MCP_HOST_CAPABILITIES } from './mcpHostCapabilities.js';
 import { resolveToolReferenceName, unknownToolReferenceError, wrongToolRouteError } from './toolReferenceNames.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
-import { cardBushToolAvailable, cardBushToolRoute, isCardBushAgent } from './cardbushAgent.js';
+import { presetAllows, presetToolRoute } from './registeredAgentPresets.js';
 import { DEFAULT_TOOL_RESULT_MAX_CHARS, fitToolResultPage } from './toolResultBudget.js';
 import { discoveryDescription } from './catalogPage.js';
 import { resolveSearchResultLimit, type SearchResultLimitProvider } from './searchResultLimit.js';
@@ -110,7 +111,7 @@ function revision(registry: ToolRegistry, definition: ToolDefinition): string {
 }
 function available(registry: ToolRegistry, request: ModelRequest, name: string, visible?: Set<string>): ToolDefinition | undefined {
   const registration = registry.resolve(name);
-  if (!registration?.mcpHook || registration.mcpHook.modelVisible === false || !cardBushToolAvailable(request, registration) ||
+  if (!registration?.mcpHook || registration.mcpHook.modelVisible === false || !presetAllows(request, registration) ||
     registration.modelAvailable?.(request) === false ||
     (registration.sessionScope && registration.sessionScope !== request.sessionId) ||
     !(visible ? visible.has(name) : request.tools.some(tool => tool.name === name))) return undefined;
@@ -164,9 +165,9 @@ export function mcpInvocationTarget(registry: ToolRegistry, turn: ToolHandlerCon
     registration.sessionScope && registration.sessionScope !== turn.request.sessionId) {
     throw withToolFailureFacts(Object.assign(new Error('This MCP tool is not available to this turn. Use search_plugins to check the current catalog; loading a schema cannot restore an unavailable tool.'), { code: 'tool_not_exposed' }), { effects: 'none', result: 'known' });
   }
-  if (!cardBushToolAvailable(turn.request, registration)) {
-    const agent = cardBushToolRoute(turn.request, registration);
-    throw withToolFailureFacts(Object.assign(new Error(agent ? 'This product capability is owned by the built-in CardBush Agent.' : 'This tool is not available to this turn.'),
+  if (!presetAllows(turn.request, registration)) {
+    const agent = presetToolRoute(turn.request, registration);
+    throw withToolFailureFacts(Object.assign(new Error(agent ? 'This capability is delegated to the indicated built-in Agent.' : 'This tool is not available to this turn.'),
       { code: 'tool_not_exposed', ...(agent ? { details: { agent } } : {}) }), { dispatch: 'not_started', effects: 'none', result: 'known' });
   }
   if (!registration.mcpHook) throw wrongToolRouteError(name, 'native');
@@ -223,7 +224,7 @@ export function synchronizeMcpCatalog(registry: ToolRegistry, request: ModelRequ
   const advertised = new Set(registry.definitions().map(tool => tool.name));
   const current = registry.definitions().filter(definition => {
     const registration = registry.resolve(definition.name)!;
-    if (!cardBushToolAvailable(request, registration)) return false;
+    if (!presetAllows(request, registration)) return false;
     const requestedServer = registration.mcpHook?.server;
     const activated = requestedServer && canOpenPluginServer(request) &&
       Array.isArray(request.metadata.openedPluginServers) && request.metadata.openedPluginServers.includes(requestedServer);
@@ -266,6 +267,7 @@ const recalledDiagnostics = new Set(['mcp_app_status', 'terminal_list']);
 /** Freeze only the provider projection. Execution always checks the authoritative live scope. */
 export function modelToolDefinitions(registry: ToolRegistry, request: ModelRequest): ToolDefinition[] {
   if (request.metadata.toolExecutionPolicy === 'none') return [];
+  const fixedCatalog = hasFixedChildCatalog(request);
   const saved = request.metadata.mcpModelToolSnapshot as { identity?: string; tools?: unknown[] } | undefined;
   if (saved?.identity === key(request) && Array.isArray(saved.tools)) {
     const parsed = toolDefinitionSchema.array().safeParse(saved.tools);
@@ -278,8 +280,10 @@ export function modelToolDefinitions(registry: ToolRegistry, request: ModelReque
         ? eventTool?.definition : undefined;
       const tools = parsed.data.filter(tool => {
         const registration = registry.resolve(tool.name);
+        if (fixedCatalog && (!registration || !request.tools.some(bound => bound.name === tool.name) ||
+            registration.mcpHook?.modelVisible === false || childAgentToolDenial(request, registration))) return false;
         return !retiredTools.has(tool.name) && (!canRecall || !recalledDiagnostics.has(tool.name)) &&
-          (tool.name !== 'assistant_event' || event) && (!registration || cardBushToolAvailable(request, registration));
+          (tool.name !== 'assistant_event' || event) && (!registration || presetAllows(request, registration));
       });
       if (!event || !parsed.data.some(tool => tool.name === 'schedule_task' || tool.name === 'scheduled_results')) return tools;
       const replacement = withToolDisplayTitle(event);
@@ -289,11 +293,10 @@ export function modelToolDefinitions(registry: ToolRegistry, request: ModelReque
     }
   }
 
-  const fixedCardBush = isCardBushAgent(request);
   const tools = request.tools.filter(tool => {
     const registration = registry.resolve(tool.name);
-    if (fixedCardBush) return !!registration && registration.mcpHook?.modelVisible !== false &&
-      cardBushToolAvailable(request, registration) && !childAgentToolDenial(request, registration);
+    if (fixedCatalog) return !!registration && registration.mcpHook?.modelVisible !== false &&
+      presetAllows(request, registration) && !childAgentToolDenial(request, registration);
     return !retiredTools.has(tool.name) && registration?.mcpHook?.modelVisible !== false && !registration?.deferredSchema &&
       (!request.metadata.mcpToolDiscovery || !registration?.mcpHook);
   }).map(withToolDisplayTitle);

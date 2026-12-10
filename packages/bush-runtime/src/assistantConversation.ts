@@ -39,7 +39,7 @@ import { AssistantContextMaintenance, assistantWorkingSetPolicy, tryAssistantRec
 import { childApprovalNoticeId, finishedChildApprovals, silentChildApproval } from './childApproval.js';
 import { CacheChainTracker } from './cacheChainTracker.js';
 import type { InMemoryRuntimeEventLog, RuntimeEventDraft, RuntimeEventIdentity } from './runtimeEventLog.js';
-import { CARDBUSH_AGENT_ID, canDispatchCardBushAgent } from './cardbushAgent.js';
+import { presetOptions } from './registeredAgentPresets.js';
 import type { TurnWakeReason } from './turnSignals.js';
 
 const assistantToolRoundLimit = 10;
@@ -47,12 +47,15 @@ const assistantSystem: ModelMessage = { role: 'system', content: renderPromptTem
 const assistantFallbackTools = conversationalSubagentTools.map(tool => tool.name === 'subagent'
   ? { ...tool, inputSchema: z.toJSONSchema(assistantSubagentInput, { io: 'input' }) }
   : tool);
-const localServiceSubagentInput = assistantSubagentInput.safeExtend({
-  agent_id: z.literal(CARDBUSH_AGENT_ID).optional().describe('Use the built-in CardBush Agent for a new asset, Home component, plugin or MCP management task.'),
-}).refine(input => !input.agent_id || !input.task_id, 'Use agent_id for a new task and task_id to continue an existing one.');
-const localServiceFallbackTools = assistantFallbackTools.map(tool => tool.name === 'subagent'
-  ? { ...tool, inputSchema: z.toJSONSchema(localServiceSubagentInput, { io: 'input' }) }
-  : tool);
+function localServiceFallback(request: Pick<ModelRequest, 'sessionId' | 'metadata' | 'tools'>) {
+  const options = presetOptions(request, false);
+  if (!options.length) return;
+  const schema = assistantSubagentInput.safeExtend({
+    agent_id: z.enum(options.map(agent => agent.id)).optional().describe(options.map(agent => agent.id + ' — ' + agent.description).join(' ')),
+  }).refine(input => !input.agent_id || !input.task_id, 'Use agent_id for a new task and task_id to continue an existing one.');
+  return { schema, tools: assistantFallbackTools.map(tool => tool.name === 'subagent'
+    ? { ...tool, inputSchema: z.toJSONSchema(schema, { io: 'input' }) } : tool) };
+}
 type AssistantRoundLimit = { reason: 'tool_round_limit'; reportUnavailable?: true };
 
 const isAuthoredInput = (entry: ConversationEntry) => entry.role === 'user' && ['text', 'voice'].includes(entry.source);
@@ -137,7 +140,7 @@ export class AssistantConversation {
   private activeReportId?: string;
   private readonly results: TaskResultDelivery;
   private notifications = new Map<string, ResultLease>();
-  private completionTurn?: { key: string; turnId: string; interruptDraft: boolean; accepts: (origins: string[], kind: 'task' | 'interaction' | 'bridge') => boolean; dirty: boolean; pendingInteraction: boolean; waitInTurn: boolean };
+  private completionTurn?: { key: string; turnId: string; interruptDraft: boolean; accepts: (origins: string[], kind: 'task' | 'interaction' | 'bridge') => boolean; dirty: boolean; pendingInteraction: boolean };
   private readonly maintenance = new AssistantContextMaintenance();
   private cacheChain?: CacheChainTracker;
   private requestIds = new Set<string>();
@@ -156,7 +159,6 @@ export class AssistantConversation {
     delegate(input: unknown, signal?: AbortSignal, onOutcome?: (outcome: ToolExecutionOutcome) => void): Promise<unknown>;
     delegationTools?: () => ToolDefinition[];
     wakeTurn?: (sessionId: string, turnId: string, reason: Extract<TurnWakeReason, 'user_message' | 'peer_message'>) => void;
-    waitForSubagentHandoff?: (sessionId: string, turnId: string, signal: AbortSignal) => Promise<boolean>;
     memory?: AssistantMemory;
     environment?: RuntimeEnvironment;
     agents?: AgentExecutionRegistry;
@@ -177,9 +179,7 @@ export class AssistantConversation {
     if (this.activeTurn?.turnId === turnId && this.activeTurn.entries.length) return 'user_message';
     if (this.completionTurn?.turnId === turnId && this.completionTurn.pendingInteraction) return 'peer_message';
   }
-  canWaitInTurn(turnId: string) {
-    return this.completionTurn?.turnId === turnId && this.completionTurn.waitInTurn && !this.controller?.signal.aborted;
-  }
+
   private runningTasks(sessionId: string) {
     return this.deps.runningTaskCount?.(sessionId) ?? this.deps.tasks(sessionId).filter(task => task.status === 'running').length;
   }
@@ -745,15 +745,13 @@ export class AssistantConversation {
     const managementTools = this.deps.management?.definitions(parent) ?? [];
     const spoken = parent.metadata.assistantOutputMode === 'voice';
     const nativeDelegation = !profile.targetAgent && !spoken;
-    const waitInTurn = Boolean(nativeDelegation && localForeground && authored && !reportId && this.deps.waitForSubagentHandoff);
-    parent = { ...parent, metadata: { ...parent.metadata, assistantWaitInTurn: waitInTurn } };
-    const localServiceFallback = !profile.targetAgent && canDispatchCardBushAgent(parent);
+    const localService = !profile.targetAgent ? localServiceFallback(parent) : undefined;
     const interactionTurn = handledInputs.some(isChildInteraction);
     const nativeTools = (this.deps.delegationTools?.() ?? []).filter(tool =>
       (nativeDelegation || interactionTurn && ['subagent', 'tasks'].includes(tool.name)) &&
       parent.tools.some(allowed => allowed.name === tool.name));
     const delegation = this.deps.management?.delegationWithDisclosure(parent, nativeTools) ?? nativeTools;
-    const fallbackTools = (localServiceFallback ? localServiceFallbackTools : assistantFallbackTools)
+    const fallbackTools = (localService?.tools ?? assistantFallbackTools)
       .filter(tool => !nativeTools.some(native => native.name === tool.name));
     const tools = [...(spoken ? [assistantPageTool] : []), ...fallbackTools, ...delegation, ...memoryTools, ...managementTools];
     const modelTools = this.deps.management?.projectModelDefinitions(parent, tools, new Set(fallbackTools)) ?? tools;
@@ -871,7 +869,7 @@ export class AssistantConversation {
     const acceptsOrigins = (origins: string[]) => reportAssignment ? sameAssignment(assignmentKey(origins), reportAssignment)
       : origins.length > 0 && origins.every(origin => evidence.some(entry => entry.id === origin));
     const completionState = reportAssignment || (localForeground && authored)
-      ? this.completionTurn = { key: live?.turnId ?? executionId, turnId: parent.turnId, interruptDraft: Boolean(reportAssignment), dirty: false, pendingInteraction: false, waitInTurn,
+      ? this.completionTurn = { key: live?.turnId ?? executionId, turnId: parent.turnId, interruptDraft: Boolean(reportAssignment), dirty: false, pendingInteraction: false,
         accepts: (origins, kind) => acceptsOrigins(origins) && (kind !== 'bridge' || Boolean(reportAssignment)) &&
           (kind !== 'interaction' || canHandleInteraction) } : undefined;
     const consumeCompletions = async () => {
@@ -1112,7 +1110,7 @@ export class AssistantConversation {
             signal.throwIfAborted();
             output = this.watchDelegation(output);
           } else {
-            const input = localServiceFallback ? localServiceSubagentInput.parse(args) : assistantSubagentInput.parse(args);
+            const input = localService ? localService.schema.parse(args) : assistantSubagentInput.parse(args);
             const delegation = 'agent_id' in input && input.agent_id ? { nativeArguments: input }
               : { prompt: input.prompt, taskId: input.task_id, delivery: input.delivery, originMessageIds: input.origin_message_ids,
                   targetAgent: profile.targetAgent || undefined };
@@ -1158,7 +1156,6 @@ export class AssistantConversation {
           toolName: executedNames.get(ordinal) ?? call.name, status: failed ? 'failed' : 'completed' }, executionId + ':' + call.id);
       }
       if (hookStopped) throw hookStopped;
-      if (waitInTurn && await this.deps.waitForSubagentHandoff?.(id, parent.turnId, signal)) continue;
       if (approvalBatch && !published && !live?.entries.length && finishedChildApprovals(
         handledInputs.map(item => isChildInteraction(item) ? childApprovalNoticeId(item.content) : undefined), approvedInteractions,
       )) {

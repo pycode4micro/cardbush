@@ -218,6 +218,10 @@ test('the real runtime sends clean settings to the provider and enforces the sel
     } else if (round === 1) {
       yield { ...base, sequence: 1, kind: 'tool_call_delta', index: 0, toolCallId: 'dispatch', nameDelta: 'subagent', argumentsDelta: JSON.stringify({ ...clean, allowed_tools: ['read_fixture'], settings: { model_id: 'reviewer', temperature: 0, reasoning_effort: 'high', max_turns: 2, max_output_tokens: 2000, max_context_tokens: 16000 } }) };
       yield { ...base, sequence: 2, kind: 'response_completed', finishReason: 'tool_calls' };
+    } else if (round === 2) {
+      yield { ...base, sequence: 1, kind: 'tool_call_delta', index: 0, toolCallId: 'observe', nameDelta: 'await',
+        argumentsDelta: JSON.stringify({ yield_time_ms: 3000 }) };
+      yield { ...base, sequence: 2, kind: 'response_completed', finishReason: 'tool_calls' };
     } else {
       yield { ...base, sequence: 1, kind: 'text_delta', delta: '已收到子任务执行限制结果。' };
       yield { ...base, sequence: 2, kind: 'response_completed', finishReason: 'stop' };
@@ -254,6 +258,10 @@ test('an empty clean tool scope survives runtime setup and fabricated checkpoint
     yield { ...base, sequence: 0, kind: 'response_started' };
     if (round === 1) {
       yield { ...base, sequence: 1, kind: 'tool_call_delta', index: 0, toolCallId: `call-${request.sessionId}`, nameDelta: child ? 'checkpoint_context' : 'subagent', argumentsDelta: JSON.stringify(child ? {} : { ...clean, allowed_tools: [] }) };
+      yield { ...base, sequence: 2, kind: 'response_completed', finishReason: 'tool_calls' };
+    } else if (!child && round === 2) {
+      yield { ...base, sequence: 1, kind: 'tool_call_delta', index: 0, toolCallId: 'observe', nameDelta: 'await',
+        argumentsDelta: JSON.stringify({ yield_time_ms: 3000 }) };
       yield { ...base, sequence: 2, kind: 'response_completed', finishReason: 'tool_calls' };
     } else {
       yield { ...base, sequence: 1, kind: 'text_delta', delta: '根据提供的信息完成检查。' };

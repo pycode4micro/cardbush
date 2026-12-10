@@ -217,7 +217,8 @@ import { createToolNameScope, type ToolNameScope } from './toolReferenceNames.js
 import { registerBuiltinToolDisclosure } from './builtinToolDisclosure.js';
 import { toolDefinitionUsage } from './toolDefinitionUsage.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
-import { cardBushToolAvailable, isCardBushAgent } from './cardbushAgent.js';
+import { hasFixedChildCatalog } from './hostAgentContext.js';
+import { boundPreset, presetAllows } from './registeredAgentPresets.js';
 import { omitToolImageDataFromText, snapshotMcpImages } from './toolImageContent.js';
 import type { SearchResultLimitProvider } from './searchResultLimit.js';
 import { McpAppsHost, MCP_APPS_COMMAND, registerMcpAppStatusTool } from './mcpAppsHost.js';
@@ -376,9 +377,8 @@ export interface RuntimeHostCommand {
   payload: unknown;
 }
 
-const FOREGROUND_AGENT_WAIT_MS = 45_000;
-
 interface PendingAgentGuidance {
+  joinOnFinal: boolean;
   taskId: string;
   reference?: TaskResultReference;
   promise: Promise<JoinedSubagentResult["message"]>;
@@ -477,7 +477,6 @@ export class InMemoryRuntimeHost {
     webhook?: RuntimeGuidanceRequest['webhook'];
   }>>();
   readonly #pendingAgentGuidance = new Map<string, PendingAgentGuidance[]>();
-  readonly #subagentHandoffs = new Map<string, Map<string, boolean>>();
   readonly #conversations: RuntimeConversations;
   readonly #agentExecutions = new AgentExecutionRegistry();
   readonly #environment = new RuntimeEnvironment({
@@ -578,7 +577,6 @@ export class InMemoryRuntimeHost {
       wait: (milliseconds, signal) => this.#wait(milliseconds, signal),
       releaseTurnResources: (sessionId, turnId) => {
         const key = JSON.stringify([sessionId, turnId]);
-        this.#subagentHandoffs.delete(key);
         this.#pendingAgentGuidance.delete(key);
         return this.#toolTurnResources.release(sessionId, turnId);
       },
@@ -602,7 +600,6 @@ export class InMemoryRuntimeHost {
       delegate: (payload, signal, onOutcome) => this.sendCommand({ kind: REALTIME_AGENT_TOOL_COMMAND, payload }, signal, onOutcome),
       delegationTools: () => this.#toolRegistry.definitions().filter(tool => ['subagent', 'list_subagent_options', 'team', 'tasks', 'await', 'worker_connection'].includes(tool.name)),
       wakeTurn: (session, turn, reason) => this.#turnSignals.wake(session, turn, reason),
-      waitForSubagentHandoff: (session, turn, signal) => this.#waitForSubagentHandoff(session, turn, signal),
       eventNeedsResponse: () => {
         const turnId = this.#assistantEvents.store.select(state => state.active?.turnId);
         return Boolean(turnId && this.#agentExecutions.get(FRIENDS_SESSION, turnId)?.status === 'waiting');
@@ -853,9 +850,6 @@ export class InMemoryRuntimeHost {
           this.#trackAgentGuidance(key, taskId, result);
           return this.#activeTurns.has(key);
         },
-        canWaitInTurn: request => this.#activeTurns.has(JSON.stringify([request.sessionId, request.turnId])) ||
-          (request.sessionId === PERSONAL_ASSISTANT_SESSION && this.#assistant.canWaitInTurn(request.turnId)),
-        onHandoff: (session, turn, taskId, phase) => this.#noteSubagentHandoff(session, turn, taskId, phase),
         permissionPolicy: subagentPermissionPolicy,
         models: options.subagentModels,
         ...(options.loadPluginExtensions ? { loadPluginAgents: async () => (await options.loadPluginExtensions!()).agents } : {}),
@@ -2510,8 +2504,8 @@ export class InMemoryRuntimeHost {
       projectDir: workspace.sourceDir, taskRoots: [workspace.workspaceDir] };
     this.#agentExecutions.begin(request, 'running');
     const sshOnly = !input.internalTask && isSshExecution(request.metadata);
-    const fixedCardBush = isCardBushAgent(request);
-    if (fixedCardBush) request.metadata.mcpToolDiscovery = false;
+    const fixedCatalog = hasFixedChildCatalog(request);
+    if (fixedCatalog) request.metadata.mcpToolDiscovery = false;
     if (sshOnly) {
       request.tools = sshExecutionTools(request.tools);
       request.metadata.mcpToolDiscovery = false;
@@ -2660,8 +2654,10 @@ export class InMemoryRuntimeHost {
       const references = taskResultReferenceSchema.array().safeParse(fact.metadata?.taskResultReferences);
       if (references.success) this.#subagentTasks.delivery.restore(request.sessionId, references.data);
     }
+    const restoredObservers = new AbortController();
     if (!input.internalTask && request.metadata.agentRole !== 'child' && request.sessionId !== PERSONAL_ASSISTANT_SESSION) {
       await this.#refreshChildResults?.(request.sessionId, input.signal);
+      const signal = input.signal ? AbortSignal.any([input.signal, restoredObservers.signal]) : restoredObservers.signal;
       const tasks = this.#subagentTasks.list(request.sessionId);
       this.#subagentTasks.delivery.restoreWatching(request.sessionId, tasks);
       for (const task of tasks) {
@@ -2671,9 +2667,9 @@ export class InMemoryRuntimeHost {
           let current = task;
           while (current.status === 'running') {
             if (current.remote && !this.#subagentTasks.startedHere(request.sessionId, current.taskId)) {
-              await this.#refreshChildResults?.(request.sessionId, input.signal);
-              if (this.#subagentTasks.get(request.sessionId, current.taskId)?.status === 'running') await this.#wait(1200, input.signal);
-            } else await this.#subagentTasks.waitForCompletion(request.sessionId, current.taskId, input.signal ?? new AbortController().signal);
+              await this.#refreshChildResults?.(request.sessionId, signal);
+              if (this.#subagentTasks.get(request.sessionId, current.taskId)?.status === 'running') await this.#wait(1200, signal);
+            } else await this.#subagentTasks.waitForCompletion(request.sessionId, current.taskId, signal);
             current = this.#subagentTasks.get(request.sessionId, current.taskId)!;
           }
           return asyncResultMessage(current);
@@ -2931,8 +2927,8 @@ export class InMemoryRuntimeHost {
       const finalizeWorkspace = input.finalizeWorkspace;
       return finalizeRuntimeTurn(payload, {
         child: child ? {
-          includeSuccessfulReceipts: fixedCardBush,
-          ...(fixedCardBush ? { readToolResult: ({ toolCall }) => {
+          includeSuccessfulReceipts: fixedCatalog,
+          ...(fixedCatalog ? { readToolResult: ({ toolCall }) => {
             const record = this.#toolExecutions.get(sessionId, turnId, toolCall.id);
             if (!record || record.outcome !== 'returned') return;
             return omitToolImageDataFromText(record.modelText ?? JSON.stringify(modelFacingNativeToolResult(record.result, toolCall.name)) ?? 'null');
@@ -2947,7 +2943,9 @@ export class InMemoryRuntimeHost {
           publish: workspace => this.#publishWorkspace(workspace),
         } : undefined,
         prepareSession: async terminalPayload => {
-          if ((this.#pendingAgentGuidance.get(turnKey)?.length ?? 0) > 0) this.#activeTurnControllers.get(turnKey)?.abort();
+          if (terminalPayload.status !== 'completed' && this.#pendingAgentGuidance.get(turnKey)?.length) {
+            this.#activeTurnControllers.get(turnKey)?.abort();
+          }
           settleActiveContextCompaction(terminalPayload);
           return titleResult;
         },
@@ -3053,7 +3051,7 @@ export class InMemoryRuntimeHost {
       while (true) {
         // Capability changes become visible only between requests. Do not remove
         // native registrations: hooks, explicit commands and saved calls reuse them.
-        if (this.#loadPluginExtensions && !input.internalTask && !sshOnly && !fixedCardBush && !request.metadata.pluginHookEvaluation && round >= input.nextRound) {
+        if (this.#loadPluginExtensions && !input.internalTask && !sshOnly && !fixedCatalog && !request.metadata.pluginHookEvaluation && round >= input.nextRound) {
           try {
             const current = await this.#loadPluginExtensions();
             request.metadata.builtinPluginCommandsAvailable = Boolean(current.commands?.length);
@@ -3063,8 +3061,8 @@ export class InMemoryRuntimeHost {
             this.#onRecoveryError?.(error instanceof Error ? error : new Error(String(error)));
           }
         }
-        if (!input.internalTask && !sshOnly && !fixedCardBush) await this.#bridgePlugins.sync(request.sessionId, input.signal);
-        const catalogUpdate = input.internalTask || sshOnly || fixedCardBush ? undefined : synchronizeMcpCatalog(this.#toolRegistry, request);
+        if (!input.internalTask && !sshOnly && !fixedCatalog) await this.#bridgePlugins.sync(request.sessionId, input.signal);
+        const catalogUpdate = input.internalTask || sshOnly || fixedCatalog ? undefined : synchronizeMcpCatalog(this.#toolRegistry, request);
         if (catalogUpdate) {
           messages.push(catalogUpdate);
           generatedMessages.push({ messageId: `plugin_catalog_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message: catalogUpdate });
@@ -3510,7 +3508,7 @@ export class InMemoryRuntimeHost {
           }
           // Hash the same validated request shape that the Provider receives.
           // In-memory Tool messages and replayed messages can have different JS key order.
-          if (!fixedCardBush) synchronizeMcpDiscovery(this.#toolRegistry, request, dispatchMessages);
+          if (!fixedCatalog) synchronizeMcpDiscovery(this.#toolRegistry, request, dispatchMessages);
           const roundRequest = modelRequestSchema.parse({
             ...request,
             tools: this.#modelToolDefinitions(request),
@@ -4224,8 +4222,9 @@ export class InMemoryRuntimeHost {
             messages = withReadyResults;
             continue;
           }
-          if (this.#undeliveredAgentGuidance(turnKey).length > 0) {
-            const { results, wakeReason } = await this.#joinPendingAgentGuidance(turnKey);
+          const joins = this.#undeliveredAgentGuidance(turnKey).filter(entry => entry.joinOnFinal);
+          if (joins.length) {
+            const { results, wakeReason } = await this.#joinPendingAgentGuidance(turnKey, joins.map(entry => entry.taskId));
             if (input.signal?.aborted) return await stop(completedProjector.finalMessageId);
             const withJoinedResults = this.#appendAgentGuidance(request.sessionId, request.turnId, messages, generatedMessages, results);
             if (withJoinedResults.length > messages.length || wakeReason === 'user_message' || wakeReason === 'peer_message') {
@@ -4395,7 +4394,6 @@ export class InMemoryRuntimeHost {
             message: 'Model output reached its limit; continuing from the completed tool results.',
           } });
         }
-        await this.#waitForSubagentHandoff(request.sessionId, request.turnId, input.signal);
         const readyAgentResults = this.#takeSettledAgentGuidance(turnKey);
         if (readyAgentResults.length > 0) {
           messages = this.#appendAgentGuidance(
@@ -4450,6 +4448,7 @@ export class InMemoryRuntimeHost {
         details: { message: error.message },
       });
     } finally {
+      restoredObservers.abort();
       this.#backgroundTools.endTurn(request.sessionId, request.turnId);
       await this.#toolTurnResources.release(request.sessionId, request.turnId);
       this.#asyncJobs.endTurn(request.sessionId, request.turnId);
@@ -4457,7 +4456,6 @@ export class InMemoryRuntimeHost {
       clearMcpDiscovery(this.#toolRegistry, request);
       this.#guidanceQueues.delete(turnKey);
       this.#pendingAgentGuidance.delete(turnKey);
-      this.#subagentHandoffs.delete(turnKey);
       this.#toolLoops.delete(toolLoop);
       this.#contextCompactionAuthorizations.delete(turnKey);
       this.#finalizingTurns.delete(turnKey);
@@ -4496,7 +4494,7 @@ export class InMemoryRuntimeHost {
       return tools.filter(tool => maintenance ? tool.name === CHECKPOINT_CONTEXT_TOOL : sshTerminalTools.has(tool.name)).map(withToolDisplayTitle);
     }
     const policy = systemPolicyIdentity(request.metadata.systemPolicy);
-    if (!policy || isCardBushAgent(request) || request.metadata.runtimeTask === 'internal' || request.metadata.toolExecutionPolicy === 'none' || !this.#sessions.hasSession(request.sessionId)) {
+    if (!policy || hasFixedChildCatalog(request) || request.metadata.runtimeTask === 'internal' || request.metadata.toolExecutionPolicy === 'none' || !this.#sessions.hasSession(request.sessionId)) {
       return modelToolDefinitions(this.#toolRegistry, request);
     }
     const identity = JSON.stringify([request.sessionId, request.turnId]);
@@ -4712,16 +4710,19 @@ export class InMemoryRuntimeHost {
       if (!current?.definition.enabled) throw new Error('The registered Agent is unavailable or disabled.');
       if (employee.definition.hooks.length) validateRegisteredHooks(employee.definition, (await this.#loadPluginExtensions?.())?.hooks ?? []);
     }
-    const fixedCardBush = isCardBushAgent(request);
-    if (fixedCardBush) {
+    const fixedCatalog = !!boundPreset(request);
+    // Bind once, including resumed children. This flag can only narrow the catalog.
+    if (fixedCatalog) request.metadata.childToolCatalog = 'fixed';
+    else delete request.metadata.childToolCatalog;
+    if (fixedCatalog) {
       // The parent's admitted names are the ceiling. Snapshot the host's actual
       // definitions when the child starts and keep them fixed for this turn.
       request.tools = request.tools.flatMap(({ name }) => {
         const tool = this.#toolRegistry.resolve(name);
-        return tool && cardBushToolAvailable(request, tool) ? [structuredClone(tool.definition)] : [];
+        return tool && presetAllows(request, tool) ? [structuredClone(tool.definition)] : [];
       });
     }
-    const profile = fixedCardBush ? undefined : employee ? registeredAgentProfile(employee) : request.metadata.pluginAgentId ? (await this.#loadPluginExtensions?.())?.agents.find(agent => agent.id === request.metadata.pluginAgentId) : undefined;
+    const profile = fixedCatalog ? undefined : employee ? registeredAgentProfile(employee) : request.metadata.pluginAgentId ? (await this.#loadPluginExtensions?.())?.agents.find(agent => agent.id === request.metadata.pluginAgentId) : undefined;
     if (request.metadata.pluginAgentId && !profile) throw new Error('The requested plugin Agent is no longer enabled.');
     const lease = profile ? await this.#pluginAgentEnvironment.acquire(request, profile, signal) : undefined;
     try { return await run(); }
@@ -4737,11 +4738,14 @@ export class InMemoryRuntimeHost {
     result: Promise<JoinedSubagentResult["message"] | null>,
     reference?: TaskResultReference,
   ): void {
-    const [sessionId] = JSON.parse(turnKey) as [string, string];
+    const [sessionId, turnId] = JSON.parse(turnKey) as [string, string];
     if (reference && this.#subagentTasks.delivery.isDelivered(reference)) return;
     const task = this.#subagentTasks.get(sessionId, taskId);
     if (task && task.origin !== 'team') this.#subagentTasks.delivery.watch(sessionId, task);
     const entry: PendingAgentGuidance = {
+      // Conversation dispatches can outlive the parent reply. Nested work still belongs
+      // to its owning child turn, as do results grouped behind other tool barriers.
+      joinOnFinal: !task || task.origin === 'team' || this.#agentExecutions.get(sessionId, turnId)?.role === 'child',
       taskId,
       reference,
       settled: false,
@@ -4761,38 +4765,6 @@ export class InMemoryRuntimeHost {
     const pending = this.#pendingAgentGuidance.get(turnKey) ?? [];
     pending.push(entry);
     this.#pendingAgentGuidance.set(turnKey, pending);
-  }
-
-  #noteSubagentHandoff(sessionId: string, turnId: string, taskId: string, phase: 'dispatch' | 'response') {
-    const key = JSON.stringify([sessionId, turnId]);
-    const handoffs = this.#subagentHandoffs.get(key);
-    if (phase === 'response') {
-      if (handoffs?.has(taskId)) handoffs.set(taskId, true);
-      return;
-    }
-    if (!this.#activeTurns.has(key) && (sessionId !== PERSONAL_ASSISTANT_SESSION || !this.#assistant.canWaitInTurn(turnId))) return;
-    const next = handoffs ?? new Map<string, boolean>();
-    next.set(taskId, true);
-    this.#subagentHandoffs.set(key, next);
-  }
-
-  async #waitForSubagentHandoff(sessionId: string, turnId: string, signal?: AbortSignal) {
-    const key = JSON.stringify([sessionId, turnId]);
-    const handoffs = this.#subagentHandoffs.get(key);
-    if (!handoffs) return false;
-    const ids = [...handoffs].filter(([, armed]) => armed).map(([id]) => id);
-    // An interaction wakes the model once. Only its accepted response can
-    // re-arm that task in the same owning turn.
-    for (const id of ids) handoffs.set(id, false);
-    if (!ids.length) return false;
-    const pending = this.#undeliveredAgentGuidance(key);
-    if (pending.some(entry => entry.settled)) return true;
-    const observer = new AbortController();
-    const waitSignal = signal ? AbortSignal.any([signal, observer.signal]) : observer.signal;
-    const results = ids.map(id => pending.find(entry => entry.taskId === id)?.promise ?? this.#subagentTasks.waitForCompletion(sessionId, id, waitSignal));
-    try { await this.#turnSignals.wait(sessionId, turnId, results, 'any', waitSignal, FOREGROUND_AGENT_WAIT_MS); }
-    finally { observer.abort(); }
-    return true;
   }
 
   #takeSettledAgentGuidance(turnKey: string, includePassive = false): SettledAgentGuidance[] {

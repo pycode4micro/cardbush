@@ -1,7 +1,7 @@
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
 import { taskReceiptDelivery, withAutomaticChildResult } from './taskResultDelivery.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
-import { CARDBUSH_AGENT_ID, canDispatchCardBushAgent, cardBushAgentOption, isLocalDesktopConversation } from './cardbushAgent.js';
+import { registeredAgentPreset, presetOptions, presetForProfile, assertPresetDispatch } from './registeredAgentPresets.js';
 import { registerTeamSubmission, childSubmission, childExecutionFacts } from './teamSubmission.js';
 import { uiText, resolveUiLanguage } from '@cardbush/platform/i18n';
 import { randomUUID, createHash } from "node:crypto";
@@ -84,7 +84,6 @@ export interface SubagentInput {
   settings?: CleanAgentSettings;
   agentType?: string;
   runInBackground?: boolean;
-  waitInTurn?: boolean;
   taskId?: string;
   originMessageIds?: string[];
   delivery?: 'queue' | 'insert';
@@ -138,8 +137,6 @@ export function registerSubagentTool(
       taskId: string;
       result: Promise<{ role: "user"; name: "subagent_result"; content: string } | null>;
     }) => boolean;
-    canWaitInTurn?: (request: ModelRequest) => boolean;
-    onHandoff?: (parentSessionId: string, parentTurnId: string, taskId: string, phase: 'dispatch' | 'response') => void;
     onInteraction?: (parentSessionId: string, taskId: string, observation: RemoteObservation, controlTool: 'subagent' | 'request_subagent') => void;
     permissionPolicy?: SubagentPermissionPolicy;
     models?: SubagentModelCatalog;
@@ -261,27 +258,24 @@ export function registerSubagentTool(
           allowed_tools: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 }, description: 'Clean mode only. Exact work tool names from your exposed catalog; omitted keeps the parent catalog, [] permits no work tools. Team assignments retain team_submit unless explicitly disabled. Intersects with any plugin Agent role and host restrictions. Enforced at execution, not just a prompt suggestion.' },
           settings: CLEAN_AGENT_SETTINGS_SCHEMA,
           ...(options.runBackground ? { run_in_background: { type: 'boolean', description: 'True runs a local child in the background. Text Assistant dispatches local work in the background by default. Remote targets return after service acceptance.' } } : {}),
-          ...(options.onHandoff ? { wait_in_turn: { type: 'boolean', description: 'True waits in the current text turn for a newly dispatched or resumed task to request input or return a result. An accepted answer or approval resumes the wait. New input or the wait deadline returns control. False preserves immediate dispatch. Select this for new execution, not guidance, an interaction response, or a queued follow-up. Incompatible with run_in_background=true.' } } : {}),
           origin_message_ids: structuredClone(z.toJSONSchema(assistantOriginMessageIdsSchema, { io: 'input' })),
           ...(options.loadPluginAgents ? { agent_type: { type: 'string', description: 'Optional exact plugin Agent id from list_subagent_options.agent_roles. Its role and tool restrictions apply to the child.' } } : {}),
         },
       }),
     },
     projectModelDefinition: (definition, scope, request) => {
-      const agent = request && options.agents && cardBushAgentOption(request);
+      const builtins = request && options.agents ? presetOptions(request) : [];
+      const hints = builtins.map(agent => `agent_id="${agent.id}": ${agent.description}`).join(' ');
       const description = scope.canRecall
         ? 'Dispatch one child per call; independent assignments to several agents can run concurrently. Saved agents and plugin roles use agent_id or agent_type. A running receipt has a taskId: await waits for its result in this turn; tasks inspect reads progress. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. Load the full schema for registration or explicit clean configuration.'
         : definition.description;
-      const foreground = agent && request && isLocalDesktopConversation(request) && options.runBackground;
-      const canWait = request?.sessionId !== PERSONAL_ASSISTANT_SESSION || request.metadata.assistantWaitInTurn === true;
       const fields = scope.canRecall ? ['action', 'name', 'prompt', 'agent_id', 'agent_type', 'task_id', 'target_agent', 'run_in_background',
-        'wait_in_turn', 'delivery', 'response', 'report_approval', 'origin_message_ids'] : Object.keys(definition.inputSchema.properties as object);
+        'delivery', 'response', 'report_approval', 'origin_message_ids'] : Object.keys(definition.inputSchema.properties as object);
       return presentTool(definition, {
-        fields: canWait ? fields : fields.filter(field => field !== 'wait_in_turn'), ...(scope.canRecall ? { actions: ['run'] } : {}),
-        description: agent ? `CardBush product management calls subagent directly with agent_id="${agent.id}" and prompt; no lookup or schema load is required. ${agent.description} ${description ?? ''}` : description,
-        ...(agent ? { properties: {
-          agent_id: { type: 'string', minLength: 1, description: `Exact registered Agent ID. "${agent.id}" is built in and accepts agent_id and prompt. ${agent.description} Use list_subagent_options for other Agents.` },
-          ...(foreground ? { run_in_background: { type: 'boolean', description: 'True detaches the task. For the built-in CardBush Agent, same-turn waiting is the default when neither option specifies a different behavior.' } } : {}),
+        fields, ...(scope.canRecall ? { actions: ['run'] } : {}),
+        description: hints ? `Dispatch these built-in Agents directly with agent_id and prompt. ${hints} ${description ?? ''}` : description,
+        ...(hints ? { properties: {
+          agent_id: { type: 'string', minLength: 1, description: `Exact registered Agent ID. ${hints} Use list_subagent_options for other Agents.` },
         } } : {}),
       });
     },
@@ -414,8 +408,6 @@ export function registerSubagentTool(
       if (!context.turn) throw new Error("Subagent dispatch requires the parent Turn context.");
       if (nested) assertNestedOwner(context);
       else assertParentAgent(context.turn.request);
-      if (context.input.waitInTurn && (!options.onHandoff || !options.canWaitInTurn?.(context.turn.request) || execution.waitForResult))
-        throw new Error('Same-turn waiting is unavailable for this dispatch. Use the normal task receipt and await where available.');
       reconcile(context.sessionId);
       if (context.turn.request.metadata.toolExecutionPolicy === 'web_restricted' &&
           (context.input.registration || context.input.agentId || context.input.agentType || context.input.systemPrompt || context.input.settings || context.input.allowedTools || context.input.runInBackground || execution.team || execution.agent))
@@ -444,10 +436,11 @@ export function registerSubagentTool(
       }
       const previous = context.input.taskId ? tasks.get(context.sessionId, context.input.taskId) : undefined;
       const employee = execution.agent ?? (context.input.agentId ? await options.agents?.get(context.input.agentId) : undefined);
-      if ((employee?.definition.id === CARDBUSH_AGENT_ID || previous?.agentProfileId === `registered:${CARDBUSH_AGENT_ID}`) &&
-          !canDispatchCardBushAgent(context.turn.request)) {
-        throw withToolFailureFacts(Object.assign(new Error('The built-in CardBush Agent requires a local CardBush desktop conversation or Assistant.'), { code: 'cardbush_agent_unavailable' }),
-          { dispatch: 'not_started', effects: 'none', result: 'known' });
+      try {
+        assertPresetDispatch(context.turn.request, presetForProfile(previous?.agentProfileId));
+        assertPresetDispatch(context.turn.request, registeredAgentPreset(employee?.definition.id));
+      } catch (error) {
+        throw withToolFailureFacts(error as Error, { dispatch: 'not_started', effects: 'none', result: 'known' });
       }
       if (nested && !context.input.response && !context.capabilityIds.includes(nestedCapability(context, employee))) {
         const changed = context.capabilityIds.some(id => id.startsWith(CHILD_DELEGATION_ACTION + ':'));
@@ -474,13 +467,11 @@ export function registerSubagentTool(
         const receipt = await interactions.control(context, { profile: 'subagent-remote-proton', version: '0.1',
             contextId: previous.childSessionId, taskId: previous.taskId, messageId: interactionMessageId(context),
             ...(context.input.response ? { operation: 'respond', response: context.input.response } : { operation: 'message', delivery: context.input.delivery!, text: context.input.prompt }) }, nested);
-        if (context.input.response) options.onHandoff?.(context.sessionId, context.turnId, previous.taskId, 'response');
         return context.input.response ? childApprovalReceipt(receipt, context.input.response, context.input.reportApproval === true) : receipt;
       }
       // An older task ID addresses the same child even after a later continuation.
       const running = previous && tasks.list(context.sessionId).find(task => task.childSessionId === previous.childSessionId && task.status === 'running' && !queuedChild(task));
       if (running && context.input.delivery !== 'queue') {
-        if (context.input.waitInTurn !== undefined) throw new Error('wait_in_turn applies when starting or resuming execution. Guide the running task without it and use await to wait for that task.');
         try {
           const messageId = interactionMessageId(context);
           const receipt = await interactions.control(context, { profile: 'subagent-remote-proton', version: '0.1',
@@ -551,9 +542,7 @@ export function registerSubagentTool(
           const current = tasks.get(context.sessionId, taskId)!;
           if (current.status !== 'running') return taskResult(current, tasks, context.signal);
           const automatic = options.onAsyncResult?.({ parentSessionId: context.sessionId, parentTurnId: context.turnId, taskId, result: completion.then(asyncResultMessage) });
-          const foreground = context.input.waitInTurn === true;
-          if (foreground) options.onHandoff?.(context.sessionId, context.turnId, taskId, 'dispatch');
-          const receipt = { ...submittedResult(current), remote, ...(foreground ? { wait_in_turn: true } : {}) };
+          const receipt = { ...submittedResult(current), remote };
           return automatic ? withAutomaticChildResult(receipt) : receipt;
         }
         return taskResult(await completion, tasks, context.signal);
@@ -566,13 +555,15 @@ export function registerSubagentTool(
       const childTurnId = createTurnId();
       const registered = saved?.metadata.registeredAgent as DefinitionReceipt<RegisteredAgent> | undefined
         ?? employee;
+      const hostRole = registeredAgentPreset(registered?.definition.id);
+      if (saved) assertPresetDispatch(context.turn.request, hostRole);
       if (context.input.agentId && !registered) throw new Error('The registered Agent does not exist. Use agent_id from list_subagent_options.registered_agents[].id to start a new child, or task_id from a subagent result to continue an existing child.');
       if (registered) {
         const current = await options.agents?.get(registered.definition.id);
         if (!registered.definition.enabled || !current?.definition.enabled) throw new Error('The registered Agent is unavailable or disabled.');
         if (registered.definition.hooks.length) validateRegisteredHooks(registered.definition, await options.loadHooks?.() ?? []);
         const allowedTools = registered.definition.allowed_tools;
-        const availableTools = registered.definition.id === CARDBUSH_AGENT_ID && allowedTools
+        const availableTools = hostRole && allowedTools
           ? allowedTools.filter(name => {
               const tool = registry.resolve(name);
               return tool?.visibleToChild && !tool.sessionScope && current.definition.allowed_tools?.includes(name) &&
@@ -580,7 +571,7 @@ export function registerSubagentTool(
             })
           : allowedTools;
         context = { ...context, input: { ...context.input, mode: 'clean', systemPrompt: registered.definition.system_prompt,
-          allowedTools: availableTools, settings: decodeCleanAgentSettings((registered.definition.id === CARDBUSH_AGENT_ID
+          allowedTools: availableTools, settings: decodeCleanAgentSettings((hostRole
             ? current.definition.settings : registered.definition.settings) ?? {}) } };
       }
       const inheritContext = previous?.inheritContext ?? context.input.mode === 'fork';
@@ -590,7 +581,7 @@ export function registerSubagentTool(
       const agentName = previous?.agentName ?? registered?.definition.name ?? resolveSubagentName({
         name: context.input.name ?? profile?.name, systemPrompt: context.input.systemPrompt,
       }) ?? fallbackSubagentName(childSessionId, context.turn?.request.metadata.uiLanguage);
-      const background = !execution.waitForResult && !context.input.waitInTurn && (previous?.background === true || context.input.runInBackground === true || profile?.background === true);
+      const background = !execution.waitForResult && (previous?.background === true || context.input.runInBackground === true || profile?.background === true);
       if (background && !options.runBackground) throw new Error('Background Agent execution is unavailable in this host.');
       if (agentType && !profile) throw new Error('The requested plugin Agent is not installed and enabled.');
       if (context.input.settings?.model_id && !options.models) throw new Error('This host cannot select a configured clean Agent model.');
@@ -670,11 +661,12 @@ export function registerSubagentTool(
 
       // Copy host-authorized grants before execution, keeping the child's scope
       // independent. Model-supplied URLs or page IDs never grant browser access.
-      if (registered?.definition.id !== CARDBUSH_AGENT_ID) await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
+      if (!hostRole) await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
       const preceding = previous && tasks.list(context.sessionId).filter(task => task.childSessionId === previous.childSessionId && task.status === 'running').at(-1);
       if (preceding && !queued) throw new Error('This child session is still running.');
       if (nested) checkNestedCapacity(context);
 
+      const parent = context.turn!.request;
       tasks.start({ taskId, ...origins, parentSessionId: context.sessionId, parentTurnId: context.turnId,
         agentName,
         childSessionId, childTurnId, background, agentProfileId: registered ? `registered:${registered.definition.id}` : profile?.id, prompt: context.input.prompt, inheritContext, inheritedMessageCount: saved?.prefixMessages.length ?? inherited.length,
@@ -682,7 +674,6 @@ export function registerSubagentTool(
         ...(previous ? { resumedFromTaskId: previous.taskId } : {}), ...(preceding ? { queuedAfterTaskId: preceding.taskId } : {}) });
 
       const controller = new AbortController();
-      const parent = context.turn!.request;
       const parentAuthority = parent.sessionId === PERSONAL_ASSISTANT_SESSION && childRequest.metadata.permissionRouting === 'parent'
         ? { sessionId: parent.sessionId, permissionMode: parent.permissionMode, metadata: structuredClone({
           workspaceDir: parent.metadata.workspaceDir, projectDir: parent.metadata.projectDir, sessionWorkspaceDir: parent.metadata.sessionWorkspaceDir,
@@ -728,9 +719,7 @@ export function registerSubagentTool(
           taskId,
           result: completion.then(asyncResultMessage),
         });
-        const foreground = context.input.waitInTurn ?? (registered?.definition.id === CARDBUSH_AGENT_ID && isLocalDesktopConversation(parent));
-        if (foreground) options.onHandoff?.(context.sessionId, context.turnId, taskId, 'dispatch');
-        const receipt = { ...submittedResult(tasks.get(context.sessionId, taskId)!), ...(foreground ? { wait_in_turn: true } : {}) };
+        const receipt = submittedResult(tasks.get(context.sessionId, taskId)!);
         return automatic ? withAutomaticChildResult(receipt) : receipt;
       }
       return taskResult(await completion, tasks, context.signal);
@@ -863,7 +852,7 @@ export function decodeSubagentInput(input: unknown): SubagentInput {
   }
   const object = input as Record<string, unknown>;
   const unexpected = Object.keys(object).filter(
-    (key) => !['prompt', 'name', 'mode', 'system_prompt', 'allowed_tools', 'settings', 'agent_type', 'run_in_background', 'wait_in_turn', 'task_id', 'target_agent', 'action', 'agent_id', 'agent', 'expected_revision', 'delivery', 'response', 'report_approval', 'origin_message_ids'].includes(key),
+    (key) => !['prompt', 'name', 'mode', 'system_prompt', 'allowed_tools', 'settings', 'agent_type', 'run_in_background', 'task_id', 'target_agent', 'action', 'agent_id', 'agent', 'expected_revision', 'delivery', 'response', 'report_approval', 'origin_message_ids'].includes(key),
   );
   if (unexpected.length > 0) throw new Error(`unsupported subagent arguments: ${unexpected.join(", ")}`);
   if (object.action !== undefined && !['run', 'save', 'delete'].includes(String(object.action))) throw new Error('Invalid subagent action.');
@@ -881,10 +870,7 @@ export function decodeSubagentInput(input: unknown): SubagentInput {
   if (object.delivery !== undefined && !['queue', 'insert'].includes(String(object.delivery))) throw new Error('delivery must be queue or insert.');
   if (object.delivery !== undefined && object.response !== undefined) throw new Error('Do not combine a response with another message delivery.');
   if (object.run_in_background !== undefined && typeof object.run_in_background !== 'boolean') throw new Error('run_in_background must be a boolean.');
-  if (object.wait_in_turn !== undefined && (typeof object.wait_in_turn !== 'boolean' || object.response !== undefined || object.delivery !== undefined))
-    throw new Error('wait_in_turn is a boolean for newly started or resumed execution, without response or delivery.');
-  if (object.wait_in_turn && object.run_in_background) throw new Error('wait_in_turn=true cannot be combined with run_in_background=true.');
-  const scheduling = { runInBackground: object.run_in_background as boolean | undefined, waitInTurn: object.wait_in_turn as boolean | undefined };
+  const scheduling = { runInBackground: object.run_in_background as boolean | undefined };
   if (['agent_id', 'task_id', 'target_agent'].filter(key => object[key] !== undefined).length > 1) throw new Error('Choose one target: agent_id starts a saved employee, target_agent starts a saved remote Agent, or task_id follows up on an owned child. Do not combine these IDs.');
   const prompt = typeof object.prompt === "string" ? object.prompt.trim() : "";
   if (!prompt && object.response === undefined) throw new Error("prompt is required for an assignment or message.");

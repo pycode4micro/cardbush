@@ -98,6 +98,11 @@ for (const { mode, decision, assistant, firstMode = 'fork' } of [
             decision: decision === 'stop' ? 'allow_once' : decision } } });
         return;
       }
+      if (!assistant && tasks.list(root).some(task => task.status === 'running') &&
+          !request.messages.some(message => message.role === 'tool' && message.content.includes('"wake_reason":"yield_timeout"'))) {
+        yield* answer(request, { name: 'await', arguments: { mode: 'all', yield_time_ms: 4000 } });
+        return;
+      }
       yield* answer(request, 'Root reply.');
     } },
   });

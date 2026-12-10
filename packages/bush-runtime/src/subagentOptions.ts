@@ -3,7 +3,8 @@ import { resolveSubagentPermissions, type SubagentPermissionPolicy } from './chi
 import { childAgentToolDenial } from './childAgentPolicy.js';
 import type { SubagentModelCatalog } from './cleanAgentSettings.js';
 import type { RegisteredAgentStore } from './registeredAgents.js';
-import { CARDBUSH_AGENT_ID, canDispatchCardBushAgent, cardBushAgentOption, cardBushToolAvailable, isCardBushManagedConversation } from './cardbushAgent.js';
+import { localServiceScope } from './hostAgentContext.js';
+import { registeredAgentPreset, presetOptions, presetAllows } from './registeredAgentPresets.js';
 import type { PluginAgent, PluginHook } from './pluginExtensions.js';
 import type { RemoteSubagentBridge } from './subagentTool.js';
 import type { ToolRegistry } from './toolRegistry.js';
@@ -66,10 +67,11 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
           instructions: 'Use prompt and target_agent for a new remote task, or prompt and task_id for an owned remote follow-up. Local agents, plugin roles and automatic assembly are disabled.' };
       }
       if (context.input.agentId) {
-        if (context.input.agentId === CARDBUSH_AGENT_ID && !canDispatchCardBushAgent(context.turn.request)) throw new Error('Registered Agent is unavailable.');
+        const spec = registeredAgentPreset(context.input.agentId);
+        if (spec && !presetOptions(context.turn.request, false).some(agent => agent.id === context.input.agentId)) throw new Error('Registered Agent is unavailable.');
         const agent = await options.agents?.get(context.input.agentId);
         if (!agent) throw new Error('Registered Agent is unavailable.');
-        const builtin = context.input.agentId === CARDBUSH_AGENT_ID && cardBushAgentOption(context.turn.request);
+        const builtin = spec && presetOptions(context.turn.request).find(option => option.id === spec.registration.id);
         return builtin ? { ...agent, invocation: builtin.invocation } : agent;
       }
       if (context.input.agentType) {
@@ -85,7 +87,7 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
         const [registered, roles, remote] = await Promise.all([
           options.agents?.list() ?? [], options.loadPluginAgents?.() ?? [], options.remoteAgents?.list(context.signal) ?? [],
         ]);
-        const cardBush = options.agents && cardBushAgentOption(context.turn.request);
+        const builtins = options.agents ? presetOptions(context.turn.request) : [];
         const needle = context.input.query?.toLowerCase();
         const entries = [
           ...registered.map(({ definition: { id, name, description, enabled, remote } }) => ({ kind: 'registered_agents' as const, id, name, description: briefText(description), enabled, ...(remote ? { execution: 'remote', worker: remote } : {}), search: `${id} ${name} ${description}` })),
@@ -96,7 +98,7 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
           .map(({ search: _search, ...item }) => item);
         const { items, ...page } = catalogPage(entries, { ...context.input, query: undefined });
         return {
-          ...(cardBush ? { builtin_agents: [cardBush] } : {}),
+          ...(builtins.length ? { builtin_agents: builtins } : {}),
           registered_agents: items.filter(item => item.kind === 'registered_agents').map(({ kind: _kind, ...item }) => item),
           agent_roles: items.filter(item => item.kind === 'agent_roles').map(({ kind: _kind, ...item }) => item),
           remote_agents: items.filter(item => item.kind === 'remote_agents').map(({ kind: _kind, ...item }) => item),
@@ -117,11 +119,11 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
         const matches = request.tools.filter(tool => !needle || tool.name.toLowerCase().includes(needle))
           .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
         const childRequest = { ...request, metadata: { ...request.metadata, agentRole: 'child', parentSessionId: request.sessionId,
-          cardBushManagedConversation: isCardBushManagedConversation(request), disabledTools } };
+          localServiceScope: localServiceScope(request), disabledTools } };
         const summaries = matches.map(tool => {
           const registration = registry.resolve(tool.name);
           const denial = !registration ? { message: 'Tool is no longer registered.' } :
-            !cardBushToolAvailable(childRequest, registration) ? { message: 'Available through the built-in CardBush Agent for local desktop conversations.' } :
+            !presetAllows(childRequest, registration) ? { message: 'Unavailable to an ordinary child in this conversation.' } :
             childAgentToolDenial(childRequest, registration);
           return { name: tool.name, child_available: !denial, ...(denial ? { restriction: briefText(denial.message) } : {}) };
         });

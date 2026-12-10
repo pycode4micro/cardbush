@@ -49,7 +49,7 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
         return { protocol: 'bush.runtime_ipc.v1', type: 'command_response', operationId, ok: true, result: manager.snapshot() };
       }, cancelOperation: async () => {},
     } });
-  let endpoint, runtime, mode, childVersion, taskId, widgetApprovals = 0;
+  let endpoint, runtime, mode, childVersion, taskId, desktopCompletion, widgetApprovals = 0;
   const stages = [], queries = [], calls = [];
   const round = (request, name, args = {}) => ({ name, args, id: `call-${request.requestId}` });
   const toolResults = request => request.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
@@ -95,7 +95,8 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
         if (child && mode !== 'runtime') {
           assert.equal(request.metadata.registeredAgentId, 'builtin.cardbush');
           assert.equal(request.metadata.subagentMode, 'clean');
-          assert.ok(!request.tools.some(tool => ['search_plugins', 'get_tool_schema', 'call_tool'].includes(tool.name)));
+          assert.ok(request.tools.some(tool => tool.name === 'search_plugins'));
+          assert.ok(!request.tools.some(tool => ['get_tool_schema', 'call_tool'].includes(tool.name)));
           assert.ok(request.tools.find(tool => tool.name === tools.edit_home_component)?.inputSchema.properties.id);
         }
         let output;
@@ -106,34 +107,46 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
             else if (n === 1) output = round(request, tools.edit_home_component, {
               mode: 'create', id: widget, title: widget, html: '<p>ready</p>', expectedRevision: mcpResult(last).revision,
             });
-            else if (mode === 'desktop-deny') {
-              assert.equal(last.runtimeError.code, 'permission_rejected');
-              assert.deepEqual(last.runtimeError.details.execution, { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'do_not_retry' });
-              output = `Denied ${widget}.`;
-            } else output = `Saved ${mcpResult(last).id}.`;
+            else {
+              await desktopCompletion.promise;
+              if (mode === 'desktop-deny') {
+                assert.equal(last.runtimeError.code, 'permission_rejected');
+                assert.deepEqual(last.runtimeError.details.execution, { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'do_not_retry' });
+                output = `Denied ${widget}.`;
+              } else output = `Saved ${mcpResult(last).id}.`;
+            }
           } else if (n === 0) {
             const dispatch = request.tools.find(tool => tool.name === 'subagent');
             assert.match(dispatch.inputSchema.properties.agent_id.description, /builtin\.cardbush/);
             output = round(request, 'subagent', { agent_id: 'builtin.cardbush', name: 'Fixture widget task', prompt: 'Create the isolated fixture widget.' });
           } else if (n === 1) {
+            taskId = last.taskId;
+            output = round(request, 'await', { task_ids: [taskId], yield_time_ms: 3000 });
+          } else if (n === 2) {
+            assert.equal(last.wake_reason, 'peer_message');
             const notices = request.messages.filter(message => message.name === 'child_interaction');
             assert.equal(notices.length, 1);
             const interaction = JSON.parse(notices[0].content.split('\n').at(-1));
-            assert.equal(interaction.taskId, last.taskId);
+            assert.equal(interaction.taskId, taskId);
             assert.equal(interaction.authority, 'parent_delegate');
             assert.ok(!home.snapshot().items.some(item => item.id === widget));
-            taskId = last.taskId;
             output = round(request, 'subagent', { task_id: taskId, response: { kind: 'permission',
               interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision: mode === 'desktop-deny' ? 'deny' : 'allow_once' } });
-          } else {
-            assert.equal(n, 2);
+          } else if (n === 3) {
             assert.equal(last.decision, mode === 'desktop-deny' ? 'deny' : 'allow_once');
-            const completions = request.messages.filter(message => message.name === 'subagent_result');
-            assert.equal(completions.length, 1);
-            assert.ok(completions[0].content.includes(`task_id="${taskId}"`));
-            assert.ok(completions[0].content.includes(`${mode === 'desktop-deny' ? 'Denied' : 'Saved'} ${widget}.`), completions[0].content);
+            output = round(request, 'await', { task_ids: [taskId], yield_time_ms: 3000 });
+            desktopCompletion.resolve();
+          } else {
+            assert.equal(n, 4);
+            assert.equal(last.wake_reason, 'task_completed');
+            assert.equal(last.tasks.length, 1);
+            const [task] = last.tasks;
+            assert.equal(task.task_id, taskId);
+            assert.match(task.result.output, new RegExp(mode === 'desktop-deny' ? '^Denied ' : '^Saved '));
+            assert.ok(task.result.output.includes(widget));
+            assert.equal(request.messages.filter(message => message.name === 'subagent_result').length, 0);
             if (mode === 'desktop-widget') {
-              const receipt = JSON.parse(completions[0].content.split('\n').find(line => line.startsWith('{"receipt":'))).receipt;
+              const { receipt } = task.result;
               const write = receipt.toolReceipts.find(tool => tool.tool === tools.edit_home_component);
               assert.match(write.reference, /^tool-result:\/\//);
               const saved = mcpResult(JSON.parse(write.result_text));
@@ -214,7 +227,7 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
     await runtime.sendCommand({ kind: 'runtime.create_session', payload: { sessionId: id } });
     const command = payload => runtime.sendCommand({ kind: 'runtime.assistant_conversation', payload: { sessionId: id, ...payload } });
     const run = async (phase, question, answer) => {
-      mode = phase; taskId = undefined; stages.length = 0; queries.length = 0; calls.length = 0;
+      mode = phase; taskId = undefined; desktopCompletion = Promise.withResolvers(); stages.length = 0; queries.length = 0; calls.length = 0;
       const createdAt = new Date().toISOString();
       const entry = { id: phase, role: 'user', source: 'text', visibility: 'conversation', content: question, createdAt };
       const request = { protocol: 'bush.session_turn_request.v1', requestId: phase, sessionId: id, turnId: phase, model: 'scripted',
@@ -254,8 +267,8 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
         tools: registry.definitions(), permissionMode: 'ask_for_approval', metadata: { desktopConversation: true, subagentPermissionRouting: 'parent',
           individuation: { habits: false, predictions: false } } }, { signal: AbortSignal.timeout(6_000) });
       assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
-      assert.equal(stages.length, 3, 'dispatch, parent decision, and final receipt');
-      assert.ok(!calls.includes('await'));
+      assert.equal(stages.length, 5, 'dispatch, wait for approval, parent decision, wait for result, and final reply');
+      assert.deepEqual(calls.filter(name => name === 'subagent' || name === 'await'), ['subagent', 'await', 'subagent', 'await']);
       assert.equal(home.snapshot().items.some(item => item.id === `fixture-${phase}`), phase === 'desktop-widget');
     }
     const provided = await run('runtime', 'Prepare a managed Node interpreter for the task.', 'Managed Node is ready.');
@@ -269,6 +282,7 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
     t.diagnostic(JSON.stringify({ mode, calls }));
     throw error;
   } finally {
+    desktopCompletion?.resolve();
     await runtime?.sendCommand({ kind: 'runtime.shutdown', payload: {} });
     await manager.close();
     await endpoint?.close();

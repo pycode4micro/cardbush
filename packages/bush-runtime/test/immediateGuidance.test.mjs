@@ -18,7 +18,7 @@ const waitFor = async predicate => { const deadline = Date.now() + 2500; while (
   if (Date.now() > deadline) throw Error('Timed out waiting for continuation'); await new Promise(resolve => setTimeout(resolve, 5));
 } };
 
-test('new guidance wakes same-turn delegation without stopping the child', { timeout: 8000 }, async t => {
+test('new guidance wakes explicit await without stopping the child', { timeout: 8000 }, async t => {
   const tasks = new SubagentTaskStore(), registry = new ToolRegistry(), finish = Promise.withResolvers();
   let rounds = 0;
   const host = new InMemoryRuntimeHost({ subagentTaskStore: tasks, toolRegistry: registry, provider: { async *stream(input, options) {
@@ -29,24 +29,35 @@ test('new guidance wakes same-turn delegation without stopping the child', { tim
       yield event(input.requestId, 1, 'response_completed', { finishReason: 'stop' });
     } else if (++rounds === 1) {
       yield event(input.requestId, 0, 'tool_call_delta', { index: 0, toolCallId: 'wait-dispatch', nameDelta: 'subagent',
-        argumentsDelta: JSON.stringify({ prompt: 'Finish the fixture.', wait_in_turn: true }) });
+        argumentsDelta: JSON.stringify({ prompt: 'Finish the fixture.' }) });
+      yield event(input.requestId, 1, 'response_completed', { finishReason: 'tool_calls' });
+    } else if (rounds === 2) {
+      const receipt = JSON.parse(input.messages.find(message => message.toolCallId === 'wait-dispatch').content);
+      yield event(input.requestId, 0, 'tool_call_delta', { index: 0, toolCallId: 'open-await', nameDelta: 'await',
+        argumentsDelta: JSON.stringify({ task_ids: [receipt.taskId], yield_time_ms: 3000 }) });
       yield event(input.requestId, 1, 'response_completed', { finishReason: 'tool_calls' });
     } else {
       assert.ok(input.messages.some(message => message.content === 'Correction during-wait'));
-      if (rounds === 2) {
+      if (rounds === 3) {
         assert.equal(tasks.list('session')[0].status, 'running');
         finish.resolve();
+        // The fixture models a child that finishes while the parent is answering the correction.
+        // Releasing its provider alone does not mean the Runtime has committed its result.
+        await tasks.waitForCompletion('session', tasks.list('session')[0].taskId, options.signal);
       } else assert.equal(input.messages.filter(message => message.name === 'subagent_result' && message.content.includes('Child finished.')).length, 1);
       yield event(input.requestId, 0, 'text_delta', { delta: 'Continuing after the correction.' });
       yield event(input.requestId, 1, 'response_completed', { finishReason: 'stop' });
     }
   } } });
+  const observing = Promise.withResolvers(), observation = registry.resolve('await'), execute = observation.execute;
+  observation.execute = context => { observing.resolve(); return execute(context); };
   const running = host.runSessionTurn({ ...request(), tools: registry.definitions() }, { signal: AbortSignal.timeout(5500) });
   t.after(async () => { finish.resolve(); await running.catch(() => {}); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); });
-  await waitFor(() => facts(host).some(item => item.kind === 'tool_returned' && item.payload.toolCallId === 'wait-dispatch'));
+  await Promise.race([observing.promise, running.then(result => assert.fail(JSON.stringify(result.payload)))]);
   await guide(host, 'during-wait');
   assert.equal((await running).payload.status, 'completed');
   assert.equal(tasks.list('session')[0].status, 'completed');
+  assert.equal(rounds, 4, 'the parent saw both the correction and the committed child result');
 });
 
 test('guidance queued during child preparation publishes after admission without stealing the Turn identity', async t => {

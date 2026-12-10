@@ -6,7 +6,7 @@ import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.j
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { resolveToolReferenceName, unknownToolReferenceError } from './toolReferenceNames.js';
 import { loadMcpToolSchema, mcpInvocationTarget, synchronizeMcpDiscovery } from './mcpToolDiscovery.js';
-import { cardBushToolAvailable, cardBushToolRoute } from './cardbushAgent.js';
+import { presetAllows, presetToolRoute } from './registeredAgentPresets.js';
 
 const protocol = TOOL_SCHEMA_PROTOCOL;
 const revision = (definition: ToolDefinition) => createHash('sha256').update(JSON.stringify(definition)).digest('hex');
@@ -75,9 +75,9 @@ function callableDefinition(registry: ToolRegistry, request: ModelRequest | unde
     !available(registry, request, name) || registration.sessionScope && registration.sessionScope !== request.sessionId) {
     throw Object.assign(new Error('This tool is not available to this turn. Loading a schema grants no access.'), { code: 'tool_not_exposed' });
   }
-  if (!cardBushToolAvailable(request, registration)) {
-    const agent = cardBushToolRoute(request, registration);
-    throw Object.assign(new Error(agent ? 'This product capability is owned by the built-in CardBush Agent.' : 'This tool is not available to this turn.'),
+  if (!presetAllows(request, registration)) {
+    const agent = presetToolRoute(request, registration);
+    throw Object.assign(new Error(agent ? 'This capability is delegated to the indicated built-in Agent.' : 'This tool is not available to this turn.'),
       { code: 'tool_not_exposed', ...(agent ? { details: { agent } } : {}) });
   }
   if (!discovery && (registration.forwardToolCall || registry.resolve(name)?.directInvocation)) {
@@ -114,7 +114,7 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
         } catch (error) {
           if (!context.input.names) throw error;
           const registration = name && registry.resolve(name);
-          const agent = registration && context.turn && cardBushToolRoute(context.turn.request, registration);
+          const agent = registration && context.turn && presetToolRoute(context.turn.request, registration);
           errors.push({ name: reference, error: error instanceof Error ? error.message : String(error), ...(agent ? { agent } : {}) });
         }
       }

@@ -192,7 +192,7 @@
   {
     "name": "subagent-result-delivery",
     "slots": [],
-    "sha256": "43f1946fab1a7f24fa4e2bfadfa014c514c06de577bc2d872ac02bdedc828ca9"
+    "sha256": "e02115e88f56e559741defdc44663cad18f27ad3d03c678072b5a56c8f09d8da"
   },
   {
     "name": "agent-core-policy",

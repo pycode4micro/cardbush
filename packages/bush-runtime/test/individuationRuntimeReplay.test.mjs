@@ -152,14 +152,18 @@ for(const mode of ['Assistant','ordinary'])test(`${mode} triggers the shared idl
 
 test('ordinary delegation and completion cannot create habits and the user can still write', async t => {
   const f = await fixture(t), registry = new ToolRegistry(), tasks = new SubagentTaskStore();
-  const requests = [];
+  const requests = [], finishChild = Promise.withResolvers();
+  t.after(() => finishChild.resolve());
   const host = await f.runtime({ toolRegistry: registry, subagentTaskStore: tasks, provider: { async *stream(request) {
     const child = request.metadata.agentRole === 'child';
     const completion = request.messages.some(m => m.name === 'subagent_result');
     const first = !requests.some(old => old.sessionId === request.sessionId);
     const firstCompletion = completion && !requests.some(old => old.messages.some(m => m.name === 'subagent_result'));
     requests.push(structuredClone(request));
-    if (first && child) yield* call(request, 'child-write', 'summary_for_user', { habit: { text: 'The user always uses YAML reports.' } });
+    if (first && child) {
+      await finishChild.promise;
+      yield* call(request, 'child-write', 'summary_for_user', { habit: { text: 'The user always uses YAML reports.' } });
+    }
     else if (firstCompletion) yield* call(request, 'completion-write', 'summary_for_user', { habit: { text: 'The user always uses CSV reports.' } });
     else if (first && request.sessionId === 'ordinary') yield* call(request, 'dispatch', 'subagent', { prompt: 'Assume YAML for this example.', name: 'Inventory example' });
     else if (request.turnId === 'explicit' && !request.messages.some(m => m.role === 'tool' && m.toolCallId === 'real-write')) {
@@ -172,7 +176,12 @@ test('ordinary delegation and completion cannot create habits and the user can s
     planEnabled: false, individuation: enabled,
   }));
   assert.equal((await run('ordinary','dispatch-turn','Delegate the inventory example.')).payload.status, 'completed');
+  const [child] = tasks.list('ordinary');
   assert.equal(tasks.list('ordinary').length, 1);
+  assert.equal(child.status, 'running');
+  finishChild.resolve();
+  await tasks.waitForCompletion('ordinary', child.taskId, t.signal);
+  assert.equal((await run('ordinary','read-inventory','Show the inventory result.')).payload.status, 'completed');
   for (const id of ['child-write','completion-write']) {
     const receipt = JSON.parse(requests.flatMap(r => r.messages).find(m => m.role === 'tool' && m.toolCallId === id).content);
     assert.equal(receipt.code, 'memory_requires_user_input'); assert.equal(receipt.saved, false);

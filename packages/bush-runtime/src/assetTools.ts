@@ -7,7 +7,8 @@ import type { ToolAdmissionContext, ToolRegistry } from './toolRegistry.js';
 import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 import { executionWorkspace } from './workspaceExecutionMode.js';
 import { isAssistantAssignmentScope } from './assistantDelegationOrigins.js';
-import { isCardBushAgent, isLocalDesktopConversation } from './cardbushAgent.js';
+import { isLocalDesktopConversation } from './hostAgentContext.js';
+import { boundPreset } from './registeredAgentPresets.js';
 
 const query = z.union([assetQuerySchema, assetRefSchema.partial({ version: true }), assetCategoryBrowseSchema]);
 const assignProject = z.object({
@@ -16,8 +17,11 @@ const assignProject = z.object({
 }).strict().refine(input => new Set(input.assets.map(ref => ref.asset_id)).size === input.assets.length);
 const libraries = new WeakMap<ToolRegistry,AssetLibrary>();
 type AssetContext = Pick<ToolAdmissionContext, 'turn'|'sessionId'>;
+function canAssignAssetProject(request?: ModelRequest) {
+  return boundPreset(request)?.registration.allowed_tools?.includes('asset_assign_project') === true;
+}
 function isLocalOwner(request?: ModelRequest) {
-  if (isCardBushAgent(request)) return true;
+  if (canAssignAssetProject(request)) return true;
   const meta = request?.metadata;
   return request?.sessionId === PERSONAL_ASSISTANT_SESSION && meta?.agentRole !== 'child' &&
     !meta?.remoteDelegation && !meta?.botSourceRef && !(Array.isArray(meta?.botSourceRefs) && meta.botSourceRefs.length) &&
@@ -35,7 +39,7 @@ function assetBindingScope(context: AssetContext) {
     const assignment = request.metadata.assistantAssignmentScope;
     return isLocalOwner(request) && isAssistantAssignmentScope(assignment) ? assignment : undefined;
   }
-  if (isCardBushAgent(request) || isLocalDesktopConversation(request)) return scope;
+  if (canAssignAssetProject(request) || isLocalDesktopConversation(request)) return scope;
 }
 function source(context: AssetContext, library: AssetLibrary) {
   const meta = context.turn?.request.metadata ?? {};
@@ -58,7 +62,7 @@ function fileSource(context: AssetContext, library: AssetLibrary) {
 }
 
 async function projectDirectory(context: AssetContext, requested: string) {
-  if (!context.turn || !isCardBushAgent(context.turn.request) || context.turn.request.metadata.assistantReportId) throw assetFailure('asset_project_unavailable');
+  if (!context.turn || !canAssignAssetProject(context.turn.request) || context.turn.request.metadata.assistantReportId) throw assetFailure('asset_project_unavailable');
   const root = executionWorkspace(context.turn.request.metadata);
   if (!isAbsolute(requested) && (!root || !isAbsolute(root))) throw assetFailure('asset_workspace_required');
   const directory = isAbsolute(requested) ? resolve(requested) : resolve(root!, requested);
@@ -111,7 +115,7 @@ export function registerAssetTools(registry: ToolRegistry, library: AssetLibrary
       description: 'Associate an existing local project with the owning conversation or Assistant assignment and move selected unassigned session assets into its catalog. Supply exact asset IDs and versions; use an empty list to associate the project without moving assets. This does not switch the filesystem workspace, move source files, or publish assets to other projects.',
       inputSchema: z.toJSONSchema(assignProject, { io: 'input' }) },
     manifest: { effect_kind: 'mutation', operation: 'asset.assign_project', owner: 'runtime', risk: 'medium', dispatch_scope: 'session', mutating: true },
-    modelAvailable: request => isCardBushAgent(request) && !request.metadata.assistantReportId,
+    modelAvailable: request => canAssignAssetProject(request) && !request.metadata.assistantReportId,
     deferredSchema: true, decodeInput: value => assignProject.parse(value),
     authorize: async ctx => {
       const { directory, withinWorkspace } = await projectDirectory(ctx, ctx.input.directory);

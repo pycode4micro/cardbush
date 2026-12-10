@@ -18,11 +18,13 @@ import {
 for (const clean of [false, true]) test(`ordinary conversation ${clean ? 'recalls clean configuration' : 'delegates with compact defaults'} without a correction round`, async t => {
   const root = await mkdtemp(join(tmpdir(), 'cardbush-clean-delegation-'));
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), parents = [], children = [];
+  const observing = Promise.withResolvers();
   const systemPrompt = 'You independently verify the assigned inventory.';
   const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, subagentTaskStore: tasks,
     provider: { async *stream(request) {
       const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
       if (request.metadata.agentRole === 'child') {
+        await observing.promise;
         children.push(structuredClone(request));
         yield { ...base, sequence: 0, kind: 'text_delta', delta: 'Inventory verified.' };
         yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'stop' }; return;
@@ -31,13 +33,17 @@ for (const clean of [false, true]) test(`ordinary conversation ${clean ? 'recall
       const step = parents.length;
       const args = { prompt: 'Verify the inventory.', name: 'Inventory check', ...(clean ? { mode: 'clean', system_prompt: systemPrompt } : {}) };
       const call = clean && step === 1 ? { name: 'get_tool_schema', input: { name: 'subagent' } }
-        : step === (clean ? 2 : 1) ? { name: clean ? 'call_tool' : 'subagent', input: clean ? { name: 'subagent', arguments: args } : args } : undefined;
+        : step === (clean ? 2 : 1) ? { name: clean ? 'call_tool' : 'subagent', input: clean ? { name: 'subagent', arguments: args } : args }
+        : step === (clean ? 3 : 2) ? { name: 'await', input: { yield_time_ms: 3000 } } : undefined;
       if (call) yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: `dispatch-${step}`, nameDelta: call.name, argumentsDelta: JSON.stringify(call.input) };
       else yield { ...base, sequence: 0, kind: 'text_delta', delta: 'Dispatched.' };
       yield { ...base, sequence: 1, kind: 'response_completed', finishReason: call ? 'tool_calls' : 'stop' };
     } },
   });
+  const observation = registry.resolve('await'), wait = observation.execute;
+  observation.execute = context => { observing.resolve(); return wait(context); };
   t.after(async () => {
+    observing.resolve();
     await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
     assert.equal(dirname(resolve(root)), resolve(tmpdir())); await rm(root, { recursive: true, force: true });
   });
@@ -47,9 +53,9 @@ for (const clean of [false, true]) test(`ordinary conversation ${clean ? 'recall
     permissionMode: 'ask_for_approval', planEnabled: false, individuation: { habits: false, predictions: false },
   }));
   assert.equal(result.payload.status, 'completed', JSON.stringify(result));
-  const completionRequests = parents.filter(request => request.messages.some(message => message.name === 'subagent_result'));
-  assert.equal(completionRequests.length, 1, 'the child result triggers one normal completion round');
-  assert.equal(completionRequests[0].messages.filter(message => message.name === 'subagent_result').length, 1);
+  const completionRequests = parents.filter(request => request.messages.some(message => message.role === 'tool' && message.content.includes('Inventory verified.')));
+  assert.equal(completionRequests.length, 1, 'the explicit wait returns the child result once');
+  assert.equal(completionRequests[0].messages.filter(message => message.content.includes('Inventory verified.')).length, 1);
   assert.equal(parents.length - completionRequests.length, clean ? 3 : 2, 'schema lookup is the only extra foreground round');
   assert.equal(children.length, 1); assert.equal(tasks.list('ordinary').length, 1);
   assert.equal(parents[0].tools.find(tool => tool.name === 'subagent').inputSchema.properties.mode, undefined);
@@ -306,6 +312,7 @@ test("freezes the configured parent/child permission route into each child Turn"
 test("tunnels a child permission request through the active parent Turn", async t => {
   let parentRounds = 0;
   let childRounds = 0;
+  const tasks = new SubagentTaskStore();
   const provider = {
     async *stream(request) {
       const base = {
@@ -371,6 +378,7 @@ test("tunnels a child permission request through the active parent Turn", async 
   const host = new InMemoryRuntimeHost({
     provider,
     toolRegistry: registry,
+    subagentTaskStore: tasks,
     createPermissionId: () => "permission_child",
     subagentPermissionPolicy: {
       permissionRouting: "parent",
@@ -414,6 +422,7 @@ test("tunnels a child permission request through the active parent Turn", async 
       grantedCapabilityIds: ["fixture:child"],
     },
   });
+  await tasks.waitForCompletion('parent', pendingTask.task_id, t.signal);
   const terminal = await running;
   assert.equal(terminal.payload.status, "completed");
   assert.equal((await readTasks()).tasks.some(task => task.task_id === pendingTask.task_id), false, 'completed work leaves the default active list');
@@ -423,10 +432,10 @@ test("tunnels a child permission request through the active parent Turn", async 
   ));
 });
 
-test("keeps the parent non-blocking while sibling Subagents run and joins before finalizing", async () => {
+test("keeps the parent non-blocking while sibling Subagents run and explicitly awaits their combined results", async t => {
   let activeChildren = 0;
   let peakChildren = 0;
-  const parentFollowups = [];
+  const parentFollowups = [], release = Promise.withResolvers(), bothRunning = Promise.withResolvers();
   const provider = {
     async *stream(request) {
       const base = {
@@ -453,7 +462,8 @@ test("keeps the parent non-blocking while sibling Subagents run and joins before
       if (request.sessionId.startsWith("subagent_session_")) {
         activeChildren += 1;
         peakChildren = Math.max(peakChildren, activeChildren);
-        await new Promise((resolve) => setTimeout(resolve, 15));
+        if (activeChildren === 2) bothRunning.resolve();
+        await release.promise;
         activeChildren -= 1;
         yield {
           ...base,
@@ -465,11 +475,21 @@ test("keeps the parent non-blocking while sibling Subagents run and joins before
         return;
       }
       parentFollowups.push(request);
+      if (parentFollowups.length === 1) {
+        yield { ...base, sequence: 1, kind: 'tool_call_delta', index: 0, toolCallId: 'join-siblings',
+          nameDelta: 'await', argumentsDelta: JSON.stringify({ mode: 'all', yield_time_ms: 3000 }) };
+        yield { ...base, sequence: 2, kind: 'response_completed', finishReason: 'tool_calls' };
+        return;
+      }
       yield { ...base, sequence: 1, kind: "text_delta", delta: "reconciled" };
       yield { ...base, sequence: 2, kind: "response_completed", finishReason: "stop" };
     },
   };
-  const host = new InMemoryRuntimeHost({ provider });
+  const registry = new ToolRegistry();
+  const host = new InMemoryRuntimeHost({ provider, toolRegistry: registry });
+  const observation = registry.resolve('await'), wait = observation.execute;
+  observation.execute = async context => { await bothRunning.promise; release.resolve(); return wait(context); };
+  t.after(async () => { bothRunning.resolve(); release.resolve(); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); });
   const tools = await host.sendCommand({ kind: "runtime.get_tool_catalog", payload: {} });
   const terminal = await host.runModelTurn({
     protocol: "bush.model_request.v1",
@@ -487,30 +507,29 @@ test("keeps the parent non-blocking while sibling Subagents run and joins before
     JSON.stringify(host.events("parent", "parent_turn"), null, 2),
   );
   assert.equal(peakChildren, 2);
-  assert.ok(parentFollowups.length >= 2 && parentFollowups.length <= 3);
+  assert.equal(parentFollowups.length, 2);
   assert.equal(
     parentFollowups[0].messages.some((message) => message.name === "subagent_result"),
     false,
     "the parent should receive another model round before unfinished children settle",
   );
-  const reconciledResults = parentFollowups.at(-1).messages
-    .filter((message) => message.name === "subagent_result")
-    .map((message) => message.content);
-  assert.equal(reconciledResults.length, 2);
-  assert.ok(parentFollowups.at(-1).messages.filter(message => message.name === 'subagent_result')
-    .every(message => message.visibility === 'internal'), 'child results reach the model as internal context');
-  assert.ok(reconciledResults.some(result => /status="completed">\nresult A\n/.test(result)));
-  assert.ok(reconciledResults.some(result => /status="completed">\nresult B\n/.test(result)));
+  const last = parentFollowups.at(-1).messages;
+  const receipt = JSON.parse(last.find(message => message.toolCallId === 'join-siblings').content);
+  assert.equal(receipt.wake_reason, 'task_completed');
+  assert.equal(receipt.tasks.length, 2);
+  assert.ok(receipt.tasks.every(task => task.status === 'completed'));
+  assert.ok(!last.some(message => message.name === 'subagent_result'), 'a result returned by await receives no separate delivery');
+  assert.match(JSON.stringify(receipt), /result A/);
+  assert.match(JSON.stringify(receipt), /result B/);
 });
 
-test("lets the parent execute independent work but prevents a terminal commit with an active Subagent", async () => {
+test("lets the parent execute independent work and finish before receiving the child result", async t => {
   let parentRound = 0;
   let releaseChild;
   const childGate = new Promise((resolve) => { releaseChild = resolve; });
   let markParentWork;
   const parentWorked = new Promise((resolve) => { markParentWork = resolve; });
-  let markFinalAttempt;
-  const finalAttempted = new Promise((resolve) => { markFinalAttempt = resolve; });
+  const tasks = new SubagentTaskStore();
   let reconciledRequest;
   const provider = {
     async *stream(request) {
@@ -554,8 +573,7 @@ test("lets the parent execute independent work but prevents a terminal commit wi
         return;
       }
       if (parentRound === 3) {
-        markFinalAttempt();
-        yield { ...base, sequence: 1, kind: "text_delta", delta: "premature final" };
+        yield { ...base, sequence: 1, kind: "text_delta", delta: "independent work complete" };
         yield { ...base, sequence: 2, kind: "response_completed", finishReason: "stop" };
         return;
       }
@@ -576,10 +594,10 @@ test("lets the parent execute independent work but prevents a terminal commit wi
       return success(toolCall.id, actionManifest.manifest_id);
     },
   });
-  const host = new InMemoryRuntimeHost({ provider, toolRegistry: registry });
+  const host = new InMemoryRuntimeHost({ provider, toolRegistry: registry, subagentTaskStore: tasks });
+  t.after(async () => { releaseChild(); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); });
   const tools = await host.sendCommand({ kind: "runtime.get_tool_catalog", payload: {} });
-  let terminalSettled = false;
-  const running = host.runModelTurn({
+  const parent = {
     protocol: "bush.model_request.v1",
     requestId: "parent_request",
     sessionId: "parent",
@@ -587,19 +605,25 @@ test("lets the parent execute independent work but prevents a terminal commit wi
     model: "fixture",
     messages: [{ role: "user", content: "delegate and keep working" }],
     tools,
-  }).finally(() => { terminalSettled = true; });
+  };
+  const running = host.runModelTurn(parent);
 
   await withTimeout(parentWorked, "parent work stayed blocked behind the child");
-  await withTimeout(finalAttempted, "parent did not reach the terminal barrier");
-  assert.equal(terminalSettled, false);
-  releaseChild();
   const terminal = await running;
-
-  assert.equal(terminal.payload.status, "completed");
+  assert.equal(terminal.payload.status, 'completed');
+  assert.equal(parentRound, 3);
+  const [task] = tasks.list('parent');
+  assert.equal(task.status, 'running');
+  releaseChild();
+  await tasks.waitForCompletion('parent', task.taskId, t.signal);
+  const next = await host.runModelTurn({ ...parent, requestId: 'next-request', turnId: 'next-turn',
+    messages: [{ role: 'user', content: 'Now use the child result.' }] });
+  assert.equal(next.payload.status, 'completed');
   assert.equal(parentRound, 4);
-  assert.ok(reconciledRequest.messages.some((message) =>
-    message.name === "subagent_result" && message.content.includes("child evidence")
-  ));
+  const notices = reconciledRequest.messages.filter(message => message.name === 'subagent_result');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].visibility, 'internal');
+  assert.match(notices[0].content, /child evidence/);
 });
 
 test("joins outstanding children explicitly through await without polling", async () => {
@@ -684,7 +708,7 @@ test('a short child join returns pending so the parent can execute independent w
   t.after(() => gate.resolve());
   registry.register({ definition: { name: 'independent_step', inputSchema: { type: 'object' } },
     manifest: { effect_kind: 'observation', operation: 'fixture', risk: 'low', owner: 'fixture', dispatch_scope: 'turn', mutating: false },
-    decodeInput: value => value, execute: () => { worked = true; gate.resolve(); return 'independent step done'; } });
+    decodeInput: value => value, execute: () => { worked = true; return 'independent step done'; } });
   const host = new InMemoryRuntimeHost({ toolRegistry: registry, provider: { async *stream(request) {
     const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: NOW };
     if (request.sessionId.startsWith('subagent_session_')) {
@@ -695,7 +719,8 @@ test('a short child join returns pending so the parent can execute independent w
     rounds++;
     const call = rounds === 1 ? { name: 'subagent', args: { prompt: 'independent child' } }
       : rounds === 2 ? { name: 'await', args: { yield_time_ms: 10 } }
-      : rounds === 3 ? { name: 'independent_step', args: {} } : undefined;
+      : rounds === 3 ? { name: 'independent_step', args: {} }
+      : rounds === 4 ? { name: 'await', args: { yield_time_ms: 3000 } } : undefined;
     if (rounds === 2) {
       const submitted = JSON.parse(request.messages.findLast(message => message.role === 'tool').content);
       assert.equal(submitted.status, 'running'); assert.ok(submitted.taskId);
@@ -710,11 +735,17 @@ test('a short child join returns pending so the parent can execute independent w
     else { finalRequest = request; yield { ...base, sequence: 0, kind: 'text_delta', delta: 'parent done' }; }
     yield { ...base, sequence: 1, kind: 'response_completed', finishReason: call ? 'tool_calls' : 'stop' };
   } } });
+  const observation = registry.resolve('await'), wait = observation.execute;
+  observation.execute = context => { if (worked) gate.resolve(); return wait(context); };
   const terminal = await host.runModelTurn({ protocol: 'bush.model_request.v1', requestId: 'parent-request', sessionId: 'parent', turnId: 'parent-turn', model: 'fixture',
     tools: registry.definitions(), messages: [{ role: 'user', content: 'delegate and keep working' }] });
   assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal));
   assert.equal(worked, true); assert.equal(childCalls, 1);
-  assert.equal(finalRequest.messages.filter(message => message.name === 'subagent_result').length, 1);
+  const result = JSON.parse(finalRequest.messages.find(message => message.toolCallId === 'call-4').content);
+  assert.equal(result.wake_reason, 'task_completed');
+  assert.equal(result.tasks.length, 1);
+  assert.match(JSON.stringify(result), /child reconciled/);
+  assert.equal(finalRequest.messages.filter(message => message.name === 'subagent_result').length, 0);
 });
 
 function deterministicIds() {

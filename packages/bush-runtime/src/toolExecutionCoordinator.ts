@@ -1,3 +1,4 @@
+import { hasFixedChildCatalog } from './hostAgentContext.js';
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import { collectAssetOutputs } from './assetTools.js';
@@ -25,7 +26,7 @@ import { settleAtAbort } from "./abortSettlement.js";
 import type { PluginHookResult } from './pluginExtensions.js';
 import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 import { childAgentToolDenial, isChildDelegationApproval } from './childAgentPolicy.js';
-import { cardBushToolAvailable, isCardBushAgent } from './cardbushAgent.js';
+import { presetAllows } from './registeredAgentPresets.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
 import { webToolDenial } from './webToolPolicy.js';
 import { ToolResourceScheduler, toolResourceScheduler } from './toolResourceScheduler.js';
@@ -213,14 +214,12 @@ export class ToolExecutionCoordinator {
         `Tool ${toolCall.name} is not registered in this Runtime host.`,
       );
     }
-    if (turn && !cardBushToolAvailable(turn.request, registration)) {
-      return failedResult('tool_not_exposed', 'This CardBush management tool is unavailable to this Turn.');
+    if (turn && !presetAllows(turn.request, registration)) {
+      return failedResult('tool_not_exposed', 'The current Agent policy does not expose this tool.');
     }
-    if (turn && (isCardBushAgent(turn.request) || registration.registrationOwner?.startsWith('extension:')) &&
+    if (turn && (hasFixedChildCatalog(turn.request) || registration.registrationOwner?.startsWith('extension:')) &&
       !isDeepStrictEqual(turn.request.tools.find(tool => tool.name === toolCall.name), registration.definition)) {
-      const message = isCardBushAgent(turn.request)
-        ? 'The CardBush tool definition changed during the current turn. The call was not dispatched. Continue in a new turn to use the current definition.'
-        : 'The plugin definition changed after the model request started. This call was not dispatched; use the current definition on the next round.';
+      const message = 'The tool definition changed after the model request started. This call was not dispatched. Use the current definition on the next turn.';
       return failedResult('tool_definition_changed', message, undefined, { inputDispatched: false });
     }
 

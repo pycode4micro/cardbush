@@ -2,7 +2,7 @@ import { registeredAgentSchema, type RegisteredAgent, type DefinitionReceipt } f
 import { DefinitionStore } from './definitionStore.js';
 import { CLEAN_AGENT_SETTINGS_SCHEMA, decodeCleanAgentSettings } from './cleanAgentSettings.js';
 import type { PluginAgent, PluginHook } from './pluginExtensions.js';
-import { CARDBUSH_AGENT_ID, cardBushAgentDefinition } from './cardbushAgent.js';
+import { registeredAgentPreset } from './registeredAgentPresets.js';
 
 export const REGISTERED_AGENT_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['id', 'name', 'system_prompt'], properties: {
@@ -25,17 +25,18 @@ export class RegisteredAgentStore extends DefinitionStore<RegisteredAgent> {
   beforeRemove?: (id: string) => Promise<void>;
 
   override get(id: string) {
-    if (id !== CARDBUSH_AGENT_ID) return super.get(id);
-    return Promise.resolve({ definition: cardBushAgentDefinition(), revision: 2, updatedAt: new Date(0).toISOString() });
+    const agent = registeredAgentPreset(id);
+    if (!agent) return super.get(id);
+    return Promise.resolve({ definition: structuredClone(agent.registration), revision: agent.revision, updatedAt: new Date(0).toISOString() });
   }
 
   override async list() {
-    return (await super.list()).filter(record => record.definition.id !== CARDBUSH_AGENT_ID);
+    return (await super.list()).filter(record => !registeredAgentPreset(record.definition.id));
   }
 
   override put(value: unknown, expectedRevision: number) {
     const agent = registeredAgentSchema.parse(value);
-    if (agent.id === CARDBUSH_AGENT_ID) throw new Error('The built-in CardBush Agent is managed by the host.');
+    if (registeredAgentPreset(agent.id)) throw new Error('This built-in Agent is managed by the host.');
     return super.put(agent, expectedRevision);
   }
 
@@ -46,7 +47,7 @@ export class RegisteredAgentStore extends DefinitionStore<RegisteredAgent> {
   }
 
   override remove(id: string, expectedRevision: number) {
-    if (id === CARDBUSH_AGENT_ID) throw new Error('The built-in CardBush Agent is managed by the host.');
+    if (registeredAgentPreset(id)) throw new Error('This built-in Agent is managed by the host.');
     return this.withDefinitionMutation(async () => {
       await this.beforeRemove?.(id);
       await super.remove(id, expectedRevision);

@@ -50,7 +50,7 @@ function* respond(request, name, args, text = 'parent done') {
 
 for (const remote of [false, true]) test(`a ${remote ? 'remote' : 'local'} child question wakes a waiting parent and resumes the original child`, { timeout: 8000 }, async () => {
   const tasks = new SubagentTaskStore(), registry = new ToolRegistry();
-  let parentRound = 0, childRound = 0, childRequest, answered = false;
+  let parentRound = 0, childRound = 0, childRequest, answered = false, waitedAfterAnswer = false;
   const pending = Promise.withResolvers();
   const provider = { async *stream(request) {
     if (request.metadata.agentRole === 'child') {
@@ -68,6 +68,9 @@ for (const remote of [false, true]) test(`a ${remote ? 'remote' : 'local'} child
       const interactionId = remote ? 'question' : JSON.parse(notice.content.split('\n').at(-1)).interactionId;
       answered = true;
       yield* respond(request, 'subagent', { task_id: task.taskId, response: { kind: 'answer', interactionId, text: 'October 30' } });
+    } else if (!waitedAfterAnswer) {
+      waitedAfterAnswer = true;
+      yield* respond(request, 'await', { task_ids: [tasks.list('parent')[0].taskId], yield_time_ms: 3000 });
     } else yield* respond(request);
   } };
   const host = new InMemoryRuntimeHost({ provider, toolRegistry: registry, subagentTaskStore: tasks, ...(remote ? { remoteAgents: {
@@ -100,6 +103,7 @@ test('resumes original fork history after host recreation with the current paren
     }
     const round = (parentRounds.get(request.turnId) ?? 0) + 1; parentRounds.set(request.turnId, round);
     if (round === 1) yield* respond(request, 'subagent', resumeId ? { task_id: resumeId, prompt: 'continue' } : { prompt: 'first task' });
+    else if (round === 2) yield* respond(request, 'await', { yield_time_ms: 3000 });
     else yield* respond(request);
   } };
   const makeHost = () => new InMemoryRuntimeHost({ provider, sessionStore: sessions, subagentTaskStore: tasks, dataRoot,

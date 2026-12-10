@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join, resolve, dirname } from 'node:path';
-import { AssetLibrary, InMemoryRuntimeHost, SessionStore, ToolRegistry, SubagentTaskStore } from '../dist/index.js';
+import { AssetLibrary, InMemoryRuntimeHost, SessionStore, ToolRegistry, SubagentTaskStore, registerSkillTools } from '../dist/index.js';
 import { AssistantMemory } from '../dist/assistantMemory.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
 import { withToolDisplayTitle } from '../dist/toolDisplay.js';
@@ -29,15 +30,20 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
   const registry = new ToolRegistry(), sessions = new SessionStore(), tasks = new SubagentTaskStore();
   sessions.ensureSession(sessionId);
   const requests = [], children = [], results = new Map(), executed = [], forbidden = [];
-  let steps = [], round = 0, turns = 0;
+  let steps = [], round = 0, turns = 0, childError;
+  const recordTools = request => {
+    for (const message of request.messages) if (message.role === 'tool') {
+      results.set(message.toolCallId, message.content.includes('\n\n[content]\n') ? message.content : JSON.parse(message.content));
+    }
+  };
   const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, sessionStore: sessions, subagentTaskStore: tasks, remoteAgents,
     ...(pluginSearch ? { preparePluginSearch: (server, signal) => pluginSearch(registry, server, signal) } : {}),
     ...(hooks || commands ? { loadPluginExtensions: async () => ({ commands: commands ?? [], skills: [], agents: [], hooks: hooks ?? [] }) } : {}),
     provider: { async *stream(request) {
       if (request.metadata.agentRole === 'child') {
         children.push(structuredClone(request));
-        for (const message of request.messages) if (message.role === 'tool') results.set(message.toolCallId, JSON.parse(message.content));
-        const calls = await child?.(request);
+        let calls;
+        try { recordTools(request); calls = await child?.(request); } catch (error) { childError = error; throw error; }
         if (typeof calls === 'string') { yield* response(request, [], calls); return; }
         if (calls?.length) { yield* response(request, calls); return; }
         if (request.metadata.teamRunId && !request.messages.some(message => message.role === 'tool' && message.content.includes('bush.team_submission.v1'))) {
@@ -47,7 +53,7 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
       }
       assert.equal(request.metadata.personalAssistant, true, 'no extra internal model work');
       requests.push(structuredClone(request));
-      for (const message of request.messages) if (message.role === 'tool') results.set(message.toolCallId, JSON.parse(message.content));
+      recordTools(request);
       const step = steps[round++];
       yield* response(request, typeof step === 'function' ? await step(request) : step ?? []);
     } } });
@@ -67,7 +73,7 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
   const read = () => command({ action: 'read' });
   const close = () => host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
   t.after(async () => { await close(); if (!existingRoot) { assert.equal(dirname(resolve(root)), resolve(tmpdir())); await rm(root, { recursive: true, force: true }); } });
-  return { root, host, registry, tasks, requests, children, results, executed, forbidden, parent, command, read, close,
+  return { get childError() { return childError; }, root, host, registry, tasks, requests, children, results, executed, forbidden, parent, command, read, close,
     answer: (permission, decision) => host.sendCommand({ kind: 'runtime.answer_permission', payload: {
       protocol: 'bush.runtime_permission_answer.v1', permissionId: permission.permissionId, answerId: `answer-${decision}`,
       decision, ...(decision === 'allow_once' ? { grantedCapabilityIds: permission.request.requestedCapabilityIds } : {}),
@@ -78,6 +84,7 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
       await command({ action: 'turn', parent: { ...parent(), ...patch }, profile: assistantProfileSchema.parse(profile),
         entry: { id: `input-${turns}-${Date.now()}`, role: 'user', source: 'text', visibility: 'conversation', content: 'Manage the requested work.', createdAt: new Date().toISOString() } });
       await until(async () => !(await read()).busy);
+      if (childError) throw childError;
       const error = (await read()).error;
       if (expectedError instanceof RegExp) assert.match(error, expectedError); else assert.equal(error, expectedError);
       return requests.slice(start);
@@ -92,11 +99,15 @@ test('local Assistant uses unassigned assets and moves selected immutable versio
     assert.equal(request.metadata.registeredAgentId, cardBush);
     assert.equal(request.metadata.subagentMode, 'clean');
     assert.ok(!request.messages.some(message => message.content === 'Stable fixture policy.'));
-    assert.ok(request.tools.every(tool => !['subagent', 'terminal_exec', 'assistant_event', 'search_plugins', 'get_tool_schema', 'call_tool'].includes(tool.name)));
+    assert.ok(request.tools.every(tool => !['subagent', 'terminal_exec', 'assistant_event', 'get_tool_schema', 'call_tool'].includes(tool.name)));
+    assert.ok(request.tools.some(tool => tool.name === 'search_plugins'));
+    assert.deepEqual(request.metadata.allowedSkills, ['cardbush-docs']);
+    assert.match(request.messages[0].content, /cardbush-docs.*Skill/);
     assert.ok(request.tools.find(tool => tool.name === 'asset_submit')?.inputSchema.properties?.files);
     const step = work.shift();
     return typeof step === 'function' ? step() : step ?? 'Asset operation finished.';
   } });
+  registerSkillTools(f.registry, [fileURLToPath(new URL('../../../assets/skills', import.meta.url))]);
   const source = join(f.root, 'art.txt'), destination = join(f.root, 'created-project');
   await mkdir(destination);
   await writeFile(source, 'asset v1');
@@ -119,9 +130,19 @@ test('local Assistant uses unassigned assets and moves selected immutable versio
         JSON.parse(message.content).taskId === task.taskId)) && !(await f.read()).busy;
     });
     const result = f.tasks.get(sessionId, f.results.get(key).taskId);
+    if (f.childError) throw f.childError;
     assert.equal(result.status, 'completed', result.errorMessage);
   };
-  work = [[call('forbidden-discovery', 'search_plugins', { query: '*' }), call('forbidden-plugin', 'mcp__fixture__secret'),
+  work = [[call('find-docs', 'search_plugins', { mode: 'skill', query: '*' })], () => {
+    const cards = f.results.get('find-docs').matches;
+    assert.deepEqual(cards.map(card => card.name), ['cardbush-docs']);
+    return [call('read-docs', 'read_file', { path: cards[0].mainResource, start_line: 1, line_count: 15 })];
+  }, () => {
+    const main = f.results.get('find-docs').matches[0].mainResource;
+    const reference = f.results.get('read-docs').match(/\((references\/assistant\.md)#/);
+    assert.ok(reference, 'the Skill lists its Assistant reference');
+    return [call('read-docs-reference', 'read_file', { path: join(dirname(main), reference[1]), start_line: 1, line_count: 3 })];
+  }, [call('forbidden-discovery', 'get_tool_schema', { name: 'mcp__fixture__secret' }), call('forbidden-plugin', 'mcp__fixture__secret'),
     call('save-art', 'asset_submit', input)],
     async () => {
       const first = f.results.get('save-art');
@@ -140,6 +161,8 @@ test('local Assistant uses unassigned assets and moves selected immutable versio
   assert.ok(main.every(request => request.tools.every(tool => !assetTools.includes(tool.name))));
   assert.match(JSON.stringify(f.results.get('forbidden-discovery')), /tool_not_exposed/);
   assert.match(JSON.stringify(f.results.get('forbidden-plugin')), /tool_not_exposed/);
+  assert.match(JSON.stringify(f.results.get('read-docs')), /# CardBush/);
+  assert.match(f.results.get('read-docs-reference'), /\[content\]\s+# /);
   assert.deepEqual(f.forbidden, []);
   assert.match(JSON.stringify(f.results.get('stale-adoption')), /asset_version_conflict/);
   assert.equal(f.results.get('adopt-project').project, destination);
@@ -150,6 +173,10 @@ test('local Assistant uses unassigned assets and moves selected immutable versio
   assert.equal(catalog.get(f.results.get('save-art').asset_id, 1).project, destination);
   assert.deepEqual(catalog.get(f.results.get('save-art').asset_id).versions, [2, 1]);
   assert.equal(f.results.get('read-bound-project').items.length, 2);
+  work = [[call('find-disabled-docs', 'search_plugins', { mode: 'skill', query: 'cardbush-docs' })]];
+  await delegate('Look up the disabled manual.', { metadata: { ...f.parent().metadata, disabledSkills: ['cardbush-docs'] } });
+  await delivered('Look up the disabled manual.');
+  assert.deepEqual(f.results.get('find-disabled-docs').matches, []);
   work = [[call('read-without-workspace', 'asset_search', {})]];
   await delegate('Search unassigned assets.', { metadata: { ...f.parent().metadata, workspaceDir: undefined } });
   await delivered('Search unassigned assets.');
@@ -203,13 +230,12 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
   await mkdir(project, { recursive: true });
   await writeFile(join(workspace, 'source.txt'), 'original asset');
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), session = 'desktop-assets';
-  const captured = new Map(), runs = [], receipts = request => request.messages.filter(message => message.role === 'tool')
+  const captured = new Map(), receipts = request => request.messages.filter(message => message.role === 'tool')
     .map(message => [message.toolCallId, JSON.parse(message.content)]);
   const userMarker = 'Parent-only desktop policy.';
   const assetNames = ['asset_search', 'asset_checkout', 'asset_submit', 'asset_assign_project'];
   const host = new InMemoryRuntimeHost({ dataRoot: join(root, 'state'), toolRegistry: registry, subagentTaskStore: tasks,
     provider: { async *stream(request) {
-      runs.push(structuredClone(request));
       for (const [key, receipt] of receipts(request)) captured.set(key, receipt);
       const child = request.metadata.agentRole === 'child';
       if (child) {
@@ -234,6 +260,9 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
         else if (!captured.has('desktop-dispatch')) yield* response(request, [call('desktop-dispatch', 'subagent', {
           agent_id: 'builtin.cardbush', prompt: 'Publish source.txt and move the result into new-project.',
         })]);
+        else if (!captured.has('desktop-await')) yield* response(request, [call('desktop-await', 'await', {
+          task_ids: [captured.get('desktop-dispatch').taskId], yield_time_ms: 4000,
+        })]);
         else yield* response(request, [], 'Desktop request handled.');
       } else {
         const readId = `${request.turnId}-result`;
@@ -253,7 +282,8 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
     permissionMode: 'all_free', tools, metadata: { desktopConversation: true, workspaceDir: workspace, individuation: { habits: false, predictions: false } },
   });
   assert.equal((await run('desktop-write')).payload.status, 'completed');
-  await until(() => runs.some(request => request.sessionId === session && request.messages.some(message => message.name === 'subagent_result')));
+  assert.equal(captured.get('desktop-await').wake_reason, 'task_completed');
+  assert.deepEqual(captured.get('desktop-await').tasks.map(task => task.task_id), [captured.get('desktop-dispatch').taskId]);
   assert.deepEqual(captured.get('asset-parent-schema').matches.map(tool => tool.name), ['asset_search', 'asset_checkout']);
   assert.match(JSON.stringify(captured.get('desktop-direct-write')), /tool_not_exposed/);
   assert.equal(captured.get('assign-desktop-asset').project, project);
@@ -267,6 +297,7 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
 
 test('Assistant await resumes for a child approval and receives the result in the same turn', async t => {
   const waiting = Promise.withResolvers();
+  let writes = 0;
   t.after(() => waiting.resolve());
   const f = await fixture(t, { async child(request) {
     await waiting.promise;
@@ -278,69 +309,100 @@ test('Assistant await resumes for a child approval and receives the result in th
   f.registry.register({ definition: { name: 'fixture_edit', description: 'Apply approved fixture edit', inputSchema: { type: 'object' } },
     manifest: { effect_kind: 'mutation', operation: 'fixture.edit', risk: 'medium', owner: 'fixture', dispatch_scope: 'session', mutating: true },
     decodeInput: value => value, authorize: () => ({ kind: 'ask', request: { reason: 'Fixture edit', actions: ['fixture.edit'],
-      targets: [{ kind: 'filesystem_path', value: f.root }], capabilityIds: ['fixture.edit'] } }), execute: () => ({ saved: true }),
+      targets: [{ kind: 'filesystem_path', value: f.root }], capabilityIds: ['fixture.edit'] } }), execute: () => { writes++; return { saved: true }; },
   });
   const observation = f.registry.resolve('await'), execute = observation.execute;
   observation.execute = context => { waiting.resolve(); return execute(context); };
   const wait = id => call(id, 'await', { task_ids: [f.results.get('dispatch-and-wait').taskId], yield_time_ms: 3000 });
-  const seen = await f.run([[call('dispatch-and-wait', 'subagent', { prompt: 'Save the fixture after approval.' })],
+  const seen = await f.run([request => {
+    assert.equal(request.tools.find(tool => tool.name === 'subagent').inputSchema.properties.wait_in_turn, undefined);
+    return [call('dispatch-and-wait', 'subagent', { prompt: 'Save the fixture after approval.' })];
+  },
     () => [wait('await-approval')], request => {
       const notice = request.messages.find(message => message.name === 'child_interaction');
       const interaction = notice ? JSON.parse(notice.content.split('\n').at(-1))
         : f.results.get('await-approval')?.tasks[0]?.result?.observation?.interactions[0];
       assert.ok(interaction);
+      assert.equal(interaction.taskId, f.results.get('dispatch-and-wait').taskId);
+      assert.equal(writes, 0);
       return [call('approve-fixture', 'subagent', { task_id: interaction.taskId, response: { kind: 'permission',
         interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision: 'allow_once' } })];
     }, () => [wait('await-output')]], { metadata: { ...f.parent().metadata, subagentPermissionRouting: 'parent' } });
   assert.equal(f.results.get('await-approval').wake_reason, 'peer_message');
+  assert.equal(writes, 1);
   assert.match(JSON.stringify(f.results.get('await-output')), /Saved with parent approval/);
   assert.deepEqual((await f.read()).management.permissions, []);
   assert.equal(seen.filter(request => request.messages.some(message => message.name === 'background_task_result')).length, 0);
 });
 
-test('text Assistant can opt a regular child into same-turn approval and result delivery', async t => {
+test('three asynchronous children reconcile approval, completion and new user guidance without redispatch', async t => {
+  const finishA = Promise.withResolvers(), finishC = Promise.withResolvers(), admitted = Promise.withResolvers(), release = Promise.withResolvers();
+  t.after(() => { finishA.resolve(); finishC.resolve(); release.resolve(); });
   let writes = 0;
   const f = await fixture(t, { child(request) {
-    const result = request.messages.find(message => message.toolCallId === 'handoff-edit');
-    if (!result) return [call('handoff-edit', 'handoff_fixture')];
-    assert.deepEqual(JSON.parse(result.content), { saved: true });
-    return 'Saved through the handoff.';
+    const task = f.tasks.get(sessionId, request.metadata.subagentTaskId);
+    if (task.prompt === 'C') return finishC.promise.then(() => 'C finished later.');
+    if (task.prompt === 'B') return 'B verified.';
+    return request.messages.some(m => m.toolCallId === 'write-A') ? finishA.promise.then(() => 'A saved.') : [call('write-A','fixture_write')];
   } });
-  f.registry.register({ definition: { name: 'handoff_fixture', description: 'Save isolated fixture', inputSchema: { type: 'object' } },
-    manifest: { effect_kind: 'mutation', operation: 'fixture.edit', risk: 'medium', owner: 'fixture', dispatch_scope: 'session', mutating: true },
-    decodeInput: value => value, authorize: () => ({ kind: 'ask', request: { reason: 'Fixture edit', actions: ['fixture.edit'],
-      targets: [{ kind: 'opaque', value: 'fixture' }], capabilityIds: ['fixture.edit'] } }), execute: () => { writes++; return { saved: true }; },
-  });
-  const seen = await f.run([request => {
-    assert.equal(request.tools.find(tool => tool.name === 'subagent').inputSchema.properties.wait_in_turn.type, 'boolean');
-    return [call('foreground-dispatch', 'subagent', { prompt: 'Save the fixture.', wait_in_turn: true })];
-  }, request => {
-    assert.equal(f.results.get('foreground-dispatch').wait_in_turn, true);
-    assert.equal(writes, 0);
-    const notice = request.messages.find(message => message.name === 'child_interaction');
-    assert.ok(notice, 'the first parent request after dispatch must have the pending approval');
-    const interaction = JSON.parse(notice.content.split('\n').at(-1));
-    assert.equal(interaction.taskId, f.results.get('foreground-dispatch').taskId);
-    return [call('foreground-answer', 'subagent', { task_id: interaction.taskId, response: { kind: 'permission',
-      interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision: 'allow_once' } })];
-  }, request => {
-    assert.equal(f.results.get('foreground-answer').decision, 'allow_once');
-    const replies = request.messages.filter(message => message.name === 'background_task_result');
-    assert.equal(replies.length, 1);
-    assert.equal(JSON.parse(replies[0].content).taskId, f.results.get('foreground-dispatch').taskId);
-    assert.match(replies[0].content, /Saved through the handoff/);
-    return [];
-  }], { metadata: { ...f.parent().metadata, subagentPermissionRouting: 'parent' } });
-  assert.equal(seen.length, 3, 'dispatch, approve, final reply');
+  f.registry.register({ definition: { name:'fixture_write', description:'Write the sample', inputSchema:{type:'object'} },
+    manifest:{ effect_kind:'mutation', operation:'fixture.write', risk:'medium', owner:'fixture', dispatch_scope:'session', mutating:true },
+    decodeInput: x => x, authorize: () => ({kind:'ask', request:{reason:'Approve A', actions:['fixture.write'],
+      targets:[{kind:'opaque',value:'A'}], capabilityIds:['fixture.write']}}), execute: () => { writes++; return {saved:true}; } });
+  const sub = f.registry.resolve('subagent'), dispatch = sub.execute;
+  sub.execute = async ctx => {
+    const receipt = await dispatch(ctx);
+    if (ctx.input.prompt === 'C') { admitted.resolve(); await release.promise; }
+    return receipt;
+  };
+  const observation = f.registry.resolve('await'), wait = observation.execute;
+  observation.execute = context => { finishA.resolve(); return wait(context); };
+  const running = f.run([['A','B','C'].map(name => call(name,'subagent',{ prompt: name })), request => {
+    assert.ok(request.messages.some(m => m.content === 'Only show final files.'));
+    const notice = request.messages.find(m => m.name === 'child_interaction');
+    const {taskId,interactionId,actionDigest} = JSON.parse(notice.content.split('\n').at(-1));
+    assert.equal(taskId, f.results.get('A').taskId);
+    return [call('approve-A','subagent',{task_id:taskId,response:{kind:'permission',interactionId,actionDigest,decision:'allow_once'}})];
+  }, () => [call('observe-A', 'await', { task_ids: [f.results.get('A').taskId], yield_time_ms: 3000 })], []], {metadata:{...f.parent().metadata,subagentPermissionRouting:'parent'}});
+  await Promise.race([admitted.promise, running.then(() => assert.fail('Missing dispatch'))]);
+  try {
+    await until(() => {
+      const tasks = f.tasks.list(sessionId);
+      return tasks.find(t => t.prompt === 'A')?.observation?.interactions?.length && tasks.find(t => t.prompt === 'B')?.status === 'completed';
+    });
+    const arrived = performance.now();
+    await f.command({action:'turn',entry:{id:'final-files',role:'user',source:'text',visibility:'conversation',
+      createdAt:new Date().toISOString(),content:'Only show final files.'},parent:f.parent(),profile:assistantProfileSchema.parse({})});
+    release.resolve();
+    await until(() => f.requests.some(r => r.messages.some(m => m.content === 'Only show final files.')));
+    t.diagnostic(`Guidance reached parent model in ${Math.round(performance.now()-arrived)} ms (isolated replay).`);
+  } finally { release.resolve(); }
+  const seen = await running, ids = Object.fromEntries(['A','B','C'].map(k => [k,f.results.get(k).taskId]));
+  const replies = r => r.messages.filter(m => m.name === 'background_task_result').map(m => JSON.parse(m.content).taskId);
+  assert.equal(seen.length, 4);
   assert.equal(writes, 1);
-  assert.deepEqual((await f.read()).management.permissions, []);
+  assert.deepEqual(replies(seen[1]), [ids.B]);
+  assert.deepEqual(replies(seen[3]), [ids.B]);
+  assert.equal(f.results.get('observe-A').wake_reason, 'task_completed');
+  assert.deepEqual(f.results.get('observe-A').tasks.map(task => task.task_id), [ids.A]);
+  assert.match(JSON.stringify(f.results.get('observe-A')), /A saved\./);
+  assert.equal(f.tasks.get(sessionId,ids.C).status,'running');
+  const published = (await f.read()).entries.filter(e => e.role === 'assistant' && e.visibility === 'conversation');
+  assert.equal(published.length,1);
+  finishC.resolve();
+  await until(async () => (await f.read()).entries.filter(e => e.role === 'assistant' && e.visibility === 'conversation').length === 2);
+  assert.equal(f.tasks.list(sessionId).length,3);
+  assert.equal(f.requests.length,5, 'only C needs a later report');
+  assert.equal(replies(f.requests.at(-1)).filter(id => id === ids.C).length,1);
+  assert.equal(f.executed.filter(e => e.name === 'tasks' && e.input.action === 'inspect').length,0);
+  t.diagnostic(`Parent model requests ${f.requests.length}; visible replies 1 before C, 2 after C; writes ${writes}.`);
 });
 
 for (const location of ['local', 'remote']) test(`ordinary turns can wait for a ${location} task while a detached child stays independent`, { timeout: 8000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'cardbush-handoff-'));
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore();
   const selectedStarted = Promise.withResolvers(), detachedStarted = Promise.withResolvers();
-  const selectedFinish = Promise.withResolvers(), detachedFinish = Promise.withResolvers();
+  const selectedFinish = Promise.withResolvers(), detachedFinish = Promise.withResolvers(), observing = Promise.withResolvers();
   const session = 'ordinary-parent', turn = 'dispatch';
   let rounds = 0;
   const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, subagentTaskStore: tasks,
@@ -361,22 +423,31 @@ for (const location of ['local', 'remote']) test(`ordinary turns can wait for a 
         return;
       }
       if (++rounds === 1) {
-        yield* response(request, [call('chosen-work', 'subagent', { prompt: 'Selected work.', wait_in_turn: true,
+        yield* response(request, [call('chosen-work', 'subagent', { prompt: 'Selected work.',
           ...(location === 'remote' ? { target_agent: 'worker' } : {}) }),
         call('independent-work', 'subagent', { prompt: 'Detached work.', run_in_background: true })]);
         return;
       }
-      assert.equal(rounds, 2);
       const receipt = JSON.parse(request.messages.find(message => message.toolCallId === 'chosen-work').content);
-      assert.equal(receipt.wait_in_turn, true);
-      const result = request.messages.filter(message => message.name === 'subagent_result');
-      assert.equal(result.length, 1);
-      assert.match(result[0].content, /Selected result\./);
-      assert.ok(result[0].content.includes(receipt.taskId));
+      if (rounds === 2) {
+        assert.equal(receipt.status, 'running');
+        assert.ok(!request.messages.some(message => message.name === 'subagent_result'));
+        yield* response(request, [call('wait-selected', 'await', { task_ids: [receipt.taskId], yield_time_ms: 4000 })]);
+        return;
+      }
+      assert.equal(rounds, 3);
+      const result = JSON.parse(request.messages.find(message => message.toolCallId === 'wait-selected').content);
+      assert.equal(result.wake_reason, 'task_completed');
+      assert.equal(result.tasks.length, 1);
+      assert.equal(result.tasks[0].task_id, receipt.taskId);
+      assert.match(JSON.stringify(result.tasks[0]), /Selected result\./);
+      assert.ok(!request.messages.some(message => message.name === 'subagent_result'), 'await owns the completion receipt');
       assert.equal(tasks.list(session).find(task => task.prompt === 'Detached work.').status, 'running');
       yield* response(request, [], 'Observed the selected result.');
     } },
   });
+  const awaitTool = registry.resolve('await'), wait = awaitTool.execute;
+  awaitTool.execute = context => { observing.resolve(); return wait(context); };
   const running = host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: turn, sessionId: session, turnId: turn, model: 'fixture',
     prefixMessages: [], inputMessages: [{ messageId: turn, message: { role: 'user', content: 'Wait for the selected work.' } }],
     tools: registry.definitions(), metadata: { individuation: { habits: false, predictions: false } } }, { signal: AbortSignal.timeout(5500) });
@@ -385,13 +456,70 @@ for (const location of ['local', 'remote']) test(`ordinary turns can wait for a 
     await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
     await rm(root, { recursive: true, force: true });
   });
-  await Promise.race([Promise.all([selectedStarted.promise, detachedStarted.promise]), running.then(terminal => {
+  await Promise.race([Promise.all([selectedStarted.promise, detachedStarted.promise, observing.promise]), running.then(terminal => {
     assert.fail(JSON.stringify({ terminal: terminal.payload, rounds, childTasks: tasks.list(session).map(task => [task.prompt, task.status, task.errorMessage]),
       errors: host.events(session, turn).filter(event => event.kind === 'tool_failed').map(event => event.payload.error) }));
   })]);
   selectedFinish.resolve();
   assert.equal((await running).payload.status, 'completed');
-  assert.equal(rounds, 2);
+  assert.equal(rounds, 3);
+});
+
+test('ordinary final reply leaves pending work running and receives its later result exactly once', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cardbush-bounded-final-')), finish = Promise.withResolvers();
+  const registry = new ToolRegistry(), tasks = new SubagentTaskStore();
+  const session = 'bounded-parent', seen = [];
+  const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, subagentTaskStore: tasks,
+    provider: { async *stream(request) {
+      if (request.metadata.agentRole === 'child') {
+        await finish.promise; yield* response(request, [], 'Work finished after parent reply.'); return;
+      }
+      seen.push(request);
+      yield* response(request, seen.length === 1 ? [call('dispatch', 'subagent', { prompt: 'Wait for release.' })] : []);
+    } },
+  });
+  t.after(async () => { finish.resolve(); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); await rm(root, { recursive: true, force: true }); });
+  const run = turnId => host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: turnId, sessionId: session, turnId, model: 'fixture',
+    prefixMessages: [], inputMessages: [{ messageId: turnId, message: { role: 'user', content: turnId } }],
+    tools: registry.definitions(), metadata: { individuation: { habits: false, predictions: false } } }, { signal: AbortSignal.timeout(5500) });
+  assert.equal((await run('launch')).payload.status, 'completed');
+  const [task] = tasks.list(session);
+  assert.equal(task.status, 'running');
+  assert.equal((await run('independent-question')).payload.status, 'completed');
+  assert.equal(tasks.get(session, task.taskId).status, 'running');
+  finish.resolve();
+  await until(() => tasks.get(session, task.taskId).status === 'completed');
+  assert.equal((await run('read-result')).payload.status, 'completed');
+  const notices = seen.at(-1).messages.filter(message => message.name === 'subagent_result' && message.content.includes(task.taskId));
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].content, /Work finished after parent reply/);
+  assert.equal(tasks.list(session).length, 1);
+});
+
+test('Assistant returns at the requested wait deadline and can inspect the still-running task without redispatch', async t => {
+  const finish = Promise.withResolvers();
+  t.after(() => finish.resolve('Late result.'));
+  const f = await fixture(t, { child: () => finish.promise });
+  let id;
+  await f.run([[call('dispatch', 'subagent', { prompt: 'Wait for the test gate.' })], () => {
+      id = f.results.get('dispatch').taskId;
+      return [call('short-wait', 'await', { task_ids: [id], yield_time_ms: 25 })];
+    }, () => {
+      assert.equal(f.results.get('short-wait').wake_reason, 'yield_timeout');
+      assert.deepEqual(f.results.get('short-wait').tasks.map(row => [row.task_id, row.status]), [[id, 'running']]);
+      return [call('check-progress', 'tasks', { action: 'inspect', task_ids: [id] })];
+    }, () => {
+      const rows = f.results.get('check-progress').tasks;
+      assert.deepEqual(rows.map(row => [row.task_id, row.status]), [[id, 'running']]);
+      return [];
+    }]);
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.tasks.list(sessionId).length, 1);
+  finish.resolve('Late result.');
+  await until(async () => f.requests.length === 5 && !(await f.read()).busy);
+  assert.equal(f.requests.at(-1).messages.filter(m => m.name === 'background_task_result' && JSON.parse(m.content).taskId === id).length, 1);
+  assert.equal(f.executed.filter(e => e.name === 'tasks').length, 1);
+  assert.equal(f.tasks.get(sessionId, id).status, 'completed');
 });
 
 test('new Assistant input wakes await without cancelling the owned child', async t => {

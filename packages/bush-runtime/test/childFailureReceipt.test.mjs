@@ -44,7 +44,7 @@ for (const persistent of [false, true]) test(`failed child retains publish evide
   const peerWorkspace = await mkdtemp(join(root, 'peer-'));
   const file = join(workspace, 'peer-write.txt');
   const sessions = new SessionStore(), tasks = new SubagentTaskStore(), registry = new ToolRegistry();
-  const rounds = new Map(), parentReceipts = []; let revision = 0, childTerminal, peerTerminal;
+  const rounds = new Map(), parentReceipts = [], childGate = Promise.withResolvers(); let revision = 0, childTerminal, peerTerminal;
   registry.register({ definition: { name: 'fixture_publish_component', description: 'Publish one fixture revision.', inputSchema: { type: 'object' } },
     manifest: { effect_kind: 'mutation', operation: 'fixture.publish', risk: 'low', owner: 'fixture', dispatch_scope: 'session', mutating: true },
     visibleToChild: true, decodeInput: value => value, execute: () => ({ revision: ++revision }) });
@@ -52,18 +52,21 @@ for (const persistent of [false, true]) test(`failed child retains publish evide
     exclusive_resources: [cwd], ...(retain ? { notify_on_exit: false } : {}) } });
   const host = new InMemoryRuntimeHost({ dataRoot: join(root, 'runtime'), sessionStore: sessions, subagentTaskStore: tasks, toolRegistry: registry, maxAttempts: 1,
     provider: { async *stream(request) {
-      if (request.turnId === 'dispatch') parentReceipts.push(request.messages.filter(message => message.name === 'subagent_result'));
+      if (request.sessionId === 'parent') parentReceipts.push(request.messages.filter(message => message.name === 'subagent_result'));
       const round = (rounds.get(request.turnId) ?? 0) + 1;
       rounds.set(request.turnId, round);
       let output = 'Fixture finished';
       if (request.metadata.agentRole === 'child') {
-        if (round === 1) output = { name: 'fixture_publish_component' };
+        if (round === 1) {
+          await childGate.promise;
+          output = { name: 'fixture_publish_component' };
+        }
         else if (round === 2) output = starts(workspace, persistent);
         else {
           assert.equal(round, 3);
           const terminal = request.messages.findLast(message => message.role === 'tool');
           childTerminal = JSON.parse(terminal.content.split('\n\n')[0]).terminalSessionId;
-          assert.ok(childTerminal);
+          assert.ok(childTerminal, terminal.content);
           output = 'reject';
         }
       } else if (request.turnId === 'independent') {
@@ -75,6 +78,7 @@ for (const persistent of [false, true]) test(`failed child retains publish evide
       yield* response(request, output);
     } } });
   t.after(async () => {
+    childGate.resolve();
     await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
     assert.equal(dirname(root).toLowerCase(), resolve(tmpdir()).toLowerCase());
     await rm(root, { recursive: true, force: true });
@@ -89,8 +93,13 @@ for (const persistent of [false, true]) test(`failed child retains publish evide
   const terminalStatus = (sessionId, terminalSessionId) => host.sendCommand({ kind: 'runtime.terminal_control', payload: { sessionId, terminalSessionId, action: 'status' } });
   await run('independent', 'independent', peerWorkspace);
   await run('parent', 'dispatch', workspace);
-  const [task] = tasks.list('parent');
+  const [runningTask] = tasks.list('parent');
+  assert.equal(runningTask.status, 'running');
+  childGate.resolve();
+  await tasks.waitForCompletion('parent', runningTask.taskId, t.signal);
+  const task = tasks.get('parent', runningTask.taskId);
   assert.equal(task.status, 'failed');
+  assert.equal((await run('parent', 'review', workspace)).payload.status, 'completed');
   assert.equal(task.finalResponse, '');
   assert.equal(revision, 1);
   assert.equal(rounds.get(task.childTurnId), 3);
@@ -111,7 +120,7 @@ for (const persistent of [false, true]) test(`failed child retains publish evide
   await run('peer', 'peer-write', workspace);
   assert.equal(await readFile(file, 'utf8'), 'written');
   assert.equal((await terminalStatus('independent', peerTerminal)).state, 'running');
-  // Dispatch, acknowledgement, and one delivery of the settled child result.
+  // Dispatch and acknowledgement finish before the next turn receives the failure.
   assert.deepEqual(parentReceipts.map(messages => messages.length), [0, 0, 1]);
   assert.match(parentReceipts[2][0].content, /fixture-request-400/);
 });
