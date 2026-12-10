@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AssistantConversation } from '../dist/assistantConversation.js';
+import { AssistantModelFailures } from '../dist/assistantModelFailure.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
 import { teamCompletionNotice, teamResultReference } from '../dist/teamResults.js';
 import { TaskResultDelivery } from '../dist/taskResultDelivery.js';
@@ -47,6 +48,92 @@ function beginDesktopTurn(f, messageId = 'local-order') {
   f.assistant.command({ action: 'turn', sessionId: id, profile: assistantProfileSchema.parse({}), entry,
     parent: { ...f.parent, inputMessages: [{ messageId, message: { role: 'user', content: entry.content } }] } });
 }
+
+test('exhausted model binding preserves concurrent reports for individual retry without repeating requests or tasks', async t => {
+  const providerBinding = { bindingId: 'fixture-quota', revision: 'sha256:' + '1'.repeat(64) };
+  const replacement = { bindingId: 'fixture-recovery', revision: 'sha256:' + '2'.repeat(64) };
+  const f = fixture(t, async function*(request) {
+    if (request.providerBinding.bindingId === replacement.bindingId) {
+      const result = request.messages.find(message => message.name === 'background_task_result');
+      assert.equal(JSON.parse(result.content).taskId, 'task-b');
+      yield* answer(request, 'Second result recovered');
+      return;
+    }
+    yield { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString(),
+      sequence: 0, kind: 'response_failed', code: 'credit_balance_exhausted', retryable: true, message: 'Upstream error' };
+  }, true, undefined, undefined, undefined, true);
+  f.parent.providerBinding = providerBinding;
+  f.tasks.push({ ...f.task, taskId: 'task-b', childSessionId: 'other-child', originMessageIds: ['request-b'] });
+  f.start();
+  await until(() => f.read().reportIssues.length === 2 && !f.read().busy);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.replies(), []);
+  const reports = new ConversationJournal(f.root).modelHistory(id).pendingReports();
+  assert.deepEqual(reports.map(report => report.failureCategory), ['quota_exhausted', 'quota_exhausted']);
+  const issue = f.read().reportIssues.find(report => report.taskIds.includes('task-b'));
+  assert.deepEqual(issue.messageIds, ['request-b']);
+  f.assistant.command({ action: 'retry', sessionId: id, reportId: issue.id, profile: assistantProfileSchema.parse({}),
+    parent: { ...f.parent, providerBinding: replacement, inputMessages: [
+      { messageId: 'request-b', message: { role: 'user', content: 'Unrelated sender' } }] } });
+  await until(() => f.replies().length === 1 && !f.read().busy);
+  assert.deepEqual(f.read().reportIssues.flatMap(report => report.taskIds), ['task-a']);
+  assert.deepEqual(f.replies().map(reply => [reply.content, reply.responseTo]), [['Second result recovered', ['request-b']]]);
+  assert.equal(f.requests.length, 2);
+});
+
+test('quota suppression matches the full binding revision and model and clears after recovery', () => {
+  const failures = new AssistantModelFailures();
+  const model = { model: 'fixture', providerBinding: { bindingId: 'fixture', revision: 'revision-a' } };
+  assert.equal(failures.error(model, 'rate_limit_error'), undefined);
+  assert.equal(failures.error(model, 'provider_tool_markup_as_text').category, 'tool_markup_as_text');
+  assert.equal(failures.backgroundReportError(model), undefined);
+  assert.equal(failures.error(model, 'credit_balance_exhausted').category, 'quota_exhausted');
+  assert.equal(failures.backgroundReportError({ ...model, model: 'replacement' }), undefined);
+  assert.equal(failures.backgroundReportError({ ...model, providerBinding: { ...model.providerBinding, revision: 'revision-b' } }), undefined);
+  assert.equal(failures.backgroundReportError(model).category, 'quota_exhausted');
+  failures.accept(model);
+  assert.equal(failures.backgroundReportError(model), undefined);
+});
+
+test('a late child completion and report retry preserve a foreground quota failure for its own retry', async t => {
+  const providerBinding = { bindingId: 'fixture-quota', revision: 'sha256:' + '1'.repeat(64) };
+  const replacement = { bindingId: 'fixture-recovery', revision: 'sha256:' + '2'.repeat(64) };
+  const f = fixture(t, async function*(request) {
+    if (request.providerBinding.bindingId === replacement.bindingId) {
+      yield* answer(request, request.metadata.assistantReportId ? 'Child result recovered' : 'Foreground reply recovered');
+      return;
+    }
+    assert.equal(request.metadata.assistantReportId, undefined);
+    yield { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString(),
+      sequence: 0, kind: 'response_failed', code: 'credit_balance_exhausted', retryable: false, message: 'Upstream error' };
+  }, false, undefined, undefined, undefined, true);
+  f.parent.providerBinding = providerBinding;
+  f.start();
+  beginDesktopTurn(f);
+  await until(() => f.read().canRetry && !f.read().busy);
+  const foregroundError = f.read().error;
+  f.task.status = 'completed';
+  await until(() => f.read().reportIssues.length === 1 && !f.read().busy);
+  assert.equal(f.requests.length, 1, 'The failed binding was not called again for the report.');
+  assert.equal(f.read().error, foregroundError);
+  assert.equal(f.read().canRetry, true);
+  const parent = { ...f.parent, providerBinding: replacement, inputMessages: [
+    { messageId: 'local-order', message: { role: 'user', content: 'Research the product pages and send my file' } }] };
+  const profile = assistantProfileSchema.parse({});
+  const [issue] = f.read().reportIssues;
+  f.assistant.command({ action: 'retry', sessionId: id, parent, profile, reportId: issue.id });
+  await until(() => f.replies().length === 1 && !f.read().busy);
+  assert.equal(f.read().error, foregroundError);
+  assert.equal(f.read().canRetry, true);
+  f.assistant.command({ action: 'retry', sessionId: id, parent, profile });
+  await until(() => f.replies().length === 2 && !f.read().busy);
+  assert.deepEqual(f.replies().map(reply => [reply.content, reply.responseTo]), [
+    ['Child result recovered', ['request-a']], ['Foreground reply recovered', ['local-order']],
+  ]);
+  assert.equal(f.read().error, '');
+  assert.deepEqual(f.read().reportIssues, []);
+  assert.equal(f.requests.length, 3);
+});
 for (const arrival of ['already terminal before the timer', 'notified during foreground inference']) {
   test(`related evidence ${arrival} joins one foreground publication`, async t => {
     const gate = Promise.withResolvers(); let draft;
@@ -122,14 +209,15 @@ test('optional reply anchors do not bind hidden, assistant or foreign messages o
     assert.deepEqual(assistantReplyReference(text,[entry]),{content:text});
   }
 });
-for (const local of [false, true]) test(`${local ? 'local' : 'bridge'} empty reports retry without replaying tools and stay attached to the original task after new input`, async t => {
-  let dispatches = 0, recovered = false, emptyAttempts = 0, execution;
+for (const { local, quota = false } of [{ local: false }, { local: true }, { local: true, quota: true }]) test(`${local ? 'local' : 'bridge'} ${quota ? 'quota-blocked' : 'empty'} reports retry without replaying tools and stay attached to the original task after new input`, async t => {
+  let dispatches = 0, recovered = false, failedAttempts = 0, execution;
   const f = fixture(t, async function*(request, _options, round) {
     if (!request.metadata.assistantReportId) { yield* answer(request, 'New request answered'); return; }
     assert.ok(request.messages.some(message => message.name === 'background_task_result'));
     assert.ok(!request.messages.some(message => message.content.includes('Unrelated sender')));
     assert.ok(!request.messages.some(message => message.content.includes('New unrelated request') || message.content === 'New request answered'));
     if (recovered) {
+      assert.equal(request.model, 'fixture-recovered');
       assert.equal(request.messages.filter(m => m.name === 'background_task_result').length, 1);
       assert.deepEqual(JSON.parse(request.messages.find(m => m.name === 'delegated_user_request').content).conversation.map(m => m.messageId), ['request-a']);
     }
@@ -146,14 +234,17 @@ for (const local of [false, true]) test(`${local ? 'local' : 'bridge'} empty rep
     if (recovered) { assert.notEqual(request.turnId, execution); yield* answer(request, 'Original report recovered'); }
     else {
       assert.equal(request.turnId, execution);
-      emptyAttempts++;
-      yield { ...event, sequence: 0, kind: 'response_completed', finishReason: 'stop' };
+      failedAttempts++;
+      if (quota) yield { ...event, sequence: 0, kind: 'response_failed', code: 'insufficient_quota', status: 429,
+        retryable: false, message: 'Fixture quota exhausted.' };
+      else yield { ...event, sequence: 0, kind: 'response_completed', finishReason: 'stop' };
     }
   }, true, async () => { dispatches++; return { status: 'recorded' }; }, undefined, async () => {}, local);
   f.start();
   await until(() => f.read().reportIssues.length === 1);
   const [issue] = f.read().reportIssues;
-  assert.equal(emptyAttempts, 3);
+  assert.equal(failedAttempts, quota ? 1 : 3);
+  assert.equal(issue.state, quota ? 'failed' : 'empty_reply');
   assert.equal(dispatches, 1);
   assert.equal(f.read().error, '');
   assert.deepEqual(issue.messageIds, ['request-a']);
@@ -166,7 +257,7 @@ for (const local of [false, true]) test(`${local ? 'local' : 'bridge'} empty rep
   await until(() => f.replies().some(entry => entry.content === 'New request answered') && !f.read().busy);
   assert.equal(f.read().reportIssues[0].id, issue.id);
   recovered = true;
-  f.assistant.command({ action: 'retry', sessionId: id, parent: { ...f.parent, inputMessages: [
+  f.assistant.command({ action: 'retry', sessionId: id, parent: { ...f.parent, model: 'fixture-recovered', inputMessages: [
     { messageId: 'new', message: { role: 'user', content: 'New unrelated request' } }] }, profile, reportId: issue.id });
   await until(() => f.replies().some(entry => entry.content === 'Original report recovered') && !f.read().busy);
   assert.deepEqual(f.replies().at(-1).responseTo, ['request-a']);

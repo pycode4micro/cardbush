@@ -317,7 +317,7 @@ for (const native of [false, true]) for (const scenario of [
   const journal = new ConversationJournal(temporary()), requests = [], delegated = [], tasks = [];
   const replyStarted = gate(), releaseReply = gate();
   const tool = conversationalSubagentTools.find(tool => tool.name === 'subagent');
-  const task = { taskId: 'receipt-child', parentTurnId: 'assistant-turn', originMessageIds: ['receipt-input'],
+  const task = { taskId: 'receipt-child', origin: 'subagent', parentTurnId: 'assistant-turn', originMessageIds: ['receipt-input'],
     status: scenario.asynchronous ? 'running' : scenario.status, finalResponse: '', errorMessage: '' };
   const finish = () => Object.assign(task, { status: scenario.asynchronous ? 'completed' : scenario.status,
     finalResponse: 'Verified probe result.', errorMessage: scenario.status === 'failed' ? 'credential_key_file_required' : '' });
@@ -352,6 +352,10 @@ for (const native of [false, true]) for (const scenario of [
   assert.equal(Boolean(delegated[0].nativeArguments), native);
   const receipt = JSON.parse(requests[1].messages.find(message => message.toolCallId === 'probe').content);
   assert.equal(receipt.status, scenario.status);
+  if (scenario.status === 'running') {
+    assert.equal(receipt.result_delivery, 'automatic');
+    assert.match(receipt.instructions, /acknowledge the handoff in the current reply and end the turn/);
+  }
   validateConversation(requests[1].messages);
   if (!scenario.asynchronous) assert.equal(receipt.finalResponse, task.finalResponse);
   // Let completion observation run while the initial reply is still in flight.

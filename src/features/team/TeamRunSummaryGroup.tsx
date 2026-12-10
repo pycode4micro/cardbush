@@ -1,5 +1,6 @@
 import type { TeamRunOverview } from '@cardbush/bush-protocol';
 import { useMemo } from 'react';
+import { Workflow } from 'lucide-react';
 import { uiText } from '../../i18n';
 import type { SubagentTaskSnapshot } from '../../types';
 import { WorkSummaryCountGroup } from '../chat/WorkSummaryCountGroup';
@@ -12,7 +13,7 @@ export function TeamRunSummaryGroup({ runs, tasks, language, onOpen }: {
 }) {
   if (!runs.length) return null;
   return <WorkSummaryCountGroup title={uiText(language)('teamWorkSummary.teamRuns')} count={runs.length} language={language}
-    className="work-summary-team-runs">{close => runs.map(run => <RunCard key={run.id} run={run} tasks={tasks} language={language}
+    className="work-summary-team-runs" icon={<Workflow aria-hidden="true" />}>{close => runs.map(run => <RunCard key={run.id} run={run} tasks={tasks} language={language}
       onOpen={(task, title) => { close(); onOpen(task, title); }}/>)}</WorkSummaryCountGroup>;
 }
 

@@ -26,13 +26,24 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
   })()`), ['time-4', 'time-5', true]);
   win.setContentSize(640, 720);
   await until('innerWidth===640');
-  assert.ok(await read(`(() => {
-    const report=document.querySelector('[data-report-id=stopped-b]');
+  const reportFits = `(() => {
+    const report=document.querySelector('.assistant-report-row');
     const row=report.getBoundingClientRect(), banner=report.querySelector('.runtime-status-banner').getBoundingClientRect();
-    return Math.abs(row.left-banner.left)<1 && Math.abs(row.right-banner.right)<1 && report.scrollWidth<=report.clientWidth;
-  })()`),'report aligns with the conversation track in a narrow window');
+    const action=report.querySelector('.runtime-status-action').getBoundingClientRect();
+    const text=report.querySelector('.runtime-status-message');
+    return Math.abs(row.left-banner.left)<1 && Math.abs(row.right-banner.right)<1 && report.scrollWidth<=report.clientWidth &&
+      action.right <= banner.right && text.getBoundingClientRect().right <= action.left && text.scrollWidth <= text.clientWidth+1;
+  })()`;
+  assert.ok(await read(reportFits), 'interrupted report aligns with the conversation track in a narrow window');
   await click('.assistant-messages [data-report-id=stopped-b] button');
   await until('fixture.retriedReport==="stopped-b"&&!document.querySelector("[data-report-id=stopped-b]")');
+  await read(`fixture.reportIssues=[{id:'quota-b',messageIds:['time-2'],taskIds:['b'],state:'failed',failureCategory:'quota_exhausted',
+    createdAt:timelineFixture[6].createdAt,error:'模型额度或计费不可用，任务结果已保留。切换可用模型或恢复额度后重试汇报。'}];void 0`);
+  await until('document.querySelector(".assistant-messages [data-report-id=quota-b] [role=alert]")');
+  assert.ok(await read(reportFits), 'quota report aligns with the conversation track in a narrow window');
+  assert.equal(await read('document.querySelector("[data-report-id=quota-b] button").textContent'), '用当前模型重试');
+  await click('.assistant-messages [data-report-id=quota-b] button');
+  await until('fixture.retriedReport==="quota-b"&&!document.querySelector("[data-report-id=quota-b]")');
   for(const theme of ['dark','bright']){
     await read('fixture.theme('+JSON.stringify(theme)+');void 0');win.setSize(640,720);await pause(150);
     const positions=await read(`Array.from(document.querySelectorAll('.assistant-messages .assistant-time-separator')).map(node=>{const r=node.getBoundingClientRect(),p=node.parentElement.querySelector('.assistant-message-row').getBoundingClientRect();return {delta:(r.left+r.right-p.left-p.right)/2,align:getComputedStyle(node).textAlign}})`);
@@ -109,7 +120,7 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
   await read("document.querySelector('.main-stage').style.flex = '1 1 auto'; void 0");
   await until(`document.querySelector('${history}').getBoundingClientRect().right <= document.querySelector('.conversation-work-summary').getBoundingClientRect().left`);
   await read('fixture.language("en");void 0');
-  await until(`${names}.includes("Task task-2")`);
+  await until(`${names}.includes(fixture.uiText('en')('conversationWorkSummary.task', { compact: 'task-2' }))`);
   await click(history + ' header button');
   await until(`!document.querySelector('${history}')`);
   await read(`fixture.tasks = fixture.tasks.map(task => ({...task, agentProfileId:'registered:artist'}));window.dispatchEvent(new Event('fixture-tasks'));void 0`);

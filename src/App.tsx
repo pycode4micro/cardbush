@@ -172,6 +172,7 @@ import {
   type ConversationChangeReport,
 } from './features/tools';
 import { ShadowCloneIcon } from './components/ShadowCloneIcon';
+import { ChildThreadIcon } from './features/subagents/ChildThreadIcon';
 import { WorkspaceChangeStateContext, readLegacyRevertKeys, saveLegacyRevertKeys, workspaceChangeKey, workspaceChangeReverted } from './features/tools/WorkspaceChangeStateContext';
 import { ImageGalleryProvider } from './features/chatMessages/ImageGalleryContext';
 import { ShadowWindow, type ShadowConversationContext } from './ShadowWindow';
@@ -2443,7 +2444,7 @@ function CardbushApp() {
                                       : tab.kind === 'agent-definition'
                                         ? tab.detail.entity === 'employee' ? <Bot size={13} /> : <UsersRound size={13} />
                                       : tab.kind === 'subagent'
-                                        ? <Bot size={13} aria-hidden="true" />
+                                        ? <ChildThreadIcon />
                                         : <ShadowCloneIcon size={13} />}
                                 <span className="right-inspector-tab-title">{label}</span>
                               </button>

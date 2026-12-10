@@ -3,10 +3,12 @@ import { ResponseOutputIndex } from './responsesOutputIndex.js';
 type TextKind = 'text' | 'refusal' | 'reasoning' | 'summary';
 type Delta = { kind: 'text_delta' | 'reasoning_delta'; delta: string };
 type Item = { type: string; id?: string; content?: unknown; summary?: unknown };
+const rawToolCallOpening = '<｜｜DSML｜｜ calls>';
 
 export class ResponseTextError extends Error {
-  readonly code = 'provider_text_changed';
-  constructor() { super('The provider changed text that had already been streamed.'); }
+  constructor(readonly code = 'provider_text_changed', message = 'The provider changed text that had already been streamed.') {
+    super(message);
+  }
 }
 
 /** Final text is another observation of the same content part, not a new message. */
@@ -14,6 +16,7 @@ export class ResponseText {
   readonly #active = new Map<'text' | 'reasoning', number>();
   readonly #parts = new Map<string, { text: string; done: boolean }>();
   #hasReasoning = false;
+  #leadingText: string | undefined = '';
   constructor(readonly outputIndex: ResponseOutputIndex) {}
 
   get hasReasoning() { return this.#hasReasoning; }
@@ -26,7 +29,21 @@ export class ResponseText {
     }
     const delta = done ? text.slice(previous.text.length) : text;
     this.#parts.set(key, { text: done ? text : previous.text + text, done });
-    if (delta) {
+    if (kind === 'text' && this.#leadingText !== undefined) {
+      const buffered = this.#leadingText + delta;
+      const leading = buffered.trimStart();
+      // A compatible endpoint may emit its raw tool protocol as message text.
+      // Hold only the opening prefix across chunks and never execute it as a call.
+      if (leading.startsWith(rawToolCallOpening)) {
+        throw new ResponseTextError('provider_tool_markup_as_text', 'The provider returned tool protocol markup as reply text.');
+      }
+      if (!done && rawToolCallOpening.startsWith(leading)) {
+        this.#leadingText = buffered;
+        return;
+      }
+      this.#leadingText = undefined;
+      if (buffered) append({ kind: 'text_delta', delta: buffered });
+    } else if (delta) {
       const reasoning = kind === 'reasoning' || kind === 'summary';
       if (reasoning) this.#hasReasoning = true;
       append({ kind: reasoning ? 'reasoning_delta' : 'text_delta', delta });

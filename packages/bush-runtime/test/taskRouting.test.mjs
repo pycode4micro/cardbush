@@ -167,7 +167,9 @@ test('routing descriptions and ID guidance are available without changing frozen
   const native = structuredClone(f.registry.definitions()), requestTools = structuredClone(f.request.tools);
   const current = modelToolDefinitions(f.registry, f.request);
   for (const catalog of [native, current]) {
-    assert.match(catalog.find(tool => tool.name === 'subagent').description, /independent assignments.*several agents/);
+    const subagentDescription = catalog.find(tool => tool.name === 'subagent').description;
+    assert.match(subagentDescription, /one child per call/);
+    assert.match(subagentDescription, /independent assignments[^.]*can run concurrently/i);
     assert.match(catalog.find(tool => tool.name === 'team').description, /dependency workflows/);
     assert.match(catalog.find(tool => tool.name === 'tasks').description, /Creates no work/);
   }

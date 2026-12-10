@@ -1,7 +1,7 @@
 import { type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ChevronRight, X } from 'lucide-react';
-import { uiText } from '../../i18n';
+import { resolveUiLanguage, uiText } from '../../i18n';
 import './workSummaryTaskGroup.css';
 
 function placeTaskHistory(list: HTMLElement, summary: Element) {
@@ -13,8 +13,9 @@ function placeTaskHistory(list: HTMLElement, summary: Element) {
   list.dataset.side = right ? 'right' : 'left';
 }
 
-export function WorkSummaryCountGroup({ title, count, className, language, children }: {
-  title: string; count: number; className: string; language: string; children(close: () => void): ReactNode;
+export function WorkSummaryCountGroup({ title, count, className, language, icon, overview, children }: {
+  title: string; count: number; className: string; language: string; icon: ReactNode; overview?: ReactNode;
+  children(close: () => void): ReactNode;
 }) {
   const t = uiText(language), id = useId();
   const history = useRef<HTMLDivElement>(null);
@@ -39,8 +40,10 @@ export function WorkSummaryCountGroup({ title, count, className, language, child
     <button type="button" className="work-summary-section-title work-summary-count" popoverTarget={id}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={id}
       aria-label={t('conversationWorkSummary.viewAllRuns', { group: title, count })}>
-      <strong>{title}</strong><span>{count}</span><ChevronRight aria-hidden="true"/>
+      {icon}<strong>{title}</strong><span>{new Intl.NumberFormat(resolveUiLanguage(language)).format(count)}</span>
+      <ChevronRight aria-hidden="true"/>
     </button>
+    {overview}
       <div ref={history} id={id} className="work-summary-task-history" role="dialog" popover="auto" aria-label={title}
         onBeforeToggle={event => {
           if (event.newState === 'closed') { setOpen(false); return; }

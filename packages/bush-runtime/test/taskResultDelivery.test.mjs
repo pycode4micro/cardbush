@@ -208,8 +208,14 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
       } else if (parentRequests.length === 2) {
         const receipt = JSON.parse(request.messages.find(message => message.role === 'tool' && message.toolCallId === 'delegate').content);
         assert.equal(receipt.result_delivery, 'automatic');
-        assert.match(receipt.instructions, /delivers the completed result/);
-        assert.match(receipt.instructions, /Use await.+when the current reply depends on a pending result/);
+        if (assistant) {
+          assert.match(receipt.instructions, /will deliver its result to this conversation/);
+          assert.match(receipt.instructions, /acknowledge the handoff in the current reply and end the turn/);
+          assert.match(receipt.instructions, /Use await only when a separate next action in the current turn requires a particular outstanding result/);
+        } else {
+          assert.match(receipt.instructions, /delivers the completed result/);
+          assert.match(receipt.instructions, /Use await.+when the current reply depends on a pending result/);
+        }
         yield* response(request, 'Started.');
       } else {
         const results = request.messages.filter(message => message.name === (assistant ? 'background_task_result' : 'subagent_result'));

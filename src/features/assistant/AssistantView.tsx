@@ -19,7 +19,7 @@ import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { FileMemoScope } from '../chatMessages/FileMemoScope';
 import { AssistantComposer, type AssistantComposerControls } from './AssistantComposer';
 import { AssistantCharacter } from './AssistantCharacter';
-import { setAssistantActivity, useAssistantEventExecution } from './assistantActivity';
+import { setAssistantActivity, useAssistantEventExecution, useAssistantTool } from './assistantActivity';
 import { readAssistantProfile, saveAssistantProfile, useAssistantProfile } from './assistantProfile';
 import { TopBar } from '../../components/TopBar';
 import { ScrollBottomButton } from '../chat/ScrollBottomButton';
@@ -104,6 +104,12 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     (task.createdAt || task.startedAt || '') >= firstEntryAt), [allTasks, firstEntryAt]);
   const taskSummaries = useMemo(() => childConversationSummaries(currentTasks), [currentTasks]);
   const activeTasks = taskSummaries.filter(task => !task.terminal);
+  const activeTool = useAssistantTool();
+  const lastEntry = pageEntries.at(-1);
+  const lastRequest = lastEntry?.role === 'user' ? lastEntry : undefined;
+  const waitingForChild = activeTasks.some(task => task.origin !== 'team' && (activeTool === 'await' ||
+    (lastRequest?.originTurnId && task.parentTurnId === lastRequest.originTurnId) ||
+    (Array.isArray(task.raw?.originMessageIds) && task.raw.originMessageIds.includes(lastRequest?.id))));
   // The Runtime journal cursor orders published messages. Timestamps label them.
   const timeline = useMemo(() => pageEntries.map(entry => ({ key: entry.id, at: entry.createdAt, entry })), [pageEntries]);
   const lastPageEntry = timeline.at(-1)?.key;
@@ -152,8 +158,10 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   const chatBody = useRef<HTMLDivElement>(null), activeRef = useRef(active); activeRef.current = active;
   const scroller = useRef<HTMLDivElement>(null), composerDock = useRef<HTMLDivElement>(null);
   const viewport = useAssistantViewport({ active: active && !floating, bodyRef: chatBody, dockRef: composerDock, scrollerRef: scroller, revision: lastPageEntry, portaled: Boolean(composerPortalTarget) });
-  const summary = useConversationWorkSummary(chatBody, sessionId, inspectorOpen);
   const activeEvent = useAssistantEventExecution();
+  const summaryAvailable = active && Boolean(composerControls) && workSummaryAvailable &&
+    (timeline.length > 0 || taskSummaries.length > 0 || Boolean(activeEvent));
+  const summary = useConversationWorkSummary(chatBody, sessionId, inspectorOpen, summaryAvailable);
   const historyLoaded = useRef(false), animationTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [arriving, setArriving] = useState<Set<string>>(() => new Set());
   const animateEntries = useCallback((ids: string[]) => {
@@ -417,7 +425,8 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       const message = request ? uiText(language)('assistantView.reportForRequest', { request, status: issue.error }) : issue.error;
       return <div className="message-list-item assistant-message-row assistant-report-row" data-report-id={issue.id}>
         <RuntimeStatusBanner language={language} tone={issue.state === 'interrupted' ? 'notice' : 'error'} message={message}
-          actionLabel={!busy && !submitting ? uiText(language)('assistantView.retryReport') : undefined}
+          actionLabel={!busy && !submitting ? uiText(language)(issue.failureCategory === 'quota_exhausted'
+            ? 'assistantView.retryReportWithSelectedModel' : 'assistantView.retryReport') : undefined}
           onAction={!busy && !submitting ? () => retryReply(issue.id) : undefined}/>
       </div>;
     };
@@ -427,9 +436,11 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     </Fragment>)}</>;
   };
   const typingBubble = replying && <div className="message-list-item assistant-message-row assistant-activity-row" data-message-role="status">
-    <div className="assistant-typing-bubble" role="status" aria-label={uiText(language)('assistantView.replying')}>
+    {waitingForChild ? <div className="assistant-background-progress" role="status">
+      {uiText(language)('assistantView.childWorkInProgress')}
+    </div> : <div className="assistant-typing-bubble" role="status" aria-label={uiText(language)('assistantView.replying')}>
       <span aria-hidden="true"/><span aria-hidden="true"/><span aria-hidden="true"/>
-    </div>
+    </div>}
   </div>;
   const floatingView = floating && capsule.host && createPortal(
       <FloatingAssistantCapsule language={language} composing={capsule.surface === 'compose'} unread={capsule.unread}
@@ -448,7 +459,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     {floatingView}
     <TopBar language={language} inspectorOpen={inspectorOpen} onToggleInspector={onToggleInspector}
       actionsTarget={headerActionsTarget} showActionTooltips={Boolean(headerActionsTarget)}
-      conversationContentAvailable={workSummaryAvailable && (timeline.length > 0 || taskSummaries.length > 0 || Boolean(activeEvent))} workSummaryVisible={summary.showWorkSummary}
+      conversationContentAvailable={summaryAvailable} workSummaryVisible={summary.showWorkSummary}
       workSummarySubagents={{ active: activeTasks.length, spinning: activeTasks.some(task => !isQueuedSubagentTask(task)) }}
       workSummaryHoverProps={summary.workSummaryHoverProps} onToggleWorkSummary={summary.toggleWorkSummary}/>
     {eventDialog && active && <AssistantEventsDialog language={language} initialEventId={eventDialog.eventId} close={() => setEventDialog(undefined)}/>}

@@ -12,10 +12,10 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run(`
     window.summaryOriginal = { props: { ...chatProps }, theme: window.viewTheme };
     window.summaryReviews = [];
-    window.summaryPaneWidth = 1224;
+    window.summaryPaneWidth = 1099;
     window.renderSummaryLayout = patch => {
       Object.assign(chatProps, patch);
-      renderView(h('div', { className: 'work-summary-layout-fixture', style: { height: '100%', display: 'flex', width: '1456px' } },
+      renderView(h('div', { className: 'work-summary-layout-fixture', style: { height: '100%', display: 'flex', width: (summaryPaneWidth + 232) + 'px' } },
         h('aside', { style: { width: '232px', padding: '24px', flexShrink: 0 } }, 'CardBush'),
         h('main', { className: 'main-stage', style: { width: summaryPaneWidth + 'px', flex: '0 0 auto' } }, h(views.ChatPanel, chatProps))));
     };
@@ -69,7 +69,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await until("[...document.querySelectorAll('.chat-content-frame, .conversation-work-summary')].every(element => element.getAnimations().every(animation => animation.playState !== 'running'))", 'layout transitions settled');
     const b = await run('summaryBounds()');
     assertCentered(b);
-    assert.ok(Math.abs(b.summary.right - b.toggle.right) <= 1, `summary aligns with its button: ${JSON.stringify(b)}`);
+    if (docked) {
+      assert.ok(Math.abs(b.body.right - b.summary.right - 16) <= 1, `docked summary follows the pane edge: ${JSON.stringify(b)}`);
+    } else {
+      assert.ok(Math.abs(b.summary.right - b.toggle.right) <= 1, `overlay aligns with its button: ${JSON.stringify(b)}`);
+    }
     assert.ok(Math.abs(b.summary.top - b.toolbar.bottom - 8) <= 1, 'consistent space below the toolbar');
     assert.ok(b.summary.left >= b.body.left && b.summary.bottom <= b.body.bottom, 'summary stays inside its pane');
     assert.ok(Math.abs(b.list.right - b.body.right) <= 1 && Math.abs(b.list.left - b.body.left) <= 1,
@@ -154,7 +158,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
       renderSummaryLayout({ sending: false, activeTurnId: '', messages: summaryPlanMessages });`);
     await pause(200);
     await open();
-    assert.equal(await run("document.querySelector('.work-summary-header h2').textContent"), '工作摘要');
+    assert.equal(await run("document.querySelector('.conversation-work-summary').getAttribute('aria-label')"), '工作摘要');
+    assert.equal(await run("document.querySelector('.conversation-work-summary').textContent.includes('工作摘要')"), false);
+    assert.equal(await run("document.querySelector('.work-summary-section.outputs .work-summary-section-title span').textContent"), '1');
+    assert.ok(await run("document.querySelector('.conversation-work-summary').getBoundingClientRect().height < 200"),
+      'a summary with one output and one action fits its content');
     assert.equal(await run("document.querySelector('.work-summary-file-name').textContent"), 'ChatPanel.tsx');
     assert.deepEqual(await run("[...document.querySelectorAll('.work-summary-file-list small > *')].map(node => node.textContent)"), ['+24', '-3']);
     await run("document.querySelector('.work-summary-file-list button').click()");
@@ -182,16 +190,25 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await open();
     await run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
     await until("!document.querySelector('.conversation-work-summary')", 'Escape dismisses overlay');
-    await run('summaryPaneWidth = 1224; renderSummaryLayout({});');
-    await open();
+    await run('summaryPaneWidth = 1162; renderSummaryLayout({});');
+    await until("!!document.querySelector('.conversation-work-summary.soft-panel-visible')", 'narrow overlay dismissal still allows automatic docking');
     await run("document.querySelector('.chat-content-frame').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))");
     await pause(300);
     await assertLayout(true);
-    await run("document.querySelector('[data-work-summary-toggle]').click()");
-    await until("!!document.querySelector('.conversation-work-summary.soft-panel-hidden')", 'exit starts');
-    await pause(100);
-    const duringExit = await run('summaryBounds()');
-    assert.ok(duringExit.inset > 0 && duringExit.inset < 390, 'chat expands during the summary exit, not after unmount');
+    const fullyDocked = await run('summaryBounds()');
+    const duringExit = await run(`new Promise(resolve => {
+      let frames = 0;
+      function sample() {
+        const bounds = summaryBounds();
+        const hiding = document.querySelector('.conversation-work-summary.soft-panel-hidden');
+        if (!bounds.summary || ++frames >= 30 || (hiding && bounds.inset > 0 && bounds.inset < ${fullyDocked.inset})) resolve(bounds);
+        else requestAnimationFrame(sample);
+      }
+      document.querySelector('[data-work-summary-toggle]').click();
+      requestAnimationFrame(sample);
+    })`);
+    assert.ok(duringExit.summary && duringExit.inset > 0 && duringExit.inset < fullyDocked.inset,
+      'chat expands while the closing summary is still mounted: ' + JSON.stringify(duringExit));
     assert.equal(duringExit.list.right, duringExit.body.right, 'scrollbar stays at the outer edge throughout the exit');
     await until("!document.querySelector('.conversation-work-summary')", 'exit unmounts the summary');
     await pause(80);
@@ -267,7 +284,24 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await run('summaryPaneWidth = 500; renderSummaryLayout({});');
     await assertLayout(false);
     fs.writeFileSync(path.join(root, 'tmp', 'work-summary-layout-overlay.png'), (await window.webContents.capturePage()).toPNG());
-    await run('summaryPaneWidth = 320; renderSummaryLayout({});');
+    await run(`renderSummaryLayout({ changeReports: summaryReportsOriginal.map(report => ({
+      ...report, files: Array.from({ length: 20 }, (_, index) => ({ ...report.files[0], path: 'src/file-' + index + '.ts' })),
+    })) });`);
+    await until("!!document.querySelector('.work-summary-output-actions [aria-expanded]')", 'many-output controls');
+    await run("document.querySelector('.work-summary-output-actions [aria-expanded]').click()");
+    await until("document.querySelectorAll('.work-summary-section.outputs .work-summary-file-list button').length === 20", 'all output rows available');
+    const summaryScroll = await run(`(() => {
+      const panel = document.querySelector('.conversation-work-summary');
+      const contents = panel.querySelector('.work-summary-overview');
+      const top = panel.getBoundingClientRect().top;
+      const transcriptTop = summaryScroller.scrollTop;
+      contents.scrollTop = contents.scrollHeight;
+      return { scrollTop: contents.scrollTop, samePanel: top === panel.getBoundingClientRect().top,
+        sameTranscript: transcriptTop === summaryScroller.scrollTop };
+    })()`);
+    assert.ok(summaryScroll.scrollTop > 0 && summaryScroll.samePanel && summaryScroll.sameTranscript,
+      'long summaries scroll inside the compact card');
+    await run('summaryPaneWidth = 320; renderSummaryLayout({ changeReports: summaryReportsOriginal });');
     await assertLayout(false);
     await window.webContents.debugger.attach('1.3');
     try {
@@ -280,9 +314,41 @@ module.exports = async ({ run, until, pause, window, root }) => {
       await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] });
       window.webContents.debugger.detach();
     }
-    console.log('Work summary: output details and review actions, outer native scrollbar wheel/drag, container breakpoint, track alignment, composer preservation, themes, dismissal and motion passed.');
+    window.setContentSize(1600, 760);
+    await run("summaryPaneWidth = 1099; renderSummaryLayout({ activeConversationId: 'summary-auto' });");
+    await until("!document.querySelector('.conversation-work-summary')", 'a new conversation just below the automatic breakpoint has no overlay');
+    await run("summaryPaneWidth = 1100; renderSummaryLayout({});");
+    await until("!!document.querySelector('.conversation-work-summary.soft-panel-visible')", 'wide chat opens automatically');
+    assert.equal(await run("document.querySelector('[data-work-summary-toggle]').getAttribute('aria-expanded')"), 'true');
+    await assertLayout(true);
+    window.setContentSize(1417, 760);
+    await run(`window.summaryTitlebarActions = document.createElement('div');
+      Object.assign(summaryTitlebarActions.style, { position: 'fixed', right: '158px', top: '0', display: 'flex' });
+      document.body.append(summaryTitlebarActions);
+      summaryPaneWidth = 1185;
+      renderSummaryLayout({ headerActionsTarget: summaryTitlebarActions });`);
+    await until("!!summaryTitlebarActions.querySelector('[data-work-summary-toggle]') && summaryBounds().body.width === 1185",
+      'the desktop titlebar renders the button inboard of the pane edge');
+    const portaled = await run('summaryBounds()');
+    assert.ok(portaled.body.right - portaled.toggle.right > 120, 'titlebar controls leave room for window controls');
+    assert.ok(Math.abs(portaled.body.right - portaled.summary.right - 16) <= 1, 'the dock does not reserve the titlebar gap');
+    await run('renderSummaryLayout({ headerActionsTarget: undefined }); summaryTitlebarActions.remove();');
+    window.setContentSize(1600, 760);
+    await run("summaryPaneWidth = 900; renderSummaryLayout({ inspectorOpen: true });");
+    await until("!document.querySelector('.conversation-work-summary')", 'a split that removes space closes the automatic dock');
+    await run("summaryPaneWidth = 1100; renderSummaryLayout({ inspectorOpen: false });");
+    await until("!!document.querySelector('.conversation-work-summary.soft-panel-visible')", 'restoring the available width restores the automatic dock');
+    await run("document.querySelector('[data-work-summary-toggle]').click()");
+    await until("!document.querySelector('.conversation-work-summary')", 'explicit dismissal overrides the automatic dock');
+    await run("summaryPaneWidth = 900; renderSummaryLayout({});");
+    await until("document.querySelector('.chat-body')?.clientWidth === 900", 'narrow pane committed');
+    await run("summaryPaneWidth = 1100; renderSummaryLayout({});");
+    await until("document.querySelector('.chat-body')?.clientWidth === 1100", 'wide pane committed');
+    await pause(300);
+    assert.equal(await run("!!document.querySelector('.conversation-work-summary')"), false, 'resizing respects explicit dismissal');
+    console.log('Work summary: compact height, internal scrolling, automatic dock, output actions, native transcript scrolling, themes and motion passed.');
   } finally {
-    await run('window.viewTheme = summaryOriginal.theme; Object.assign(chatProps, summaryOriginal.props); updateChat({});');
+    await run('window.summaryTitlebarActions?.remove(); window.viewTheme = summaryOriginal.theme; Object.assign(chatProps, summaryOriginal.props); updateChat({ headerActionsTarget: summaryOriginal.props.headerActionsTarget });');
     window.setContentSize(...originalSize);
     await window.webContents.removeInsertedCSS(fixtureCss);
   }

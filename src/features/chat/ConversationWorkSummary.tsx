@@ -1,4 +1,4 @@
-import { uiText } from '../../i18n';
+import { resolveUiLanguage, uiText } from '../../i18n';
 import type { AssistantEventExecution } from '@cardbush/bush-protocol';
 import { ConversationHostContext } from '../conversationHost';
 import { localCanvasFilePath } from '../inspector/inspectorTargets';
@@ -38,7 +38,7 @@ import { workSummaryOutputs } from './workSummaryOutputs';
 import { TeamWorkSummary } from '../team/TeamWorkSummary';
 import { TeamRunSummaryGroup } from '../team/TeamRunSummaryGroup';
 import { useTeamRunOverviews } from '../team/useTeamRunOverviews';
-import { withConversationAgentNames } from '../team/toolAgentActivity';
+import { conversationRegistrations, withConversationAgentNames } from '../team/toolAgentActivity';
 import { conversationTaskPlan } from './conversationTaskPlan';
 import { RuntimeTaskPlan } from './TurnRuntimeDetails';
 import { WorkSummaryTaskGroup } from './WorkSummaryTaskGroup';
@@ -111,6 +111,7 @@ export function ConversationWorkSummary({
   const recentOutputs = outputsExpanded ? outputs : outputs.slice(0, outputPageSize);
   const plan = useMemo(() => taskPlan ?? conversationTaskPlan(messages, running ? activeTurnId : ''),
     [taskPlan, messages, running, activeTurnId]);
+  const registrations = useMemo(() => conversationRegistrations(messages), [messages]);
 
   useEffect(() => {
     setOutputsExpanded(false);
@@ -120,106 +121,93 @@ export function ConversationWorkSummary({
     <aside
       {...hoverProps}
       className={`conversation-work-summary soft-panel-motion ${softVisible ? 'soft-panel-visible' : 'soft-panel-hidden'}`}
+      aria-label={t('conversationWorkSummary.workSummary')}
       aria-hidden={!softVisible}
+      inert={!softVisible}
     >
-      <div className="work-summary-content">
-        <section className="work-summary-overview">
-            <header className="work-summary-header">
-              <div>
-                <span className="work-summary-kicker">
-                  {uiText(language)('conversationWorkSummary.currentConversation')}
-                </span>
-                <h2>{uiText(language)('conversationWorkSummary.workSummary')}</h2>
-              </div>
-              <div className="work-summary-metrics">
-                <span>{outputs.length} {uiText(language)('conversationWorkSummary.outputs')}</span>
-              </div>
-            </header>
+      <div className="work-summary-overview">
+        {eventExecution && onOpenEvent && <div className="work-summary-section">
+          <div className="work-summary-section-title">
+            <strong>{t('conversationWorkSummary.eventExecution')}</strong>
+          </div>
+          <button type="button" className="work-summary-activity-row work-summary-event-task" title={eventExecution.title}
+            data-status={eventExecution.status} onClick={() => onOpenEvent(eventExecution.eventId)}>
+            <span className="work-summary-activity-state running"><CalendarClock size={13} aria-hidden="true" /></span>
+            <span className="work-summary-activity-main"><strong>{eventExecution.title}</strong></span>
+            <span className="work-summary-activity-status running">
+              {t(eventExecution.status === 'waiting_user' ? 'sessionAttention.confirmationPending' : 'automationPanel.running')}
+            </span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </div>}
 
-            {eventExecution && onOpenEvent && <div className="work-summary-section">
-              <div className="work-summary-section-title">
-                <strong>{t('conversationWorkSummary.eventExecution')}</strong>
-              </div>
-              <button type="button" className="work-summary-activity-row work-summary-event-task" title={eventExecution.title}
-                data-status={eventExecution.status} onClick={() => onOpenEvent(eventExecution.eventId)}>
-                <span className="work-summary-activity-state running"><CalendarClock size={13} aria-hidden="true" /></span>
-                <span className="work-summary-activity-main"><strong>{eventExecution.title}</strong></span>
-                <span className="work-summary-activity-status running">
-                  {t(eventExecution.status === 'waiting_user' ? 'sessionAttention.confirmationPending' : 'automationPanel.running')}
-                </span>
-                <ChevronRight size={14} aria-hidden="true" />
-              </button>
-            </div>}
+        {plan && <div className="work-summary-section work-summary-plan">
+          <RuntimeTaskPlan plan={plan} language={language} running={running} />
+        </div>}
 
-            {plan && <div className="work-summary-section work-summary-plan">
-              <RuntimeTaskPlan plan={plan} language={language} running={running} />
-            </div>}
-
-            <div className="work-summary-section outputs">
-              <div className="work-summary-section-title">
-                <FileOutput size={14} />
-                <strong>{uiText(language)('conversationWorkSummary.recentOutputs')}</strong>
-                <span>{outputs.length}</span>
-              </div>
-              {recentOutputs.length > 0 ? (
-                <div className="work-summary-file-list">
-                  {recentOutputs.map((output) => (
-                    <button
-                      type="button"
-                      key={output.key}
-                      title={output.path.startsWith('data:') ? output.name : output.path}
-                      onContextMenu={host ? undefined : event => {
-                        const completion = openFileContextMenu(event, output.path, { language });
-                        if (completion) keepOpenUntil?.(completion);
-                      }}
-                      onClick={() => {
-                        if (host) { if (output.change && output.type === 'document') onOpenChangeReview(output.change.path); else host.openFile(output.path); return; }
-                        if (output.type !== 'document') openMediaInspector(output.path, output.type, output.name);
-                        else if (output.change && !localCanvasFilePath(output.path)) onOpenChangeReview(output.change.path);
-                        else openInspector(output.path, output.name);
-                      }}
-                    >
-                      <FileTypeIcon path={output.path} fileName={output.name} mediaType={output.type === 'document' ? undefined : output.type} />
-                      <span className="work-summary-file-name">{output.name}</span>
-                      {output.change && output.type === 'document' ? (
-                        <small><b>+{output.change.additions}</b><i>-{output.change.deletions}</i></small>
-                      ) : (
-                        <small>{uiText(language)(`output.type.${output.type}`)}</small>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <p className="work-summary-empty">{uiText(language)('conversationWorkSummary.noOutputsYet')}</p>
+        <div className="work-summary-section outputs">
+          <div className="work-summary-section-title">
+            <FileOutput aria-hidden="true" />
+            <h3>{t('conversationWorkSummary.recentOutputs')}</h3>
+            {outputs.length > 0 && <span>{new Intl.NumberFormat(resolveUiLanguage(language)).format(outputs.length)}</span>}
+          </div>
+          {recentOutputs.length === 0 && <p className="work-summary-empty">{t('conversationWorkSummary.noOutputs')}</p>}
+          {recentOutputs.length > 0 && (
+            <div className="work-summary-file-list">
+              {recentOutputs.map((output) => (
+                <button
+                  type="button"
+                  key={output.key}
+                  title={output.path.startsWith('data:') ? output.name : output.path}
+                  onContextMenu={host ? undefined : event => {
+                    const completion = openFileContextMenu(event, output.path, { language });
+                    if (completion) keepOpenUntil?.(completion);
+                  }}
+                  onClick={() => {
+                    if (host) { if (output.change && output.type === 'document') onOpenChangeReview(output.change.path); else host.openFile(output.path); return; }
+                    if (output.type !== 'document') openMediaInspector(output.path, output.type, output.name);
+                    else if (output.change && !localCanvasFilePath(output.path)) onOpenChangeReview(output.change.path);
+                    else openInspector(output.path, output.name);
+                  }}
+                >
+                  <FileTypeIcon path={output.path} fileName={output.name} mediaType={output.type === 'document' ? undefined : output.type} />
+                  <span className="work-summary-file-name">{output.name}</span>
+                  {output.change && output.type === 'document' ? (
+                    <small><b>+{output.change.additions}</b><i>-{output.change.deletions}</i></small>
+                  ) : (
+                    <small>{uiText(language)(`output.type.${output.type}`)}</small>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+          {(outputs.length > outputPageSize || changeSummary) && (
+            <div className="work-summary-output-actions">
+              {outputs.length > outputPageSize && (
+                <button type="button" aria-expanded={outputsExpanded} onClick={() => setOutputsExpanded(value => !value)}>
+                  {outputsExpanded
+                    ? uiText(language)('conversationWorkSummary.showLess')
+                    : uiText(language)('conversationWorkSummary.showMore', { value1: outputs.length - outputPageSize })}
+                  <ChevronDown size={12} />
+                </button>
               )}
-              {(outputs.length > outputPageSize || changeSummary) && (
-                <div className="work-summary-output-actions">
-                  {outputs.length > outputPageSize && (
-                    <button type="button" aria-expanded={outputsExpanded} onClick={() => setOutputsExpanded(value => !value)}>
-                      {outputsExpanded
-                        ? uiText(language)('conversationWorkSummary.showLess')
-                        : uiText(language)('conversationWorkSummary.showMore', { value1: outputs.length - outputPageSize })}
-                      <ChevronDown size={12} />
-                    </button>
-                  )}
-                  {changeSummary && (
-                    <button type="button" onClick={() => onOpenChangeReview()}>
-                      {uiText(language)('conversationWorkSummary.reviewAllChanges')}
-                    </button>
-                  )}
-                </div>
+              {changeSummary && (
+                <button type="button" onClick={() => onOpenChangeReview()}>
+                  {uiText(language)('conversationWorkSummary.reviewAllChanges')}
+                </button>
               )}
             </div>
+          )}
+        </div>
 
-            <TeamWorkSummary key={sessionId} messages={messages} sessionId={sessionId} language={language} />
-            <WorkSummaryTaskGroup key={sessionId + ':subagents'} tasks={subagentTasks}
-              language={language} onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
-            <TeamRunSummaryGroup key={sessionId + ':teams'} runs={team.runs} tasks={allTasks} language={language}
-              onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
-            {team.failed && <div className="work-summary-section work-summary-run-error" role="status">
-              {t('teamWorkSummary.loadFailed')} <button type="button" onClick={team.retry}>{t('common.retry')}</button>
-            </div>}
-        </section>
+        <TeamWorkSummary key={sessionId} registrations={registrations} sessionId={sessionId} language={language} />
+        <WorkSummaryTaskGroup key={sessionId + ':subagents'} tasks={subagentTasks}
+          language={language} onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
+        <TeamRunSummaryGroup key={sessionId + ':teams'} runs={team.runs} tasks={allTasks} language={language}
+          onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
+        {team.failed && <div className="work-summary-section work-summary-run-error" role="status">
+          {t('teamWorkSummary.loadFailed')} <button type="button" onClick={team.retry}>{t('common.retry')}</button>
+        </div>}
       </div>
     </aside>
   );

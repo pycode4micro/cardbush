@@ -261,7 +261,7 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
           agent_id: 'builtin.cardbush', prompt: 'Publish source.txt and move the result into new-project.',
         })]);
         else if (!captured.has('desktop-await')) yield* response(request, [call('desktop-await', 'await', {
-          task_ids: [captured.get('desktop-dispatch').taskId], yield_time_ms: 4000,
+          task_ids: [captured.get('desktop-dispatch').taskId],
         })]);
         else yield* response(request, [], 'Desktop request handled.');
       } else {

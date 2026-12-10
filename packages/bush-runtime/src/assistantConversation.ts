@@ -6,6 +6,8 @@ import { ModelRequestInterruption, ModelRequestInterrupted } from './modelReques
 import type { RuntimeGuidanceRequest } from '@cardbush/bush-protocol';
 import { uiText, resolveUiLanguage } from '@cardbush/platform/i18n';
 import { RuntimeUiError, retainedRuntimeError } from './runtimeUiError.js';
+import { AssistantModelError, AssistantModelFailures, assistantReportFailureMessage } from './assistantModelFailure.js';
+import { assistantPublishedReportContent } from './assistantModelHistory.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import type { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import type { PredicateObservation } from './eventPredicate.js';
@@ -60,6 +62,7 @@ type AssistantRoundLimit = { reason: 'tool_round_limit'; reportUnavailable?: tru
 
 const isAuthoredInput = (entry: ConversationEntry) => entry.role === 'user' && ['text', 'voice'].includes(entry.source);
 const isChildInteraction = (entry: ConversationEntry) => entry.source === 'task' && entry.id.startsWith('child-interaction-');
+const isChildApproval = (entry: ConversationEntry) => isChildInteraction(entry) && childApprovalNoticeId(entry.content) !== undefined;
 const childInteractionId = (taskId: string, interactionId: string) =>
   'child-interaction-' + createHash('sha256').update(JSON.stringify([taskId, interactionId])).digest('hex');
 const reportReplyId = (reportId: string) => 'text-report-' + createHash('sha256').update(reportId).digest('hex');
@@ -143,6 +146,7 @@ export class AssistantConversation {
   private readonly deferredApprovals = new Set<string>();
   private completionTurn?: { key: string; turnId: string; interruptDraft: boolean; accepts: (origins: string[], kind: 'task' | 'interaction' | 'bridge') => boolean; dirty: boolean; pendingInteraction: boolean };
   private readonly maintenance = new AssistantContextMaintenance();
+  private readonly modelFailures = new AssistantModelFailures();
   private cacheChain?: CacheChainTracker;
   private requestIds = new Set<string>();
   private generation = 0;
@@ -235,12 +239,12 @@ export class AssistantConversation {
           const taskIds = facts.map(fact => fact?.taskId ?? fact?.run_id).filter((value): value is string => typeof value === 'string');
           const state = report.failure ?? 'interrupted';
           const stopped = facts.length > 0 && facts.every(fact => fact?.type === 'background_task_result' && fact.status === 'stopped');
-          const key = state === 'empty_reply' ? 'assistantRuntime.reportEmptyReply' :
+          const key = assistantReportFailureMessage(report.failureCategory) ?? (state === 'empty_reply' ? 'assistantRuntime.reportEmptyReply' :
             state === 'round_limit' ? 'assistantRuntime.reportRoundLimit' :
             state === 'interrupted' ? (stopped ? 'assistantRuntime.stoppedTaskReportInterrupted' : 'assistantRuntime.reportInterrupted') :
-            'assistantRuntime.reportFailed';
+            'assistantRuntime.reportFailed');
           return { id: report.id, messageIds: [...new Set(sources.flatMap(entry => entry.responseTo ?? []))],
-            taskIds: [...new Set(taskIds)], error: uiText(language)(key), state,
+            taskIds: [...new Set(taskIds)], error: uiText(language)(key), state, failureCategory: report.failureCategory,
             createdAt: report.issueAt ?? sources.at(-1)?.createdAt };
         }) : [];
       return { entries: entries.slice(input.after), cursor: entries.length, generation: this.generation, pendingInputs,
@@ -292,7 +296,9 @@ export class AssistantConversation {
         : !this.journal.read(input.sessionId).some(isAuthoredInput))) throw new RuntimeUiError('assistantRuntime.noRetry', undefined, language);
       this.configured = { parent: input.parent, profile: input.profile };
       this.retryReportId = input.reportId;
-      this.retryRequested = true; this.paused = false; this.pending = true; this.error = ''; void this.pump();
+      this.retryRequested = true; this.paused = false; this.pending = true;
+      if (!input.reportId || !(this.error instanceof AssistantModelError)) this.error = '';
+      void this.pump();
       return { status: 'accepted' };
     }
     if (input.parent.sessionId !== input.sessionId || input.entry.role !== 'user') throw new RuntimeUiError('assistantRuntime.invalidParent', undefined, language);
@@ -365,6 +371,7 @@ export class AssistantConversation {
     const identity = { requestId, sessionId, turnId };
     let tracker = this.cacheChain ??= new CacheChainTracker(this.journal.readCacheChain(sessionId));
     let observed = false;
+    let providerFailure: { code: string; status?: number } | undefined;
     const append = (draft: RuntimeEventDraft) => {
       try {
         // These events are diagnostic only. Assistant publishes its own task lifecycle.
@@ -373,9 +380,14 @@ export class AssistantConversation {
         return event.sequence;
       } catch { return undefined; }
     };
-    return { get tracker() { return tracker; }, isolate: () => { tracker = new CacheChainTracker(); }, append, finish: (status: 'completed' | 'stopped' | 'failed') => {
+    return { get tracker() { return tracker; }, isolate: () => { tracker = new CacheChainTracker(); }, append,
+      recordFailure: ({ code, status }: { code: string; status?: number }) => {
+        providerFailure = { code, ...(status !== undefined ? { status } : {}) };
+      },
+      finish: (status: 'completed' | 'stopped' | 'failed') => {
       if (!observed) return;
-      append({ kind: 'turn_terminal', payload: { status, reason: 'assistant_cache_diagnostics', details: {} } });
+      append({ kind: 'turn_terminal', payload: { status, reason: 'assistant_cache_diagnostics',
+        details: providerFailure && status === 'failed' ? { providerFailure } : {} } });
       if (tracker !== this.cacheChain) return;
       try { this.journal.saveCacheChain(sessionId, tracker.snapshot()); }
       catch { /* A missing diagnostic baseline must not affect the conversation. */ }
@@ -399,7 +411,8 @@ export class AssistantConversation {
       if (first?.delivery === 'queue') configured = this.journal.queuedSubmission(sessionId, first.id) ?? configured;
     } catch (error) { this.pending = false; this.error = retainedRuntimeError(error); return; }
     this.maintenance.cancel();
-    this.busy = true; this.pending = false; this.error = ''; this.retry = undefined;
+    this.busy = true; this.pending = false; this.retry = undefined;
+    if (!(this.error instanceof AssistantModelError)) this.error = '';
     const retryRequested = this.retryRequested, retryReportId = this.retryReportId;
     this.retryRequested = false;
     this.retryReportId = undefined;
@@ -428,7 +441,8 @@ export class AssistantConversation {
       status = 'failed';
       if (this.controller === controller && this.activeReportId) {
         this.journal.modelHistory(execution.sessionId).settleReport(this.activeReportId, controller.signal.aborted ? 'interrupted' :
-          error instanceof RuntimeUiError && error.messageKey === 'assistantRuntime.emptyReply' ? 'empty_reply' : 'failed');
+          error instanceof RuntimeUiError && error.messageKey === 'assistantRuntime.emptyReply' ? 'empty_reply' : 'failed',
+        !controller.signal.aborted && error instanceof AssistantModelError ? error.category : undefined);
       } else if (!this.stopped && !controller.signal.aborted) this.error = retainedRuntimeError(error);
     }
     finally {
@@ -596,14 +610,17 @@ export class AssistantConversation {
     // Give fresh instructions (including cancellations) their own reply. A
     // completion belongs to one assignment, even when several finish together.
     const foreground = pending.filter(item => item.source !== 'task');
-    const deferred = pending.filter(item => this.deferredApprovals.has(item.id));
+    const interactions = pending.filter(isChildInteraction);
+    const deferred = interactions.filter(item => this.deferredApprovals.has(item.id));
+    const approvals = deferred.length ? deferred : interactions.filter(isChildApproval);
     const sender = foreground.find(isAuthoredInput);
     const completionAssignment = assignmentKey(pending[0]?.responseTo);
     const boundQueue = (entry: ConversationEntry) => entry.delivery === 'queue' && this.journal.hasQueuedSubmission(id, entry.id);
     const selected = sender && boundQueue(sender) ? [sender]
       : foreground.length ? foreground.filter(item => !boundQueue(item) && (!sender || !isAuthoredInput(item) ||
         (!item.botSourceRef && !sender.botSourceRef) || (item.originTurnId === sender.originTurnId && item.botSourceRef === sender.botSourceRef)))
-      : deferred.length ? deferred.filter(item => item === deferred[0] || sameAssignment(assignmentKey(item.responseTo), assignmentKey(deferred[0]?.responseTo)))
+      : approvals.length ? approvals.filter(item => item === approvals[0] || sameAssignment(assignmentKey(item.responseTo), assignmentKey(approvals[0]?.responseTo)))
+      : interactions.length ? interactions.slice(0, 1)
       : completionAssignment ? pending.filter(item => sameAssignment(assignmentKey(item.responseTo), completionAssignment)) : pending.slice(0, 1);
     const pendingReport = retryReportId ? this.pendingReports(id, entries).find(report => report.id === retryReportId) : undefined;
     if (pendingReport && entries.some(entry => entry.id === reportReplyId(pendingReport.id))) {
@@ -616,7 +633,7 @@ export class AssistantConversation {
     // notice must not start another model reply or discard concurrent user input.
     if (!remaining.length && (!retryRequested || redundant.length > 0 && !pendingReport)) return;
     if (remaining.length < pending.length) this.pending = true;
-    const resumedApprovals = new Set(remaining.filter(item => this.deferredApprovals.delete(item.id)).map(item => item.id));
+    const resumedApprovals = new Set(remaining.filter(item => this.deferredApprovals.delete(item.id) || isChildApproval(item)).map(item => item.id));
     let authored = remaining.filter(isAuthoredInput).at(-1);
     const originalInputs = (item: ConversationEntry) => item.source === 'task'
       ? entries.filter(entry => item.responseTo?.includes(entry.id) && isAuthoredInput(entry))
@@ -638,14 +655,29 @@ export class AssistantConversation {
       history.settleReport(pendingReport.id, 'failed');
       return;
     }
-    const handledInputs = activeInputs.length ? activeInputs : replyInputs.length ? replyInputs : entries.filter(item => item.role === 'user').slice(-1);
+    let handledInputs = activeInputs.length ? activeInputs : replyInputs.length ? replyInputs : entries.filter(item => item.role === 'user').slice(-1);
+    if (resuming && replyInputs.length && replyInputs.every(isChildApproval)) {
+      const settled = this.staleChildInteractions(replyInputs);
+      const outstanding = replyInputs.filter(entry => !settled.has(entry.id));
+      if (!outstanding.length) {
+        if (pendingReport) history.settleReport(pendingReport.id, 'closed');
+        else history.append([], [], [], []);
+        return;
+      }
+      if (!pendingReport) {
+        handledInputs = outstanding;
+        for (const entry of outstanding) resumedApprovals.add(entry.id);
+      }
+    }
     if (resuming) authored = handledInputs.filter(isAuthoredInput).at(-1);
     const activeSources = new Set(handledInputs
       .flatMap(sourceRefs).filter((ref): ref is string => typeof ref === 'string'));
     parent = { ...parent, metadata: { ...parent.metadata, environmentExecutionId: executionId } };
     const evidence = [...new Map(handledInputs.flatMap(item => originalInputs(item)).filter(isAuthoredInput).map(item => [item.id, item])).values()];
-    const completion = !resumedApprovals.size && handledInputs.every(item => item.source === 'task') ? handledInputs[0] : undefined;
+    const completion = handledInputs.every(item => item.source === 'task' && (pendingReport || !isChildInteraction(item))) ? handledInputs[0] : undefined;
     const reportId = completion ? (pendingReport?.id ?? completion.id) : undefined;
+    // Reports keep a structured foreground failure available for its own retry.
+    if (!reportId) this.error = '';
     const localForeground = !completion && handledInputs.every(isLocalEntry);
     const brief = completion ? delegatedRequestContext(evidence, entries) : undefined;
     const append = (...[messages, entryIds, results, inputs]: Parameters<typeof history.append>) =>
@@ -759,6 +791,10 @@ export class AssistantConversation {
     if (this.results.ready(id).length) this.pending = true;
     parent = await this.deps.prepareParent?.(parent, signal) ?? parent;
     signal.throwIfAborted();
+    if (reportId && !pendingReport) {
+      const failure = this.modelFailures.backgroundReportError(parent);
+      if (failure) throw failure;
+    }
     const managementTools = this.deps.management?.definitions(parent) ?? [];
     const spoken = parent.metadata.assistantOutputMode === 'voice';
     const nativeDelegation = !profile.targetAgent && !spoken;
@@ -877,7 +913,7 @@ export class AssistantConversation {
       this.journal.append(id, { ...entry, responseTo });
       history.append(reportId ? [
         { role: 'user', name: 'published_report_reference', visibility: 'internal', content: JSON.stringify({ responseTo }) },
-        { role: 'assistant', content: entry.content, toolCalls: [] },
+        assistantPublishedReportContent(entry.content),
       ] : [], [entry.id]);
     };
     if (this.activeTurn?.webhook && (!authored || authored.originTurnId !== parent.turnId)) {
@@ -1020,6 +1056,11 @@ export class AssistantConversation {
       const retried = Boolean(this.retry);
       this.retry = undefined;
       const outputLimited = ['length', 'max_tokens'].includes(result.finishReason ?? '');
+      if (result.status === 'failed') {
+        cacheTrace?.recordFailure(result.error);
+        const failure = this.modelFailures.error(request, result.error.code);
+        if (failure) throw failure;
+      } else this.modelFailures.accept(request);
       // The final round can describe durable results. It cannot start new work,
       // even if a provider returns unexpected tool calls with an empty catalog.
       if (closing && (result.status !== 'completed' || result.toolCalls.length || outputLimited ||
@@ -1225,7 +1266,7 @@ export class AssistantConversation {
     if (task) this.results.watch(PERSONAL_ASSISTANT_SESSION, task);
     this.schedule();
     return task?.origin === 'subagent' && (receipt.status === 'running' || receipt.status === 'queued')
-      ? withAutomaticChildResult(receipt) : output;
+      ? withAutomaticChildResult(receipt, true) : output;
   }
   private schedule() {
     if (this.timer || this.stopped) return;
@@ -1280,6 +1321,7 @@ export class AssistantConversation {
   }
   forget(sessionId: string) {
     if (sessionId === PERSONAL_ASSISTANT_SESSION) this.maintenance.cancel();
+    if (sessionId === PERSONAL_ASSISTANT_SESSION) this.modelFailures.reset();
     if (sessionId === PERSONAL_ASSISTANT_SESSION) this.cacheChain = undefined;
     if (sessionId === PERSONAL_ASSISTANT_SESSION) { this.recovery.abort(); this.recovery = new AbortController(); }
     this.deps.agents?.forget(sessionId);

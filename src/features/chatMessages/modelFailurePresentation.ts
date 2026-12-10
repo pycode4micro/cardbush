@@ -1,3 +1,4 @@
+import { modelFailureCategory } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage } from '../../types';
 
@@ -13,11 +14,14 @@ export function modelFailurePresentation(reason: string, message: string, langua
     };
   }
   const httpStatus = typeof status === 'number' ? status : Number.NaN;
+  const category = modelFailureCategory(reason);
   let detail: string;
-  if (/\btool names must be unique\b|\bduplicate tool names?\b|\bconflicting tool definitions\b/i.test(message)) {
-    detail = uiText(language)('modelFailurePresentation.duplicateToolNamesCausedTheModelProvider');
-  } else if (['insufficient_quota', 'billing_hard_limit_reached', 'billing_not_active'].includes(reason)) {
+  if (category === 'quota_exhausted') {
     detail = uiText(language)('modelFailurePresentation.theModelProviderHasNoAvailableQuota');
+  } else if (category === 'tool_markup_as_text') {
+    detail = uiText(language)('assistantRuntime.toolMarkupAsText');
+  } else if (/\btool names must be unique\b|\bduplicate tool names?\b|\bconflicting tool definitions\b/i.test(message)) {
+    detail = uiText(language)('modelFailurePresentation.duplicateToolNamesCausedTheModelProvider');
   } else if (httpStatus === 401 || reason === 'invalid_api_key') {
     detail = uiText(language)('modelFailurePresentation.modelProviderAuthenticationFailedCheckYourAccount');
   } else if (httpStatus === 403) {

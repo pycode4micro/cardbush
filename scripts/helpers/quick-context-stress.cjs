@@ -104,7 +104,11 @@ module.exports = async function testContextStress({run,until,pause,window,root})
   await wheel(160);await pause(80);assert.equal(await run('stressPageCalls'),1,'in-flight pages are deduplicated');
   await run('finishStressPage();void 0');await until('stressTrack.getAttribute("aria-busy")==="false" && stressMessages.length===4020','older page installed');
   assert.ok(await run('Math.abs(stressTrack.querySelector("[data-turn-message-id=stress-user-0]").getBoundingClientRect().top-stressAnchorTop)<1'),'prepend preserves the visible tick position');
-  await wheel(160);await until('stressVisible()[0]?.dataset.turnMessageId.startsWith("older-")','older ticks roll into view');await pause(250);await checkContiguous();
+  await run(`window.stressWheelEnded = false;
+    stressTrack.addEventListener('wheel', () => stressTrack.addEventListener('scrollend', () => { window.stressWheelEnded = true; }, { once: true }),
+      { once: true, passive: true }); void 0;`);
+  await wheel(160);await until('stressWheelEnded && stressVisible()[0]?.dataset.turnMessageId.startsWith("older-")','older ticks roll into view and the wheel gesture settles');
+  await checkContiguous();
   await run(`stressTrack.querySelector('.quick-context-tick').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));void 0`);
   await until('document.activeElement?.dataset.turnMessageId==="stress-user-1999"','End reveals the latest turn');
   await run('stressTrack.querySelector("[data-turn-message-id=stress-user-1999]").click();void 0');await until('stressHost.querySelector(".quick-context-panel")?.textContent.includes("Streaming update 19")','latest reply stays fresh');

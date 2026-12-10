@@ -26,8 +26,9 @@ export function transferResultDelivery(source: unknown, target: unknown) {
   if (delivery && target && typeof target === 'object') deliveries.set(target, delivery);
 }
 
-export function withAutomaticChildResult<T extends object>(receipt: T) {
-  const result = { ...receipt, result_delivery: 'automatic', instructions: renderPromptTemplate('subagent-result-delivery').trim() };
+export function withAutomaticChildResult<T extends object>(receipt: T, assistant = false) {
+  const result = { ...receipt, result_delivery: 'automatic', instructions: renderPromptTemplate(
+    assistant ? 'assistant-subagent-result-delivery' : 'subagent-result-delivery').trim() };
   transferResultDelivery(receipt, result);
   return result;
 }

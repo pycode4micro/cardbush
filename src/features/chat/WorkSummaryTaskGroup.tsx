@@ -1,7 +1,8 @@
 import { CheckCircle2, ChevronRight, CircleStop, LoaderCircle, TriangleAlert } from 'lucide-react';
-import { uiText } from '../../i18n';
+import { resolveUiLanguage, uiText } from '../../i18n';
 import type { AppLanguage, SubagentTaskSnapshot } from '../../types';
-import { subagentTaskPresentation, subagentTaskTitle } from '../subagents/subagentTaskPresentation';
+import { ChildThreadIcon } from '../subagents/ChildThreadIcon';
+import { isQueuedSubagentTask, subagentTaskPresentation, subagentTaskTitle } from '../subagents/subagentTaskPresentation';
 import { WorkSummaryCountGroup } from './WorkSummaryCountGroup';
 
 export function WorkSummaryTaskGroup({ tasks, language, onOpen }: {
@@ -9,8 +10,25 @@ export function WorkSummaryTaskGroup({ tasks, language, onOpen }: {
   onOpen(task: SubagentTaskSnapshot, title: string): void;
 }) {
   if (!tasks.length) return null;
-  return <WorkSummaryCountGroup className="work-summary-subagents" count={tasks.length} language={language}
-    title={uiText(language)('conversationWorkSummary.childThreads')}>{close => tasks.map(task => {
+  const t = uiText(language);
+  const number = new Intl.NumberFormat(resolveUiLanguage(language));
+  const states = new Map<string, { label: string; count: number }>();
+  for (const task of tasks) {
+    const state = isQueuedSubagentTask(task) ? 'queued' : task.status;
+    const existing = states.get(state);
+    if (existing) existing.count++;
+    else states.set(state, {
+      label: state === 'queued' ? t('automationPanel.queued') : subagentTaskPresentation(task, language).label,
+      count: 1,
+    });
+  }
+  const overview = <ul className="work-summary-thread-states">
+    {[...states].map(([state, { label, count }]) => <li key={state} data-status={state}>
+      {states.size === 1 ? label : t('conversationWorkSummary.threadStatusCount', { count: number.format(count), status: label })}
+    </li>)}
+  </ul>;
+  return <WorkSummaryCountGroup className="work-summary-subagents" count={tasks.length} language={language} icon={<ChildThreadIcon />}
+    title={t('conversationWorkSummary.childThreads')} overview={overview}>{close => tasks.map(task => {
     const label = subagentTaskTitle(task, language);
     const status = subagentTaskPresentation(task, language);
     const Icon = task.status === 'running' ? LoaderCircle : task.status === 'failed' ? TriangleAlert :

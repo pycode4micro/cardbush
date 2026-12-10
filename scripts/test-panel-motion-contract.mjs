@@ -208,12 +208,12 @@ assert.doesNotMatch(app, /onToggleTerminal|ConsoleDock|consoleMode|终端控制�
 assert.match(app, /--work-summary-anchor-right/);
 assert.match(app, /bodyBounds\.right - toggleBounds\.right/);
 assert.match(app, /onToggleWorkSummary\(event\.currentTarget\)/);
-assert.match(app, /setWidePane\(bodyBounds\.width >= 1100\)/);
-assert.match(app, /const workSummaryDocked = pinnedLayout && widePane/);
+assert.match(app, /setPaneCanDock\(bodyBounds\.width >= dockMinWidth\);[\s\S]*?if \(!toggle\) return;/);
+assert.match(app, /const workSummaryDocked = paneCanDock && !preview/);
 assert.match(app, /new ResizeObserver\(\(\) => updateWorkSummaryLayout\(\)\)/);
 assert.match(
   app,
-  /const showWorkSummary = workSummaryVisible \|\| Boolean\(hover\.anchor\);/,
+  /const pinned = available && \(manualOpen \?\? paneCanDock\);[\s\S]*?const showWorkSummary = pinned \|\| preview;/,
   'The work summary must stay visible independently of the external inspector',
 );
 assert.doesNotMatch(
@@ -235,11 +235,13 @@ assert.doesNotMatch(css, /\.right-inspector-summary\s*\{/);
 assert.match(
   css,
   /\.conversation-work-summary\s*\{[\s\S]*?right:\s*var\(--work-summary-anchor-right, 12px\);[\s\S]*?top:\s*8px/,
-  'Both layout modes must align the summary below the same toolbar button',
+  'Overlay placement stays anchored below the toolbar button',
 );
+assert.match(css, /\.chat-panel\.work-summary-docked \.conversation-work-summary\s*\{\s*right:\s*var\(--work-summary-dock-gutter\)/,
+  'The docked summary follows the pane edge independently of the toolbar button');
 assert.match(
   css,
-  /\.work-summary-docked\.work-summary-visible \.chat-content-frame\s*\{[\s\S]*?--work-summary-content-inset:\s*calc\(336px \+ var\(--work-summary-anchor-right, 12px\) \+ 12px\)/,
+  /\.work-summary-docked\.work-summary-visible \.chat-content-frame\s*\{[\s\S]*?--work-summary-content-inset:\s*calc\(var\(--work-summary-width\) \+ var\(--work-summary-dock-gutter\) \+ var\(--work-summary-reading-gap\)\)/,
   'A docked summary must reserve its column without narrowing the scroll viewport',
 );
 assert.match(app, /const inspectorSplitPage = workspacePage \? undefined : splitPage\(section\);[\s\S]*?open: splitOpen, setOpen: setSplitOpen[\s\S]*?useInspectorTabs\(inspectorWorkspaceId, inspectorSplitPage\)/,
@@ -271,8 +273,8 @@ assert.doesNotMatch(
   /work-summary-hidden\) \.composer-shadow-chat-host\s*\{\s*display:\s*none/,
   'Removing Shadow from the summary must not hide the standalone composer Shadow chat',
 );
-assert.match(css, /\.conversation-work-summary\s*\{[\s\S]*?width:\s*336px/);
-assert.match(css, /\.conversation-work-summary\s*\{[\s\S]*?border-radius:\s*22px/);
+assert.match(css, /\.conversation-work-summary\s*\{[^}]*?width:\s*var\(--work-summary-width\)/);
+assert.match(css, /\.conversation-work-summary\s*\{[^}]*?border-radius:\s*14px/);
 assert.match(sidebarResizer, /requestAnimationFrame/);
 assert.match(sidebarResizer, /writePreviewWidth\(latest\.scope, latest\.pendingWidth\)/);
 assert.match(sidebarResizer, /nextWidth < panelCollapseWidth/);

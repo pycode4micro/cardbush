@@ -62,7 +62,9 @@ test('ordinary dispatch defaults to fork and retains the exact parent prefix and
   const f = fixture(), definition = f.registry.resolve('subagent').definition;
   assert.equal(definition.inputSchema.properties.mode.default, 'fork');
   assert.equal(definition.inputSchema.properties.inherit_context, undefined);
-  assert.match(definition.inputSchema.properties.mode.description, /registered agent_id/);
+  const modeDescription = definition.inputSchema.properties.mode.description;
+  assert.match(modeDescription, /clean starts an independent thread using agent_id or an explicit system_prompt/);
+  assert.match(modeDescription, /Discover saved configurations with list_subagent_options/);
   const outcome = await invoke(f.registry, f.request, 'subagent', { prompt: '我继续实现，你先核实接口。' });
   assert.equal(outcome.kind, 'returned');
   assert.equal(outcome.result.mode, 'fork');

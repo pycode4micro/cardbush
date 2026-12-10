@@ -1,28 +1,36 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { useSoftPanelPresence } from '../../hooks/useSoftPanelPresence';
 import { useHoverPreview } from '../../components/HoverPreview';
+import { conversationViewKey, useConversationViewState } from '../../shared/conversationViewState';
+import { ConversationHostContext } from '../conversationHost';
+
+const dockMinWidth = 1100;
 
 /** Shared header summary placement and dismissal for every conversation surface. */
-export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement | null>, activeConversationId: string, inspectorOpen: boolean) {
+export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement | null>, activeConversationId: string, inspectorOpen: boolean, available: boolean) {
+  const host = useContext(ConversationHostContext);
   const toggleRef = useRef<HTMLButtonElement>(null);
-  const [workSummaryVisible, setWorkSummaryVisible] = useState(false);
-  const [widePane, setWidePane] = useState(false);
-  const [pinnedLayout, setPinnedLayout] = useState(false);
+  const [manualOpen, setManualOpen] = useConversationViewState<boolean | undefined>(
+    conversationViewKey(host?.id, activeConversationId, 'work-summary'), () => undefined,
+  );
+  const [paneCanDock, setPaneCanDock] = useState(false);
   const [workSummaryAnchorRight, setWorkSummaryAnchorRight] = useState(12);
-  const hover = useHoverPreview(workSummaryVisible, { interactive: true });
-  const showWorkSummary = workSummaryVisible || Boolean(hover.anchor);
-  // Hovering never changes the reading width. Clicking retains the existing dock.
-  const workSummaryDocked = pinnedLayout && widePane;
-  const workSummaryPresence = useSoftPanelPresence(showWorkSummary);
+  const pinned = available && (manualOpen ?? paneCanDock);
+  const hover = useHoverPreview(!available || pinned, { interactive: true });
+  const preview = available && !pinned && Boolean(hover.anchor);
+  const showWorkSummary = pinned || preview;
+  const workSummaryDocked = paneCanDock && !preview;
+  const presence = useSoftPanelPresence(showWorkSummary);
+  const workSummaryPresence = { mounted: presence.mounted, visible: showWorkSummary && presence.visible };
   const updateWorkSummaryLayout = useCallback((anchor?: HTMLElement | null) => {
     const chatBody = chatBodyRef.current;
-    const toggle = anchor ?? toggleRef.current;
-    if (!chatBody || !toggle) return;
+    if (!chatBody) return;
     const bodyBounds = chatBody.getBoundingClientRect();
+    // Measure the entire pane, including the space reserved when the summary opens.
+    setPaneCanDock(bodyBounds.width >= dockMinWidth);
+    const toggle = anchor ?? toggleRef.current;
+    if (!toggle) return;
     const toggleBounds = toggle.getBoundingClientRect();
-    // Measure the whole chat pane, not the content frame that we shrink.
-    // 1100px leaves about 600px of readable text beside the 336px summary.
-    setWidePane(bodyBounds.width >= 1100);
     const maximumRight = Math.max(12, bodyBounds.width - 24);
     setWorkSummaryAnchorRight(Math.min(
       maximumRight,
@@ -32,13 +40,13 @@ export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement
   }, [chatBodyRef]);
   useLayoutEffect(() => {
     const chatBody = chatBodyRef.current;
-    if (!workSummaryPresence.mounted || !chatBody) return undefined;
+    if (!available || !chatBody) return undefined;
     updateWorkSummaryLayout();
     // Sidebars can resize the chat without a window resize.
     const observer = new ResizeObserver(() => updateWorkSummaryLayout());
     observer.observe(chatBody);
     return () => observer.disconnect();
-  }, [workSummaryPresence.mounted, inspectorOpen, updateWorkSummaryLayout]);
+  }, [available, inspectorOpen, updateWorkSummaryLayout]);
   useEffect(() => {
     if (!showWorkSummary || workSummaryDocked) {
       return undefined;
@@ -56,12 +64,12 @@ export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement
       ) {
         return;
       }
-      setWorkSummaryVisible(false);
+      if (pinned) setManualOpen(undefined);
       hover.dismiss();
     };
     const closeOverlaySummaryWithKeyboard = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !chatBodyRef.current?.querySelector('.work-summary-task-history:popover-open')) {
-        setWorkSummaryVisible(false);
+        if (pinned) setManualOpen(undefined);
         hover.dismiss();
       }
     };
@@ -71,15 +79,10 @@ export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement
       document.removeEventListener('pointerdown', closeOverlaySummary);
       document.removeEventListener('keydown', closeOverlaySummaryWithKeyboard);
     };
-  }, [showWorkSummary, workSummaryDocked, hover.dismiss, chatBodyRef]);
+  }, [showWorkSummary, workSummaryDocked, pinned, setManualOpen, hover.dismiss, chatBodyRef]);
   useEffect(() => {
-    setWorkSummaryVisible(false);
-    setPinnedLayout(false);
     hover.close();
-  }, [activeConversationId]);
-  useLayoutEffect(() => {
-    if (hover.anchor) setPinnedLayout(false);
-  }, [hover.anchor]);
+  }, [activeConversationId, host?.id, hover.close]);
   useEffect(() => {
     if (!hover.anchor) return;
     window.addEventListener('blur', hover.dismiss);
@@ -94,12 +97,11 @@ export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement
     toggleWorkSummary: (anchor: HTMLElement) => {
       updateWorkSummaryLayout(anchor);
       hover.close();
-      if (!workSummaryVisible) setPinnedLayout(true);
-      setWorkSummaryVisible(value => !value);
+      setManualOpen(!pinned);
     },
     workSummaryHoverProps: { ref: toggleRef, ...hover.triggerProps, 'aria-describedby': undefined,
       'aria-controls': showWorkSummary ? hover.id : undefined,
-      'data-summary-preview': Boolean(hover.anchor) && !workSummaryVisible },
+      'data-summary-preview': preview },
     keepWorkSummaryOpenUntil: hover.keepOpenUntil,
     workSummaryPanelProps: {
       id: hover.id,

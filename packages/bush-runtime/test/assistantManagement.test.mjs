@@ -76,12 +76,12 @@ async function fixture(t, now) {
 const schedule = { action: 'create', name: 'Report', prompt: 'Read the fixture project and save report.html; return its path.', time_zone: 'Asia/Shanghai', trigger: { kind: 'once', at: '2099-10-30T10:00:00+08:00' } };
 const reminder = { action: 'create', text: 'Remind me to review the report.', at: schedule.trigger.at };
 
-for (const { routing = 'parent', mode = 'text', ordinary = false, report = false, count = 1, decision = 'allow_once', hostConfirmation = false } of [
+for (const { routing = 'parent', mode = 'text', ordinary = false, report = false, count = 1, decision = 'allow_once', hostConfirmation = false, quotaWake = false } of [
   { count: 3 }, { routing: 'user' }, { mode: 'voice' }, { report: true }, { decision: 'deny' },
   { ordinary: true, count: 4 }, { ordinary: true, report: true }, { ordinary: true, routing: 'user' }, { ordinary: true, decision: 'deny' },
-  { hostConfirmation: true },
+  { hostConfirmation: true }, { count: 4, quotaWake: true },
 ]) {
-  test(`${ordinary ? 'Ordinary conversation' : 'Assistant'} background child ${routing} approval (${mode}, ${hostConfirmation ? 'host requires user' : report ? 'report requested' : `${count} ${decision} requests`})`, { timeout: 12000 }, async t => {
+  test(`${ordinary ? 'Ordinary conversation' : 'Assistant'} background child ${routing} approval (${mode}, ${quotaWake ? 'retry after quota' : hostConfirmation ? 'host requires user' : report ? 'report requested' : `${count} ${decision} requests`})`, { timeout: 12000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'assistant-approval-'));
     const registry = new ToolRegistry(), sessions = new SessionStore(), tasks = new SubagentTaskStore();
     const startChild = Promise.withResolvers(), finishChild = Promise.withResolvers(), attention = [], approvalIds = new Set(), requests = [];
@@ -137,6 +137,16 @@ for (const { routing = 'parent', mode = 'text', ordinary = false, report = false
         const interaction = notices.find(item => !approvalIds.has(item.interactionId));
         if (interaction) {
           assert.equal(routing, 'parent');
+          if (!ordinary) {
+            assert.equal(request.metadata.assistantReportId, undefined, 'approval wake uses the Assistant conversation');
+            assert.deepEqual(request.tools.map(tool => tool.name), ['subagent']);
+            assert.ok(request.messages.some(message => message.role === 'assistant' && message.content === 'Fixture dispatched.'));
+          }
+          if (quotaWake && request.model === 'fixture' && approvalIds.size === count - 1) {
+            yield { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString(),
+              sequence: 0, kind: 'response_failed', code: 'insufficient_quota', status: 429, retryable: false, message: 'Fixture quota exhausted.' };
+            return;
+          }
           assert.equal(interaction.authority, 'parent_delegate');
           assert.equal(interaction.resources[0].value, 'mcp://fixture/tools/edit_home_component');
           assert.ok(request.messages.find(message => message.name === 'child_interaction').content.includes('report_approval=true'));
@@ -173,6 +183,13 @@ for (const { routing = 'parent', mode = 'text', ordinary = false, report = false
     }
     assert.equal(requests.length, 2);
     startChild.resolve();
+    if (quotaWake) {
+      await until(async () => (await command({ action: 'read' })).canRetry);
+      assert.equal(requests.length, 2 + count, 'quota failure does not cause an automatic resend');
+      assert.equal(executions, count - 1, 'only the unapproved operation remains blocked');
+      assert.deepEqual((await command({ action: 'read' })).reportIssues, []);
+      await command({ action: 'retry', parent: { ...parent, model: 'fixture-recovered' }, profile: assistantProfileSchema.parse({}) });
+    }
     if (hostConfirmation) {
       let pending;
       await until(async () => { pending = (await command({ action: 'read' })).management.permissions[0]; return !!pending; });
@@ -198,7 +215,7 @@ for (const { routing = 'parent', mode = 'text', ordinary = false, report = false
       }
     } else if (!ordinary) await until(async () => !(await command({ action: 'read' })).busy);
     const modelApprovals = routing === 'parent' && !hostConfirmation ? count : 0;
-    assert.equal(requests.length, 2 + modelApprovals + Number(report), 'approval adds one decision request and only an explicitly requested reply');
+    assert.equal(requests.length, 2 + modelApprovals + Number(report) + Number(quotaWake), 'approval adds one decision request and only an explicitly requested reply');
     const task = tasks.list(sessionId)[0];
     const events = host.events(task.childSessionId, task.childTurnId);
     assert.equal(approvalIds.size, modelApprovals);
@@ -222,7 +239,7 @@ for (const { routing = 'parent', mode = 'text', ordinary = false, report = false
     }
     await until(async () => (await visible()).includes('Fixture completion delivered.'));
     assert.deepEqual(await visible(), [...before, 'Fixture completion delivered.']);
-    assert.equal(requests.length, 3 + modelApprovals + Number(report));
+    assert.equal(requests.length, 3 + modelApprovals + Number(report) + Number(quotaWake));
   });
 }
 

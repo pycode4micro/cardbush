@@ -319,6 +319,18 @@ runElectronFixture(app, async () => {
     assert.ok(await read('Math.abs(innerHeight-document.querySelector(".composer-surface").getBoundingClientRect().bottom-20)<1'),'shared bottom inset');
     await click('[data-inspector-toggle]');assert.equal(await read('fixture.inspected'),true);await until('!!document.querySelector(".assistant-view .topbar [data-inspector-toggle][aria-expanded=true]")');
     await read('fixture.inspector(false);void 0');await until('document.querySelector("[data-inspector-toggle]")');
+    const summaryWindowSize = win.getSize();
+    const summaryPanel = '.assistant-view .conversation-work-summary.soft-panel-visible';
+    win.setSize(1417, summaryWindowSize[1]);
+    await until('document.querySelector(".assistant-chat").clientWidth >= 1100');
+    await until(`!!document.querySelector('${summaryPanel}')`);
+    await until(`document.querySelector('.assistant-view .composer-surface').getBoundingClientRect().right <
+      document.querySelector('${summaryPanel}').getBoundingClientRect().left`);
+    await until(`Math.abs(document.querySelector('.assistant-chat').getBoundingClientRect().right -
+      document.querySelector('${summaryPanel}').getBoundingClientRect().right - 16) <= 1`);
+    assert.equal(await read(`document.querySelector('${summaryPanel}').textContent.includes('工作摘要')`), false);
+    win.setSize(...summaryWindowSize);
+    await until('!document.querySelector(".conversation-work-summary")');
     await click('[data-work-summary-toggle]');await until('document.querySelector(".conversation-work-summary.soft-panel-visible")');
     await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));void 0');await until('!document.querySelector(".conversation-work-summary")');
     await fill('.assistant-composer-dock textarea','@网页参考');await until('document.querySelector(".composer-command-palette")?.textContent.includes("网页参考")');
@@ -466,12 +478,18 @@ runElectronFixture(app, async () => {
     const summaryRow = '.work-summary-subagent-task';
     const transcriptRows = 'document.querySelectorAll(".assistant-messages .assistant-message-row").length';
     await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
+    await read('fixture.busy=true;fixture.activity="working";fixture.toolName="await";void 0');
+    await until('document.querySelector(".assistant-messages .assistant-background-progress")?.textContent.includes("子线程已接手")');
+    assert.equal(await read('document.querySelector(".assistant-messages .assistant-typing-bubble")'), null);
+    await read('fixture.busy=false;fixture.activity=undefined;fixture.toolName=undefined;void 0');
+    await until('!document.querySelector(".assistant-messages .assistant-background-progress")');
     assert.equal(await read(`getComputedStyle(${badge}, "::after").animationName`), 'cardbush-spin');
     assert.equal(await read(`${transcriptRows} === document.querySelectorAll(".assistant-messages [data-message-id]").length`), true);
     const rowCount = await read(transcriptRows);
     await click('[data-work-summary-toggle]');
     await until('document.querySelector(".work-summary-subagents .work-summary-count")');
     assert.equal(await read(`document.querySelectorAll("${summaryRow}").length`), 0);
+    assert.equal(await read('document.querySelector(".work-summary-thread-states [data-status=running]").textContent'), '运行中');
     await click('.work-summary-subagents .work-summary-count');
     await until(`document.querySelector("${summaryRow} .work-summary-subagent-status")?.textContent === "运行中"`);
     assert.equal(await read(`document.querySelector("${summaryRow} strong").textContent`), '桌面整理');
@@ -485,6 +503,8 @@ runElectronFixture(app, async () => {
     await read(`fixture.firstSummaryRow = document.querySelector('${summaryRow}'); const first=fixture.tasks[0];fixture.tasks.push({...first,taskId:'task-queued',childTurnId:'child-next-turn',requestPrompt:'用户补充：两台都是 Ubuntu',createdAt:new Date(Date.parse(first.createdAt)+1).toISOString(),raw:{queuedAfterTaskId:first.taskId}});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await read(`fixture.tasks[0]={...fixture.tasks[0],status:'completed',terminal:true};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`document.querySelector("${summaryRow} .work-summary-subagent-status")?.textContent === fixture.uiText("zh")("queue.parentWaitingTurn")`);
+    assert.equal(await read('document.querySelector(".work-summary-thread-states [data-status=queued]").textContent'),
+      await read('fixture.uiText("zh")("automationPanel.queued")'));
     assert.equal(await read(`document.querySelectorAll("${summaryRow}").length`), 1, 'queued continuations share the original child conversation');
     assert.equal(await read(`document.querySelector("${summaryRow}") === fixture.firstSummaryRow`), true);
     assert.equal(await read(`document.querySelector("${summaryRow} strong").textContent`), '桌面整理');
@@ -501,6 +521,8 @@ runElectronFixture(app, async () => {
       createdAt:new Date(Date.parse(fixture.tasks[1].completedAt)+1).toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
     assert.equal(await read(`document.querySelector("${summaryRow} strong").textContent`), '新子任务');
+    assert.deepEqual(await read(`Object.fromEntries([...document.querySelectorAll('.work-summary-thread-states li')]
+      .map(item => [item.dataset.status, item.textContent.trim()]))`), { running: '1 项运行中', completed: '1 项已完成' });
     assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要（1 个子线程运行中或排队）');
     await until('document.querySelector(".work-summary-task-history:popover-open .work-summary-subagent-status.complete")');
     await click('.work-summary-task-history:popover-open .work-summary-subagent-task:has(.work-summary-subagent-status.complete)');
@@ -513,6 +535,8 @@ runElectronFixture(app, async () => {
     await until('document.querySelector(".conversation-work-summary.soft-panel-visible .work-summary-subagents .work-summary-count")');
     assert.equal(await read('document.querySelector(".work-summary-subagents .work-summary-section-title span").textContent'), "2",
       'summary counts both completed child conversations');
+    assert.equal(await read('document.querySelector(".work-summary-thread-states").textContent'), '已完成',
+      'a shared status does not repeat the total');
     assert.equal(await read('document.querySelectorAll(".work-summary-subagent-list .work-summary-subagent-status.complete").length'), 0,
       'the overview shows the count without individual children');
     await click('[data-work-summary-toggle]');

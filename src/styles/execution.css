@@ -736,8 +736,8 @@
 .loop-history-pre-test-summary .conversation-work-summary {
   position: static;
   width: 100%;
-  height: min(720px, calc(100vh - 180px));
-  display: grid;
+  --work-summary-height-limit: calc(100vh - 180px);
+  display: flex;
 }
 
 @media (max-width: 720px) {

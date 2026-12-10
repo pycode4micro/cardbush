@@ -1,0 +1,8 @@
+.child-thread-icon {
+  width: var(--child-thread-icon-size, 14px);
+  height: var(--child-thread-icon-size, 14px);
+  flex-shrink: 0;
+}
+
+.right-inspector-tab-select > .child-thread-icon { --child-thread-icon-size: 13px; }
+.loop-preview-summary-icon > .child-thread-icon { --child-thread-icon-size: 15px; }

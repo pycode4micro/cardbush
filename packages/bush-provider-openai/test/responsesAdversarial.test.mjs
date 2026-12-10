@@ -29,6 +29,22 @@ const round = frames => executeModelRound(provider(frames), request());
 const assistant = result => ({ role: 'assistant', content: result.text, reasoningContent: result.reasoning, toolCalls: result.toolCalls, providerReplay: result.providerReplay });
 const message = (text, id = 'item_text') => ({ type: 'message', id, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] });
 
+test('raw DSML tool markup is rejected across text chunks and terminal snapshots', async () => {
+  const text = '\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="summary_for_user">\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>';
+  const chunks = Array.from(text, delta => ({ type: 'response.output_text.delta', item_id: 'item_text', output_index: 0, delta }));
+  for (const frames of [[terminal([message(text)])], [...chunks, terminal([message(text)])]]) {
+    const result = await round(frames);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error.code, 'provider_tool_markup_as_text');
+    assert.equal(result.text, '');
+    assert.deepEqual(result.toolCalls, []);
+  }
+  const example = 'The raw form is shown for reference.\n\n```xml\n' + text + '\n```';
+  const ordinary = await round([terminal([message(example)])]);
+  assert.equal(ordinary.status, 'completed');
+  assert.equal(ordinary.text, example);
+});
+
 test('adversarial stream variants recover completed function calls exactly once with the real call ID', async t => {
   const call = fn();
   for (const [name, frames] of [

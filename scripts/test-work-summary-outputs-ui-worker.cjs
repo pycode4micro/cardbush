@@ -48,7 +48,9 @@ app.whenReady().then(async () => {
       makeArtifact('封面.png', Buffer.from(image.split(',')[1], 'base64'), 'image')];
     await run(`window.fixtureArtifacts = ${JSON.stringify(artifacts)}; mountFixture({artifacts:fixtureArtifacts})`);
     await waitFor('document.querySelectorAll(".work-summary-file-list button").length === 5', 'five recent outputs');
-    assert.match(await run('document.querySelector(".work-summary-metrics").textContent'), /7 产物/);
+    assert.equal(await run('document.querySelector(".conversation-work-summary").getAttribute("aria-label")'), '工作摘要');
+    assert.equal(await run('document.querySelector(".conversation-work-summary").textContent.includes("工作摘要")'), false);
+    assert.equal(await run('document.querySelector(".work-summary-section.outputs .work-summary-section-title span").textContent'), '7');
     const clickFile = async name => {
       await run(`Array.from(document.querySelectorAll('.work-summary-file-list button')).find(button => button.querySelector('.work-summary-file-name').textContent === ${JSON.stringify(name)}).click()`);
     };
@@ -103,7 +105,9 @@ app.whenReady().then(async () => {
       assert.equal(await run('window.navigation.title'), name);
     }
     await run('mountFixture({artifacts:[],sessionId:"empty",language:"en"})');
-    await waitFor('document.querySelector(".work-summary-empty")?.textContent === "No outputs yet"', 'session switch');
+    await waitFor('document.querySelector(".work-summary-section.outputs .work-summary-empty")?.textContent === "No file outputs yet"', 'session switch');
+    assert.equal(await run('document.querySelector(".work-summary-section.outputs h3").textContent'), 'Recent outputs');
+    assert.equal(await run('document.querySelector(".work-summary-section.outputs .work-summary-section-title > span")'), null, 'no empty output counter');
     assert.equal(await run('document.querySelectorAll(".work-summary-file-list button").length'), 0);
     await run('unmountFixture()');
     assert.deepEqual(errors, []);

@@ -71,6 +71,7 @@ export type AssistantReportIssue = {
   taskIds: string[];
   error: string;
   state?: 'empty_reply' | 'round_limit' | 'failed' | 'interrupted';
+  failureCategory?: import('./modelFailureCategory.js').ModelFailureCategory;
   createdAt?: string;
 };
 /** Historical speech entries were private, including some saved with default visibility. */

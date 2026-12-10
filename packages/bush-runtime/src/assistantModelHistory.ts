@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { modelMessageSchema, type IndividuationSettings, type ModelMessage } from '@cardbush/bush-protocol';
+import { modelFailureCategorySchema, modelMessageSchema, type IndividuationSettings, type ModelFailureCategory, type ModelMessage } from '@cardbush/bush-protocol';
 import { taskResultKey, taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
 import { modelToolCallIds } from './modelReplay.js';
 import { assistantHistoryLocator, checkpointEvidence, type AssistantHistoryEvidence, type ReceiptProjection } from './assistantHistoryProjection.js';
@@ -13,7 +13,7 @@ import { historyMemoryScope, isMemoryHistoryCall, memoryScope, projectMemoryEvid
 const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('append'), messages: z.array(modelMessageSchema), entryIds: z.array(z.string()), taskResults: z.array(taskResultReferenceSchema).default([]), replyInputs: z.array(z.string()).optional(), reportId: z.string().optional(), mainHistory: z.literal(true).optional() }),
   z.object({ type: z.literal('report_state'), id: z.string(), state: z.enum(['empty_reply', 'round_limit', 'failed', 'interrupted', 'closed']),
-    at: z.string().datetime().optional() }),
+    at: z.string().datetime().optional(), category: modelFailureCategorySchema.optional() }),
   z.object({ type: z.literal('report_partition'), id: z.string(), reports: z.array(z.object({
     id: z.string(), inputIds: z.array(z.string()).min(1),
   })).min(2) }),
@@ -27,7 +27,23 @@ const eventSchema = z.discriminatedUnion('type', [
 ]);
 type HistoryEvent = z.infer<typeof eventSchema>;
 export type AssistantReportFailure = Exclude<Extract<HistoryEvent, { type: 'report_state' }>['state'], 'closed'>;
-type Report = { id: string; inputIds: string[]; messages: ModelMessage[]; mainHistory?: true; failure?: AssistantReportFailure; issueAt?: string };
+type Report = { id: string; inputIds: string[]; messages: ModelMessage[]; mainHistory?: true; failure?: AssistantReportFailure; failureCategory?: ModelFailureCategory; issueAt?: string };
+
+export function assistantPublishedReportContent(content: string): ModelMessage {
+  return { role: 'user', name: 'published_report_content', visibility: 'internal', content };
+}
+
+function publishedReportHistory(messages: ModelMessage[]): ModelMessage[] {
+  const [reference, reply] = messages;
+  // Old journals represented the copied report as a synthetic assistant turn.
+  // Project it as a fact at the same index so archived ranges stay valid.
+  if (messages.length === 2 && reference?.role === 'user' && reference.name === 'published_report_reference' &&
+      reference.visibility === 'internal' && reply?.role === 'assistant' && reply.toolCalls.length === 0 &&
+      !reply.providerReplay && !reply.reasoningContent) {
+    return [reference, assistantPublishedReportContent(reply.content)];
+  }
+  return messages;
+}
 
 /** Host-only, append-only model exchanges. UI/voice transcripts are a separate projection. */
 export class AssistantModelHistory {
@@ -107,14 +123,15 @@ export class AssistantModelHistory {
   }
   pendingReports() {
     if (!this.loaded) this.read();
-    return [...this.reports.values()].map(({ id, inputIds, failure, mainHistory, issueAt }) => ({ id, inputIds: [...inputIds], failure, mainHistory, issueAt }));
+    return [...this.reports.values()].map(({ id, inputIds, failure, failureCategory, mainHistory, issueAt }) =>
+      ({ id, inputIds: [...inputIds], failure, ...(failureCategory ? { failureCategory } : {}), mainHistory, issueAt }));
   }
   reportMessages(id: string): ModelMessage[] {
     if (!this.loaded) this.read();
     return structuredClone(this.reports.get(id)?.messages ?? []);
   }
-  settleReport(id: string, state: AssistantReportFailure | 'closed') {
-    if (this.reports.has(id)) this.write({ type: 'report_state', id, state, at: new Date().toISOString() });
+  settleReport(id: string, state: AssistantReportFailure | 'closed', category?: ModelFailureCategory) {
+    if (this.reports.has(id)) this.write({ type: 'report_state', id, state, at: new Date().toISOString(), category });
   }
   partitionReport(id: string, reports: Array<{ id: string; inputIds: string[] }>) {
     this.write({ type: 'report_partition', id, reports });
@@ -197,6 +214,7 @@ export class AssistantModelHistory {
       if (event.state === 'closed') this.reports.delete(event.id);
       else if (report) {
         report.failure = event.state;
+        report.failureCategory = event.category;
         report.issueAt = event.at;
       }
       return;
@@ -208,6 +226,7 @@ export class AssistantModelHistory {
       // attributed to an individual assignment by the original notice IDs.
       for (const report of event.reports) this.reports.set(report.id, {
         ...report, messages: [], failure: (report.id === event.id ? original?.failure : undefined) ?? 'interrupted',
+        failureCategory: report.id === event.id ? original?.failureCategory : undefined,
         issueAt: report.id === event.id ? original?.issueAt : undefined,
       });
       return;
@@ -221,7 +240,7 @@ export class AssistantModelHistory {
         this.reports.set(event.reportId, report);
       }
       if (!event.reportId || event.mainHistory) {
-        this.records.push(...event.messages);
+        this.records.push(...publishedReportHistory(event.messages));
         if (!event.reportId && event.replyInputs !== undefined) this.activeReplyInputs = [...event.replyInputs];
       }
       for (const reference of event.taskResults) this.taskResults.set(taskResultKey(reference), reference);

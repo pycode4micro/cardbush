@@ -1,13 +1,14 @@
 import { uiText } from '../../i18n';
 import { ConversationHostContext } from '../conversationHost';
 import { useContext, useEffect, useState, type ReactNode } from 'react';
-import { CheckCircle2, ChevronRight, CircleStop, GitFork, LoaderCircle, TriangleAlert, Images } from 'lucide-react';
+import { CheckCircle2, ChevronRight, CircleStop, LoaderCircle, TriangleAlert, Images } from 'lucide-react';
 import type { AppLanguage, ChatMessage, ChatToolArtifact, ChatToolExecution } from '../../types';
 import { fetchRuntimeTurnToolExecutionDetails } from '../../backend/api';
 import { mediaPresentationKey, ToolMediaContext } from '../chatMessages/mediaPresentation';
 import { isDefinitionActivity, toolAgentActivity } from '../team/toolAgentActivity';
 import { RegistrationPreviews } from '../team/RegistrationPreviews';
 import { LoopPreviewGroup } from './LoopPreviewGroup';
+import { ChildThreadIcon } from '../subagents/ChildThreadIcon';
 import { openWorkSummaryInspector } from '../subagents/subagentObservabilityEvents';
 import { subagentTaskPresentation, subagentTaskTitle } from '../subagents/subagentTaskPresentation';
 import { useLoopSubagentTasks } from '../subagents/useLoopSubagentTasks';
@@ -129,7 +130,7 @@ export function LoopExecutionPreviews({ executions, message, language, active }:
         running ? (uiText(language)('common.running')) : failed ? (uiText(language)('loopExecutionPreviews.failed')) :
         stopped ? (uiText(language)('automationPanel.stopped')) : returnedStatus === 'completed' ? (uiText(language)('automationPanel.completed')) : (uiText(language)('loopExecutionPreviews.dispatched'));
       const title = task ? subagentTaskTitle(task, language) : typeof member?.agentName === 'string' ? member.agentName : activity?.name || activity?.id || uiText(language)('subagentConversation.childThread');
-      const Icon = running ? LoaderCircle : failed ? TriangleAlert : stopped ? CircleStop : task?.status === 'completed' || returnedStatus === 'completed' ? CheckCircle2 : GitFork;
+      const Icon = running ? LoaderCircle : failed ? TriangleAlert : stopped ? CircleStop : task?.status === 'completed' || returnedStatus === 'completed' ? CheckCircle2 : ChildThreadIcon;
       agentRows.set(key, <button key={key} type="button" className="tool-preview-card loop-subagent-preview"
         data-execution-id={execution.id} data-task-id={taskId || undefined} disabled={!task} title={`${title} · ${status}`}
         onClick={() => task && openSummary({ kind: 'subagent-task', sessionId, task, title })}>
@@ -148,7 +149,7 @@ export function LoopExecutionPreviews({ executions, message, language, active }:
   ].filter(Boolean).join(' · ');
   return <div className="loop-execution-previews" aria-label={uiText(language)('loopExecutionPreviews.executionPreviews')}>
     <RegistrationPreviews executions={hydrated} sessionId={sessionId} language={language} />
-    {agentRows.size > 0 && <LoopPreviewGroup kind="subagent" icon={<GitFork size={15} />}
+    {agentRows.size > 0 && <LoopPreviewGroup kind="subagent" icon={<ChildThreadIcon />}
       label={uiText(language)('loopExecutionPreviews.subagents', { value1: agentRows.size })}
       status={statusLabel(runningAgents, failedAgents)}>
       {[...agentRows.values()]}

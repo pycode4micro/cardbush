@@ -48,6 +48,19 @@ function fixture(t, provider, delegate = async () => ({ status: 'accepted' }), c
   return { root, create };
 }
 
+test('Assistant records the structured provider failure without retaining provider prose in diagnostics', async t => {
+  const diagnostics = [];
+  const eventLog = new InMemoryRuntimeEventLog({ persistence: { load: () => [], append: value => diagnostics.push(value) } });
+  const app = fixture(t, { async *stream(request) {
+    yield event(request, 0, 'response_failed', { code: 'invalid_request_error', message: 'Gateway validation detail', status: 400, retryable: false });
+  } }, undefined, undefined, undefined, eventLog).create();
+  app.send('gateway-failure');
+  await until(() => !app.read().busy);
+  const diagnostic = diagnostics.find(value => value.kind === 'turn_terminal');
+  assert.equal(diagnostic?.payload.status, 'failed');
+  assert.deepEqual(diagnostic.payload.details, { providerFailure: { code: 'invalid_request_error', status: 400 } });
+});
+
 for (const protocol of ['chat', 'responses']) test(`${protocol}: settings and reply route change without replacing the Assistant's cached prefix`, async t => {
   const requests = [];
   let preferredName = 'Lin';
@@ -197,10 +210,24 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: a late report a
   assert.equal(params(latest).prompt_cache_key, params(requests[1]).prompt_cache_key);
   assert.equal(restarted.journal.readCacheChain(id).requestOrdinal, 3);
   assert.deepEqual(latest.messages.slice(-5).map(message => message.name ?? message.content), [
-    'Foreground reply.', 'published_report_reference', published.content, 'turn_runtime_context', 'later-user-message',
+    'Foreground reply.', 'published_report_reference', 'published_report_content', 'turn_runtime_context', 'later-user-message',
   ]);
+  assert.deepEqual(latest.messages.at(-3), { role: 'user', name: 'published_report_content',
+    visibility: 'internal', content: published.content });
   assert.ok(!latest.messages.some(message => message.name === 'background_task_result' ||
     message.role === 'tool' && message.toolCallId === 'private-inspection'));
+});
+
+test('legacy published report pairs replay as internal facts at their original indices', t => {
+  const f = fixture(t, { async *stream() { assert.fail('no inference required'); } });
+  const { journal } = f.create();
+  const reference = { role: 'user', name: 'published_report_reference', visibility: 'internal', content: '{"responseTo":["original"]}' };
+  const reply = { role: 'assistant', content: 'Previously sent report.', toolCalls: [] };
+  journal.modelHistory(id).append([reference, reply], ['old-report']);
+  const replay = new ConversationJournal(f.root).modelHistory(id).read();
+  assert.equal(replay.messages.length, 2);
+  assert.deepEqual(replay.messages, [reference, { role: 'user', name: 'published_report_content', visibility: 'internal', content: reply.content }]);
+  assert.ok(replay.entryIds.has('old-report'));
 });
 
 test('a same-task result received during a foreground tool travels with its receipt into the next request', async t => {

@@ -1852,9 +1852,10 @@ export function ChatPanel({
     ],
   );
 
+  const summaryAvailable = workSummaryAvailable && !embedded && !progressive && !loading && !showWelcome && renderMessages.length > 0;
   const { showWorkSummary, workSummaryDocked, workSummaryAnchorRight, workSummaryPresence,
     toggleWorkSummary, workSummaryHoverProps, workSummaryPanelProps, keepWorkSummaryOpenUntil } =
-    useConversationWorkSummary(chatBodyRef, activeConversationId, inspectorOpen);
+    useConversationWorkSummary(chatBodyRef, activeConversationId, inspectorOpen, summaryAvailable);
   const openChangeReview = useCallback((filePath?: string) => {
     onOpenChangeReview(filePath);
   }, [onOpenChangeReview]);
@@ -2002,9 +2003,7 @@ export function ChatPanel({
         workspaceControl={headerActions}
         actionsTarget={headerActionsTarget}
         showActionTooltips={Boolean(headerActionsTarget)}
-        onToggleWorkSummary={workSummaryAvailable && renderMessages.length > 0
-          ? toggleWorkSummary
-          : undefined}
+        onToggleWorkSummary={summaryAvailable ? toggleWorkSummary : undefined}
         onToggleInspector={onToggleInspector}
       />}
       {notice && (

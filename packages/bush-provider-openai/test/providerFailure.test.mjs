@@ -89,6 +89,8 @@ test('HTTP and SDK stream errors honor typed quota, status and auth facts, never
   for (const SDK of [OpenAI, Anthropic]) {
     for (const [status, body, retryable, expectedStatus] of [
       [429, { type: 'insufficient_quota' }, false, 429],
+      [429, { type: 'credit_balance_exhausted' }, false, 429],
+      [undefined, { type: 'credit_balance_exhausted' }, false, undefined],
       [429, { type: 'GoUsageLimitError', metadata: { limitName: 'monthly' } }, false, 429],
       [undefined, { type: 'GoUsageLimitError' }, false, undefined],
       [429, { type: 'rate_limit_error' }, true, 429],

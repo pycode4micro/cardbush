@@ -51,6 +51,9 @@ assert.ok(unknownFailure.technicalDetails.includes('Unexpected upstream failure'
 assert.match(modelFailurePresentation('invalid_request_error', 'Invalid parameters', 'zh', 400).detail, /请求参数/);
 assert.match(modelFailurePresentation('rate_limit_exceeded', 'Rate limited', 'zh', 429).detail, /限制了请求/);
 assert.match(modelFailurePresentation('insufficient_quota', 'Quota exhausted', 'zh', 429).detail, /额度或计费/);
+assert.match(modelFailurePresentation('credit_balance_exhausted', 'Provider credit exhausted', 'en', 200).detail, /quota or active billing/i);
+assert.match(modelFailurePresentation('provider_tool_markup_as_text', '', 'zh').detail, /工具.*正文/);
+assert.match(modelFailurePresentation('unknown_vendor_error', 'insufficient_quota', 'zh', 429).detail, /限制了请求/);
 const legacyPlanNotice = modelFailurePresentation('open_task_plan_not_resolved', '', 'zh');
 assert.equal(legacyPlanNotice.tone, 'neutral');
 assert.equal(legacyPlanNotice.title, '计划仍有未完成标记');
