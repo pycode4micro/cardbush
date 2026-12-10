@@ -145,7 +145,7 @@ cardbush worker add --name Worker-A --url http://127.0.0.1:4780 --token-file /pa
 cardbush worker list
 ```
 
-CardBush App 在「Team → 员工 → 远程执行服务」添加连接并注册角色。CLI 与 App 目前各自保管连接；在执行父任务的宿主上注册，不跨宿主复制凭据。上面的回环 URL 仅用于服务所在主机；另一台机器上的 `127.0.0.1` 不指向服务器。跨机器优先使用 App 内置 SSH 连接，或 HTTPS 反向代理；手动转发仅按[网络接入](agent-network-security.md)的适用场景使用。直接运行 `cardbush` 始终使用所在主机的本机 Runtime，与独立 HTTP 服务的会话库分开；不再通过聊天参数 `--url` / `--token-file` 切换主助手。角色注册与消息交互见[远程 worker](remote-workers.md)。
+CardBush App 在「Team → Agent 配置 → 远程执行服务」添加连接并注册角色。CLI 与 App 目前各自保管连接；在执行父任务的宿主上注册，不跨宿主复制凭据。上面的回环 URL 仅用于服务所在主机；另一台机器上的 `127.0.0.1` 不指向服务器。跨机器优先使用 App 内置 SSH 连接，或 HTTPS 反向代理；手动转发仅按[网络接入](agent-network-security.md)的适用场景使用。直接运行 `cardbush` 始终使用所在主机的本机 Runtime，与独立 HTTP 服务的会话库分开；不再通过聊天参数 `--url` / `--token-file` 切换主助手。角色注册与消息交互见[远程 worker](remote-workers.md)。
 
 默认不安装、同步或修复第三方插件。用户单独要求插件操作时才阅读 [插件管理](plugin-management.md)，按插件自己的说明处理依赖。第三方插件是否全部就绪，不是核心安装的前置条件。
 

@@ -57,7 +57,7 @@ run(['--test', 'scripts/test-code-rendering.mjs', 'scripts/test-diff-syntax-cont
 run(['--test', 'scripts/test-permission-modes.mjs']);
 run(['--test', 'scripts/test-sandbox-setup.mjs']);
 run(['--test', 'scripts/test-runtime-startup-races.mjs']);
-run(['--test', '--test-timeout=45000', 'scripts/test-agent-service.mjs']);
+run(['--test', '--test-timeout=45000', 'scripts/test-agent-service.mjs', 'scripts/test-agent-thread-handoff.mjs']);
 run(['--test', 'scripts/test-guidance-queue-lock.mjs', 'scripts/test-agent-transcript.mjs']);
 run(['--test', 'scripts/test-ui-localization.mjs']);
 run(['--test', '--test-timeout=45000', 'scripts/test-agent-shared-configuration.mjs']);

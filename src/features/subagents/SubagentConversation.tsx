@@ -1,7 +1,6 @@
 import { uiText } from '../../i18n';
 import { childAgentAssignmentText, PERSONAL_ASSISTANT_SESSION, readUserPrompt, remoteObservationSchema, type UserPromptInput } from '@cardbush/bush-protocol';
 import { createPortal } from 'react-dom';
-import { EmployeeIcon, employeeTaskTitle, isEmployeeTask } from '../team/employeePresentation';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, CircleStop, LoaderCircle, RefreshCw, TriangleAlert } from 'lucide-react';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '@cardbush/bush-product-agent';
@@ -23,7 +22,7 @@ import { changeReportsFromMessages, type ConversationChangeReport } from '../too
 import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { useConversationViewState, conversationViewKey } from '../../shared/conversationViewState';
 import { subagentConversationBackend } from './subagentConversationBackend';
-import { isQueuedSubagentTask, subagentTaskPresentation } from './subagentTaskPresentation';
+import { isQueuedSubagentTask, subagentConfigurationLabel, subagentTaskPresentation, subagentTaskTitle } from './subagentTaskPresentation';
 import { subagentModelConfig, type SubagentExecutionModel } from './subagentConversationModel';
 import './subagent-conversation.css';
 import './subagent-activity.css';
@@ -185,20 +184,30 @@ export function SubagentConversationView({ task, language, active, refresh, refr
   const selectedModel = models.find(model => model.id === chat.selectedModel);
   const refreshAll = async () => { await refresh(); await chat.refreshActiveSession({ silent: true }); };
   const workspaceRoot = chat.activeConversation ? conversationWorkspaceRoot(chat.activeConversation) : undefined;
+  const t = uiText(language);
+  const title = subagentTaskTitle(task, language);
+  const configuration = subagentConfigurationLabel(task, language, chat.activeConversation?.metadata?.registeredAgent);
+  const location = t(task.remote || host?.environmentId ? 'subagentConversation.remoteHost' : 'remoteWorkers.local');
   return <ConversationHostContext.Provider value={host}>
     <ConversationMessageTargetContext.Provider value={`${backend.scope}:${sessionId}`}>
     <WorkspaceChangeStateContext.Provider value={{ states: emptyStates, busy: busy || !!reverting }}>
     <ImageGalleryProvider sessionId={host?.id ?? sessionId} messages={messages} workspaceRoot={workspaceRoot} language={language}>
-    <section className="subagent-conversation" aria-label={isEmployeeTask(task) ? (uiText(language)('subagentConversation.employeeConversation')) : (uiText(language)('subagentConversation.subagentConversation'))}>
+    <section className="subagent-conversation" aria-label={t('subagentConversation.childThread')}>
       <header className="subagent-conversation-heading">
         <span className={`subagent-inspector-state ${status.tone}`}>
-          {displayedStatus === 'running' ? <LoaderCircle className="subagent-activity-spinner"/> : isEmployeeTask(task) ? <EmployeeIcon/> : displayedStatus === 'failed' ? <TriangleAlert/> : displayedStatus === 'stopped' ? <CircleStop/> : <CheckCircle2/>}
+          {displayedStatus === 'running' ? <LoaderCircle className="subagent-activity-spinner"/> : displayedStatus === 'failed' ? <TriangleAlert/> : displayedStatus === 'stopped' ? <CircleStop/> : <CheckCircle2/>}
         </span>
-        <div><strong title={employeeTaskTitle(task, language)}>{employeeTaskTitle(task, language)}</strong><small>{isEmployeeTask(task) ? (uiText(language)('subagentConversation.employeeTaskConversation')) : (uiText(language)('subagentConversation.childOfTheParentAgent'))} · {status.label}</small></div>
+        <div><strong title={title}>{title}</strong><small>{t('subagentConversation.threadStatus', { status: status.label })}</small>
+          <dl className="subagent-thread-facts">
+            {configuration && <div><dt>{t('teamWorkspace.agents')}</dt><dd>{configuration}</dd></div>}
+            {executionModel && <div><dt>{t('subagentConversation.executionModel')}</dt><dd>{executionModel.model}</dd></div>}
+            <div><dt>{t('remoteWorkers.execution')}</dt><dd>{location}</dd></div>
+          </dl>
+        </div>
         <button type="button" disabled={refreshing} title={uiText(language)('subagentConversation.refreshConversation')} onClick={() => void refreshAll().catch(error => setError(String(error)))}><RefreshCw className={refreshing ? 'subagent-activity-spinner' : undefined}/></button>
       </header>
       <ChatPanel embedded welcomeEnabled={false} workSummaryAvailable={false}
-        language={language} theme={theme} title={employeeTaskTitle(task, language)} sidebarCollapsed windowMaximized={false} inspectorOpen={false} onToggleInspector={() => openReview()}
+        language={language} theme={theme} title={title} sidebarCollapsed windowMaximized={false} inspectorOpen={false} onToggleInspector={() => openReview()}
         activeConversationId={host?.id ?? sessionId} activeProjectDir={workspaceRoot}
         projectPathAliases={[]} selectedProjectDir="" availableProjects={[]} onWelcomeProjectChange={nothingAsync}
         messages={messages} changeReports={reports} activeTurnId={chat.activeTurnId}

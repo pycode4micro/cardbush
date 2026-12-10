@@ -21,7 +21,7 @@ export const storedWebhookBindingSchema = z.union([
   z.object({ kind: z.literal('friends'), sessionId: z.literal(FRIENDS_SESSION), title: bindingFields.title }).strict(),
 ]);
 export type WebhookResult = { status: 'completed' | 'failed' | 'interrupted' | 'stopped'; reply: string; errorCode?: string; errorMessage?: string };
-export type WebhookRuntime = { command(kind: string, payload: unknown): Promise<any>;
+export type WebhookRuntime = { command(kind: string, payload: unknown, signal?: AbortSignal): Promise<any>;
   prepareParent?(parent: RuntimeSessionTurnRequest, signal: AbortSignal): Promise<RuntimeSessionTurnRequest> };
 
 /** Saved connections keep model identities, not a live worker's credential registry. */

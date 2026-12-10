@@ -38,10 +38,7 @@ export function subagentConversationBackend({ base = localConversationBackend, r
     } }),
     streamChat: async request => {
       await requireContinuation(request.signal);
-      return base.streamChat({ ...request, onStart: start => {
-        onExecutionModel?.({ model: request.model, modelConfigId: request.modelConfig?.id, turnId: start.turnId });
-        request.onStart?.(start); onSubmitted();
-      },
+      return base.streamChat({ ...request, onStart: start => { request.onStart?.(start); onSubmitted(); },
         onContextWindowUsage: usage => {
           if (usage.sessionId === sessionId && usage.model) onExecutionModel?.({ model: usage.model, turnId: usage.turnId });
           request.onContextWindowUsage?.(usage);

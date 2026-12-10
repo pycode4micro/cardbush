@@ -80,7 +80,8 @@ export async function packageNpm(root, output, { npmCli = process.env.npm_execpa
   if (!info || basename(info.filename) !== info.filename || !info.filename.endsWith('.tgz')) throw new Error('Unexpected npm pack result.');
   try {
     const files = new Set(info.files.map(file => file.path));
-    for (const entry of ['bin/cardbush.mjs', 'bin/cardbush-agent.mjs', 'dist-electron/agentChatCli.mjs', 'dist-electron/agentServiceCli.mjs']) {
+    for (const entry of ['bin/cardbush.mjs', 'bin/cardbush-agent.mjs', 'dist-electron/agentChatCli.mjs', 'dist-electron/agentServiceCli.mjs',
+      'dist-electron/agentThreadCli.mjs', 'dist-electron/agentThreadTransport.mjs']) {
       if (!files.has(entry)) throw new Error(`npm omitted a required entry point: ${entry}`);
     }
     for (const dependency of internal) {

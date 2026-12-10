@@ -24,11 +24,12 @@ app.whenReady().then(async () => {
     await until('document.querySelectorAll(".loop-registration-preview").length===4');
     assert.deepEqual(await read('[...document.querySelectorAll(".loop-registration-preview strong")].map(node=>node.textContent)'), ['策划','关键词分析师','编辑','品牌宣传团队']);
     assert.equal(await read('document.querySelectorAll(".loop-subagent-preview, .work-summary-subagents").length'), 0);
-    assert.equal(await read('document.querySelectorAll(".loop-employee-registration-previews .lucide-contact-round").length'), 4);
+    assert.equal(await read('document.querySelectorAll(".loop-employee-registration-previews .lucide-bot").length'), 4);
     assert.equal(await read('document.querySelectorAll(".loop-registration-preview:disabled").length'), 0);
     assert.deepEqual(await read('[reads.length,taskReads,detailReads]'), [0,0,0], 'history summary is sufficient; no configuration or task scans');
     await click('.loop-employee-registration-previews .loop-registration-preview');
     await until('document.querySelector(".agent-definition-inspector dd")?.textContent === "employee-0"');
+    assert.equal(await read('document.querySelector(".agent-definition-inspector").getAttribute("aria-label")'), 'Agent 配置详情');
     assert.doesNotMatch(await read('document.querySelector(".agent-definition-inspector").innerText'), /长期记忆|Long-term memory/);
     assert.equal(await read('openedTab.kind'), 'agent-definition');
     assert.deepEqual(await read('reads[0]'), {kind:'runtime.agent_registry',payload:{action:'get',agent_id:'employee-0'}});
@@ -56,13 +57,24 @@ app.whenReady().then(async () => {
     await until('document.querySelector(".agent-definition-inspector dd")?.textContent === "employee-0"');
     assert.equal(await read('disposals'), 0, 'definition inspectors borrow the current host runtime');
     await read('setMode("mixed")');
-    await until('document.querySelectorAll(".loop-employee-previews .loop-subagent-preview:not(:disabled)").length===1');
+    await until('document.querySelectorAll(".loop-subagent-previews .loop-subagent-preview:not(:disabled)").length===3');
+    assert.equal(await read('document.querySelectorAll(".loop-subagent-previews").length'), 1);
+    assert.deepEqual(await read('[...document.querySelectorAll(".loop-subagent-previews .loop-subagent-preview")].map(button=>button.dataset.taskId).sort()'),
+      ['employee-task', 'fork-task', 'parallel-task']);
     await until('document.querySelector(".work-summary-team-runs .work-summary-count span")?.textContent==="2"');
-    assert.equal(await read('document.querySelector(".work-summary-subagents .work-summary-count span").textContent'), '2');
+    assert.equal(await read('document.querySelector(".work-summary-subagents .work-summary-count span").textContent'), '3');
     assert.equal(await read('document.querySelectorAll(".work-summary-subagent-task").length'), 0);
     await click('.work-summary-subagents .work-summary-count');
-    await until('document.querySelectorAll(".work-summary-subagents :popover-open .work-summary-subagent-task").length===2');
-    await click('.work-summary-subagents :popover-open header button');
+    await until('document.querySelectorAll(".work-summary-subagents :popover-open .work-summary-subagent-task").length===3');
+    const sameNameRows = '[...document.querySelectorAll(".work-summary-subagents :popover-open .work-summary-subagent-task")].filter(button=>button.querySelector("strong").textContent==="策划")';
+    assert.equal(await read(sameNameRows + '.length'), 2, 'independent threads from the same saved configuration stay separate');
+    await read(`${sameNameRows}.find(button=>button.querySelector(".work-summary-subagent-status").textContent==="运行中").click()`);
+    assert.equal(await read('opened.task.taskId'), 'employee-task', 'continuing a thread preserves its original open target');
+    assert.equal(await read('opened.task.status'), 'running');
+    await click('.work-summary-subagents .work-summary-count');
+    await until(sameNameRows + '.length===2');
+    await read(`${sameNameRows}.find(button=>button.textContent.includes("同一配置的独立派发")).click()`);
+    assert.equal(await read('opened.task.childSessionId'), 'parallel-session');
     await click('.work-summary-team-runs .work-summary-count');
     await until('document.querySelectorAll(".work-summary-run").length===2');
     assert.equal(await read('document.querySelectorAll(".work-summary-run:first-child svg g").length'), 3);
@@ -75,7 +87,7 @@ app.whenReady().then(async () => {
     await click('.work-summary-run details summary');
     await click('.work-summary-run li button');
     assert.equal(await read('opened.task.childSessionId'), 'member-session');
-    await click('.loop-employee-previews .loop-subagent-preview');
+    await click('.loop-subagent-previews .loop-subagent-preview[data-task-id="employee-task"]');
     assert.equal(await read('opened.kind'), 'subagent-task');
     assert.equal(await read('opened.task.agentName'), '策划');
     await read('setMode("failed")'); await frame();
@@ -93,7 +105,7 @@ app.whenReady().then(async () => {
     assert.equal(await read('document.documentElement.scrollWidth<=innerWidth'), true, 'narrow details and cards do not overflow');
     writeFileSync(resolve('tmp/agent-registration-narrow.png'), (await win.webContents.capturePage()).toPNG());
     assert.deepEqual(errors, []);
-    console.log('Agent registration UI passed: history/live identity, separate summary groups, employee icons, clickable host-scoped definition/team/member details, actual runs, failed/deleted definitions, themes and narrow layout.');
+    console.log('Agent registration UI passed: history/live identity, child thread grouping, configuration icons, clickable host-scoped definition/team/member details, actual runs, failed/deleted definitions, themes and narrow layout.');
     clearTimeout(deadline); win.destroy(); app.exit(0);
   } catch (error) { console.error(error, errors); clearTimeout(deadline); win.destroy(); app.exit(1); }
 });

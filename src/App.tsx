@@ -30,7 +30,6 @@ import { BrowserTabAudioButton } from './features/browser/BrowserTabAudioButton'
 import { BrowserSiteIcon } from './features/browser/BrowserSiteIcon';
 import { useBrowserTabReferences } from './features/browser/useBrowserTabReferences';
 import { openBrowserTabReference } from './features/browser/browserTabReferences';
-import { EmployeeIcon, isEmployeeTask } from './features/team/employeePresentation';
 import { newBrowserTab } from './features/browser/browserStartPage';
 import { BrowserMenu } from './features/browser/BrowserMenu';
 import { BrowserInstallButton } from './features/browser/BrowserInstallButton';
@@ -2442,9 +2441,9 @@ function CardbushApp() {
                                     : tab.kind === 'history'
                                       ? <Clock3 size={13} aria-hidden="true" />
                                       : tab.kind === 'agent-definition'
-                                        ? tab.detail.entity === 'employee' ? <EmployeeIcon size={13} /> : <UsersRound size={13} />
+                                        ? tab.detail.entity === 'employee' ? <Bot size={13} /> : <UsersRound size={13} />
                                       : tab.kind === 'subagent'
-                                        ? isEmployeeTask(tab.detail.task) ? <EmployeeIcon size={13} /> : <Bot size={13} aria-hidden="true" />
+                                        ? <Bot size={13} aria-hidden="true" />
                                         : <ShadowCloneIcon size={13} />}
                                 <span className="right-inspector-tab-title">{label}</span>
                               </button>

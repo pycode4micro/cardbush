@@ -4,6 +4,7 @@ import { readFile, writeFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { AgentService } from './agentService.mjs';
 import { serveAgentHttp } from './agentServer.mjs';
+import { openAgentThreadSocket } from './agentThreadTransport.mjs';
 import { verifyAgentBundledAssets, verifyAgentBundledMcp } from './agentBundledAssets.mjs';
 import { claimAgentDataDirectory } from './agentLocalRuntime.mjs';
 import { AgentChatDiagnostics } from './agentChatDiagnostics.mjs';
@@ -74,10 +75,11 @@ Use HTTPS or an SSH tunnel for remote connections. Tokens are never printed.
   const background = process.connected;
   const diagnostics = background ? new AgentChatDiagnostics(join(dataRoot, 'logs', 'service.log')) : undefined;
   let service: AgentService | undefined, listener: Awaited<ReturnType<typeof serveAgentHttp>> | undefined;
+  let closeAgentThreads: (() => Promise<void>) | undefined;
   let record: ServiceProcess | undefined, ready = false, abandoned = false, stopping: Promise<void> | undefined;
   const close = () => stopping ??= (async () => {
     try {
-      const results = await Promise.allSettled([listener?.close(), service?.close()]);
+      const results = await Promise.allSettled([listener?.close(), closeAgentThreads?.(), service?.close()]);
       const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
       if (failures.length) throw new AggregateError(failures, 'Service cleanup failed.');
     }
@@ -97,6 +99,16 @@ Use HTTPS or an SSH tunnel for remote connections. Tokens are never printed.
       env: { ...(values.sandbox ? { CARDBUSH_EXECUTION_SANDBOX: values.sandbox } : {}),
         ...(values['sandbox-network'] ? { CARDBUSH_SANDBOX_NETWORK: values['sandbox-network'] } : {}) } });
     await service.inspectDesktop();
+    const ownerService = service;
+    if (service.info().capabilities.workerInteraction) {
+      closeAgentThreads = await openAgentThreadSocket(dataRoot, (kind, payload, signal) => ownerService.call('runtime.command', { kind, payload }, signal))
+        .catch((error: NodeJS.ErrnoException) => {
+          const detail = `Agent thread STDIO unavailable: ${error.code ?? error.name}\n`;
+          if (diagnostics) diagnostics.write('stderr', detail);
+          else process.stderr.write(detail);
+          return undefined;
+        });
+    }
     const tokenPath = join(dataRoot, 'access-token');
     let token = process.env.CARDBUSH_AGENT_TOKEN?.trim();
     if (!token) {

@@ -6,6 +6,10 @@
 .subagent-conversation-heading > div { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .subagent-conversation-heading strong { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subagent-conversation-heading small { color: var(--text-soft); font-size: 11px; }
+.subagent-thread-facts { display: flex; flex-wrap: wrap; gap: 3px 12px; margin: 0; color: var(--text-soft); font-size: 11px; }
+.subagent-thread-facts div { display: flex; gap: 4px; min-width: 0; }
+.subagent-thread-facts dt { flex: none; }
+.subagent-thread-facts dd { min-width: 0; margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .subagent-conversation-heading button { display: grid; place-items: center; width: 28px; height: 28px; background: transparent; color: var(--text-soft); border: 0; border-radius: 6px; }
 .subagent-conversation-heading button:hover { background: var(--surface-strong); }
 .subagent-conversation > .chat-panel { flex: 1; min-width: 0; min-height: 0; width: 100%; border: 0; border-radius: 0; --chat-track-width: 704px; --chat-table-width: 908px; --chat-inline-gutter: 16px; }

@@ -39,6 +39,9 @@ window.rawTask=(employee)=>({protocol:'bush.subagent_task.v1',taskId:employee?'e
   childSessionId:employee?'employee-session':'fork-session',childTurnId:'child-turn',prompt:'完成文案',inheritContext:!employee,inheritedMessageCount:0,
   ...(employee?{agentProfileId:'registered:employee-0',agentName:'策划'}:{}),status:'completed',finalResponse:'已完成',errorMessage:'',usage:{},createdAt:now,updatedAt:now,revision:1});
 const memberTask={...rawTask(true),taskId:'member-task',childSessionId:'member-session',teamMemberId:'step-0'};
+const parallelTask={...rawTask(true),taskId:'parallel-task',childSessionId:'parallel-session',prompt:'同一配置的独立派发'};
+const continuation={...rawTask(true),taskId:'continued-task',childTurnId:'continued-turn',resumedFromTaskId:'employee-task',
+  status:'running',finalResponse:'',createdAt:new Date(Date.parse(now)+1000).toISOString(),updatedAt:new Date(Date.parse(now)+1000).toISOString()};
 window.overviewCalls=[];
 window.client={command:async (command,decode)=>{
   if(command.kind==='runtime.team_workflow' && command.payload.action==='run_overviews'){
@@ -55,13 +58,18 @@ window.client={command:async (command,decode)=>{
   if(command.payload.action!=='get') throw Error('Unexpected bulk read');
   const value=command.kind==='runtime.agent_registry'?roles.find(role=>role.definition.id===command.payload.agent_id):team;
   if(window.missing || !value) throw Error('Definition is unavailable.'); return decode(structuredClone(value));},
-  listSubagentTasks:async()=>{taskReads++;return [rawTask(true),rawTask(false),memberTask];},getSubagentTask:async({taskId})=>rawTask(taskId==='employee-task')};
+  listSubagentTasks:async()=>{taskReads++;return [continuation,parallelTask,rawTask(true),rawTask(false),memberTask];},getSubagentTask:async({taskId})=>rawTask(taskId==='employee-task')};
 const root=createRoot(document.getElementById('root'));
 function Fixture(){
   const [mode,setMode]=useState('history'), [opened,setOpened]=useState(), [language,setLanguage]=useState('zh');
   window.setMode=setMode;window.setLanguage=setLanguage; window.closeDetail=()=>setOpened(undefined);
   const records=[...registrationRecords];
-  if(mode==='mixed') for(const employee of [true,false]) {const task=rawTask(employee); records.push(record(task.taskId,'subagent',employee?{agent_id:'employee-0'}:{},task));}
+  if(mode==='mixed') {
+    const original=rawTask(true), fork=rawTask(false), saved={agent_id:'employee-0'};
+    records.push(record(original.taskId,'subagent',saved,original),record(fork.taskId,'subagent',{},fork),
+      record(parallelTask.taskId,'subagent',saved,parallelTask),
+      record('replayed-dispatch','subagent',saved,original));
+  }
   if(mode==='failed') records.push(record('failed-save','subagent',{action:'save',agent:{id:'bad',name:'失败员工'}},undefined,'failed'));
   const executions=records.map(record=>runtimeHistoryToolExecution(mode==='live'?record:toolExecutionSummarySchema.parse({
     ...record,protocol:'bush.tool_execution_summary.v1',toolCall:{protocol:record.toolCall.protocol,id:record.toolCall.id,name:record.toolCall.name},

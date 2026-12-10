@@ -1,10 +1,9 @@
 import { uiText } from '../../i18n';
 import { useMemo } from 'react';
-import { Check, Circle, LoaderCircle, OctagonAlert, Square } from 'lucide-react';
+import { Bot, Check, Circle, LoaderCircle, OctagonAlert, Square } from 'lucide-react';
 import type { RegisteredAgent, TeamRun, TeamWorkflow } from '@cardbush/bush-protocol';
 import { MdGraphCanvas } from '../mdPresentation/MdGraphCanvas';
 import type { MdPosition } from '../mdPresentation/markdownGraph';
-import { EmployeeIcon } from './employeePresentation';
 import { teamGraphDocument, teamStatusLabel, teamDeliveryLabel } from './teamFlowGraph';
 import '../mdPresentation/md-presentation.css';
 
@@ -19,7 +18,7 @@ export function TeamFlowDiagram({ workflow, run, agents, selectedId, onSelect, l
   return <div className="team-flow-viewport md-presentation" aria-label={uiText(language)('teamFlowDiagram.workflowDiagram')}>
     <MdGraphCanvas key={run?.id ?? workflow.id} document={document} selectedId={selectedId} onSelect={onSelect} language={language} flow readOnly={readOnly} saving={saving}
       caption={run ? (uiText(language)('teamFlowDiagram.runSnapshotReadOnlyDragBackgroundTo')) : readOnly ? (uiText(language)('teamFlowDiagram.workflowPreview')) : (uiText(language)('teamFlowDiagram.dragToArrangeConnectDependenciesDragBackground'))}
-      icon={() => <EmployeeIcon size={18}/>}
+      icon={() => <Bot size={18}/>}
       subtitle={node => {
         const task = workflow.nodes.find(item => item.id === node.id)!;
         return task.name ? agents.find(agent => agent.id === task.agent_id)?.name || task.agent_id : task.id;

@@ -1,7 +1,6 @@
 import { uiText } from '../../i18n';
 import { useEffect, useState } from 'react';
-import { Plus, Save, Trash2 } from 'lucide-react';
-import { EmployeeIcon } from './employeePresentation';
+import { Bot, Plus, Save, Trash2 } from 'lucide-react';
 import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, registeredAgentSchema, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
 import type { AppLanguage } from '../../types';
 import { refreshTeamWorkspace, teamCommand, useTeamWorkspace } from './teamWorkspaceStore';
@@ -45,8 +44,8 @@ export function TeamWorkspace({ language, chatOptions, onOpenConversation }: { l
     {tab === 'library' && <TeamWorkflowLibrary teams={state.teams} runs={state.runs} language={language}/>}
     {tab === 'agents' && <section className="native-team-management"><h1>{uiText(language)('teamWorkspace.agents')}</h1><div className="native-team-columns">
       <div className="native-team-list"><button type="button" onClick={newAgent}><Plus size={16} />{uiText(language)('teamWorkspace.registerAgent')}</button>
-        {state.agents.map(record => <button type="button" key={record.definition.id} aria-pressed={agent?.definition.id === record.definition.id} onClick={() => setAgent(structuredClone(record))}><strong className="native-team-identity"><EmployeeIcon size={17} />{record.definition.name}</strong><small>{record.definition.description || record.definition.id}</small></button>)}
-        {!state.agents.length && <p>{uiText(language)('teamWorkspace.askAnAgentToRegisterAnEmployee')}</p>}
+        {state.agents.map(record => <button type="button" key={record.definition.id} aria-pressed={agent?.definition.id === record.definition.id} onClick={() => setAgent(structuredClone(record))}><strong className="native-team-identity"><Bot size={17} />{record.definition.name}</strong><small>{record.definition.description || record.definition.id}</small></button>)}
+        {!state.agents.length && <p>{uiText(language)('teamWorkspace.noAgentConfigurations')}</p>}
       </div>
       {agent && <form className="native-team-editor" onSubmit={event => { event.preventDefault(); void perform(async () => {
         const receipt = await teamCommand<DefinitionReceipt<RegisteredAgent>>(AGENT_REGISTRY_COMMAND, { action: 'save', definition: registeredAgentSchema.parse(agent.definition), expected_revision: agent.revision });

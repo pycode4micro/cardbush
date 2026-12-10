@@ -30,7 +30,8 @@ test('580 inherited tools do not inflate default agent discovery or load unused 
     models: { list: async () => assert.fail('Agent discovery must not load models') }, loadHooks: async () => assert.fail('Agent discovery must not load hooks') });
   const result = await f.call({});
   assert.deepEqual(result.registered_agents, []);
-  assert.deepEqual(result.agent_roles, [{ id: role.id, description: role.description }]);
+  assert.deepEqual(result.agent_roles, [{ id: role.id, description: role.description,
+    invocation: { tool: 'subagent', arguments: { agent_type: role.id }, required: ['prompt'] } }]);
   assert.equal(result.total, 1);
   assert.equal(result.next_offset, null);
   const serialized = JSON.stringify(result);
@@ -38,7 +39,7 @@ test('580 inherited tools do not inflate default agent discovery or load unused 
   assert.doesNotMatch(serialized, /mcp__fixture|PRIVATE|settings_schema|disallowedTools/);
 });
 
-test('employee lists are bounded and searchable without losing configuration on explicit reads', async () => {
+test('configuration lists are bounded and searchable without losing details on explicit reads', async () => {
   const agents = new RegisteredAgentStore();
   for (let i = 0; i < 45; i++) await agents.put({ id: `employee-${String(i).padStart(2, '0')}`, name: `Employee ${i}`,
     description: 'Capability '.repeat(200) + `unique-needle-${i}`, system_prompt: 'PRIVATE SYSTEM '.repeat(2000), guards: ['read_only'] }, 0);
@@ -57,8 +58,50 @@ test('employee lists are bounded and searchable without losing configuration on 
   const found = await f.call({ query: 'UNIQUE-NEEDLE-44' });
   assert.equal(found.total, 1, 'search uses the complete description, even beyond the preview');
   assert.equal(found.registered_agents[0].id, 'employee-44');
+  assert.deepEqual(found.registered_agents[0].invocation, {
+    tool: 'subagent', arguments: { agent_id: 'employee-44' }, required: ['prompt'],
+  });
   const detail = await f.call({ agent_id: 'employee-44' });
   assert.deepEqual(detail, await agents.get('employee-44'));
+});
+
+test('discovery only offers an invocation for available saved configurations and remote targets', async () => {
+  const agents = new RegisteredAgentStore();
+  await agents.put({ id: 'disabled', name: 'Disabled', system_prompt: 'Fixture', enabled: false }, 0);
+  const f = fixture({ agents, remoteAgents: { list: async () => [
+    { id: 'ready', name: 'Available remote', agentId: 'instance' },
+    { id: 'unverified', name: 'Unverified remote' },
+  ] } }, 0);
+  const result = await f.call({});
+  assert.equal(result.registered_agents[0].invocation, undefined);
+  assert.deepEqual(result.remote_agents[0].invocation, {
+    tool: 'subagent', arguments: { target_agent: 'ready' }, required: ['prompt'],
+  });
+  assert.equal(result.remote_agents[1].invocation, undefined);
+});
+
+test('saved remote configuration discovery withholds its invocation when the verified identity changes', async () => {
+  const agents = new RegisteredAgentStore();
+  await agents.put({ id: 'reviewer', name: 'Reviewer', system_prompt: 'Fixture',
+    remote: { connection_id: 'host', agent_id: 'original' } }, 0);
+  let connection = { id: 'host', name: 'Remote host', agentId: 'original' };
+  const f = fixture({ agents, remoteAgents: { list: async () => connection ? [connection] : [] } }, 0);
+  async function publishedChoice() {
+    const result = await f.call({ query: 'reviewer' });
+    assert.equal(result.total, 1, 'saved configuration remains discoverable for management');
+    assert.equal(result.registered_agents[0].enabled, true, 'connection health is independent of the enabled flag');
+    return result.registered_agents[0].invocation;
+  }
+  const invocation = { tool: 'subagent', arguments: { agent_id: 'reviewer' }, required: ['prompt'] };
+  assert.deepEqual(await publishedChoice(), invocation);
+  for (const unavailable of [
+    { ...connection, agentId: 'replacement' }, { id: 'host', name: 'Remote host' }, undefined,
+  ]) {
+    connection = unavailable;
+    assert.equal(await publishedChoice(), undefined);
+  }
+  connection = { id: 'host', name: 'Remote host', agentId: 'original' };
+  assert.deepEqual(await publishedChoice(), invocation);
 });
 
 test('plugin role detail is opt-in and does not expose inline MCP credentials', async () => {

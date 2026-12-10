@@ -24,7 +24,7 @@ import {
   reasoningEffortSchema,
   resolveModelReasoningEffort,
   runtimeProviderBindingRefSchema,
-  subagentTaskStatusSchema,
+  subagentAgentConfigurationSchema, subagentTaskStatusSchema,
 } from '@cardbush/bush-protocol';
 import {
   GOAL_CONTINUATION_PROMPT,
@@ -913,6 +913,7 @@ export function subagentDispatches(
     teamId: optionalString(output.teamId),
     teamMemberId: optionalString(item.memberId),
     agentProfileId: optionalString(item.agentProfileId),
+    agentConfiguration: subagentAgentConfigurationSchema.safeParse(item.agentConfiguration).data,
     agentName: optionalString(item.agentName) ?? (items.length === 1 ? activity.name : undefined),
     errorCode: record.error?.code,
     raw: item,

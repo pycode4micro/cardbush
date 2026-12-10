@@ -501,7 +501,7 @@ runElectronFixture(app, async () => {
       createdAt:new Date(Date.parse(fixture.tasks[1].completedAt)+1).toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
     assert.equal(await read(`document.querySelector("${summaryRow} strong").textContent`), '新子任务');
-    assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要（1 个子 Agent 运行中或排队）');
+    assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要（1 个子线程运行中或排队）');
     await until('document.querySelector(".work-summary-task-history:popover-open .work-summary-subagent-status.complete")');
     await click('.work-summary-task-history:popover-open .work-summary-subagent-task:has(.work-summary-subagent-status.complete)');
     assert.equal(await read(`${badge}.textContent`), '1', 'opening a finished child leaves the active count intact');

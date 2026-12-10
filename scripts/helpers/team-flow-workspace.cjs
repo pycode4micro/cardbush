@@ -14,14 +14,14 @@ module.exports = async ({ read, until, frame, click, action, fill, key, pointerC
   assert.equal(await read('!!document.querySelector(".team-flow-workspace .inspector-cover-back")'), false);
   assert.equal(await read('document.querySelector(".team-flow-workspace .inspector-cover-capsule").textContent.trim()'), '输入');
   assert.deepEqual(await read('[...document.querySelectorAll(".team-sidebar-nav > button")].map(b=>b.textContent.trim())'),
-    ['全部流程','员工管理','运行记录','导入 Markdown']);
+    ['全部流程','Agent 配置','运行记录','导入 Markdown']);
   assert.equal(await read('!!document.querySelector(".team-sidebar-content > details")'), false);
-  await click('员工管理');
-  await until('document.querySelector(".team-sidebar-nav [aria-current=page]")?.textContent==="员工管理"');
-  await click('注册员工'); await fill('名称', '库存员'); await fill('ID', 'warehouse');
+  await click('Agent 配置');
+  await until('document.querySelector(".team-sidebar-nav [aria-current=page]")?.textContent==="Agent 配置"');
+  await click('新建配置'); await fill('名称', '库存员'); await fill('ID', 'warehouse');
   assert.equal(await read('[...document.querySelectorAll(".native-team-editor label")].some(label => /记忆范围|Memory scope/.test(label.textContent))'), false);
   await fill('岗位指令', '核对库存记录，返回数量和依据。');
-  await click('保存员工'); await until('records.agents.length===1 && teamState.agents.length===1');
+  await click('保存配置'); await until('records.agents.length===1 && teamState.agents.length===1');
   assert.equal(await read('Object.hasOwn(records.agents[0].definition,"memory")'), false);
   await click('全部流程'); await until('!!document.querySelector(".team-library")');
   assert.ok(await read('document.querySelector(".team-library").textContent.includes("还没有流程")'));

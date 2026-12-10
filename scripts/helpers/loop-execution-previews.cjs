@@ -92,7 +92,7 @@ module.exports = async ({run, until, pause, window, root}) => {
       for(let y=54;y<225;y+=22) {ctx.globalAlpha=y%3===0?.4:.8;ctx.fillRect(16,y,80+(y%5)*26,7);}
       return {id:'preview',name:'preview-'+index+'.png',type:'image',path:canvas.toDataURL()};
     });
-    loopMoreTasks=[{...loopTask,taskId:'child-2',childSessionId:'child-2',agentProfileId:'视觉检查',status:'completed'}];
+    loopMoreTasks=[{...loopTask,taskId:'child-2',childSessionId:'child-2',agentName:'视觉检查',agentProfileId:'registered:visual-check',status:'completed'}];
     loopReply={...loopReply,toolExecutions:loopExecutions.map(item=>item.id==='image'?{...item,artifacts:loopImages}:item).concat([
       {...loopExecutions[1],id:'repeated-image',sequence:5,artifacts:[loopImages[0]]},
       {...loopExecutions[2],id:'team',name:'team_delegate',sequence:6,metadata:{nativeResult:{members:[{taskId:'child-1'},{taskId:'child-2'}]}}},
@@ -105,7 +105,8 @@ module.exports = async ({run, until, pause, window, root}) => {
   assert.ok((await run("document.querySelector('.tool-execution-block').textContent")).includes(uiText('zh')('toolExecutionState.wait_task_results')), 'await remains in the ordinary activity list with its language-pack action');
   await until("[...document.querySelectorAll('.tool-image-thumbnail img')].every(img=>img.complete&&img.naturalWidth===240)", 'all thumbnails decode');
   assert.match(await run("document.querySelector('.loop-image-previews .loop-preview-summary').textContent"), /已查看 4 张图像/);
-  assert.match(await run("document.querySelector('.loop-subagent-previews .loop-preview-summary').textContent"), /2 个子 Agent/);
+  assert.equal(await run("document.querySelectorAll('.loop-subagent-previews').length"), 1, 'configured and temporary dispatches share a preview group');
+  assert.match(await run("document.querySelector('.loop-subagent-previews .loop-preview-summary').textContent"), /子代理派发 · 2/);
 
   await click('.loop-subagent-previews .loop-preview-summary');
   await until("document.querySelector('.loop-subagent-previews .loop-preview-summary').getAttribute('aria-expanded')==='false'", 'child group collapses before the image header moves');
@@ -214,7 +215,7 @@ module.exports = async ({run, until, pause, window, root}) => {
   assert.deepEqual(replay.unknown, [], 'unknown receipt states cannot interrupt the message stream');
   await until("document.querySelectorAll('.loop-subagent-preview:not(:disabled)').length===3", 'only three actual children appear');
   assert.deepEqual(await run("[...document.querySelectorAll('.loop-subagent-preview strong')].map(el=>el.textContent)"), replay.names);
-  assert.match(await run("document.querySelector('.loop-subagent-previews .loop-preview-summary').textContent"), /3 个子 Agent/);
+  assert.match(await run("document.querySelector('.loop-subagent-previews .loop-preview-summary').textContent"), /子代理派发 · 3/);
   assert.doesNotMatch(await run("document.querySelector('.loop-subagent-previews .loop-preview-summary').textContent"), /失败/);
   assert.match(await run("document.querySelector('.tool-execution-block').textContent"), /派发.*失败/);
   assert.doesNotMatch(await run('document.body.innerText'), /PRIVATE ASSIGNMENT|PRIVATE ROLE/);

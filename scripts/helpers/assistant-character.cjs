@@ -97,7 +97,7 @@ module.exports = async ({read,until,fill,click,pause,win,directory}) => {
     await read('fixture.show();void 0'); await until('!document.querySelector(".assistant-view").hidden');
     assert.equal(await read('!!document.querySelector(\'[data-nav-section=assistant][aria-label*="Lumi"]\')'), true);
     assert.equal(await read('document.querySelector(".assistant-view .topbar [role=combobox]")===null'), true, 'Assistant no longer mixes local conversation with a separate execution-host selector');
-    assert.equal(await read('!!document.querySelector(".assistant-view button[aria-label=员工管理]")'), false, 'the Assistant does not offer team administration');
+    assert.equal(await read(`!!document.querySelector('.assistant-view button[aria-label="Agent 配置"]')`), false, 'the Assistant does not offer team administration');
     await read('fixture.hide();void 0'); await until('document.querySelector(".assistant-view").hidden');
     await read('fixture.show();fixture.busy=true;void 0'); await until('document.querySelector(".assistant-character[data-state=thinking]")');
     const stageCue = cue => until(`document.querySelector('${stage} [data-cue=${cue}]')`);

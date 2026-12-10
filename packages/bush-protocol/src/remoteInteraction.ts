@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { RuntimeSessionTurnRequest } from './session.js';
 
 /** Tool-independent interaction vocabulary. Transport authentication stays outside the body. */
 export const SUBAGENT_REMOTE_PROFILE = 'subagent-remote-proton' as const;
@@ -64,6 +65,34 @@ export const remoteObservationSchema = z.object({
 export type RemoteObservation = z.infer<typeof remoteObservationSchema>;
 export type SubagentObservation = RemoteObservation;
 export type SubagentResponse = RemoteResponse;
+
+// A first-party service receives a scoped view of an existing Agent thread.
+// Both transports carry these same requests; worker control keeps its 0.1 shape.
+export const AGENT_THREAD_SERVICE_COMMAND = 'runtime.agent_thread_service';
+export const AGENT_THREAD_SERVICE_PATH = '/api/agent-threads/v1';
+const threadEnvelope = { profile: envelope.profile, version: envelope.version, serviceId: z.string().uuid() };
+const threadId = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
+export const agentThreadOperationSchema = z.discriminatedUnion('operation', [
+  z.object({ ...threadEnvelope, operation: z.literal('prepare'), name: text.max(80) }).strict(),
+  z.object({ ...threadEnvelope, operation: z.literal('list') }).strict(),
+  z.object({ ...threadEnvelope, operation: z.literal('message'), threadId, messageId: id, delivery: z.literal('queue'), text }).strict(),
+  z.object({ ...threadEnvelope, operation: z.literal('observe'), threadId, messageId: id,
+    after: z.number().int().nonnegative().optional(), waitMs: z.number().int().min(0).max(30_000).default(0) }).strict(),
+]);
+export const agentThreadHandoffSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('bind'), service_id: z.string().uuid(),
+    threads: z.array(z.object({ thread_id: threadId, task_id: id }).strict()).min(1).max(24) }).strict(),
+  z.object({ action: z.literal('revoke'), service_id: z.string().uuid() }).strict(),
+]);
+export type AgentThreadHandoff = z.infer<typeof agentThreadHandoffSchema>;
+
+/** Apply after restoring a child configuration, on the host executing the turn. */
+export function applyAgentThreadTurnPolicy(request: RuntimeSessionTurnRequest): void {
+  request.tools = [];
+  request.requestCapabilities = { vision: false, interactiveRequests: false };
+  request.metadata = { ...request.metadata, toolExecutionPolicy: 'none', agentThreadServiceTurn: true, childToolAllowlist: [], allowedSkills: [],
+    mcpCatalogUpdates: false, mcpToolDiscovery: false, inheritedPluginDiscovery: false, individuation: { habits: false, predictions: false } };
+}
 
 /** Never treat prose as approval. Authority is authenticated host context, not caller input. */
 export function validateRemoteResponse(interaction: RemoteInteraction, response: RemoteResponse,

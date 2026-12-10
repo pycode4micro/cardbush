@@ -2771,6 +2771,7 @@ function runtimeSubagentTask(task: RuntimeSubagentTask): SubagentTaskSnapshot {
     teamId: task.teamId,
     teamMemberId: task.teamMemberId,
     agentProfileId: task.agentProfileId,
+    agentConfiguration: task.agentConfiguration,
     agentName: task.agentName,
     requestPrompt: task.prompt,
     responsePrompt: task.finalResponse || undefined,

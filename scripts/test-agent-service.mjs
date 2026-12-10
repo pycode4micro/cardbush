@@ -671,6 +671,7 @@ test('remote submission negotiates routing and never silently downgrades model a
     throw Error(op);
   } };
   const request = { ...workerInput('routing'), connectionId: 'worker', agentId: 'instance' };
+  await assert.rejects(runRemoteSubagent(manager, { ...request, outputOnly: true }), { code: 'remote_thread_output_only_unsupported' });
   await assert.rejects(runRemoteSubagent(manager, { ...request, permissionRouting: 'parent' }, undefined, { onAccepted: () => { accepted++; } }), /Update the remote Agent service/);
   assert.equal(accepted, 0, 'unsupported approval routing must not acknowledge submission');
   assert.equal(submitted.length, 0);
@@ -680,6 +681,34 @@ test('remote submission negotiates routing and never silently downgrades model a
   await assert.rejects(runRemoteSubagent(manager, { ...request, permissionRouting: 'parent' }), /submission fixture/);
   assert.equal(submitted[1].permissionRouting, 'parent');
   assert.equal(request.permissionRouting, undefined, 'negotiation does not mutate the caller request');
+});
+
+test('worker-backed service turns keep context, suppress tool execution and keep the policy on queued turns', async t => {
+  const f = await openService(t, 'worker-thread', 80);
+  const token = 'remote-delegation-test-token-1234567890';
+  const listener = await serveAgentHttp(f.service, { port: 0, token });
+  const manager = new AgentConnectionManager(join(f.root, 'connections.json'), { encrypt: value => value, decrypt: value => value });
+  try {
+    const [connection] = await manager.save({ name: 'Worker', transport: 'http', url: `http://127.0.0.1:${listener.port}`, token });
+    const first = { ...workerInput('service-thread'), connectionId: connection.id, agentId: f.service.info().id, prompt: 'Remember this seat as Lantern.' };
+    assert.equal((await runRemoteSubagent(manager, first)).status, 'completed');
+    const second = { ...first, taskId: 'exported-turn', turnId: 'turn-exported-turn', outputOnly: true, queue: true, prompt: 'Read the next seat action.' };
+    const result = await runRemoteSubagent(manager, second);
+    assert.equal(result.status, 'completed');
+    assert.match(result.finalResponse, /answer-2/);
+    assert.equal((await runRemoteSubagent(manager, second)).finalResponse, result.finalResponse);
+    assert.equal(f.model.calls.length, 2, 'a retry must not start another worker turn');
+    assert.ok(f.model.calls[0].tools?.length > 0);
+    assert.equal(f.model.calls[1].tools?.length ?? 0, 0);
+    assert.match(JSON.stringify(f.model.calls[1].input), /Remember this seat as Lantern/);
+    const serviceToken = randomBytes(32).toString('hex');
+    const headers = { Authorization: `Bearer ${serviceToken}`, 'Content-Type': 'application/json' };
+    const prepare = { profile: 'subagent-remote-proton', version: '0.1', serviceId: randomUUID(), operation: 'prepare', name: 'Table' };
+    const response = await fetch(`http://127.0.0.1:${listener.port}/api/agent-threads/v1`, { method: 'POST', headers, body: JSON.stringify(prepare) });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).result.status, 'pending');
+    assert.equal((await fetch(`http://127.0.0.1:${listener.port}/api/agent/v1/info`, { headers })).status, 401);
+  } finally { await manager.close(); await listener.close(); }
 });
 
 test('a parent model approves a remote child through the real HTTP bridge and the child resumes exactly once', async t => {
@@ -1323,7 +1352,7 @@ test('remote subagent HTTP bridge deduplicates uncertain acknowledgement, return
     assert.equal(result.status, 'completed'); assert.match(result.finalResponse, /answer-2/);
     assert.equal(f.model.calls.length, 2, 'uncertain acknowledgement cannot execute twice');
     const dispatched = [f.model.calls[0].instructions, JSON.stringify(f.model.calls[0].input)].join('\n');
-    assert.equal(dispatched.split('Deliver every report, including research and backtests, as a verified file').length - 1, 1);
+    assert.equal(dispatched.split(REPORT_DELIVERY_INSTRUCTIONS.split('\n')[0]).length - 1, 1);
     assert.match(JSON.stringify(f.model.calls[1].input), /child_agent_tool_disabled|child.*(?:cannot|disabled)|子.*(?:禁止|不能)/i, 'child delegation is denied at execution');
     const session = await realCall(connection.id, 'sessions.get', { sessionId: request.sessionId });
     assert.ok(session.metadata.runtimeWorkspace.workspaceDir.startsWith(f.root));

@@ -14,6 +14,9 @@ try {
   } else if (process.argv[2] === 'worker') {
     const { main } = await import('../dist-electron/workerCli.mjs');
     process.exitCode = await main();
+  } else if (process.argv[2] === 'threads') {
+    const { main } = await import('../dist-electron/agentThreadCli.mjs');
+    process.exitCode = await main();
   } else if (process.argv[2] === 'serve') {
     process.argv.splice(2, 1);
     await import('../dist-electron/agentServiceCli.mjs');

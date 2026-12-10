@@ -84,7 +84,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run('document.querySelector(".message-row.user .context-reference-token").click()');
   assert.equal(await run('teamOpens.at(-1).entityId'), 'team-0');
   await run('document.querySelector("#team-detail .agent-definition-nodes > details summary").click();document.querySelector("#team-detail .agent-definition-nodes > details button").click()');
-  await until(`!!document.querySelector('#team-detail [aria-label="员工详情"]')`, 'workflow members open independent employee details');
+  await until(`!!document.querySelector('#team-detail [aria-label="Agent 配置详情"]')`, 'workflow members open saved configuration details');
   assert.equal(await run('teamOpens.at(-1).entity'), 'employee');
   await run('document.querySelector(".message-row.user .context-reference-token").click()');
   await until(`!!document.querySelector('#team-detail [aria-label="Team 详情"]')`, 'return to Team details');

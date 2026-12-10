@@ -2530,13 +2530,19 @@ function contextWebhookHost() {
         return prepareWebhookParentModels(parent, id => product.resolveWebhookModel(id,
           typeof parent.metadata.uiLanguage === 'string' ? parent.metadata.uiLanguage : undefined), signal);
       },
-      async command(kind, payload) {
+      async command(kind, payload, signal) {
         const controller = await ensureRuntimeHostReady();
-        const response = await controller.command({ protocol: bushRuntimeIpcProtocol, type: 'command', operationId: randomUUID(), command: { kind, payload } }) as any;
-        if (!response.ok) throw Object.assign(new Error(response.error?.message || 'Runtime command failed.'), { code: response.error?.code });
-        return response.result;
+        signal?.throwIfAborted();
+        const operationId = randomUUID();
+        const cancel = () => { void controller.cancelOperation({ protocol: bushRuntimeIpcProtocol, type: 'cancel_operation', operationId }).catch(() => {}); };
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+          const response = await controller.command({ protocol: bushRuntimeIpcProtocol, type: 'command', operationId, command: { kind, payload } }) as any;
+          if (!response.ok) throw Object.assign(new Error(response.error?.message || 'Runtime command failed.'), { code: response.error?.code });
+          return response.result;
+        } finally { signal?.removeEventListener('abort', cancel); }
       },
-    });
+    }, { agentThreads: true });
     try { return await host.start(); } catch (error) { await host.close(); throw error; }
   })().catch(error => { contextWebhookHostPromise = undefined; throw error; });
 }

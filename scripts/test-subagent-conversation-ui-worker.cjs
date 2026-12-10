@@ -29,10 +29,17 @@ app.whenReady().then(async () => {
     await until(`document.querySelector('.assistant-thinking-label')?.textContent==='思考中'`);
     await require('./helpers/subagent-activity-motion.cjs')({ read, pause:wait, window,
       selector:'.subagent-conversation-heading .subagent-inspector-state .subagent-activity-spinner', rerender:"window.show('a')" });
-    await read('window.setEmployee(true)');
-    await until(`document.querySelector('.subagent-conversation-heading small')?.textContent.includes('员工')`);
-    assert.equal(await read(`document.querySelector('.subagent-inspector-state .subagent-activity-spinner').getAnimations().some(animation=>animation.animationName==='subagent-activity-turn')`),true,'registered employees show the same running animation');
-    await read('window.setEmployee(false);window.setRefreshing(true)');
+    await read("window.setAgentConfiguration('versioned')");
+    await until(`document.querySelector('.subagent-thread-facts')?.textContent.includes('Fixture config · v3')`);
+    assert.deepEqual(await read(`[...document.querySelectorAll('.subagent-thread-facts dd')].map(item => item.textContent)`),
+      ['Fixture config · v3', 'gpt-6-astra', '此计算机']);
+    assert.match(await read(`document.querySelector('.subagent-conversation-heading small').textContent`), /子线程/);
+    assert.equal(await read(`document.querySelector('.subagent-inspector-state .subagent-activity-spinner').getAnimations().some(animation=>animation.animationName==='subagent-activity-turn')`),true,'saved configurations show the same running animation');
+    await read("window.setAgentConfiguration('legacy')");
+    await until(`document.querySelector('.subagent-thread-facts dd')?.textContent==='Saved fixture · v2'`);
+    await read("window.setAgentConfiguration('id-only')");
+    await until(`document.querySelector('.subagent-thread-facts dd')?.textContent==='missing'`);
+    await read('window.setAgentConfiguration();window.setRefreshing(true)');
     await until(`!!document.querySelector('.subagent-conversation-heading > button:disabled .subagent-activity-spinner')`);
     assert.equal(await read(`document.querySelector('.subagent-conversation-heading > button svg').getAnimations().some(animation=>animation.animationName==='subagent-activity-turn')`),true,'manual refresh has an actual animation too');
     await read('window.setRefreshing(false)');

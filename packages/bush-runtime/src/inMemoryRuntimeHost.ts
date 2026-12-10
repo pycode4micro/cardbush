@@ -25,6 +25,8 @@ import { executionWorkspace, isSshExecution, sshExecutionTools, sshTerminalTools
 import { uiText } from '@cardbush/platform/i18n';
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { REALTIME_AGENT_TOOL_COMMAND, realtimeAgentToolRequestSchema } from '@cardbush/bush-protocol';
+import { AGENT_THREAD_SERVICE_COMMAND } from '@cardbush/bush-protocol';
+import { AgentThreadService } from './agentThreadService.js';
 import { REALTIME_CONTEXT_COMPACTION_COMMAND, realtimeContextRequestSchema } from '@cardbush/bush-protocol';
 import { compactRealtimeContext } from './realtimeContextCompaction.js';
 import { REALTIME_TASK_SUMMARY_COMMAND, realtimeTaskSummaryRequestSchema } from '@cardbush/bush-protocol';
@@ -438,6 +440,7 @@ export class InMemoryRuntimeHost {
   readonly #coordination: CoordinationStore;
   readonly #subagentTasks: SubagentTaskStore;
   readonly #reconcileChildTasks?: (parentSessionId: string, taskId?: string) => void;
+  readonly #agentThreads: AgentThreadService;
   readonly #refreshChildResults?: (parentSessionId: string, signal?: AbortSignal) => Promise<void>;
   readonly #closeChildObservations?: () => void;
   #realtimeAgents?: RealtimeAgentDispatcher;
@@ -856,6 +859,14 @@ export class InMemoryRuntimeHost {
       },
     );
     this.#reconcileChildTasks = subagents?.reconcile;
+    this.#agentThreads = new AgentThreadService(options.dataRoot ? join(runtimeDataRoot, 'agent-threads', 'services.json') : undefined, this.#subagentTasks, {
+      enqueue: (parent, anchor, task, text) => this.#withTurnAdmission(parent.sessionId, () => {
+        if (this.#shuttingDown || !subagents || !this.#sessions.hasSession(parent.sessionId)) throw Error('thread_service_unavailable');
+        return subagents.enqueueThread(parent, anchor, task, text);
+      }),
+      reconcile: (owner, task) => subagents?.reconcile(owner, task),
+    });
+    if (subagents) this.#agentThreads.registerTool(this.#toolRegistry);
     this.#refreshChildResults = subagents?.refreshResults;
     this.#closeChildObservations = subagents?.closeObservations;
     this.#teams = new TeamWorkflowManager(this.#registeredAgents, (context, input) => {
@@ -1166,6 +1177,7 @@ export class InMemoryRuntimeHost {
         RESTORE_RUNTIME_WORKSPACE_CHANGES_COMMAND,
         GET_RUNTIME_SUBAGENT_TASK_COMMAND,
         REALTIME_AGENT_TOOL_COMMAND,
+        AGENT_THREAD_SERVICE_COMMAND,
         ASSISTANT_CONVERSATION_COMMAND,
         REALTIME_CONTEXT_COMPACTION_COMMAND,
         REALTIME_TASK_SUMMARY_COMMAND,
@@ -1757,6 +1769,10 @@ export class InMemoryRuntimeHost {
         this.#realtimeAgents ??= new RealtimeAgentDispatcher({ sessions: this.#sessions, tasks: this.#subagentTasks, registry: this.#toolRegistry, remote: this.#remoteAgents,
           read: id => this.#childConversation(id), hooks: request => this.#managementToolHooks(request) });
         return this.#withTurnAdmission(input.sessionId, () => this.#realtimeAgents!.execute(input, signal, onToolOutcome));
+      }
+      case AGENT_THREAD_SERVICE_COMMAND: {
+        if (this.#shuttingDown) throw new Error('Runtime is shutting down.');
+        return this.#agentThreads.command(command.payload, signal);
       }
       case REALTIME_TASK_SUMMARY_COMMAND: {
         if (this.#shuttingDown) throw new Error('Runtime is shutting down.');
@@ -2540,8 +2556,9 @@ export class InMemoryRuntimeHost {
         if (streamOpen) this.#eventLog.append(identity, cancelled ? { kind: 'tool_cancelled', payload: { ...payload, reason: 'plugin_hook_cancelled' } } : error ? { kind: 'tool_failed', payload: { ...payload, error } } : { kind: 'tool_returned', payload });
       }
     };
+    const serviceThread = request.metadata.agentThreadServiceTurn === true;
     const runHook = async (event: PluginHookEvent, context: Omit<PluginHookContext, 'request'>) => {
-      if (sshOnly || input.internalTask || request.metadata.pluginHookEvaluation) return { messages: [] } as import('./pluginExtensions.js').PluginHookResult;
+      if (serviceThread || sshOnly || input.internalTask || request.metadata.pluginHookEvaluation) return { messages: [] } as import('./pluginExtensions.js').PluginHookResult;
       const current = await this.#loadPluginExtensions?.() ?? pluginExtensions;
       return this.#pluginHooks.run(await this.#pluginHookScopes.select(current.hooks, request), event, { ...context, request }, observeHook);
     };
@@ -2987,9 +3004,9 @@ export class InMemoryRuntimeHost {
         details: {},
       });
     try {
-      if (!input.internalTask && !sshOnly) await this.#mcpApps.remember(request);
+      if (!serviceThread && !input.internalTask && !sshOnly) await this.#mcpApps.remember(request);
       delete request.metadata.builtinPluginCommandsAvailable;
-      if (this.#loadPluginExtensions && !input.internalTask && !sshOnly && !request.metadata.pluginHookEvaluation) {
+      if (!serviceThread && this.#loadPluginExtensions && !input.internalTask && !sshOnly && !request.metadata.pluginHookEvaluation) {
         this.#pluginHooks.openSession(request.sessionId);
         pluginExtensions = await this.#loadPluginExtensions();
         request.metadata.builtinPluginCommandsAvailable = Boolean(pluginExtensions.commands?.length);
@@ -3110,7 +3127,7 @@ export class InMemoryRuntimeHost {
             messages.push(message); generatedMessages.push({ messageId: `msg_mcp_app_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message });
           }
         }
-        for (const delivery of input.internalTask || compactionTransaction || activeContextCompaction ? [] : this.#pluginHooks.takeMessages(request.sessionId)) {
+        for (const delivery of serviceThread || input.internalTask || compactionTransaction || activeContextCompaction ? [] : this.#pluginHooks.takeMessages(request.sessionId)) {
           for (const [index, content] of delivery.messages.entries()) {
             const message: ModelMessage = { role: 'developer', name: 'plugin_hook_feedback', content };
             messages.push(message); generatedMessages.push({ messageId: `msg_${delivery.id}_${index}`, createdAt: this.#sessionNow(), message });
@@ -4704,6 +4721,7 @@ export class InMemoryRuntimeHost {
   }
 
   async #withPluginChildEnvironment(request: RuntimeSessionTurnRequest, signal: AbortSignal | undefined, run: () => Promise<RuntimeEvent>): Promise<RuntimeEvent> {
+    if (request.metadata.agentThreadServiceTurn === true) return run();
     const employee = request.metadata.registeredAgent as DefinitionReceipt<RegisteredAgent> | undefined;
     if (employee) {
       const current = await this.#registeredAgents.get(employee.definition.id);

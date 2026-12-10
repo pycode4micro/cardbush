@@ -7,7 +7,7 @@ import { prepareWebhookParentModels } from './contextWebhookRuntime.mjs';
 import { applyWebhookTurnPolicy, assistantProfileSchema, PERSONAL_ASSISTANT_SESSION, runtimeSessionTurnRequestSchema, withoutReportDeliveryPreface, type ChildAgentConfiguration } from '@cardbush/bush-protocol';
 import type { WebhookBinding } from './contextWebhookTypes.js';
 import { EmbodiedHost, createHeadlessRealtimeVoice } from './embodiedHost.mjs';
-import { remoteControlSchema, runtimeGuidanceReceiptSchema, runtimePermissionAnswerSchema, validateRemoteResponse, SUBAGENT_INTERACTION_OPERATIONS, type RemoteControl } from '@cardbush/bush-protocol';
+import { AGENT_THREAD_SERVICE_COMMAND, applyAgentThreadTurnPolicy, remoteControlSchema, runtimeGuidanceReceiptSchema, runtimePermissionAnswerSchema, validateRemoteResponse, SUBAGENT_INTERACTION_OPERATIONS, type RemoteControl } from '@cardbush/bush-protocol';
 import { workerObservation } from './remoteWorkerObservation.mjs';
 import { openHeadlessWorkers } from './headlessWorkerStore.mjs';
 import { openLocalWorkers } from './localWorkerStore.mjs';
@@ -407,7 +407,7 @@ export class AgentService {
   }
   info(): AgentInfo { return { protocol: 'cardbush.agent.v1', apiVersion: 1, eventStreams: ['sse', 'ndjson'], id: this.#state.id, name: this.#state.name, platform: process.platform,
     ...(this.#desktopSetup ? { desktopSetup: this.#desktopSetup } : {}),
-    capabilities: { ...(this.#toolsEnabled && !this.#webRestricted ? { workerInteraction: { profile: 'subagent-remote-proton' as const, version: '0.1' as const, binding: 'cardbush-http' as const, operations: [...SUBAGENT_INTERACTION_OPERATIONS], permissions: this.#remotePermissionAuthority, permissionRouting: true as const } } : {}), sessionHistoryPaging: true, webRemoteAgents: this.#webRestricted, webRestricted: this.#webRestricted, fileTransfer: 1, desktop: this.#desktop?.status().available === true, computerUse: this.#desktop?.status().available === true, browserUi: this.#desktop?.status().available === true, durableQueue: true, eventReplay: true, projects: true, models: true, plugins: this.#toolsEnabled, tools: this.#toolsEnabled, delegation: this.#toolsEnabled, conversationUi: true, conversationManagement: true, sharedConversation: true, sharedSettings: true, sharedConfiguration: this.#toolsEnabled, sharedConfigurationVersion: 2, sandboxSettings: this.#toolsEnabled, pluginMarketplace: this.#toolsEnabled } }; }
+    capabilities: { ...(this.#toolsEnabled && !this.#webRestricted ? { workerInteraction: { profile: 'subagent-remote-proton' as const, version: '0.1' as const, binding: 'cardbush-http' as const, operations: [...SUBAGENT_INTERACTION_OPERATIONS], permissions: this.#remotePermissionAuthority, permissionRouting: true as const, outputOnly: true as const } } : {}), sessionHistoryPaging: true, webRemoteAgents: this.#webRestricted, webRestricted: this.#webRestricted, fileTransfer: 1, desktop: this.#desktop?.status().available === true, computerUse: this.#desktop?.status().available === true, browserUi: this.#desktop?.status().available === true, durableQueue: true, eventReplay: true, projects: true, models: true, plugins: this.#toolsEnabled, tools: this.#toolsEnabled, delegation: this.#toolsEnabled, conversationUi: true, conversationManagement: true, sharedConversation: true, sharedSettings: true, sharedConfiguration: this.#toolsEnabled, sharedConfigurationVersion: 2, sandboxSettings: this.#toolsEnabled, pluginMarketplace: this.#toolsEnabled } }; }
 
   async connectionInfo(signal?: AbortSignal): Promise<AgentInfo> {
     const info = this.info();
@@ -762,15 +762,17 @@ export class AgentService {
       case 'delegation.submit': {
         const value = z.object({ taskId: id, sessionId: id, turnId: id, parentSessionId: id, parentTurnId: id,
           prompt: z.string().trim().min(1).max(1_000_000), permissionMode: sendSchema.shape.permissionMode, language: sendSchema.shape.language,
-          worker: remoteWorkerSchema.optional(), queue: z.boolean().optional(), permissionRouting: z.enum(['user', 'parent']).optional(),
+          worker: remoteWorkerSchema.optional(), queue: z.boolean().optional(), permissionRouting: z.enum(['user', 'parent']).optional(), outputOnly: z.literal(true).optional(),
           files: z.array(z.string().min(1).max(4000)).max(32).optional(), room_relay: roomRelayOfferSchema.optional() }).strict().parse(data);
         const permissionRouting = value.permissionRouting ?? this.#legacyPermissionRouting;
+        if (value.outputOnly && (value.files?.length || value.room_relay)) throw Error('Text-only service turns cannot attach files or join a room.');
         value.permissionMode = capPermissionMode(value.permissionMode, this.#remotePermissionCeiling);
         if (value.turnId !== `turn-${value.taskId}` || !value.sessionId.startsWith('delegated-')) throw new Error('Invalid delegated task identity.');
         const existing = this.#state.jobs.find(job => job.id === value.taskId);
         if (existing) {
           if ((existing.delegation?.permissionRouting ?? this.#legacyPermissionRouting) !== permissionRouting) throw new Error(uiText(value.language)('remoteSubagent.permissionRoutingConflict'));
           if (Boolean(existing.delegation?.queue) !== Boolean(value.queue)) throw new Error('Delegation ID was already used with different queue delivery.');
+          if (existing.delegation?.outputOnly !== value.outputOnly) throw new Error('Delegation ID was already used with a different execution policy.');
           if (JSON.stringify(existing.delegation?.worker) !== JSON.stringify(value.worker)) throw new Error('Delegation ID was already used for a different worker role.');
           if (JSON.stringify(existing.input.files ?? []) !== JSON.stringify(value.files ?? [])) throw new Error('Delegation ID was already used for different files.');
           if (existing.sessionId !== value.sessionId || existing.turnId !== value.turnId || existing.input.text !== value.prompt || existing.input.permissionMode !== value.permissionMode || existing.input.language !== value.language || existing.delegation?.parentSessionId !== value.parentSessionId || existing.delegation?.parentTurnId !== value.parentTurnId) throw new Error('Delegation ID was already used for different content.');
@@ -790,7 +792,8 @@ export class AgentService {
         const relay = await this.#offerRoomRelay(job, value.parentSessionId, value.room_relay);
         try { await this.#write(state => state.jobs.push({ ...job,
           input: { requestId: value.taskId, sessionId: value.sessionId, text: value.prompt, modelId, permissionMode: value.permissionMode, language: value.language, ...(value.files?.length ? { files: value.files, images: value.files.filter(path => /\.(png|jpe?g|webp)$/i.test(path)), visionEnabled: true } : {}) },
-          delegation: { parentSessionId: value.parentSessionId, parentTurnId: value.parentTurnId, permissionRouting, queue: value.queue === true, ...(value.worker ? { worker: value.worker } : {}) }, createdAt: new Date().toISOString(), status: 'queued' })); }
+          delegation: { parentSessionId: value.parentSessionId, parentTurnId: value.parentTurnId, permissionRouting, queue: value.queue === true,
+            ...(value.outputOnly ? { outputOnly: true as const } : {}), ...(value.worker ? { worker: value.worker } : {}) }, createdAt: new Date().toISOString(), status: 'queued' })); }
         catch (error) { this.#closeRoomRelays(job.id); throw error; }
         this.#pump(); return { ...publicJob(this.#state.jobs.find(item => item.id === job.id)!), ...relay };
       }
@@ -937,6 +940,7 @@ export class AgentService {
       }
       case 'runtime.command': {
         const kind = z.string().regex(/^(runtime|plugin)\./).parse(data.kind);
+        if (kind === AGENT_THREAD_SERVICE_COMMAND) return this.runtime.transport.sendCommand({ kind, payload: data.payload }, readSignal);
         if (kind === roomRelayCommand) throw new Error('Use the scoped delegation room relay operation.');
         if (kind === 'runtime.answer_permission') return this.#command(kind, { ...runtimePermissionAnswerSchema.parse(data.payload), answeredBy: 'user' });
         // Execution always enters the service queue, not a transport-owned promise.
@@ -1121,7 +1125,7 @@ export class AgentService {
       }
       if (job.input.supersession) request.supersession = job.input.supersession;
       if (job.delegation) {
-        request.prefixMessages.push({ role: 'developer', content: renderPromptTemplate('remote-file-delivery') });
+        if (!job.delegation.outputOnly) request.prefixMessages.push({ role: 'developer', content: renderPromptTemplate('remote-file-delivery') });
         if (job.delegation.worker) request.prefixMessages.push({ role: 'developer', content: job.delegation.worker.instructions });
         request.metadata = { ...request.metadata, agentRole: 'child', disabledTools: [...DEFAULT_CHILD_AGENT_DISABLED_TOOLS],
           parentSessionId: job.delegation.parentSessionId, parentTurnId: job.delegation.parentTurnId, remoteDelegation: job.delegation,
@@ -1130,6 +1134,7 @@ export class AgentService {
             ? { permissionEscalationReason: 'remote_policy_requires_human' } : {}) };
         request.sessionMetadata = { ...request.sessionMetadata, agentRole: 'child', parentSessionId: job.delegation.parentSessionId, parentTurnId: job.delegation.parentTurnId };
         request.inputMessages = request.inputMessages.map(entry => entry.message.role === 'user' ? { ...entry, metadata: { ...entry.metadata, subagentAuthor: 'parent' } } : entry);
+        if (job.delegation.outputOnly) applyAgentThreadTurnPolicy(request);
       }
       signal.throwIfAborted();
       // Wait for the Runtime's actual terminal result before dequeuing another
@@ -1140,7 +1145,7 @@ export class AgentService {
         current.completedAt = new Date().toISOString(); if (current.status === 'failed') current.error = result.payload.reason;
       });
       const goal = await this.#command('runtime.get_goal', { sessionId: job.sessionId }) as { status: string } | null;
-      if (!signal.aborted && goal?.status === 'active' && result.payload.status === 'completed' && result.payload.reason !== 'task_plan_waiting') {
+      if (!job.delegation?.outputOnly && !signal.aborted && goal?.status === 'active' && result.payload.status === 'completed' && result.payload.reason !== 'task_plan_waiting') {
         const requestId = randomUUID();
         await this.#write(state => {
           // A user's queued message is the next turn. That turn can schedule
@@ -1262,6 +1267,7 @@ export class AgentService {
           const taskId = `queued-${createHash('sha256').update(key).digest('hex').slice(0, 40)}`;
           result = await this.#call('delegation.submit', { taskId, turnId: `turn-${taskId}`, sessionId: job.sessionId,
             parentSessionId, parentTurnId: job.delegation!.parentTurnId, prompt: control.text, queue: true,
+            ...(job.delegation!.outputOnly ? { outputOnly: true } : {}),
             permissionMode: job.input.permissionMode, permissionRouting: job.delegation!.permissionRouting ?? this.#legacyPermissionRouting,
             language: job.input.language, worker: job.delegation!.worker });
         }

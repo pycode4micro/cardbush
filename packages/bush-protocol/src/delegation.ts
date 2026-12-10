@@ -32,6 +32,10 @@ export const subagentTaskStatusSchema = z.enum([
   "unavailable",
 ]);
 
+export const subagentAgentConfigurationSchema = z.object({
+  id: z.string().min(1), name: z.string().min(1), revision: z.number().int().positive(),
+});
+
 export const subagentTaskSchema = z.object({
   protocol: z.literal(BUSH_SUBAGENT_TASK_PROTOCOL),
   taskId: z.string().min(1),
@@ -48,6 +52,7 @@ export const subagentTaskSchema = z.object({
   teamId: z.string().min(1).optional(),
   teamMemberId: z.string().min(1).optional(),
   agentProfileId: z.string().min(1).optional(),
+  agentConfiguration: subagentAgentConfigurationSchema.optional(),
   agentName: z.string().min(1).optional(),
   resumedFromTaskId: z.string().min(1).optional(),
   queuedAfterTaskId: z.string().min(1).optional(),
@@ -89,6 +94,7 @@ export interface RemoteSubagentRequest {
   permissionRouting?: 'user' | 'parent';
   worker?: z.infer<typeof remoteWorkerSchema>;
   queue?: boolean;
+  outputOnly?: true;
   files?: string[];
 }
 export type RemoteSubagentAcceptance = { roomRelayIssue?: RoomRelayIssue };

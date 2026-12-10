@@ -876,6 +876,7 @@ export interface SubagentDispatchEvent {
   teamId?: string;
   teamMemberId?: string;
   agentProfileId?: string;
+  agentConfiguration?: SubagentTask['agentConfiguration'];
   autonomyLevel?: string;
   taskType?: string;
   errorCode?: string;
@@ -899,6 +900,7 @@ export interface SubagentTaskSnapshot {
   teamId?: string;
   teamMemberId?: string;
   agentProfileId?: string;
+  agentConfiguration?: SubagentTask['agentConfiguration'];
   requestPrompt?: string;
   responsePrompt?: string;
   status: SubagentTaskStatus;

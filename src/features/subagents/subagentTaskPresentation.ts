@@ -1,5 +1,5 @@
 import type { MessageKey } from '../../i18n';
-import { subagentExecutionQueued } from '@cardbush/bush-protocol';
+import { subagentAgentConfigurationSchema, subagentExecutionQueued } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage, SubagentTaskSnapshot, SubagentTaskStatus } from '../../types';
 
@@ -21,6 +21,27 @@ export function subagentTaskPresentation(task: Pick<SubagentTaskSnapshot, 'statu
   if (isQueuedSubagentTask(task)) return { tone: 'running', label: uiText(language)('queue.parentWaitingTurn') };
   const state = taskStates[task.status];
   return { tone: state.tone, label: uiText(language)(state.labelKey) };
+}
+
+export function subagentTaskTitle(task: SubagentTaskSnapshot, language: AppLanguage) {
+  return task.agentName?.trim() || task.agentConfiguration?.name || task.teamMemberId ||
+    task.agentProfileId?.replace(/^registered:/, '') || (task.taskId
+      ? uiText(language)('conversationWorkSummary.task', { compact: task.taskId.slice(0, 8) })
+      : uiText(language)('subagentConversation.childThread'));
+}
+
+export function subagentConfigurationLabel(task: SubagentTaskSnapshot, language: AppLanguage, savedConfiguration?: unknown) {
+  const registeredId = task.agentProfileId?.startsWith('registered:') ? task.agentProfileId.slice('registered:'.length) : undefined;
+  const saved = savedConfiguration as { revision?: unknown; definition?: { id?: unknown; name?: unknown } } | undefined;
+  const configuration = task.agentConfiguration ?? subagentAgentConfigurationSchema.safeParse(
+    (task.raw.remote as { worker?: unknown } | undefined)?.worker).data ??
+    (registeredId && saved?.definition?.id === registeredId ? subagentAgentConfigurationSchema.safeParse({
+      id: registeredId, name: saved.definition.name, revision: saved.revision,
+    }).data : undefined);
+  if (configuration) return uiText(language)('subagentConversation.configurationVersion', {
+    name: configuration.name, revision: new Intl.NumberFormat(language, { useGrouping: false }).format(configuration.revision),
+  });
+  return registeredId ?? '';
 }
 
 /** Shared by the ordinary work summary and Assistant: one entry per child conversation. */

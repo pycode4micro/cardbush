@@ -6,6 +6,8 @@ import { AgentService } from './agentService.mjs';
 import { AgentBusyError, AgentWebFileUnavailableError, modelReadinessCodes } from './agentErrors.mjs';
 import { agentApiPath, agentOperations, type AgentEventFrame } from './agentTypes.js';
 import { encodeAgentPermissionEvent, encodeAgentPermissionReply } from './agentPermissionWire.mjs';
+import { AGENT_THREAD_SERVICE_PATH } from '@cardbush/bush-protocol';
+import { handleAgentThreadRequest } from './agentThreadTransport.mjs';
 
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -52,6 +54,10 @@ export async function serveAgentHttp(service: AgentService, options: { host?: st
     const abort = new AbortController(); requests.add(abort);
     response.once('close', () => { abort.abort(); requests.delete(abort); });
     const task = (async () => {
+      if (request.url === AGENT_THREAD_SERVICE_PATH && service.info().capabilities.workerInteraction) {
+        await handleAgentThreadRequest(request, response, (kind, payload, signal) => service.call('runtime.command', { kind, payload }, signal));
+        return;
+      }
       const supplied = Buffer.from(request.headers.authorization ?? '');
       if (request.headers.origin !== undefined || supplied.length !== authorization.length || !timingSafeEqual(supplied, authorization)) {
         response.setHeader('WWW-Authenticate', 'Bearer');

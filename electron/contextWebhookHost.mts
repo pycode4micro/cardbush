@@ -1,5 +1,5 @@
 import { resolveUiLanguage, uiText } from '@cardbush/platform/i18n';
-import { FRIENDS_SESSION, PERSONAL_ASSISTANT_SESSION, FRIENDS_COMMAND } from '@cardbush/bush-protocol';
+import { AGENT_THREAD_SERVICE_PATH, FRIENDS_SESSION, PERSONAL_ASSISTANT_SESSION, FRIENDS_COMMAND } from '@cardbush/bush-protocol';
 import { createServer, type Server } from 'node:http';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -19,6 +19,7 @@ import { bridgeDeliveryResultSchema } from '@cardbush/bush-protocol';
 import { emptyCleanup } from './cacheMaintenance.js';
 import { bindWebhookRole, roleScope, webhookRoleSchema } from './contextWebhookRole.mjs';
 import type { WebhookRoleBinding } from './contextWebhookTypes.js';
+import { handleAgentThreadRequest, openAgentThreadSocket } from './agentThreadTransport.mjs';
 
 // Old encrypted records keep receipt and token identity across the Assistant merge.
 const owner = (id: string) => id === FRIENDS_SESSION ? PERSONAL_ASSISTANT_SESSION : id;
@@ -61,8 +62,9 @@ export class ContextWebhookHost {
   private followupCursor = 0;
   private followupGeneration?: number;
   private followupEntries = new Map<string, Map<string, string>>();
+  private closeAgentThreads?: () => Promise<void>;
   constructor(private root: string, private secrets: { encrypt(value: string): string; decrypt(value: string): string },
-    private runtime: WebhookRuntime, private options: { port?: number; execute?: typeof runContextWebhook } = {}) {}
+    private runtime: WebhookRuntime, private options: { port?: number; execute?: typeof runContextWebhook; agentThreads?: boolean } = {}) {}
 
   async collectCache(now = Date.now()) {
     this.nextMaintenance = now + 60 * 60_000;
@@ -125,6 +127,10 @@ export class ContextWebhookHost {
     if (retired) await this.write(() => {});
     if (this.options.port !== undefined) this.state.port = this.options.port;
     await this.listen();
+    if (this.options.agentThreads) {
+      this.closeAgentThreads = await openAgentThreadSocket(this.root, (kind, payload, signal) => this.runtime.command(kind, payload, signal))
+        .catch((error: NodeJS.ErrnoException) => { console.warn('[agent-thread-stdio]', error.code ?? error.name); return undefined; });
+    }
     this.timer = setInterval(() => this.pump(), 1000); this.timer.unref(); this.pump();
     return this;
   }
@@ -407,6 +413,10 @@ export class ContextWebhookHost {
   }
   private async openListener() {
     const server = createServer((req, res) => {
+      if (this.options.agentThreads && req.url === AGENT_THREAD_SERVICE_PATH) {
+        void handleAgentThreadRequest(req, res, (kind, payload, signal) => this.runtime.command(kind, payload, signal));
+        return;
+      }
       const json = (status: number, value: unknown) => { if (!res.destroyed) res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(value)); };
       void (async () => {
         if (req.url === '/api/webhooks/v1/discovery' && req.method === 'GET') {
@@ -692,5 +702,5 @@ export class ContextWebhookHost {
     await this.listenerStart;
     if (this.server) { const server = this.server; this.server = undefined; server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
   }
-  async close() { this.abort.abort(); clearInterval(this.timer); await this.closeListener(); await this.writes; }
+  async close() { this.abort.abort(); clearInterval(this.timer); await Promise.all([this.closeAgentThreads?.(), this.closeListener()]); await this.writes; }
 }

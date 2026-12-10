@@ -96,6 +96,7 @@ export class SubagentTaskStore {
     teamId?: string;
     teamMemberId?: string;
     agentProfileId?: string;
+    agentConfiguration?: SubagentTask['agentConfiguration'];
     agentName?: string;
     resumedFromTaskId?: string;
     queuedAfterTaskId?: string;

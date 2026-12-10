@@ -1,12 +1,14 @@
 // @desktop-test {"release":[""]}
 import { build } from 'vite';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { resolve, join, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
-const directory = resolve('tmp/subagent-conversation-ui');
-await mkdir(directory, { recursive: true });
+const parent = resolve('tmp');
+await mkdir(parent, { recursive: true });
+const prefix = join(parent, 'subagent-conversation-ui-');
+const directory = await mkdtemp(prefix);
 const local = path => resolve(path).replaceAll('\\', '/');
 const source = `
 import React from 'react'; import { createRoot } from 'react-dom/client';
@@ -24,7 +26,8 @@ const executionFor=id=>({model:id==='a'?'gpt-6-astra':'deepseek-flash',modelConf
 const taskFor=id=>tasks[id]??(tasks[id]={protocol:'bush.subagent_task.v1',taskId:'task-'+id,parentSessionId:'parent',parentTurnId:'parent-turn',childSessionId:id,childTurnId:'initial-'+id,requestPrompt:'主 Agent 派发：检查布局 '+id,status:'running',terminal:false,createdAt:now(),updatedAt:now(),usage:{},raw:{}});
 const history=id=>histories[id]??=[{id:'previous-'+id,role:'assistant',conversationId:id,turnId:'previous-turn-'+id,content:'上一轮已核对文件范围。',status:'completed',createdAt:now()}];
 const conversation=id=>({id,title:'Child '+id,preview:'',updatedAt:now(),projectDir:'C:/fixture'});
-const runtime={client:{getSession:async id=>({sessionId:id,turns:[],supersededMessageIds:[],metadata:{title:'Child '+id,agentRole:'child',parentSessionId:'parent',executionModel:executionFor(id)},updatedAt:now()}),getCapabilities:async()=>({features:['subagent_conversations']}),
+const runtime={client:{getSession:async id=>({sessionId:id,turns:[],supersededMessageIds:[],metadata:{title:'Child '+id,agentRole:'child',parentSessionId:'parent',executionModel:executionFor(id),
+  ...(id==='a'?{registeredAgent:{definition:{id:'fixture',name:'Saved fixture'},revision:2}}:{})},updatedAt:now()}),getCapabilities:async()=>({features:['subagent_conversations']}),
   stopTurn:async input=>{window.calls.push({kind:'stop',...input});window.finish(input.sessionId,'stopped');return {accepted:true,terminal:false,reason:'stop_accepted'};},revertWorkspaceChanges:async()=>{},restoreWorkspaceChanges:async()=>{}},answerPermission:async()=>{},dispose(){}};
 const load=async id=>{window.reads.push(id);return {conversation:conversation(id),messages:structuredClone(history(id)),toolExecutions:[]};};
 const stream=async request=>{const {sessionId,turnId}=request; window.calls.push({kind:'watch',sessionId,turnId});
@@ -61,7 +64,11 @@ const models={defaultModelId:'deepseek',models:[{id:'deepseek',modelName:'deepse
 const call=async()=>models;
 let current='a',language='zh',theme='dark',refreshing=false;
 window.setRefreshing=value=>{refreshing=value;render();};
-window.setEmployee=enabled=>{tasks[current]={...taskFor(current),agentProfileId:enabled?'registered:fixture':undefined};render();};
+window.setAgentConfiguration=kind=>{
+  tasks[current]={...taskFor(current),agentProfileId:kind==='id-only'?'registered:missing':kind?'registered:fixture':undefined,
+    agentConfiguration:kind==='versioned'?{id:'fixture',name:'Fixture config',revision:3}:undefined};
+  render();
+};
 const readTasks=async()=>[...Object.values(tasks),...Object.values(parentQueues)];
 window.approvalWait=(authority)=>{
   const task=taskFor(current), revision=(task.raw.revision??0)+1;
@@ -102,9 +109,15 @@ window.show=(id,lang='zh',mode='dark')=>{current=id;language=lang;theme=mode;tas
 render=()=>root.render(<div className={'app theme-'+theme} style={{height:'100vh',width:'100%',display:'flex'}}><main style={{flex:1,padding:32}}>主会话保持在这里</main><aside style={{width:620,height:'100%',borderLeft:'1px solid var(--border)'}}><SubagentConversationView key={current} task={selectedTasks[current]??taskFor(current)} parentSessionId="parent" language={language} active theme={theme} refresh={async()=>render()} refreshing={refreshing} error="" runtime={runtime} base={base} host={current===remoteHost.id?remoteHost:undefined} call={call} readTasks={readTasks}/></aside></div>);
 window.show('a');
 `;
-const result = await build({ configFile:false,logLevel:'warn',esbuild:{jsx:'automatic'},define:{'process.env.NODE_ENV':'"development"'},plugins:[{name:'subagent-conversation-fixture',resolveId(id){if(id.endsWith('__child_fixture__.tsx'))return '\0child-fixture.tsx';},load(id){if(id==='\0child-fixture.tsx')return source;}}],build:{outDir:directory,emptyOutDir:false,minify:false,lib:{entry:resolve('__child_fixture__.tsx'),formats:['es'],fileName:()=> 'fixture.js'}}});
-const outputs=(Array.isArray(result)?result:[result]).flatMap(item=>item.output);
-await writeFile(join(directory,'index.html'),`<!doctype html><html><head><meta charset="utf-8">${outputs.filter(item=>item.type==='asset'&&item.fileName.endsWith('.css')).map(item=>`<link rel="stylesheet" href="${item.fileName}">`).join('')}</head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>`);
-const require=createRequire(import.meta.url),env={...process.env};delete env.ELECTRON_RUN_AS_NODE;delete env.NODE_OPTIONS;
-const run=spawnSync(require('electron'),['scripts/test-subagent-conversation-ui-worker.cjs',directory],{env,windowsHide:true,stdio:'inherit',timeout:60000});
-assert.equal(run.status,0,String(run.error??'Subagent conversation UI failed'));
+try {
+  const result = await build({ configFile:false,logLevel:'warn',esbuild:{jsx:'automatic'},define:{'process.env.NODE_ENV':'"development"'},plugins:[{name:'subagent-conversation-fixture',resolveId(id){if(id.endsWith('__child_fixture__.tsx'))return '\0child-fixture.tsx';},load(id){if(id==='\0child-fixture.tsx')return source;}}],build:{outDir:directory,emptyOutDir:false,minify:false,lib:{entry:resolve('__child_fixture__.tsx'),formats:['es'],fileName:()=> 'fixture.js'}}});
+  const outputs=(Array.isArray(result)?result:[result]).flatMap(item=>item.output);
+  await writeFile(join(directory,'index.html'),`<!doctype html><html><head><meta charset="utf-8">${outputs.filter(item=>item.type==='asset'&&item.fileName.endsWith('.css')).map(item=>`<link rel="stylesheet" href="${item.fileName}">`).join('')}</head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>`);
+  const require=createRequire(import.meta.url),env={...process.env};delete env.ELECTRON_RUN_AS_NODE;delete env.NODE_OPTIONS;
+  const run=spawnSync(require('electron'),['scripts/test-subagent-conversation-ui-worker.cjs',directory],{env,windowsHide:true,stdio:'inherit',timeout:60000});
+  assert.equal(run.status,0,String(run.error??'Subagent conversation UI failed'));
+} finally {
+  const target = resolve(directory);
+  assert.ok(target.startsWith(parent + sep + 'subagent-conversation-ui-'));
+  await rm(target, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+}

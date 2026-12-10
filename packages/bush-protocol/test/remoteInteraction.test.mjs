@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { remoteControlSchema, remoteInteractionSchema, supportsRemoteInteraction, validateRemoteResponse } from '../dist/index.js';
+import { readFile } from 'node:fs/promises';
+import { z } from 'zod';
+import { agentThreadOperationSchema, remoteControlSchema, remoteInteractionSchema, remoteObservationSchema, subagentInteractionCapabilitiesSchema,
+  supportsRemoteInteraction, validateRemoteResponse } from '../dist/index.js';
+
+test('published remote schemas match the Runtime contract', async () => {
+  const root = new URL('../../../docs/protocols/subagent-remote-proton/0.1/', import.meta.url);
+  const schemas = { 'thread-service': agentThreadOperationSchema, control: remoteControlSchema,
+    interaction: remoteInteractionSchema, observation: remoteObservationSchema, capabilities: subagentInteractionCapabilitiesSchema };
+  for (const [name, schema] of Object.entries(schemas)) {
+    const saved = JSON.parse(await readFile(new URL(`${name}.schema.json`, root), 'utf8'));
+    assert.deepEqual(saved, z.toJSONSchema(schema, { io: 'input' }), `Regenerate ${name}.schema.json with node scripts/export-worker-protocol.mjs`);
+  }
+});
 
 test('capability negotiation requires both the profile and supported version', () => {
   assert.equal(supportsRemoteInteraction({ profile: 'subagent-remote-proton', version: '0.1' }), true);

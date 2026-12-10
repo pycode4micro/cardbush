@@ -5,12 +5,11 @@ import { CheckCircle2, ChevronRight, CircleStop, GitFork, LoaderCircle, Triangle
 import type { AppLanguage, ChatMessage, ChatToolArtifact, ChatToolExecution } from '../../types';
 import { fetchRuntimeTurnToolExecutionDetails } from '../../backend/api';
 import { mediaPresentationKey, ToolMediaContext } from '../chatMessages/mediaPresentation';
-import { EmployeeIcon, employeeTaskTitle, isEmployeeTask } from '../team/employeePresentation';
 import { isDefinitionActivity, toolAgentActivity } from '../team/toolAgentActivity';
 import { RegistrationPreviews } from '../team/RegistrationPreviews';
 import { LoopPreviewGroup } from './LoopPreviewGroup';
 import { openWorkSummaryInspector } from '../subagents/subagentObservabilityEvents';
-import { subagentTaskPresentation } from '../subagents/subagentTaskPresentation';
+import { subagentTaskPresentation, subagentTaskTitle } from '../subagents/subagentTaskPresentation';
 import { useLoopSubagentTasks } from '../subagents/useLoopSubagentTasks';
 import { ToolImageArtifactViewer } from './ToolImageArtifactViewer';
 import { asRecord, parseToolOutputJson } from './toolPayload';
@@ -76,9 +75,8 @@ export function LoopExecutionPreviews({ executions, message, language, active }:
   const imagesBySource = new Map<string, ChatToolArtifact>();
   const imageStates: ReactNode[] = [];
   const agentRows = new Map<string, ReactNode>();
-  const employeeRows = new Map<string, ReactNode>();
   let viewedImages = true;
-  let pendingImages = 0, failedImages = 0, runningAgents = 0, failedAgents = 0, runningEmployees = 0, failedEmployees = 0;
+  let pendingImages = 0, failedImages = 0, runningAgents = 0, failedAgents = 0;
   for (const execution of hydrated) {
     const activity = toolAgentActivity(execution);
     if (isDefinitionActivity(activity) || activity?.action === 'delete') continue;
@@ -115,28 +113,27 @@ export function LoopExecutionPreviews({ executions, message, language, active }:
     for (const taskId of ids) {
       const key = taskId;
       // Repeated dispatch results can refer to the same child. Show that task once.
-      if (agentRows.has(key) || employeeRows.has(key)) continue;
+      if (agentRows.has(key)) continue;
       const storedTask = tasks.find(item => item.taskId === taskId);
       const task = storedTask && !storedTask.agentName && ids.size === 1 && activity?.name
         ? { ...storedTask, agentName: activity.name } : storedTask;
       const member = members.find(item => item.taskId === taskId);
       const returnedStatus = member?.status ?? output.status;
       const running = task ? task.status === 'running' : isToolRunningInContext(execution, active) || ['running', 'message_queued', 'queued'].includes(String(returnedStatus));
-      const employee = task ? isEmployeeTask(task) : activity?.kind === 'employee';
       const failed = task ? task.status === 'failed' : execution.state === 'failed' || returnedStatus === 'failed';
       const stopped = task ? task.status === 'stopped' : execution.state === 'cancelled' || returnedStatus === 'stopped';
-      if (employee) { runningEmployees += Number(running); failedEmployees += Number(failed); }
-      else { runningAgents += Number(running); failedAgents += Number(failed); }
+      runningAgents += Number(running);
+      failedAgents += Number(failed);
       const status = task ? subagentTaskPresentation(task, language).label :
         returnedStatus === 'queued' ? uiText(language)('queue.parentWaitingTurn') :
         running ? (uiText(language)('common.running')) : failed ? (uiText(language)('loopExecutionPreviews.failed')) :
         stopped ? (uiText(language)('automationPanel.stopped')) : returnedStatus === 'completed' ? (uiText(language)('automationPanel.completed')) : (uiText(language)('loopExecutionPreviews.dispatched'));
-      const title = task ? employeeTaskTitle(task, language) : typeof member?.agentName === 'string' ? member.agentName : activity?.name || activity?.id || (uiText(language)('employeePresentation.subagent'));
+      const title = task ? subagentTaskTitle(task, language) : typeof member?.agentName === 'string' ? member.agentName : activity?.name || activity?.id || uiText(language)('subagentConversation.childThread');
       const Icon = running ? LoaderCircle : failed ? TriangleAlert : stopped ? CircleStop : task?.status === 'completed' || returnedStatus === 'completed' ? CheckCircle2 : GitFork;
-      (employee ? employeeRows : agentRows).set(key, <button key={key} type="button" className="tool-preview-card loop-subagent-preview"
+      agentRows.set(key, <button key={key} type="button" className="tool-preview-card loop-subagent-preview"
         data-execution-id={execution.id} data-task-id={taskId || undefined} disabled={!task} title={`${title} · ${status}`}
         onClick={() => task && openSummary({ kind: 'subagent-task', sessionId, task, title })}>
-        <span className="tool-preview-icon" aria-hidden="true">{employee ? <EmployeeIcon size={16} /> : <Icon size={14} className={running ? 'spin' : undefined} />}</span>
+        <span className="tool-preview-icon" aria-hidden="true"><Icon size={14} className={running ? 'spin' : undefined} /></span>
         <span className="tool-preview-content"><strong>{title}</strong><small>{status}</small></span>
         {task && <ChevronRight size={14} aria-hidden="true" />}
       </button>);
@@ -144,16 +141,13 @@ export function LoopExecutionPreviews({ executions, message, language, active }:
   }
   const images = [...imagesBySource.values()];
   const registrations = hydrated.some(execution => isDefinitionActivity(toolAgentActivity(execution)));
-  if (!registrations && !agentRows.size && !employeeRows.size && !images.length && !imageStates.length && !detailsFailed) return null;
+  if (!registrations && !agentRows.size && !images.length && !imageStates.length && !detailsFailed) return null;
   const statusLabel = (running: number, failed: number) => [
     running ? (uiText(language)('loopExecutionPreviews.running', { running })) : '',
     failed ? (uiText(language)('loopExecutionPreviews.failed_764cd7f', { failed })) : '',
   ].filter(Boolean).join(' · ');
   return <div className="loop-execution-previews" aria-label={uiText(language)('loopExecutionPreviews.executionPreviews')}>
     <RegistrationPreviews executions={hydrated} sessionId={sessionId} language={language} />
-    {employeeRows.size > 0 && <LoopPreviewGroup kind="employee" icon={<EmployeeIcon size={15} />}
-      label={uiText(language)('loopExecutionPreviews.employeeRuns', { value1: employeeRows.size })}
-      status={statusLabel(runningEmployees, failedEmployees)}>{[...employeeRows.values()]}</LoopPreviewGroup>}
     {agentRows.size > 0 && <LoopPreviewGroup kind="subagent" icon={<GitFork size={15} />}
       label={uiText(language)('loopExecutionPreviews.subagents', { value1: agentRows.size })}
       status={statusLabel(runningAgents, failedAgents)}>

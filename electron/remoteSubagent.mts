@@ -28,6 +28,8 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
   signal?.throwIfAborted();
   if (agentId && info.id !== agentId) throw new Error('Remote Agent identity changed.');
   if (!info.capabilities.delegation) throw new Error('Update this Agent service to enable remote subagent delegation.');
+  if (input.outputOnly && !info.capabilities.workerInteraction?.outputOnly)
+    throw Object.assign(Error(uiText(request.language)('remoteSubagent.outputOnlyUpgradeRequired')), { code: 'remote_thread_output_only_unsupported' });
   if (input.permissionRouting && !info.capabilities.workerInteraction?.permissionRouting) {
     // Older strict endpoints cannot accept routing. Never silently turn model
     // approval into a human prompt (or enable model approval in user mode).
@@ -39,7 +41,7 @@ export async function runRemoteSubagent(manager: RemoteSubagentConnection, reque
   if (input.worker && !supportsRemoteInteraction(info.capabilities.workerInteraction)) throw new Error('Update this worker service before using a registered role and interactive delegation.');
   if (input.queue && (!supportsRemoteInteraction(info.capabilities.workerInteraction) ||
       !subagentInteractionCapabilitiesSchema.parse({ operations: info.capabilities.workerInteraction!.operations ?? [...SUBAGENT_INTERACTION_OPERATIONS] }).operations.includes('queue'))) throw new Error('Worker queue capability is unavailable.');
-  const roomRuntime = recovery.roomRuntime;
+  const roomRuntime = input.outputOnly ? undefined : recovery.roomRuntime;
   const localOffer = roomRuntime ? await prepareDelegatedRoomRelay(roomRuntime) : undefined;
   const roomOffer = info.capabilities.roomRelay === 1 ? localOffer : undefined;
   let roomRelayIssue: RoomRelayIssue | undefined;

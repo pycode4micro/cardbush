@@ -14,6 +14,7 @@ async function fixture(t) {
     'dist-electron/pluginRuntimeCli.mjs', 'dist-electron/pluginRuntimeManager.mjs', 'dist-electron/pluginRuntimeCatalog.mjs', 'dist-electron/fileLock.mjs',
     'dist-electron/agentChatCli.mjs', 'dist-electron/agentLocalChat.mjs', 'dist-electron/agentChatModels.mjs', 'dist-electron/agentChatDiagnostics.mjs', 'dist-electron/agentChatShell.mjs',
     'dist-electron/agentLocalRuntime.mjs', 'dist-electron/agentLocalRuntimeHost.mjs', 'dist-electron/agentServer.mjs',
+    'dist-electron/agentThreadCli.mjs', 'dist-electron/agentThreadTransport.mjs', 'assets/skills/cardbush-docs/references/agent-threads.md',
     'dist-electron/localModelAccess.mjs', 'dist-electron/siwcOAuth.mjs',
     'dist-electron/agentChatTerminal.mjs', 'dist-electron/agentChatPresentation.mjs', 'dist-electron/agentChatInput.mjs', 'dist-electron/agentChatCompletion.mjs', 'dist-electron/composerResourceCatalog.js', 'dist-electron/agentChatViewport.mjs', 'packages/bush-protocol/package.json', 'packages/bush-protocol/dist/transcriptPresentation.js',
     'dist-electron/rotatingLog.js', 'dist-electron/pluginTroubleshooting.mjs', 'dist-electron/agentHttpClient.mjs',
@@ -57,6 +58,7 @@ test('Linux Agent packaging retains runtime and CommonJS dependencies without re
   await verifyAgentPackage(f.output, 'linux');
   await access(join(f.output, 'packages/cardbush-platform/dist-cjs/index.js'));
   await access(join(f.output, 'dist-electron/agentChatCli.mjs'));
+  await access(join(f.output, 'dist-electron/agentThreadCli.mjs'));
   await access(join(f.output, 'dist-electron/agentChatCompletion.mjs'));
   await access(join(f.output, 'dist-electron/agentChatShell.mjs'));
   await assert.rejects(access(join(f.output, 'dist-electron/botGatewayCli.mjs')));

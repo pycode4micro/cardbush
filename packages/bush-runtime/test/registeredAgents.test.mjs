@@ -32,12 +32,17 @@ test('registered remote roles pin identity and revision without copying local to
   assert.equal((await invoke({ action: 'save', expected_revision: 0, agent: role })).kind, 'returned');
   const first = await invoke({ agent_id: 'reviewer', prompt: 'Review today' }); assert.equal(first.kind, 'returned', JSON.stringify(first));
   const original = tasks.list('parent')[0]; assert.equal(original.agentName, 'Release reviewer');
+  assert.deepEqual(first.result.agentConfiguration, { id: 'reviewer', name: 'Release reviewer', revision: 1 });
+  assert.deepEqual(original.agentConfiguration, first.result.agentConfiguration);
   assert.equal(requests[0].worker.revision, 1); assert.doesNotMatch(JSON.stringify(requests[0]), /PRIVATE HISTORY|private-model|terminal_exec/);
-  await agents.put({ ...role, system_prompt: 'Changed instructions' }, 1);
-  assert.equal((await invoke({ task_id: original.taskId, prompt: 'Continue' })).kind, 'returned');
+  await agents.put({ ...role, name: 'Updated reviewer', system_prompt: 'Changed instructions' }, 1);
+  const continued = await invoke({ task_id: original.taskId, prompt: 'Continue' });
+  assert.equal(continued.kind, 'returned');
+  assert.deepEqual(continued.result.agentConfiguration, original.agentConfiguration);
   assert.equal(requests[1].worker.revision, 1); assert.equal(requests[1].sessionId, requests[0].sessionId);
   identity = 'different-instance';
   assert.equal((await invoke({ agent_id: 'reviewer', prompt: 'New task' })).kind, 'failed');
+  assert.equal((await invoke({ task_id: original.taskId, prompt: 'Continue on the replaced worker' })).kind, 'failed');
   identity = 'instance'; await agents.put({ ...role, enabled: false }, 2);
   assert.equal((await invoke({ task_id: original.taskId, prompt: 'Continue disabled' })).kind, 'failed');
   assert.equal(requests.length, 2);
@@ -56,9 +61,9 @@ test('registration store failures after mutation are not labeled as preflight re
 });
 const result = request => ({ terminal: { kind: 'turn_terminal', payload: { status: 'completed', finalMessageId: 'answer' } }, session: { turns: [{ turnId: request.turnId, usage: {}, messages: [{ messageId: 'answer', message: { role: 'assistant', content: 'Verified result' } }] }] } });
 let serial = 0;
-function fixture(agents, root) {
+function fixture(agents, root, run = result) {
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), requests = [], saved = new Map();
-  registerSubagentTool(registry, tasks, async request => { requests.push(structuredClone(request)); return result(request); }, {
+  registerSubagentTool(registry, tasks, async request => { requests.push(structuredClone(request)); return run(request); }, {
     agents, saveChildRequest: async request => { saved.set(request.sessionId, structuredClone(request)); }, loadChildRequest: async id => saved.get(id),
   });
   const parent = { protocol: 'bush.model_request.v1', requestId: 'r', sessionId: 'parent', turnId: 'turn', model: 'model', tools: registry.definitions(), permissionMode: 'all_free',
@@ -83,6 +88,7 @@ test('registered clean identities persist, reject stale edits and stay separate 
   assert.equal(clean.result.mode, 'clean');
   assert.equal(clean.result.agentName, 'Warehouse');
   assert.equal(clean.result.agentProfileId, 'registered:warehouse');
+  assert.deepEqual(clean.result.agentConfiguration, { id: 'warehouse', name: 'Warehouse', revision: 1 });
   assert.equal(f.tasks.get('parent', clean.result.taskId).agentName, 'Warehouse');
   const first = f.requests[0];
   assert.deepEqual(first.prefixMessages.filter(message => message.role === 'system'), [{ role: 'system', content: role().system_prompt }]);
@@ -105,6 +111,91 @@ test('registered clean identities persist, reject stale edits and stay separate 
   assert.ok(f.requests[3].prefixMessages.some(message => message.content === 'Parent-only instructions'));
   assert.ok(f.requests[3].prefixMessages.some(message => message.content === 'Private parent history'));
   assert.equal((await f.call('subagent', { mode: 'fork', agent_id: 'warehouse', prompt: 'mix modes' })).kind, 'failed');
+});
+
+test('overlapping dispatches pin the originally admitted configuration and isolate competing continuations', { timeout: 8000 }, async t => {
+  const root = await temporary(t);
+  const agents = new RegisteredAgentStore(join(root, 'roles'));
+  const oldBatchStarted = Promise.withResolvers(), newBatchStarted = Promise.withResolvers();
+  const releaseOld = Promise.withResolvers(), releaseNew = Promise.withResolvers(), releaseContinuation = Promise.withResolvers();
+  const duplicatedResume = Promise.withResolvers();
+  const oldCount = 8, newCount = 4;
+  const f = fixture(agents, root, async request => {
+    if (f.requests.length <= oldCount) {
+      if (f.requests.length === oldCount) oldBatchStarted.resolve();
+      await releaseOld.promise;
+    } else if (f.requests.length <= oldCount + newCount) {
+      if (f.requests.length === oldCount + newCount) newBatchStarted.resolve();
+      await releaseNew.promise;
+    } else {
+      if (f.requests.length > oldCount + newCount + 1) duplicatedResume.resolve();
+      await releaseContinuation.promise;
+    }
+    return result(request);
+  });
+  const pending = [];
+  t.after(async () => {
+    releaseOld.resolve(); releaseNew.resolve(); releaseContinuation.resolve();
+    await Promise.allSettled(pending);
+  });
+  const start = (input, request) => {
+    const operation = f.call('subagent', input, request);
+    pending.push(operation);
+    return operation;
+  };
+  const dispatch = (count, label) => Array.from({ length: count }, (_, i) =>
+    start({ agent_id: 'warehouse', prompt: `${label} assignment ${i}` }));
+
+  await agents.put(role(), 0);
+  const oldBatch = dispatch(oldCount, 'Old');
+  await Promise.race([oldBatchStarted.promise, ...oldBatch]);
+  assert.equal(f.requests.length, oldCount);
+  assert.ok(f.tasks.list('parent').every(task => task.status === 'running'));
+  await agents.put({ ...role(), name: 'Inventory v2', system_prompt: 'Updated role' }, 1);
+
+  const newBatch = dispatch(newCount, 'New');
+  await Promise.race([newBatchStarted.promise, ...newBatch]);
+  assert.equal(f.requests.length, oldCount + newCount);
+  assert.equal(new Set(f.requests.map(request => request.sessionId)).size, oldCount + newCount);
+
+  releaseNew.resolve();
+  const newer = await Promise.all(newBatch);
+  assert.equal(f.tasks.list('parent').filter(task => task.status === 'running').length, oldCount);
+  releaseOld.resolve();
+  const older = await Promise.all(oldBatch);
+  for (const [batch, revision, name, systemPrompt] of [
+    [older, 1, 'Warehouse', role().system_prompt], [newer, 2, 'Inventory v2', 'Updated role'],
+  ]) {
+    for (const receipt of batch) {
+      assert.equal(receipt.kind, 'returned', JSON.stringify(receipt));
+      const task = f.tasks.get('parent', receipt.result.taskId);
+      assert.deepEqual(receipt.result.agentConfiguration, { id: 'warehouse', name, revision });
+      assert.deepEqual(task.agentConfiguration, receipt.result.agentConfiguration);
+      assert.equal(f.saved.get(task.childSessionId).prefixMessages[0].content, systemPrompt);
+    }
+  }
+
+  const original = f.tasks.get('parent', older[0].result.taskId);
+  const foreign = await start({ task_id: original.taskId, prompt: 'Other owner' }, { ...f.parent, sessionId: 'other' });
+  assert.equal(foreign.kind, 'failed');
+  assert.equal(f.tasks.list('other').length, 0);
+
+  const pair = ['First follow-up', 'Competing follow-up'].map(prompt => start({ task_id: original.taskId, prompt }));
+  const firstReceipt = await Promise.race([...pair, duplicatedResume.promise]);
+  assert.equal(firstReceipt?.kind, 'failed', 'only one contender can reach the running child');
+  releaseContinuation.resolve();
+  const completions = (await Promise.all(pair)).filter(receipt => receipt.kind === 'returned');
+  assert.equal(completions.length, 1);
+  assert.equal(f.requests.length, oldCount + newCount + 1);
+  const continuation = f.tasks.get('parent', completions[0].result.taskId);
+  assert.equal(continuation.childSessionId, original.childSessionId);
+  assert.deepEqual(continuation.agentConfiguration, original.agentConfiguration);
+  assert.equal(f.saved.get(original.childSessionId).prefixMessages[0].content, role().system_prompt);
+
+  await agents.put({ ...role(), enabled: false }, 2);
+  assert.equal((await start({ task_id: original.taskId, delivery: 'queue', prompt: 'Disabled configuration' })).kind, 'failed');
+  assert.equal((await start({ agent_id: 'warehouse', prompt: 'Disabled configuration' })).kind, 'failed');
+  assert.equal(f.tasks.list('parent').length, oldCount + newCount + 1);
 });
 
 test('read-only employee guard is enforced at tool admission, including hidden mutation attempts', async t => {

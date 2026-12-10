@@ -58,6 +58,7 @@ function mergeTask(current: SubagentTaskSnapshot, next: SubagentTaskSnapshot) {
     taskId: next.taskId || current.taskId,
     toolCallId: next.toolCallId || current.toolCallId,
     agentName: next.agentName || current.agentName,
+    agentConfiguration: next.agentConfiguration ?? current.agentConfiguration,
     requestPrompt: next.requestPrompt || current.requestPrompt,
     responsePrompt: next.responsePrompt || current.responsePrompt,
     errorMessage: next.errorMessage,

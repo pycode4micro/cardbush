@@ -6,6 +6,8 @@ module.exports = async function checkChildRichBlocks({ read, until, chart }) {
     const path = remote ? '/project/remote-child-chart.html' : chart.replaceAll('\\', '/');
     await read(`window.show('${child}'); document.documentElement.dataset.motionPreference='off'`);
     await until(`window.streams.has('${child}')`);
+    assert.equal(await read("document.querySelector('.subagent-thread-facts div:last-child dd').textContent"),
+      remote ? '远程 Agent' : '此计算机');
     let sequence = 3;
     const send = delta => read(`(() => {
       const {request} = window.streams.get('${child}');

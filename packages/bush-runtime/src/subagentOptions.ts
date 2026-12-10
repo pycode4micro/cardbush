@@ -46,10 +46,10 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
   registry.register<OptionsInput>({
     definition: {
       name: 'list_subagent_options',
-      description: 'Discover built-in Agents, reusable employees, plugin roles and remote hosts. builtin_agents lists available built-in roles with exact IDs. query and next_offset page the configured catalog. Use agent_id or agent_type to inspect one definition; section=settings lists models and hooks; section=tools lists tool availability.',
+      description: 'Discover dispatch choices for the subagent tool: built-in and saved Agent configurations, plugin roles and remote hosts. Use each available choice’s invocation and supply the task prompt. Query and next_offset page the configured catalog. Use agent_id or agent_type to inspect one definition; section=settings lists models and hooks; section=tools lists tool availability.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {
         section: { type: 'string', enum: ['agents', 'settings', 'tools'], default: 'agents' },
-        agent_id: { type: 'string', minLength: 1, description: 'agents section only: exact registered employee ID for its full definition and revision.' },
+        agent_id: { type: 'string', minLength: 1, description: 'agents section only: exact Agent configuration ID for its full definition and revision.' },
         agent_type: { type: 'string', minLength: 1, description: 'agents section only: exact plugin role ID for its instructions and configuration.' },
         ...catalogPageProperties,
       } },
@@ -63,7 +63,9 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
     execute: async context => {
       if (!context.turn) throw new Error('Subagent options require the current Turn context.');
       if (context.turn.request.metadata.toolExecutionPolicy === 'web_restricted') {
-        return { remote_agents: await options.remoteAgents?.list(context.signal) ?? [], default_mode: 'remote',
+        const remote = await options.remoteAgents?.list(context.signal) ?? [];
+        return { remote_agents: remote.map(({ agentId, ...item }) => ({ ...item,
+          ...(agentId ? { agentId, invocation: dispatchChoice({ target_agent: item.id }) } : {}) })), default_mode: 'remote',
           instructions: 'Use prompt and target_agent for a new remote task, or prompt and task_id for an owned remote follow-up. Local agents, plugin roles and automatic assembly are disabled.' };
       }
       if (context.input.agentId) {
@@ -89,10 +91,17 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
         ]);
         const builtins = options.agents ? presetOptions(context.turn.request) : [];
         const needle = context.input.query?.toLowerCase();
+        const remoteIdentities = new Map(remote.map(target => [target.id, target.agentId]));
         const entries = [
-          ...registered.map(({ definition: { id, name, description, enabled, remote } }) => ({ kind: 'registered_agents' as const, id, name, description: briefText(description), enabled, ...(remote ? { execution: 'remote', worker: remote } : {}), search: `${id} ${name} ${description}` })),
-          ...roles.map(({ id, description }) => ({ kind: 'agent_roles' as const, id, description: briefText(description), search: `${id} ${description}` })),
-          ...remote.map(({ id, name, agentId, interactionCapabilities }) => ({ kind: 'remote_agents' as const, id, agentId, name: briefText(name, 160), ...(interactionCapabilities ? { interactionCapabilities } : {}), search: `${id} ${name}` })),
+          ...registered.map(({ definition: { id, name, description, enabled, remote } }) => {
+            const available = enabled && (!remote || remoteIdentities.get(remote.connection_id) === remote.agent_id);
+            return { kind: 'registered_agents' as const, id, name, description: briefText(description), enabled,
+              ...(available ? { invocation: dispatchChoice({ agent_id: id }) } : {}),
+              ...(remote ? { execution: 'remote', worker: remote } : {}), search: `${id} ${name} ${description}` };
+          }),
+          ...roles.map(({ id, description }) => ({ kind: 'agent_roles' as const, id, description: briefText(description), invocation: dispatchChoice({ agent_type: id }), search: `${id} ${description}` })),
+          ...remote.map(({ id, name, agentId, interactionCapabilities }) => ({ kind: 'remote_agents' as const, id, name: briefText(name, 160),
+            ...(agentId ? { agentId, invocation: dispatchChoice({ target_agent: id }) } : {}), ...(interactionCapabilities ? { interactionCapabilities } : {}), search: `${id} ${name}` })),
         ].filter(item => !needle || item.search.toLowerCase().includes(needle))
           .sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id))
           .map(({ search: _search, ...item }) => item);
@@ -105,7 +114,7 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
           ...page,
           default_mode: 'fork',
           ...(options.localInteractions ? { interaction_capabilities: options.localInteractions } : {}),
-          clean_usage: 'Use agent_id for registered clean employees and Team nodes; agent_type selects a plugin role. If the requested employee is missing, register it with subagent action=save before saving a Team. New tasks have separate conversations; task_id continues an existing task.',
+          clean_usage: 'Select an available invocation and supply prompt to subagent, or use mode=clean with system_prompt for an ad-hoc independent thread. Team nodes reference saved configurations by agent_id. Use task_id to continue an existing thread.',
         };
       }
 
@@ -151,4 +160,8 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
       }));
     },
   });
+}
+
+function dispatchChoice(arguments_: Record<string, string>) {
+  return { tool: 'subagent', arguments: arguments_, required: ['prompt'] };
 }

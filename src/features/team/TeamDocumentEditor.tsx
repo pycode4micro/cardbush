@@ -1,8 +1,8 @@
 import { uiText } from '../../i18n';
+import { Bot } from 'lucide-react';
 import type { DefinitionReceipt, RegisteredAgent } from '@cardbush/bush-protocol';
 import { MdPresentation, type MdPresentationProps } from '../mdPresentation/MdPresentation';
 import { documentTeam } from './teamMarkdown';
-import { EmployeeIcon } from './employeePresentation';
 
 /** Team supplies execution controls; bush-it continues to own the article and graph. */
 export function TeamDocumentEditor({ agents, lockedId, teamEnabled = true, ...props }: MdPresentationProps & {
@@ -10,7 +10,7 @@ export function TeamDocumentEditor({ agents, lockedId, teamEnabled = true, ...pr
 }) {
 
   return <MdPresentation {...props} flow={teamEnabled} newNodeAttributes={teamEnabled ? { agent_id: '', depends_on: [] } : undefined}
-    icon={teamEnabled ? node => 'agent_id' in node.attributes ? <EmployeeIcon size={16}/> : undefined : undefined}
+    icon={teamEnabled ? node => 'agent_id' in node.attributes ? <Bot size={16}/> : undefined : undefined}
     subtitle={teamEnabled ? node => agents.find(record => record.definition.id === node.attributes.agent_id)?.definition.name || String(node.attributes.agent_id || uiText(props.language)('mdPresentation.chooseAnAgent')) : undefined}
     nodeFields={teamEnabled ? (node, change) => <>
       <label className="md-link-choice"><input type="checkbox" checked={'agent_id' in node.attributes} onChange={event => {
