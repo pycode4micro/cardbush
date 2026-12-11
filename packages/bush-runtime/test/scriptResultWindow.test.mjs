@@ -22,7 +22,7 @@ const outcomes = (request, id) => request.messages.flatMap(message => {
   return [];
 });
 const taskId = request => JSON.parse(request.messages.find(message => message.role === 'tool' && message.toolCallId === 'call-1-0').content).task_id;
-const awaitTask = id => ({ name: 'await', args: { task_ids: [id] } });
+const awaitTask = (id, legacy = false) => ({ name: 'await', args: { task_ids: [id], ...(legacy ? { mode: 'any' } : {}) } });
 
 async function fixture(t, { execute, authorize, permissionMode = 'all_free', subsequent, initial = [script], failureFeedback }) {
   await getQuickJS();
@@ -105,7 +105,7 @@ test('a slow navigation times out in the background and its failure is delivered
     if (round === 2) {
       assert.deepEqual(outcomes(request, id), []);
       finish.reject(Object.assign(new Error('Navigation timed out.'), { code: 'cardbush_browser_timeout' }));
-      return [awaitTask(id), awaitTask(id)];
+      return [awaitTask(id, true), awaitTask(id, true)];
     }
     assert.equal(round, 3);
     const receipts = outcomes(request, id);
@@ -156,7 +156,7 @@ test('approval ends the short wait before the action is dispatched', { timeout: 
           protocol: 'bush.runtime_permission_answer.v1', permissionId: pending.payload.permissionId, answerId: 'answer',
           decision: 'allow_once', grantedCapabilityIds: permission.capabilityIds,
         } });
-        return [awaitTask(id)];
+        return [awaitTask(id, true)];
       }
       assert.equal(round, 3);
       assert.deepEqual(outcomes(request, id).map(row => row.result.value.result), [{ value: 'approved' }]);
@@ -174,7 +174,7 @@ test('incoming guidance wakes the short wait without cancelling or repeating the
       assert.equal(request.messages.find(message => message.name === 'turn_guidance').content, 'Use the revised source criteria.');
       assert.ok(!nestedSignal?.aborted);
       finish.resolve({ value: 'guided' });
-      return [awaitTask(id)];
+      return [awaitTask(id, true)];
     }
     assert.equal(round, 3);
     assert.deepEqual(outcomes(request, id).map(row => row.result.value.result), [{ value: 'guided' }]);
@@ -210,7 +210,7 @@ test('a tool batch containing run_tools and another call does not arm the short 
     if (round === 2) {
       assert.deepEqual(outcomes(request, id), []);
       finish.resolve({ value: 'background' });
-      return [awaitTask(id)];
+      return [awaitTask(id, true)];
     }
     assert.deepEqual(outcomes(request, id).map(row => row.result.value.result), [{ value: 'background' }]);
   } });

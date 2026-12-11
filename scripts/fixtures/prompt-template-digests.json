@@ -66,7 +66,7 @@
     "slots": [
       "corePolicy"
     ],
-    "sha256": "8d232b795fb4d3cfb9eb0874ce90fc92c049a3bf356dbb1acfa34c30f742f0cc"
+    "sha256": "6098e5c7f7d097d79f754d620945d011e16dbca3543dfba815a72c1715b00a17"
   },
   {
     "name": "assistant-report",
@@ -165,7 +165,7 @@
   {
     "name": "subagent-name-description",
     "slots": [],
-    "sha256": "a4006bf348c1dcf9d736f7c435cfe0be9cb9632711a01491f61a147565551af5"
+    "sha256": "f1f6cdecd4cc5cce95a51e25072297fe06027fbf96480d3f255a32e1518ef204"
   },
   {
     "name": "friends-bridge-delivery",
@@ -192,7 +192,7 @@
   {
     "name": "subagent-result-delivery",
     "slots": [],
-    "sha256": "e02115e88f56e559741defdc44663cad18f27ad3d03c678072b5a56c8f09d8da"
+    "sha256": "9fceb342a0bace2b72e139236a9a6cbfd5366316893dfa62bedf93df839ebd78"
   },
   {
     "name": "agent-core-policy",

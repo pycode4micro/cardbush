@@ -1,6 +1,6 @@
 import { TASK_WAIT_MAX_MS, TASK_BATCH_LIMIT, TASK_PAGE_DEFAULT } from './taskLimits.js';
 import type { RuntimeTaskProgress } from './runtimeTaskProgress.js';
-import { TEAM_WORKFLOW_MAX_NODES } from '@cardbush/bush-protocol';
+import { TEAM_WORKFLOW_MAX_NODES, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
 import { briefText, projectCatalogPage } from './catalogPage.js';
@@ -19,7 +19,9 @@ export interface RuntimeTaskHandle {
   aliases?: string[];
   kind: 'terminal' | 'subagent' | 'team' | 'mcp' | 'question' | 'script';
   status: string;
+  queued?: boolean;
   revision: string;
+  resultDelivery?: 'automatic' | 'active_turn' | 'next_turn';
   summary?: string;
   progress?: RuntimeTaskProgress;
   needsParent?: () => boolean;
@@ -48,14 +50,28 @@ const schema = z.object({
   offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(TASK_BATCH_LIMIT).default(TASK_PAGE_DEFAULT),
 }).strict();
 const awaitSchema = z.object({
+  task_ids: taskIds.min(1).describe('Owned task handles returned by dispatch. Use the run ID for Team.'),
+}).strict();
+// Already-bound catalogs and existing integrations can still send the former wait arguments.
+const legacyAwaitSchema = z.object({
   task_ids: taskIds.optional().describe('Host handles; omit for pending tasks, [] for user/peer messages only.'),
-  mode: z.enum(['any', 'all']).default('any'),
-  yield_time_ms: z.number().int().min(0).max(TASK_WAIT_MAX_MS).optional().describe('Omit to wait for events; 0 snapshots; positive values bound this wait, not the work.'),
+  mode: z.enum(['any', 'all']).optional(),
+  yield_time_ms: z.number().int().min(0).max(TASK_WAIT_MAX_MS).optional(),
   after: revisions,
 }).strict();
-type TaskOperation = z.infer<typeof schema> | (z.infer<typeof awaitSchema> & {
-  action: 'await'; offset: number; limit: number; node_ids?: never; cursor?: never; scope?: never;
+type AwaitInput = z.infer<typeof legacyAwaitSchema>;
+type TaskOperation = z.infer<typeof schema> | ((AwaitInput & { action: 'await' } |
+  (z.infer<typeof awaitSchema> & { action: 'receipt'; after?: never })) & {
+  offset: number; limit: number; node_ids?: never; cursor?: never; scope?: never;
 });
+
+function boundLegacyAwait(request?: ModelRequest) {
+  const snapshot = request?.metadata?.mcpModelToolSnapshot as { identity?: string; tools?: ToolDefinition[] } | undefined;
+  const tools = request && snapshot?.identity === JSON.stringify([request.sessionId, request.turnId]) && Array.isArray(snapshot.tools)
+    ? snapshot.tools : request?.tools;
+  const properties = tools?.find(tool => tool.name === 'await')?.inputSchema.properties;
+  return !!properties && Object.hasOwn(properties, 'yield_time_ms');
+}
 
 /** A facade over existing executors; never creates a second task lifecycle. */
 export class RuntimeTaskTools {
@@ -84,21 +100,27 @@ export class RuntimeTaskTools {
   register(registry: ToolRegistry) {
     registry.register({
       directInvocation: true,
-      definition: { name: 'await', description: 'Wait in this turn for task_ids from dispatch (Team task_id/run_id). A result, pending parent interaction or new message wakes the wait. Returns results, wake_reason and after. tasks inspect reads progress immediately. Cancellation only stops waiting. Omit task_ids for pending work or pass [] for messages only. For plugins without waits, use start_mcp_tool on a declared read-only status call with repeat_while, then await its host task_id. Plugin-native waits remain available.', inputSchema: z.toJSONSchema(awaitSchema, { io: 'input' }) },
+      definition: { name: 'await', description: 'Return an immediate status receipt for tasks already started. Subscribed results are delivered separately by Runtime: automatic can wake the conversation, active_turn delivers within the turn, and next_turn delivers when the conversation runs again. For manual delivery, progress details, or stored output, use tasks inspect. When a step must finish or time out before proceeding, call the original tool with its supported wait or timeout. Await never starts or synchronously waits for work.', inputSchema: z.toJSONSchema(awaitSchema, { io: 'input' }) },
       manifest: { effect_kind: 'observation', operation: 'tasks.await', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
       nestedCallable: false, executionChannel: 'runtime:await',
-      projectModelPage: (value, budget) => projectCatalogPage(value, budget, ['tasks'], 'total', page => ({ ...page,
-        after: Object.fromEntries((page.tasks as RuntimeTaskHandle[]).map(task => [task.task_id, task.revision])) })),
-      decodeInput: value => awaitSchema.parse(value),
-      execute: context => this.execute({ ...context, input: { ...context.input, task_ids: context.input.task_ids?.length ? context.input.task_ids : undefined,
-        action: 'await', offset: 0, limit: TASK_BATCH_LIMIT } }, context.input.task_ids?.length === 0),
+      projectModelPage: (value, budget) => projectCatalogPage(value, budget, ['tasks'], 'total', page => 'after' in page ? { ...page,
+        after: Object.fromEntries((page.tasks as RuntimeTaskHandle[]).map(task => [task.task_id, task.revision])) } : page),
+      decodeInput: value => legacyAwaitSchema.parse(value),
+      execute: context => {
+        const { input } = context;
+        if (boundLegacyAwait(context.turn?.request) || input.yield_time_ms !== undefined || input.mode !== undefined || input.after !== undefined) {
+          return this.execute({ ...context, input: { ...input, task_ids: input.task_ids?.length ? input.task_ids : undefined,
+            action: 'await', offset: 0, limit: TASK_BATCH_LIMIT } }, input.task_ids?.length === 0);
+        }
+        return this.execute({ ...context, input: { ...awaitSchema.parse(input), action: 'receipt', offset: 0, limit: TASK_BATCH_LIMIT } });
+      },
     });
     registry.register({
       definition: { name: 'tasks', description: 'Read or control owned task executions. Creates no work. list defaults to active or unresolved tasks; scope=all includes history. inspect returns current progress or results. conversation pages one child’s ordered inputs and final replies via nextCursor, excluding private reasoning and tool logs. All but list require task_ids. after skips unchanged results. stop is a stop request; cancel_observation removes only a subscription. Automatic delivery does not require polling.', inputSchema: z.toJSONSchema(schema, { io: 'input' }) },
       projectModelDefinition: (definition, scope) => !scope.canRecall ? definition : presentTool(definition, {
         actions: ['list', 'inspect', 'stop'],
         fields: ['action', 'scope', 'task_ids', 'node_ids', 'after', 'offset', 'limit'],
-        description: 'Manage owned tasks. Creates no work. list shows active work; scope=all includes history. inspect returns progress or results immediately. await is the event-driven wait tool for an outstanding result. stop uses normal permissions. inspect and stop require task_ids. after skips unchanged results. Load the full tasks schema for conversation or cancel_observation.',
+        description: 'Manage owned tasks. Creates no work. list shows active work; scope=all includes history. inspect returns progress or results immediately. stop uses normal permissions. inspect and stop require task_ids. after skips unchanged results. Load the full tasks schema for conversation or cancel_observation.',
       }),
       manifest: { effect_kind: 'delegation', operation: 'tasks.manage', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: true },
       delegatesToolExecution: true, nestedCallable: false, executionChannel: 'runtime:tasks',
@@ -125,6 +147,12 @@ export class RuntimeTaskTools {
     }))];
     const listing = input.action === 'list' && input.scope !== 'all' ? all.filter(taskActive) : all;
     let selected = input.task_ids ? select(all, input.task_ids) : input.action === 'await' ? all.filter(taskPending).slice(0, TASK_BATCH_LIMIT) : listing.slice(input.offset, input.offset + input.limit);
+    if (input.action === 'receipt') return {
+      tasks: selected.map(({ task_id, kind, status, queued, revision, resultDelivery }) => ({
+        task_id, kind, status: queued ? 'queued' : status, revision, result_delivery: resultDelivery ?? 'manual',
+      })),
+      ...(snapshot.unavailable_sources.length ? { complete: false, unavailable_sources: snapshot.unavailable_sources } : {}),
+    };
     if (input.node_ids && (!['inspect', 'conversation'].includes(input.action) || selected.length !== 1 || selected[0]!.kind !== 'team' || !input.task_ids)) throw new Error('node_ids requires inspect or conversation and one explicit Team task_id.');
     if (input.action === 'conversation') {
       const task = selected[0]!;
@@ -149,7 +177,7 @@ export class RuntimeTaskTools {
       const pending = selected.filter(taskPending), observedCompletion = selected.some(task => !taskPending(task) && input.after?.[task.task_id] !== task.revision);
       const waitForMessage = !selected.length && !input.task_ids;
       if (waitForMessage && snapshot.unavailable_sources.length) wake = 'sources_unavailable';
-      else if (!waitForMessage && (!pending.length || input.mode === 'any' && observedCompletion)) wake = 'task_completed';
+      else if (!waitForMessage && (!pending.length || input.mode !== 'all' && observedCompletion)) wake = 'task_completed';
       else if (input.yield_time_ms === 0) wake = 'snapshot';
       else if (pending.some(task => task.needsParent?.())) wake = 'peer_message';
       else {
@@ -159,7 +187,7 @@ export class RuntimeTaskTools {
         // Guidance can return before the waiter subscribes. Cleanup rejections
         // must still be observed without changing the original promises.
         for (const promise of promises) void promise.catch(() => {});
-        try { wake = await this.waitForWork(context, promises, waitForMessage ? 'any' : input.mode, signal, input.yield_time_ms); }
+        try { wake = await this.waitForWork(context, promises, waitForMessage ? 'any' : input.mode ?? 'any', signal, input.yield_time_ms); }
         finally { waiting.abort(); }
       }
     }
@@ -179,7 +207,7 @@ export class RuntimeTaskTools {
       const { row, reserveResult } = read;
       if (!reserveResult || taskPending(row) || !('result' in row)) return [];
       // Script completions can also arrive through the automatic result queue.
-      // Claim before projection so two awaits in one model batch cannot both return the payload.
+      // Claim before projection so two legacy waits cannot both return the payload.
       if (context.turn && input.action === 'await' && row.kind === 'script') {
         const lease = reserveResult();
         if (lease) return [{ lease, value: row, taskId: row.task_id }];

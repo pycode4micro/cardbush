@@ -242,7 +242,7 @@ import { childApprovalNoticeId, finishedChildApprovals } from './childApproval.j
 import { TerminalCompletionNotifications } from './terminalCompletionNotifications.js';
 import { asyncResultMessage } from './subagentTool.js';
 import { LocalSubagentInteractions } from './localSubagentInteractions.js';
-import { observationControl } from './subagentInteractions.js';
+import { observationControl, queuedChild } from './subagentInteractions.js';
 import { childFinalMessageIds, childConversationReadHint, continueChildConversation, type ChildConversationSource } from './subagentConversation.js';
 import { childExecutionFacts, childSubmission } from './teamSubmission.js';
 import { childTaskReceipt } from './childExecutionReceipt.js';
@@ -724,7 +724,7 @@ export class InMemoryRuntimeHost {
             try { const terminal = await this.#runPluginChild(child, signal); const result = resolveChildTurn({ terminal, session: this.#sessions.snapshot(child.sessionId) }, child.turnId); this.#subagentTasks.finish({ parentSessionId: context.sessionId, taskId, ...result }); }
             catch (error) { this.#subagentTasks.finish({ parentSessionId: context.sessionId, taskId, status: signal.aborted ? 'stopped' : 'failed', finalResponse: '', errorMessage: error instanceof Error ? error.message : String(error), usage: {} }); }
           });
-          return `Background task ${taskId} started. Continue independent work; use await when its result is needed.`;
+          return `Background task ${taskId} started. Continue independent work. Read its completion when delivered or inspect the existing task.`;
         }
         const terminal = await this.#runPluginChild(child, context.signal);
         const result = resolveChildTurn({ terminal, session: this.#sessions.snapshot(child.sessionId) }, child.turnId);
@@ -911,9 +911,12 @@ export class InMemoryRuntimeHost {
     const taskTools = new RuntimeTaskTools((context, promises, mode, signal, duration) =>
       this.#turnSignals.wait(context.sessionId, context.turnId, promises, mode, signal, duration));
     taskTools.addSource(this.#asyncJobs.source);
-    taskTools.addSource(context => this.#teams.taskHandles(context.sessionId));
+    taskTools.addSource(async context => (await this.#teams.taskHandles(context.sessionId)).map(task => ({ ...task,
+      resultDelivery: context.sessionId === PERSONAL_ASSISTANT_SESSION ? 'automatic' : 'active_turn',
+    })));
     taskTools.addSource(context => { subagents?.reconcile(context.sessionId); return this.#subagentTasks.list(context.sessionId).filter(task => task.origin !== 'team').map(task => ({
-      task_id: task.taskId, kind: 'subagent' as const, status: task.status,
+      task_id: task.taskId, kind: 'subagent' as const, status: task.status, queued: queuedChild(task),
+      ...(task.resultWatched ? { resultDelivery: context.sessionId === PERSONAL_ASSISTANT_SESSION ? 'automatic' : 'next_turn' } : {}),
       needsParent: () => (task.remote ? task.observation : localChildren.snapshot(task))?.interactions
         .some(item => item.kind === 'question' || item.authority === 'parent_delegate') ?? false,
       revision: task.status === 'running' && task.observation
@@ -963,10 +966,11 @@ export class InMemoryRuntimeHost {
           ...(notification ? { observation_status: notification.status, ...(notification.locator ? { completion_reference: notification.locator } : {}) } : {}) };
         return { task_id: id, ...(notification ? { aliases: [notification.id], cancelObservation: () => notification.controller.abort() } : {}),
           kind: 'terminal' as const, status: status.state === 'running' ? 'running' : status.exitCode === 0 ? 'completed' : status.exitCode == null ? String(status.state ?? 'unknown') : 'failed',
+          ...(notification && notification.status !== 'cancelled' ? { resultDelivery: 'active_turn' as const } : {}),
           revision: `${status.state}:${status.exitCode}:${notification?.status ?? ''}`, summary: String(terminal.command ?? id).slice(0, 160),
           readResult: async (_nodeIds: string[] | undefined, action: string) => {
-            // Await publishes the completion as an internal event. An explicit
-            // inspect can instead consume the same archived observation in its receipt.
+            // The notification is an internal event. An explicit inspect can
+            // consume the same archived observation before automatic delivery.
             if (action !== 'inspect' || !completion) return { result };
             const message = await completion.promise;
             return { result: { ...result, completion_observation: message.content },

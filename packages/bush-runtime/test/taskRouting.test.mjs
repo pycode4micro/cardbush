@@ -90,7 +90,7 @@ test('team definition, run and node IDs stay separate across direct and recalled
   await f.call('get_tool_schema', { names: ['team', 'tasks'] });
   await f.call('call_tool', { name: 'team', arguments: { action: 'save', definition: workflow, expected_revision: 0 } });
   const started = await f.call('team', { action: 'run', team_id: workflow.id, input: 'Check fixture.' });
-  const finished = await f.call('await', { task_ids: [started.task_id] });
+  const finished = await f.call('await', { task_ids: [started.task_id], mode: 'any' });
   assert.equal(finished.tasks[0].status, 'completed');
   assert.equal(started.task_id, started.run_id);
   const node = f.store.list('parent').find(task => task.origin === 'team');

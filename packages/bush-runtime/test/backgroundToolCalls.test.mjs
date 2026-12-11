@@ -63,7 +63,7 @@ async function fixture(execute, extra = {}) {
   return { registry, jobs, run, completions, controller, request };
 }
 
-test('a plugin with only a read-only status tool can use the host await without its own wait tool', async t => {
+test('a read-only plugin status call delivers its result even though await returned promptly', async t => {
   const name = 'mcp__fixture__read_status'; let calls = 0;
   const f = await fixture(() => ({ structuredContent: ++calls < 3 ? { status: 'pending' } : { status: 'ready', output: 'report.html' } }), { toolName: name });
   t.after(() => f.jobs.endTurn('s', 't'));
@@ -72,10 +72,13 @@ test('a plugin with only a read-only status tool can use the host await without 
     repeat_while: { path: ['structuredContent', 'status'], equals: 'pending' } });
   assert.equal(started.kind, 'returned');
   const result = await f.run('await', { task_ids: [started.result.task_id] });
-  assert.equal(result.kind, 'returned'); assert.equal(result.result.wake_reason, 'task_completed');
-  assert.equal(result.result.tasks[0].status, 'completed'); assert.equal(calls, 3);
-  assert.match(result.result.tasks[0].result.message, /report.html/);
+  assert.equal(result.kind, 'returned');
+  assert.equal(result.result.tasks[0].status, 'running');
+  assert.equal(result.result.tasks[0].result_delivery, 'active_turn');
+  assert.equal(result.result.tasks[0].result, undefined);
   assert.equal(f.completions.length, 1, 'host renewal delivers one completion without model polling');
+  assert.match((await f.completions[0].promise).content, /report.html/);
+  assert.equal(calls, 3);
 });
 
 test('plugin-native waits stay discoverable and callable beside the host await', async t => {
@@ -123,7 +126,7 @@ test('a bounded wait yields to independent work without cancelling or duplicatin
     decodeInput: v => v, execute: () => { assert.equal(signal.aborted, false); release({ structuredContent: { text: 'ready' } }); return 'worked'; } });
   f.request.tools = f.registry.definitions();
   assert.equal((await f.run('independent', {})).result, 'worked');
-  const completed = await f.run('await', { task_ids: [started.result.task_id] });
+  const completed = await f.run('await', { task_ids: [started.result.task_id], mode: 'any' });
   assert.equal(completed.result.wake_reason, 'task_completed');
   assert.equal(calls, 1);
   assert.equal(f.completions.length, 1);
@@ -139,7 +142,7 @@ test('new and already queued user guidance wake observers without stopping the j
   queued = true;
   f.jobs.wakeForGuidance('s', 't');
   assert.equal((await waiting).result.wake_reason, 'user_message');
-  assert.equal((await f.run('await', {})).result.wake_reason, 'user_message');
+  assert.equal((await f.run('await', { mode: 'any' })).result.wake_reason, 'user_message');
   assert.equal(signal.aborted, false);
   queued = false; release({ structuredContent: { text: 'finished' } });
   assert.match((await f.completions[0].promise).content, /finished/);

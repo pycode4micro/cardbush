@@ -82,9 +82,9 @@ test('waiting for child tasks has a localized action in live and archived receip
   for (const language of ['zh', 'en', 'zh']) assert.equal(api.toolActionTitle(row, language), uiText(language)('toolExecutionState.wait_task_results'));
 });
 
-test('unified await uses the localized action for results and messages', () => {
+test('await uses the localized action for a background task status receipt', () => {
   const row = api.runtimeHistoryToolExecution({ ...record, display: undefined, toolCall: { ...record.toolCall, name: 'await' } });
-  for (const language of ['zh', 'en', 'zh']) assert.equal(api.toolActionTitle(row, language), uiText(language)('toolExecutionState.wait_results_or_messages'));
+  for (const language of ['zh', 'en', 'zh']) assert.equal(api.toolActionTitle(row, language), uiText(language)('toolExecutionState.confirm_background_task_status'));
 });
 
 test('specific descriptions follow the UI language through live updates and archived receipts', () => {

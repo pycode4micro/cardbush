@@ -230,6 +230,7 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
   await mkdir(project, { recursive: true });
   await writeFile(join(workspace, 'source.txt'), 'original asset');
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), session = 'desktop-assets';
+  const releaseChild = Promise.withResolvers(), delivered = [];
   const captured = new Map(), receipts = request => request.messages.filter(message => message.role === 'tool')
     .map(message => [message.toolCallId, JSON.parse(message.content)]);
   const userMarker = 'Parent-only desktop policy.';
@@ -239,6 +240,7 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
       for (const [key, receipt] of receipts(request)) captured.set(key, receipt);
       const child = request.metadata.agentRole === 'child';
       if (child) {
+        await releaseChild.promise;
         assert.equal(request.metadata.registeredAgentId, 'builtin.cardbush');
         assert.equal(request.metadata.subagentMode, 'clean');
         assert.equal(request.metadata.workspaceDir, workspace);
@@ -266,13 +268,17 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
         else yield* response(request, [], 'Desktop request handled.');
       } else {
         const readId = `${request.turnId}-result`;
-        if (!captured.has(`${readId}-schema`)) yield* response(request, [load(`${readId}-schema`, 'asset_search')]);
+        if (!captured.has(`${readId}-schema`)) {
+          if (request.turnId === 'desktop-read') delivered.push(...request.messages.filter(message => message.name === 'subagent_result'));
+          yield* response(request, [load(`${readId}-schema`, 'asset_search')]);
+        }
         else if (!captured.has(readId)) yield* response(request, [invoke(readId, 'asset_search', { query: 'Desktop asset' })]);
         else yield* response(request, [], 'Desktop asset read.');
       }
     } },
   });
   t.after(async () => {
+    releaseChild.resolve();
     await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
     await rm(root, { recursive: true, force: true });
   });
@@ -282,13 +288,19 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
     permissionMode: 'all_free', tools, metadata: { desktopConversation: true, workspaceDir: workspace, individuation: { habits: false, predictions: false } },
   });
   assert.equal((await run('desktop-write')).payload.status, 'completed');
-  assert.equal(captured.get('desktop-await').wake_reason, 'task_completed');
-  assert.deepEqual(captured.get('desktop-await').tasks.map(task => task.task_id), [captured.get('desktop-dispatch').taskId]);
+  const id = captured.get('desktop-dispatch').taskId;
+  assert.deepEqual(captured.get('desktop-await').tasks.map(({ task_id, status, result_delivery }) => [task_id, status, result_delivery]),
+    [[id, 'running', 'next_turn']]);
+  assert.ok(!('result' in captured.get('desktop-await').tasks[0]));
   assert.deepEqual(captured.get('asset-parent-schema').matches.map(tool => tool.name), ['asset_search', 'asset_checkout']);
   assert.match(JSON.stringify(captured.get('desktop-direct-write')), /tool_not_exposed/);
+  releaseChild.resolve();
+  await tasks.waitForCompletion(session, id, AbortSignal.timeout(5000));
   assert.equal(captured.get('assign-desktop-asset').project, project);
   assert.ok(tasks.list(session).some(task => task.status === 'completed' && !task.inheritContext));
   assert.equal((await run('desktop-read', registry.definitions().filter(tool => tool.name !== 'subagent'))).payload.status, 'completed');
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0].content, /Desktop asset assigned\./);
   assert.equal(captured.get('desktop-read-result').items[0].asset_id, captured.get('publish-desktop-asset').asset_id);
   assert.equal((await run('other-desktop-read', registry.definitions(), 'other-desktop')).payload.status, 'completed');
   assert.equal(captured.get('other-desktop-read-result').items.length, 0);
@@ -606,14 +618,14 @@ test('Assistant returns at the requested wait deadline and can inspect the still
   assert.equal(f.tasks.get(sessionId, id).status, 'completed');
 });
 
-test('new Assistant input wakes await without cancelling the owned child', async t => {
+test('new Assistant input wakes a legacy await without cancelling the owned child', async t => {
   const gate = Promise.withResolvers(), waiting = Promise.withResolvers();
   t.after(() => gate.resolve('Child finished separately.'));
   const f = await fixture(t, { child: () => gate.promise });
   const observation = f.registry.resolve('await'), execute = observation.execute;
   observation.execute = context => { waiting.resolve(); return execute(context); };
   const running = f.run([[call('dispatch-for-interrupt', 'subagent', { prompt: 'Work independently.' })], () => [
-    call('await-guidance', 'await', { task_ids: [f.results.get('dispatch-for-interrupt').taskId], yield_time_ms: 3000 }),
+    call('await-guidance', 'await', { task_ids: [f.results.get('dispatch-for-interrupt').taskId], mode: 'any' }),
   ]]);
   await waiting.promise;
   await f.command({ action: 'turn', entry: { id: 'guidance-during-await', role: 'user', source: 'text', visibility: 'conversation',

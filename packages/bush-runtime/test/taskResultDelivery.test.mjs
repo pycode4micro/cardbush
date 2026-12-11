@@ -204,17 +204,25 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
       parentRequests.push(request);
       assert.ok(request.tools.some(tool => tool.name === 'tasks'), 'Explicit status and recovery stay available');
       if (parentRequests.length === 1) {
+        if (assistant) {
+          const system = request.messages.find(message => message.role === 'system').content;
+          assert.match(system, /use the dispatch receipt to send a one-sentence final reply and end the turn/);
+          assert.match(system, /`await` returns only an immediate status receipt/);
+          assert.match(system, /For serial work.*call the original tool with its supported wait or timeout/);
+          assert.match(system, /On wake-up, report only the new result or decision needed/);
+        }
         yield* response(request, '', [{ id: 'delegate', name: 'subagent', args: { prompt: 'Look up fixture-plugin in the installed package catalog.' } }]);
       } else if (parentRequests.length === 2) {
         const receipt = JSON.parse(request.messages.find(message => message.role === 'tool' && message.toolCallId === 'delegate').content);
         assert.equal(receipt.result_delivery, 'automatic');
+        assert.equal(receipt.status, 'running');
+        assert.equal(receipt.taskId, tasks.list(sessionId)[0].taskId);
         if (assistant) {
-          assert.match(receipt.instructions, /will deliver its result to this conversation/);
-          assert.match(receipt.instructions, /acknowledge the handoff in the current reply and end the turn/);
-          assert.match(receipt.instructions, /Use await only when a separate next action in the current turn requires a particular outstanding result/);
+          assert.match(receipt.instructions, /will deliver this child's result to this conversation/);
+          assert.match(receipt.instructions, /Use this dispatch receipt to acknowledge the handoff in one sentence and end the turn/);
         } else {
           assert.match(receipt.instructions, /delivers the completed result/);
-          assert.match(receipt.instructions, /Use await.+when the current reply depends on a pending result/);
+          assert.match(receipt.instructions, /Continue independent work and reply when ready/);
         }
         yield* response(request, 'Started.');
       } else {
@@ -246,8 +254,9 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
       assert.equal((await running).payload.status, 'completed');
       assert.ok(sessions.snapshot(sessionId).turns[0].messages.some(({ message }) => message.content === 'Started.'));
     }
-    assert.equal(parentRequests.length, 2, 'Dispatch and acknowledgement take only two model requests');
+    assert.equal(parentRequests.length, 2, 'Dispatch and acknowledgement use one model request each');
     const [task] = tasks.list(sessionId);
+    assert.equal(task.status, 'running', 'The final reply is published before releasing the child');
     assert.equal(task.resultWatched, true);
     childGate.release();
     if (assistant) {
@@ -257,7 +266,8 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
       }
       const state = await command({ action: 'read' });
       assert.equal(state.entries.filter(entry => entry.source === 'task').length, 1);
-      assert.equal(state.entries.filter(entry => entry.content === 'Version 0.8.0.').length, 1);
+      assert.deepEqual(state.entries.filter(entry => entry.role === 'assistant' && entry.visibility === 'conversation').map(entry => entry.content),
+        ['Started.', 'Version 0.8.0.']);
     } else {
       await tasks.waitForCompletion(sessionId, task.taskId, t.signal);
       assert.equal(parentRequests.length, 2, 'An idle project conversation picks up the result on its next turn');

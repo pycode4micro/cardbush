@@ -47,7 +47,7 @@ test('plugin Command discovery is bounded, searchable and has an explicit full m
   await assert.rejects(call(registry, 'list_plugin_commands', { command: commands[0].id, offset: 1 }));
 });
 
-test('background task discovery omits large answers; selected read and wait preserve results and ownership', async t => {
+test('background task discovery and status receipts omit large answers; selected reads preserve results and ownership', async t => {
   const root = await temporary(t), registry = new ToolRegistry(), tasks = new SubagentTaskStore();
   const observer = new RuntimeTaskTools(async () => 'task_completed');
   observer.addSource(ctx => tasks.list(ctx.sessionId).map(task => ({ task_id: task.taskId, kind: 'subagent', status: task.status, revision: task.status,
@@ -72,12 +72,13 @@ test('background task discovery omits large answers; selected read and wait pres
   const second = await call(registry, 'tasks', { action: 'list', scope: 'all', offset: page.next_offset });
   assert.equal(second.tasks.length, 14);
   assert.equal(second.next_offset, null);
-  for (const [tool, input] of [['tasks', { action: 'inspect' }], ['await', {}]]) {
-    const read = await call(registry, tool, { ...input, task_ids: ['task-3'] });
-    assert.equal(read.tasks.length, 1);
-    assert.equal(read.tasks[0].result.finalResponse, answer);
-    await assert.rejects(call(registry, tool, { ...input, task_ids: ['task-34'] }), /not available in this conversation/);
-  }
+  const receipt = await call(registry, 'await', { task_ids: ['task-3'] });
+  assert.deepEqual(receipt.tasks, [{ task_id: 'task-3', kind: 'subagent', status: 'completed', revision: 'completed', result_delivery: 'manual' }]);
+  const read = await call(registry, 'tasks', { action: 'inspect', task_ids: ['task-3'] });
+  assert.equal(read.tasks.length, 1);
+  assert.equal(read.tasks[0].result.finalResponse, answer);
+  await assert.rejects(call(registry, 'await', { task_ids: ['task-34'] }), /not available in this conversation/);
+  await assert.rejects(call(registry, 'tasks', { action: 'inspect', task_ids: ['task-34'] }), /not available in this conversation/);
   await assert.rejects(call(registry, 'tasks', { action: 'inspect' }), /task_ids are required/);
   assert.equal(tasks.get('session', 'task-3').finalResponse, answer, 'discovery never rewrites the saved answer');
 });

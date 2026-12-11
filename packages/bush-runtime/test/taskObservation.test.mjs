@@ -16,14 +16,14 @@ test('tool art tracks execution, handles overlapping calls and briefly retains f
   event('tool_returned', 'b', 'edit_file'); assert.deepEqual(task.toolPresentation.current(now + 1000), { name: 'edit_file', running: false });
   assert.equal(task.toolPresentation.current(now + 3000), undefined);
 });
-test('default task wait survives many former timeout windows and remains interruptible without stopping work', async t => {
+test('a legacy task wait survives many timeout windows and remains interruptible without stopping work', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const signals = new RuntimeTurnSignals(), work = Promise.withResolvers(), registry = new ToolRegistry();
   let done = false, settled = false, duration;
   const tasks = new RuntimeTaskTools((ctx, promises, mode, signal, ms) => { duration = ms; return signals.wait(ctx.sessionId, ctx.turnId, promises, mode, signal, ms); });
   tasks.addSource(() => [{ task_id: 'child', kind: 'subagent', status: done ? 'completed' : 'running', revision: done ? '2' : '1', wait: () => work.promise }]);
   tasks.register(registry);
-  const tool = registry.resolve('await'), context = { sessionId: 'parent', turnId: 'turn', input: tool.decodeInput({ task_ids: ['child'] }) };
+  const tool = registry.resolve('await'), context = { sessionId: 'parent', turnId: 'turn', input: tool.decodeInput({ task_ids: ['child'], mode: 'any' }) };
   const waiting = tool.execute(context).then(result => { settled = true; return result; });
   await flush();
   assert.equal(duration, undefined);
@@ -44,7 +44,7 @@ test('explicit timeouts, cancellation, snapshots and progress retain the task li
   const snapshot = await run({ task_ids: ['child'], yield_time_ms: 0, after: { child: '1' } });
   assert.equal(snapshot.wake_reason, 'snapshot'); assert.deepEqual(snapshot.tasks[0].progress, progress); assert.equal(snapshot.tasks[0].result, undefined);
   assert.equal((await run({ yield_time_ms: 1 })).wake_reason, 'yield_timeout');
-  const controller = new AbortController(); const waiting = run({}, controller.signal);
+  const controller = new AbortController(); const waiting = run({ mode: 'any' }, controller.signal);
   await flush(); controller.abort(); await assert.rejects(waiting, /abort/i);
   work.resolve('still runs'); assert.equal(await work.promise, 'still runs');
 });

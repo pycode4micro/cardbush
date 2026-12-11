@@ -18,13 +18,14 @@ function fixture(source = () => [], pending) {
   return { registry, signals, run };
 }
 
-test('only await accepts waiting; retired tasks(wait) and stale fields fail before touching tasks', async () => {
+test('await advertises immediate receipts; retired tasks(wait) and stale fields fail before touching tasks', async () => {
   const f = fixture(() => [{ task_id: 'team-run', kind: 'team', status: 'completed', revision: '2', result: { output: 'verified fixture' } }]);
   const tasks = f.registry.resolve('tasks').definition;
   assert.ok(!tasks.inputSchema.properties.action.enum.includes('wait'));
   assert.equal(tasks.inputSchema.properties.mode, undefined);
   assert.equal(tasks.inputSchema.properties.yield_time_ms, undefined);
-  assert.deepEqual(Object.keys(f.registry.resolve('await').definition.inputSchema.properties).sort(), ['after', 'mode', 'task_ids', 'yield_time_ms']);
+  assert.deepEqual(Object.keys(f.registry.resolve('await').definition.inputSchema.properties), ['task_ids']);
+  assert.deepEqual(f.registry.resolve('await').definition.inputSchema.required, ['task_ids']);
   assert.equal(f.registry.resolve('await').directInvocation, true);
   assert.equal(f.registry.resolve('await').nestedCallable, false);
   const definition = f.registry.resolve('await').definition;
@@ -32,12 +33,14 @@ test('only await accepts waiting; retired tasks(wait) and stale fields fail befo
   const input = stripToolDisplayTitle({ task_ids: ['team-run'], _display_title: 'stale title' }, definition);
   assert.deepEqual(input, { task_ids: ['team-run'] });
   assert.throws(() => f.registry.resolve('await').decodeInput(stripToolDisplayTitle({ ...input, unexpected: true }, definition)), /unexpected/);
-  assert.match(definition.description, /Team task_id\/run_id/);
-  assert.match(definition.description, /plugins without waits.*start_mcp_tool.*declared read-only.*repeat_while.*host task_id/);
-  assert.match(definition.description, /Plugin-native waits remain available/);
+  assert.match(definition.description, /immediate status receipt/);
+  assert.match(definition.description, /call the original tool with its supported wait or timeout/);
   for (const name of ['await_subagents', 'await_team_result', 'manage_tool_calls']) assert.equal(f.registry.resolve(name), undefined);
   const current = await f.run(input);
-  assert.equal(current.tasks[0].result.output, 'verified fixture');
+  assert.deepEqual(current.tasks, [{ task_id: 'team-run', kind: 'team', status: 'completed', revision: '2', result_delivery: 'manual' }]);
+  assert.equal((await f.run({ action: 'inspect', ...input }, {}, 'tasks')).tasks[0].result.output, 'verified fixture');
+  assert.throws(() => f.run(), /task_ids/);
+  assert.throws(() => f.run({ task_ids: [] }), /task_ids/);
   let snapshots = 0;
   const retired = fixture(() => { snapshots++; return []; });
   for (const input of [{ action: 'wait' }, { action: 'wait', task_ids: ['team-run'] },
@@ -48,14 +51,17 @@ test('only await accepts waiting; retired tasks(wait) and stale fields fail befo
   assert.equal(snapshots, 0);
 });
 
-test('mixed Team and plugin handles share any/all and already-read completion semantics', async t => {
+test('a frozen wait catalog keeps any/all and already-read completion semantics', async t => {
   const first = Promise.withResolvers(), second = Promise.withResolvers();
   const rows = [
     { task_id: 'team-run', kind: 'team', status: 'running', revision: '1', wait: () => first.promise },
     { task_id: 'mcp-observer', kind: 'mcp', status: 'running', revision: '1', wait: () => second.promise },
   ];
   const f = fixture(() => rows), controller = new AbortController(); t.after(() => controller.abort());
-  const input = { task_ids: rows.map(row => row.task_id) }, overrides = { signal: controller.signal };
+  const previous = { name: 'await', inputSchema: { properties: { yield_time_ms: { type: 'integer' } } } };
+  const input = { task_ids: rows.map(row => row.task_id) }, overrides = { signal: controller.signal,
+    turn: { request: { sessionId: 's', turnId: 't', tools: f.registry.definitions(),
+      metadata: { mcpModelToolSnapshot: { identity: '["s","t"]', tools: [previous] } } } } };
   const any = f.run(input, overrides); await flush();
   Object.assign(rows[0], { status: 'completed', revision: '2', result: 'Team output' }); first.resolve();
   const result = await any;
@@ -78,7 +84,7 @@ test('message-only waits need no task and all mode cannot resolve an empty promi
   f.signals.wake('other', 't', 'peer_message'); await flush(); assert.equal(settled, false);
   f.signals.wake('s', 't', 'peer_message');
   assert.equal((await wait).wake_reason, 'peer_message');
-  const fallback = f.run({}, { signal: controller.signal }); await flush();
+  const fallback = f.run({ mode: 'any' }, { signal: controller.signal }); await flush();
   f.signals.wake('s', 't', 'user_message');
   assert.equal((await fallback).wake_reason, 'user_message');
   assert.equal((await f.run({ task_ids: [], yield_time_ms: 0 })).wake_reason, 'snapshot');
@@ -89,11 +95,11 @@ test('queued messages, timeouts and cancellation stop observation without stoppi
   const work = Promise.withResolvers();
   const f = fixture(() => [{ task_id: 'child', kind: 'subagent', status: 'running', revision: '1', wait: () => work.promise,
     stop: () => { stopped = true; } }], () => pending ? 'peer_message' : undefined);
-  assert.equal((await f.run({ task_ids: ['child'] })).wake_reason, 'peer_message');
+  assert.equal((await f.run({ task_ids: ['child'], mode: 'any' })).wake_reason, 'peer_message');
   pending = false;
   assert.equal((await f.run({ task_ids: ['child'], yield_time_ms: 1 })).wake_reason, 'yield_timeout');
   const controller = new AbortController(); t.after(() => controller.abort());
-  const waiting = f.run({ task_ids: ['child'] }, { signal: controller.signal });
+  const waiting = f.run({ task_ids: ['child'], mode: 'any' }, { signal: controller.signal });
   await flush(); controller.abort(); await assert.rejects(waiting, /abort/i);
   assert.equal(stopped, false); work.resolve('still running to completion');
   assert.equal(await work.promise, 'still running to completion');
@@ -109,6 +115,17 @@ test('await validates ownership and every handle before subscribing or reading r
   await assert.rejects(f.run({ task_ids: ['owned'] }, { sessionId: 'other' }), /not available in this conversation/);
   assert.equal(effects, 0);
   const broken = fixture(() => { throw Error('remote status unavailable'); });
-  const result = await broken.run();
+  const result = await broken.run({ mode: 'any' });
   assert.equal(result.wake_reason, 'sources_unavailable'); assert.equal(result.complete, false);
+});
+
+test('await receipts distinguish running and queued tasks without reading output or waiting', async () => {
+  let queued = false;
+  const f = fixture(() => [{ task_id: 'child', kind: 'subagent', status: 'running', queued, revision: '1', resultDelivery: 'automatic',
+    wait: () => assert.fail('status receipt must not start waiting'), readResult: () => assert.fail('status receipt must not read output') }]);
+  assert.deepEqual(await f.run({ task_ids: ['child'] }), { tasks: [
+    { task_id: 'child', kind: 'subagent', status: 'running', revision: '1', result_delivery: 'automatic' },
+  ] });
+  queued = true;
+  assert.equal((await f.run({ task_ids: ['child'] })).tasks[0].status, 'queued');
 });

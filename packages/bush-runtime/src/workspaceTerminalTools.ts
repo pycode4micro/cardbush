@@ -248,7 +248,7 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
     definition: {
       name: "terminal_poll",
       description: [
-        "Read only new output from terminalSessionId (pass as session_id); yield_time_ms bounds the wait. Empty output is not completion. Continue independent work while state=running; never restart it. Use await for completion-only waits when available.",
+        "Read only new output from terminalSessionId (pass as session_id); yield_time_ms bounds the wait. Empty output is not completion. Continue independent work while state=running; never restart it.",
       ].join(" "),
       inputSchema: objectSchema({
         session_id: { type: "string", minLength: 1 },
@@ -435,7 +435,7 @@ function terminalToolDescription(): string {
   return [
     "Run one command in cwd.",
     "Sandbox PATH, HOME and file visibility can differ from the host. Command-not-found, false Test-Path or a venv 'No Python' error does not prove an uninstalled or broken host toolchain. Inspect environmentDiagnostic and sandbox scope; request narrow additional_permissions for required interpreter/tool directories. A host lookup is metadata only and grants no execution access. Do not switch launchers or install replacements to evade isolation.",
-    `Required yield_time_ms <= ${MAX_TERMINAL_YIELD_MS} bounds waiting, not execution; use 1000 for long tasks and continue independent work. completion_notification=true delivers completion automatically. Use await with completion_task_id when blocked and available; terminal_poll reads new output by terminalSessionId. Never restart a running command. Prefer search_file_content for content search.`,
+    `Required yield_time_ms <= ${MAX_TERMINAL_YIELD_MS} bounds this call's wait; use timeout_ms to limit local execution. Use 1000 for long tasks and continue independent work. completion_notification=true delivers completion automatically. terminal_poll reads new output by terminalSessionId. Never restart a running command. Prefer search_file_content for content search.`,
     "Sessions survive turns until terminal_stop, exit or a resource limit. Windows task trees share memory/CPU budgets; detached children end with the session. Reduce workload after resource-limit failures; do not bypass limits or repeat unchanged commands.",
     "Never launch user browsers through the terminal: process cleanup can close them. Use open_external_url to keep a page open, Browser Use for control, or return a link if unavailable.",
     "Use the latest runtime_environment terminal.availableShells to choose the matching interpreter. recommendedShell is a preference; choose explicitly when syntax or a dependency requires it. Discovery describes host executables; the command still needs its own authorization and sandbox access. Runtime never rewrites commands.",

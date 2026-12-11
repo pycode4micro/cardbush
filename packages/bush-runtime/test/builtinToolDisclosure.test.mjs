@@ -222,10 +222,12 @@ test('operation receipts cannot authorize another action and historical full rec
   assert.equal((await f.run('call_tool', save)).kind, 'returned');
 });
 
-test('task guidance has no alternate legacy observer even in restricted scopes', () => {
+test('execution tools describe their own wait and background delivery behavior', () => {
+  assert.match(nativeRegistry.resolve('terminal_exec').definition.description, /timeout_ms to limit local execution/);
+  assert.match(nativeRegistry.resolve('terminal_poll').definition.description, /yield_time_ms bounds the wait/);
+  assert.match(nativeRegistry.resolve('start_mcp_tool').definition.description, /plugin-native tool when the call must wait synchronously/);
   for (const name of ['terminal_exec', 'terminal_poll', 'start_mcp_tool']) {
-    assert.match(nativeRegistry.resolve(name).definition.description, /await/);
-    assert.doesNotMatch(nativeRegistry.resolve(name).definition.description, /manage_tool_calls|await_subagents/);
+    assert.doesNotMatch(nativeRegistry.resolve(name).definition.description, /\bawait\b|manage_tool_calls|await_subagents/);
   }
 });
 

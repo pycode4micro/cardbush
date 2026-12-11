@@ -33,7 +33,7 @@ export class RuntimeAsyncJobs {
     const permissionRequested = new Promise<void>(resolve => { notifyPermission = resolve; });
     const delivery = kind === 'script' ? this.delivery : undefined;
     const reference = delivery ? { sessionId: context.sessionId, taskId: id, attempt: context.turnId } : undefined;
-    const job: Job = { task_id: id, kind, status: kind === 'question' ? 'waiting_user' : 'running', revision: '1',
+    const job: Job = { task_id: id, kind, status: kind === 'question' ? 'waiting_user' : 'running', revision: '1', resultDelivery: 'active_turn',
       session: context.sessionId, turn: context.turnId, toolCallId: context.toolCall.id, controller, completion: undefined!,
       permissionRequested,
       ...(delivery && reference ? { reserveResult: () => delivery.reserveReference(reference) } : {}),
@@ -91,7 +91,7 @@ export class RuntimeAsyncJobs {
       const receipt = { locator, ...(rendered.length <= 6000 ? { value: result } : { preview: rendered.slice(0, 6000), truncated: true }) };
       job.result = receipt;
       if (kind === 'script' && hookMessages.length) {
-        // An explicit await can own delivery. Retain nested Hook feedback on that path too.
+        // A legacy wait can own delivery. Retain nested Hook feedback on that path too.
         job.readResult = async () => ({ result: { ...receipt, host_hook_feedback: hookMessages } });
       }
       return { role: 'user', name: 'background_tool_result', content: JSON.stringify({ task_id: id, kind, status: job.status,

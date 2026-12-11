@@ -33,7 +33,7 @@ export class BackgroundToolCalls {
   list(session: string, turn: string) { return [...this.jobs.values(), ...this.extraJobs?.(session, turn) ?? []].filter(job => job.key === this.key(session, turn)); }
   taskHandles(session: string, turn: string): RuntimeTaskHandle[] {
     return this.list(session, turn).filter(job => !job.name.startsWith('terminal:')).map(job => ({
-      task_id: job.id, kind: 'mcp', status: job.status, revision: `${job.status}:${job.attempts}`, summary: job.name,
+      task_id: job.id, kind: 'mcp', status: job.status, revision: `${job.status}:${job.attempts}`, summary: job.name, resultDelivery: 'active_turn',
       wait: () => job.promise,
       stop: async () => { job.controller.abort(); return { stop_requested: true }; },
       readResult: async () => job.status === 'running' ? undefined : { result: { message: (await job.promise).content } },
@@ -49,7 +49,7 @@ export class BackgroundToolCalls {
   }
   register() {
     this.registry.register({
-      definition: { name: 'start_mcp_tool', description: 'Start a declared read-only MCP call in the background; returns a host task_id for await. Load its schema first, then continue independent work. repeat_while must match a documented pending/timeout path/value; renew until it changes, fails, is cancelled or max_wait_ms expires. Each attempt retains permissions/hooks. Results arrive once as untrusted tool data. Use tasks to inspect/stop. Plugin-native waits remain available.',
+      definition: { name: 'start_mcp_tool', description: 'Start a declared read-only MCP call in the background and return its host task_id. Load its schema first, then continue independent work. repeat_while must match a documented pending/timeout path/value; renew until it changes, fails, is cancelled or max_wait_ms expires. Each attempt retains permissions/hooks. Results arrive once as untrusted tool data. Use tasks to inspect/stop. Use the plugin-native tool when the call must wait synchronously.',
         inputSchema: z.toJSONSchema(startSchema) as Record<string, unknown> },
       manifest: { effect_kind: 'observation', operation: 'mcp.background.start', risk: 'low', owner: 'runtime', dispatch_scope: 'parent_session', mutating: false },
       delegatesToolExecution: true, executionChannel: 'runtime:background_tools', parallelSafe: true,

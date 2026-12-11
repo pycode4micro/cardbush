@@ -354,7 +354,7 @@ for (const native of [false, true]) for (const scenario of [
   assert.equal(receipt.status, scenario.status);
   if (scenario.status === 'running') {
     assert.equal(receipt.result_delivery, 'automatic');
-    assert.match(receipt.instructions, /acknowledge the handoff in the current reply and end the turn/);
+    assert.match(receipt.instructions, /Use this dispatch receipt to acknowledge the handoff in one sentence and end the turn/);
   }
   validateConversation(requests[1].messages);
   if (!scenario.asynchronous) assert.equal(receipt.finalResponse, task.finalResponse);
@@ -467,8 +467,10 @@ test('research then file verification retains the assignment and its published r
   await tick();
   assert.equal(requests.length, 5);
   assert.equal(tasks.length, 2);
-  assert.deepEqual(app.journal.modelHistory(id).read().messages.filter(m => m.role === 'assistant' && !m.toolCalls.length)
-    .map(m => m.content), ['正在核查。', finding, link]);
+  const history = app.journal.modelHistory(id).read().messages;
+  assert.deepEqual(history.filter(m => m.role === 'assistant' && !m.toolCalls.length).map(m => m.content), ['正在核查。']);
+  assert.deepEqual(history.filter(m => m.name === 'published_report_content').map(({ role, visibility, content }) =>
+    [role, visibility, content]), [['user', 'internal', finding], ['user', 'internal', link]]);
 });
 
 for (const native of [false, true]) for (const summaryIndex of [0, 2, 3])

@@ -623,7 +623,7 @@ test('unavailable task sources do not prevent inspecting independent tasks, and 
   const immediateGuidance = new RuntimeTaskTools(async () => 'user_message');
   const registry = new ToolRegistry(); immediateGuidance.addSource(() => [{ task_id: 'a', kind: 'subagent', status: 'running', revision: '1', wait: signal => store.waitForCompletion('s', 'a', signal) }]); immediateGuidance.register(registry);
   const tool = registry.resolve('await');
-  assert.equal((await tool.execute({ input: tool.decodeInput({}) })).wake_reason, 'user_message');
+  assert.equal((await tool.execute({ input: tool.decodeInput({ mode: 'any' }) })).wake_reason, 'user_message');
   await delay(5); // No unhandled rejection from the abandoned completion subscription.
 });
 

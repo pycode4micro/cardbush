@@ -132,7 +132,7 @@ test('parent-authored live follow-up never becomes a human intervention notifica
       childSessionId: 'fixture-child', childTurnId: 'fixture-turn', prompt: 'fixture', inheritContext: false, inheritedMessageCount: 0 });
     observedChild = task.childSessionId;
     const observer = registry.resolve('await'), observe = () => observer.execute({ sessionId: task.childSessionId, turnId: task.childTurnId,
-      signal: AbortSignal.timeout(5000), input: observer.decodeInput({ task_ids: ['observation-fixture'] }) });
+      signal: AbortSignal.timeout(5000), input: observer.decodeInput({ task_ids: ['observation-fixture'], mode: 'any' }) });
     const waiting = observe();
     const subagent = registry.resolve('subagent');
     await subagent.execute({ sessionId: 'parent', turnId: 'dispatch', toolCall: { id: 'wrap-up' },

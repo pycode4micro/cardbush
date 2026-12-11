@@ -626,7 +626,7 @@ test("lets the parent execute independent work and finish before receiving the c
   assert.match(notices[0].content, /child evidence/);
 });
 
-test("joins outstanding children explicitly through await without polling", async () => {
+test("legacy await joins an outstanding child without polling", async () => {
   let parentRound = 0;
   let releaseChild;
   const childGate = new Promise((resolve) => { releaseChild = resolve; });
@@ -662,6 +662,7 @@ test("joins outstanding children explicitly through await without polling", asyn
         return;
       }
       if (parentRound === 2) {
+        const dispatch = request.messages.find(message => message.role === 'tool' && message.toolCallId === 'dispatch_child');
         markAwaitStarted();
         yield {
           ...base,
@@ -670,7 +671,7 @@ test("joins outstanding children explicitly through await without polling", asyn
           index: 0,
           toolCallId: "join_children",
           nameDelta: "await",
-          argumentsDelta: '{}',
+          argumentsDelta: JSON.stringify({ task_ids: [JSON.parse(dispatch.content).taskId], mode: 'any' }),
         };
         yield { ...base, sequence: 2, kind: "response_completed", finishReason: "tool_calls" };
         return;

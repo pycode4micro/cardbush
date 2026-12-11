@@ -30,7 +30,7 @@ function context(controller, turnId = 't') { return { requestId: 'r', sessionId:
   toolCall: { protocol: 'bush.tool_call.v1', id: 'start', name: 'terminal_exec', argumentsText: '{}' },
   actionManifest: manifest, turn: { signal: controller.signal, request: { sessionId: 's', turnId }, contextMessages: [] } }; }
 
-for (const action of ['await', 'inspect']) test(`real terminal exit is delivered once through ${action}, with no model polling and a stable message prefix`, { timeout: 20000 }, async t => {
+for (const action of ['await', 'inspect']) test(`real terminal exit is delivered once after ${action}, with no model polling and a stable message prefix`, { timeout: 20000 }, async t => {
   const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
   let rounds = 0, worked = false, previous = [], taskId;
   registry.register({ definition: { name: 'independent', description: 'independent fixture', inputSchema: { type: 'object' } },
@@ -48,14 +48,23 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
       taskId = JSON.parse(receipt.split('\n\n')[0]).completion_task_id;
       yield* response(request, { name: 'independent', args: {} });
     } else if (rounds === 3) {
-      await writeFile(join(root, 'release'), '');
       if (action === 'inspect') {
+        await writeFile(join(root, 'release'), '');
         for (let i = 0; !store.listByTool('s', 'terminal_completion').length; i++) {
           assert.ok(i < 300, 'terminal observer saves the output while the model round is active');
           await new Promise(resolve => setTimeout(resolve, 10));
         }
         yield* response(request, { name: 'tasks', args: { action, task_ids: [taskId] } });
-      } else yield* response(request, { name: action, args: { task_ids: [taskId], yield_time_ms: 30_000 } });
+      } else yield* response(request, { name: action, args: { task_ids: [taskId] } });
+    } else if (action === 'await' && rounds === 4) {
+      const receipt = request.messages.filter(m => m.role === 'tool').at(-1);
+      const [task] = JSON.parse(receipt.content).tasks;
+      assert.equal(task.status, 'running', 'the terminal is still held until after the status receipt');
+      assert.equal(task.result_delivery, 'active_turn');
+      assert.ok(!('result' in task));
+      assert.equal(request.messages.filter(m => m.name === 'background_tool_result').length, 0);
+      await writeFile(join(root, 'release'), '');
+      yield* response(request);
     } else {
       const notices = request.messages.filter(m => m.name === 'background_tool_result');
       let observation;
@@ -66,7 +75,7 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
         assert.match(rows[0].result.completion_reference, /tool-result:\/\//);
         observation = rows[0].result.completion_observation;
       } else {
-        assert.equal(notices.length, 1); assert.equal(notices[0].visibility, 'internal');
+        assert.equal(notices.length, 1); assert.equal(notices[0].role, 'user'); assert.equal(notices[0].visibility, 'internal');
         observation = notices[0].content;
       }
       assert.match(observation, /notice-output/); assert.match(observation, /"exitCode":7/);
@@ -79,7 +88,7 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
       prefixMessages: [], inputMessages: [{ messageId: 'user', message: { role: 'user', content: 'test a long command' } }], tools: registry.definitions(),
       metadata: { workspaceDir: root, individuation: { habits: false, predictions: false } } });
     assert.equal(result.payload.status, 'completed', JSON.stringify(result));
-    assert.equal(rounds, 4); assert.equal(worked, true);
+    assert.equal(rounds, action === 'await' ? 5 : 4); assert.equal(worked, true);
     assert.equal(store.listByTool('s', 'terminal_poll').length, 0);
     assert.equal(store.listByTool('s', 'terminal_completion').length, 1);
     const session = await host.sendCommand({ kind: 'runtime.get_session', payload: { sessionId: 's' } });
@@ -179,7 +188,7 @@ test('SSH observers renew in the host and wait(any) ignores already settled jobs
   const manage = registry.resolve('await');
   const run = (input, sessionId = 's') => manage.execute({ sessionId, turnId: 't', input: manage.decodeInput(input) });
   await assert.rejects(() => run({ task_ids: [id] }, 'foreign'), /not available in this conversation/);
-  const waited = await run({ task_ids: [id] });
+  const waited = await run({ task_ids: [id], mode: 'any' });
   assert.equal(waited.tasks[0].status, 'completed'); assert.equal(observations, 3);
   assert.match((await deliveries[0]).content, /ssh-done/);
   assert.deepEqual((await run({ yield_time_ms: 0 })).tasks, []);
@@ -201,7 +210,7 @@ test('stopping while awaiting a terminal never resumes the model; persistent opt
         if (notify) {
           assert.equal(receipt.completion_notification, true);
           setTimeout(() => controller.abort(), 40);
-          yield* response(request, { name: 'await', args: { task_ids: [receipt.completion_task_id] } });
+          yield* response(request, { name: 'await', args: { task_ids: [receipt.completion_task_id], mode: 'any' } });
         } else { assert.equal(receipt.completion_notification, undefined); yield* response(request); }
       }
     } } });
