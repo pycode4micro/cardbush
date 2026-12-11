@@ -49,7 +49,7 @@ import { CLEAN_AGENT_SETTINGS_SCHEMA, decodeCleanAgentSettings, decodeToolOrSkil
 import { pluginAgentTools, validateAgentSkills, type PluginAgent } from './pluginExtensions.js';
 import { childConversationPage, childConversationReadHint, continuedChildTools, type ChildConversationSource } from './subagentConversation.js';
 import { presentTool } from './toolPresentation.js';
-import { onlySubagentArguments, subagentInputSchema } from './subagentContract.js';
+import { onlySubagentArguments, subagentDisclosureActions, subagentInputSchema } from './subagentContract.js';
 import { childApprovalReceipt } from './childApproval.js';
 import { SubagentInteractions, observationControl, queuedChild } from './subagentInteractions.js';
 import { childTaskReceipt } from './childExecutionReceipt.js';
@@ -267,20 +267,22 @@ export function registerSubagentTool(
         },
       }),
     },
+    disclosureActions: options.agents ? subagentDisclosureActions : undefined,
     projectModelDefinition: (definition, scope, request) => {
       const builtins = request && options.agents ? presetOptions(request) : [];
       const hints = builtins.map(agent => `agent_id="${agent.id}": ${agent.description}`).join(' ');
       const description = scope.canRecall
-        ? 'Dispatch one child per call; independent assignments to several agents can run concurrently. Saved agents and plugin roles use agent_id or agent_type. A running receipt has a taskId: await waits for its result in this turn; tasks inspect reads progress. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. Load the full schema for registration or explicit clean configuration.'
+        ? 'Dispatch one child per call; independent assignments can run concurrently. Saved agents and plugin roles use agent_id or agent_type. A running receipt has a taskId: await waits for its result in this turn; tasks inspect reads progress. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. For explicit clean configuration, load get_tool_schema with name=subagent. For saved configurations, load the save or delete action by name and action.'
         : definition.description;
       const fields = scope.canRecall ? ['action', 'name', 'prompt', 'agent_id', 'agent_type', 'task_id', 'target_agent', 'run_in_background',
         'delivery', 'response', 'report_approval', 'origin_message_ids'] : Object.keys(definition.inputSchema.properties as object);
       return presentTool(definition, {
         fields, ...(scope.canRecall ? { actions: ['run'] } : {}),
         description: hints ? `Dispatch these built-in Agents directly with agent_id and prompt. ${hints} ${description ?? ''}` : description,
-        ...(hints ? { properties: {
-          agent_id: { type: 'string', minLength: 1, description: `Exact registered Agent ID. ${hints} Use list_subagent_options for other Agents.` },
-        } } : {}),
+        properties: {
+          ...(scope.canRecall && options.agents ? { action: { type: 'string', enum: ['run'], default: 'run', description: 'Dispatch or continue a child thread.' } } : {}),
+          ...(hints ? { agent_id: { type: 'string', minLength: 1, description: `Exact registered Agent ID. ${hints} Use list_subagent_options for other Agents.` } } : {}),
+        },
       });
     },
     manifest: {

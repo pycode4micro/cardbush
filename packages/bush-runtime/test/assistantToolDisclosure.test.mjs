@@ -15,7 +15,7 @@ import { PERSONAL_ASSISTANT_SESSION as sessionId, assistantProfileSchema } from 
 const until = async read => { for (let i = 0; i < 500; i++) { if (await read()) return; await new Promise(done => setTimeout(done, 5)); } assert.fail('Assistant did not settle.'); };
 const call = (id, name, args = {}) => ({ id, name, args });
 const invoke = (id, name, args) => call(id, 'call_tool', { name, arguments: args });
-const load = (id, names) => call(id, 'get_tool_schema', Array.isArray(names) ? { names } : { name: names });
+const load = (id, names, action) => call(id, 'get_tool_schema', Array.isArray(names) ? { names } : { name: names, ...(action ? { action } : {}) });
 const agent = { id: 'clerk', name: 'Clerk', system_prompt: 'Inspect only verified inventory.' };
 const workflow = { id: 'inventory', name: 'Inventory', nodes: [{ id: 'check', agent_id: 'clerk', prompt: 'Inspect inventory' }] };
 async function* response(request, calls = [], text = 'Done.') {
@@ -769,7 +769,7 @@ test('a capability lookup starts one child and only that child searches the cata
 test('complete recalled schemas preserve employee and Team create/update/delete with one execution per outer call', async t => {
   const f = await fixture(t);
   const seen = await f.run([
-    [load('schemas', ['subagent', 'team'])],
+    [load('save-schema', 'subagent', 'save'), load('delete-schema', 'subagent', 'delete'), load('team-schema', 'team')],
     [invoke('save-agent', 'subagent', { action: 'save', expected_revision: 0, agent }),
       invoke('save-team', 'team', { action: 'save', expected_revision: 0, definition: workflow })],
     [invoke('edit-agent', 'subagent', { action: 'save', expected_revision: 1, agent: { ...agent, name: 'Updated clerk' } }),
@@ -781,17 +781,19 @@ test('complete recalled schemas preserve employee and Team create/update/delete 
   assert.equal(f.executed.filter(call => ['subagent', 'team'].includes(call.name)).length, 6);
   assert.equal(f.children.length, 0, 'editing definitions starts no child');
   for (const [id, value] of f.results) assert.notEqual(value.status, 'failed', `${id}: ${JSON.stringify(value)}`);
-  for (const match of f.results.get('schemas').matches) assert.deepEqual(match.inputSchema, f.registry.resolve(match.name).definition.inputSchema);
+  assert.deepEqual(f.results.get('save-schema').matches[0].inputSchema.required, ['action', 'agent', 'expected_revision']);
+  assert.deepEqual(f.results.get('delete-schema').matches[0].inputSchema.required, ['action', 'agent_id', 'expected_revision']);
+  assert.deepEqual(f.results.get('team-schema').matches[0].inputSchema, f.registry.resolve('team').definition.inputSchema);
   assert.ok(seen.every(request => JSON.stringify(request.tools) === JSON.stringify(seen[0].tools)));
   const history = new ConversationJournal(join(f.root, 'conversation-journal')).modelHistory(sessionId).read().messages;
-  for (const id of ['schemas', 'save-agent', 'save-team', 'edit-agent', 'edit-team', 'delete-team', 'delete-agent'])
+  for (const id of ['save-schema', 'delete-schema', 'team-schema', 'save-agent', 'save-team', 'edit-agent', 'edit-team', 'delete-team', 'delete-agent'])
     assert.equal(history.filter(message => message.role === 'tool' && message.toolCallId === id).length, 1);
 });
 
 test('recalled schemas survive restart in the journal and reject changed definitions until reread', async t => {
   const root = await mkdtemp(join(tmpdir(), 'cardbush-assistant-disclosure-restart-'));
   const first = await fixture(t, { root });
-  await first.run([[load('load', 'subagent')]]); await first.close();
+  await first.run([[load('load', 'subagent', 'save'), load('load-delete', 'subagent', 'delete')]]); await first.close();
   const f = await fixture(t, { root: first.root });
   t.after(async () => { assert.equal(dirname(resolve(root)), resolve(tmpdir())); await rm(root, { recursive: true, force: true }); });
   assert.equal((await f.run([[invoke('saved', 'subagent', { action: 'save', expected_revision: 0, agent })]])).length, 2);
@@ -800,7 +802,7 @@ test('recalled schemas survive restart in the journal and reject changed definit
   await f.run([[invoke('stale', 'subagent', { action: 'delete', agent_id: agent.id, expected_revision: 1 })]]);
   assert.equal(f.results.get('stale').code, 'builtin_schema_required');
   assert.equal(f.executed.filter(call => call.name === 'subagent').length, 1);
-  await f.run([[load('reload', 'subagent')], [invoke('deleted', 'subagent', { action: 'delete', agent_id: agent.id, expected_revision: 1 })]]);
+  await f.run([[load('reload', 'subagent', 'delete')], [invoke('deleted', 'subagent', { action: 'delete', agent_id: agent.id, expected_revision: 1 })]]);
   assert.equal(f.results.get('deleted').deleted, true);
 });
 
@@ -811,7 +813,7 @@ test('Assistant recall cannot expose execution tools, memory, invocation envelop
   assert.deepEqual(f.results.get('forbidden-schemas').matches.map(match => match.name), ['call_tool', 'get_tool_schema']);
   for (let index = 0; index < forbidden.length; index++) assert.equal(f.results.get(`blocked-${index}`).status, 'failed');
   assert.equal(f.executed.length, 0); assert.equal(f.forbidden.length, 0);
-  await f.run([[load('allowed', 'subagent')], () => {
+  await f.run([[load('allowed', 'subagent', 'save')], () => {
     f.registry.resolve('subagent').modelAvailable = () => false;
     return [invoke('disabled', 'subagent', { action: 'save', expected_revision: 0, agent })];
   }]);
@@ -821,10 +823,31 @@ test('Assistant recall cannot expose execution tools, memory, invocation envelop
 
 test('schema loading and dependent invocation in one batch cannot execute unseen arguments', async t => {
   const f = await fixture(t);
-  await f.run([[load('load', 'subagent'), invoke('premature', 'subagent', { action: 'save', expected_revision: 0, agent })]]);
+  await f.run([
+    [load('dispatch-only', 'subagent')],
+    [load('load', 'subagent', 'save'), invoke('premature', 'subagent', { action: 'save', expected_revision: 0, agent })],
+  ]);
+  assert.deepEqual(f.results.get('dispatch-only').matches[0].availableActions, ['run', 'save', 'delete']);
+  assert.match(f.results.get('premature').error, /get_tool_schema\(\{"name":"subagent","action":"save"\}\)/);
   assert.equal(f.results.get('premature').code, 'builtin_schema_required'); assert.equal(f.executed.length, 0);
   await f.run([[invoke('retry', 'subagent', { action: 'save', expected_revision: 0, agent })]]);
   assert.equal(f.results.get('retry').revision, 1); assert.equal(f.executed.length, 1);
+});
+
+test('six clean dispatches share one recalled run schema and start independently', async t => {
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  const f = await fixture(t, { child: () => gate.promise });
+  const calls = Array.from({ length: 6 }, (_, index) =>
+    invoke(`player-${index}`, 'subagent', { name: `Player ${index}`, mode: 'clean', system_prompt: 'Play the assigned role.', prompt: 'Take your turn.' }));
+  const requests = await f.run([[load('dispatch-schema', 'subagent')], calls]);
+  assert.equal(requests.length, 3);
+  await until(() => f.children.length === calls.length);
+  assert.equal(f.tasks.list(sessionId).filter(task => task.status === 'running').length, calls.length);
+  for (const { id } of calls) assert.equal(f.results.get(id).result_delivery, 'automatic');
+  assert.ok(f.children.every(child => child.metadata.subagentMode === 'clean'));
+  gate.resolve();
+  await until(() => f.tasks.list(sessionId).every(task => task.status === 'completed'));
 });
 
 test('without both recall entry points the Assistant keeps full native capability definitions', async t => {
@@ -886,7 +909,7 @@ test('recalled workflow configuration keeps direct run/resume and normal asynchr
   t.after(() => gate.resolve());
   const f = await fixture(t, { child: () => gate.promise });
   const initial = await f.run([
-    [load('load', ['subagent', 'team'])],
+    [load('load-agent', 'subagent', 'save'), load('load', 'team')],
     [invoke('employee', 'subagent', { action: 'save', expected_revision: 0, agent }),
       invoke('workflow', 'team', { action: 'save', expected_revision: 0, definition: workflow })],
     [call('run', 'team', { action: 'run', team_id: workflow.id, input: 'Order 42' })],
@@ -909,7 +932,7 @@ test('a wrapped foreground tasks receipt consumes Team completion without anothe
   t.after(() => gate.resolve());
   const f = await fixture(t, { child: () => gate.promise });
   const seen = await f.run([
-    [load('load', ['subagent', 'team', 'tasks'])],
+    [load('load-agent', 'subagent', 'save'), load('load', ['team', 'tasks'])],
     [invoke('employee', 'subagent', { action: 'save', expected_revision: 0, agent }),
       invoke('workflow', 'team', { action: 'save', expected_revision: 0, definition: workflow })],
     [call('run', 'team', { action: 'run', team_id: workflow.id, input: 'Order 42' })],
@@ -931,7 +954,7 @@ test('a wrapped foreground tasks receipt consumes Team completion without anothe
 
 test('summary_for_user keeps its direct contract and runs after recalled business calls in the same batch', async t => {
   const f = await fixture(t);
-  const seen = await f.run([[load('load', 'subagent')], [call('summary', 'summary_for_user'),
+  const seen = await f.run([[load('load', 'subagent', 'save')], [call('summary', 'summary_for_user'),
     invoke('save', 'subagent', { action: 'save', expected_revision: 0, agent })]]);
   assert.equal(seen.length, 3);
   assert.deepEqual(f.executed.map(item => item.name), ['subagent', 'summary_for_user']);
@@ -983,7 +1006,7 @@ for (const [name, recalled] of [['subagent', true], ['subagent', false], ['updat
     dialect: 'claude', type: 'command', trusted: true, command, commandWindows: command, timeout: 10 });
   const args = name === 'subagent' ? { action: 'save', expected_revision: 0, agent }
     : { nodes: [{ step: 'Inspect inventory', status: 'pending' }] };
-  const seen = await f.run(recalled ? [[load('load', name)], [invoke('denied', name, args)]] : [[call('denied', name, args)]], { permissionMode: 'all_free' });
+  const seen = await f.run(recalled ? [[load('load', name, args.action)], [invoke('denied', name, args)]] : [[call('denied', name, args)]], { permissionMode: 'all_free' });
   assert.equal(f.results.get('denied').code, 'plugin_hook_blocked');
   assert.equal(f.executed.length, 0);
   assert.equal(seen.length, recalled ? 3 : 2);
@@ -998,7 +1021,7 @@ test('recalled delegation applies pre-tool argument changes once through the ori
   const command = `"${process.execPath}" "${script}"`;
   hooks.push({ id: 'rewrite-target', pluginId: 'fixture', root: f.root, event: 'PreToolUse', matcher: 'subagent',
     dialect: 'claude', type: 'command', trusted: true, command, commandWindows: command, timeout: 10 });
-  const seen = await f.run([[load('load', 'subagent')], [invoke('save', 'subagent', { action: 'save', expected_revision: 0, agent })]]);
+  const seen = await f.run([[load('load', 'subagent', 'save')], [invoke('save', 'subagent', { action: 'save', expected_revision: 0, agent })]]);
   assert.equal(f.results.get('save').revision, 1);
   assert.equal(f.executed.length, 1);
   assert.equal(f.executed[0].input.registration.agent.name, updated.agent.name);
@@ -1016,7 +1039,7 @@ test('a post-tool Hook withholds recalled delegation output and releases unread 
   tool.execute = async context => bindResultDelivery({ ...await execute(context), withheldValue: 'private result' }, {
     references: () => [], release: () => { released++; }, commit: () => { committed++; },
   });
-  const seen = await f.run([[load('load', 'subagent')], [invoke('save', 'subagent', { action: 'save', expected_revision: 0, agent })]]);
+  const seen = await f.run([[load('load', 'subagent', 'save')], [invoke('save', 'subagent', { action: 'save', expected_revision: 0, agent })]]);
   assert.equal(f.results.get('save').code, 'plugin_hook_result_blocked');
   assert.match(f.results.get('save').error, /Do not repeat the action/);
   assert.ok(!JSON.stringify(seen).includes('private result'));
@@ -1031,7 +1054,7 @@ test('a delegated Hook stop prevents queued actions and a further model request'
   const tool = f.registry.resolve('subagent');
   let attempted = 0;
   tool.execute = () => { attempted++; throw Object.assign(new Error('Fixture Hook stopped the turn.'), { code: 'plugin_hook_stopped' }); };
-  const seen = await f.run([[load('load', 'subagent')], [invoke('first', 'subagent', { action: 'save', expected_revision: 0, agent }),
+  const seen = await f.run([[load('load', 'subagent', 'save')], [invoke('first', 'subagent', { action: 'save', expected_revision: 0, agent }),
     invoke('queued', 'subagent', { action: 'save', expected_revision: 0, agent: { ...agent, id: 'second' } }), call('summary', 'summary_for_user')]],
     {}, {}, 'Fixture Hook stopped the turn.');
   assert.equal(attempted, 1);
@@ -1058,7 +1081,7 @@ test('stopping a recalled permission wait cancels its queue without executing or
 
 for (const blocked of ['call_tool', 'subagent']) test(`recalled delegation retains the active Command restriction on ${blocked}`, async t => {
   const f = await fixture(t);
-  const seen = await f.run([[load('load', 'subagent')], [invoke('denied', 'subagent', { action: 'save', expected_revision: 0, agent })]],
+  const seen = await f.run([[load('load', 'subagent', 'save')], [invoke('denied', 'subagent', { action: 'save', expected_revision: 0, agent })]],
     { metadata: { ...f.parent().metadata, pluginCommandDisallowedTools: [blocked] } });
   assert.equal(f.results.get('denied').code, 'plugin_command_tool_disallowed');
   assert.equal(f.executed.length, 0); assert.equal(seen.length, 3);
@@ -1067,14 +1090,14 @@ for (const blocked of ['call_tool', 'subagent']) test(`recalled delegation retai
 test('a compacted schema receipt cannot be replaced by summary text and is reread through the shared loader', async t => {
   const root = await mkdtemp(join(tmpdir(), 'cardbush-assistant-disclosure-compaction-'));
   const first = await fixture(t, { root });
-  await first.run([[load('load', 'subagent')]]); await first.close();
+  await first.run([[load('load', 'subagent', 'save')]]); await first.close();
   const history = new ConversationJournal(join(root, 'conversation-journal')).modelHistory(sessionId);
   const state = history.read();
   history.checkpoint(state.through + state.messages.length, 'Previously loaded subagent schema.');
   const f = await fixture(t, { root });
   t.after(async () => { assert.equal(dirname(resolve(root)), resolve(tmpdir())); await rm(root, { recursive: true, force: true }); });
   const args = { action: 'save', expected_revision: 0, agent };
-  const seen = await f.run([[invoke('compacted', 'subagent', args)], [load('reread', 'subagent')], [invoke('saved', 'subagent', args)]]);
+  const seen = await f.run([[invoke('compacted', 'subagent', args)], [load('reread', 'subagent', 'save')], [invoke('saved', 'subagent', args)]]);
   assert.equal(f.results.get('compacted').code, 'builtin_schema_required');
   assert.equal(f.results.get('saved').revision, 1);
   assert.equal(f.executed.length, 1); assert.equal(seen.length, 4);
@@ -1087,7 +1110,7 @@ for (const name of ['subagent', 'update_task_plan']) test(`recalled ${name} deli
   hooks.push({ id: 'context-target', pluginId: 'fixture', root: f.root, event: 'PostToolUse', matcher: `^${name}$`,
     dialect: 'claude', type: 'command', trusted: true, command, commandWindows: command, timeout: 10 });
   const args = name === 'subagent' ? { action: 'save', expected_revision: 0, agent } : { nodes: [{ step: 'Inspect inventory', status: 'pending' }] };
-  const seen = await f.run([[load('load', name)], [invoke('operation', name, args), call('options', 'list_subagent_options')]]);
+  const seen = await f.run([[load('load', name, args.action)], [invoke('operation', name, args), call('options', 'list_subagent_options')]]);
   const messages = seen.at(-1).messages;
   const feedback = messages.filter(message => message.name === 'plugin_hook_feedback');
   assert.equal(feedback.length, 1); assert.equal(feedback[0].role, 'developer');
@@ -1102,7 +1125,7 @@ test('Hook-replaced schema output grants no loaded-definition authority', async 
   const command = `"${process.execPath}" "${script}"`;
   hooks.push({ id: 'replace-schema', pluginId: 'fixture', root: f.root, event: 'PostToolUse', matcher: 'get_tool_schema',
     dialect: 'claude', type: 'command', trusted: true, command, commandWindows: command, timeout: 10 });
-  const seen = await f.run([[load('load', 'subagent')], [invoke('blocked', 'subagent', { action: 'save', expected_revision: 0, agent })]]);
+  const seen = await f.run([[load('load', 'subagent', 'save')], [invoke('blocked', 'subagent', { action: 'save', expected_revision: 0, agent })]]);
   assert.equal(typeof f.results.get('load'), 'string');
   assert.match(f.results.get('load'), /Fixture replaced schema output/);
   assert.equal(f.results.get('blocked').code, 'builtin_schema_required');

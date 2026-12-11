@@ -13,7 +13,7 @@ function schemas() {
   });
   const registration = registry.resolve('subagent'), full = registration.definition;
   const compact = registration.projectModelDefinition(full, { canRecall: true });
-  return { full, compact };
+  return { full, compact, actions: registration.disclosureActions.project };
 }
 test('portable full and projected declarations explain the recorded follow-up error and decoder rejects it before dispatch', () => {
   const { full, compact } = schemas();
@@ -62,4 +62,23 @@ test('documented variants validate and invalid cross-field combinations fail bef
     else assert.throws(() => decodeSubagentInput(input), JSON.stringify(input));
   }
   assert.equal(decodeSubagentInput({ prompt: 'read', agent_id: 'employee', name: 'display label' }).name, undefined);
+});
+
+test('six independent clean calls use dispatch fields and reject mixed registration arguments', () => {
+  const { full, actions } = schemas();
+  const ajv = new Ajv({ strict: false });
+  const dispatch = ajv.compile(actions.run(full).inputSchema);
+  const save = ajv.compile(actions.save(full).inputSchema);
+  const remove = ajv.compile(actions.delete(full).inputSchema);
+  for (let number = 1; number <= 6; number++) {
+    const clean = { mode: 'clean', name: `Player ${number}`, system_prompt: 'Play your assigned role.', prompt: 'Take your turn.' };
+    const agent = { id: `player-${number}`, name: clean.name, system_prompt: clean.system_prompt };
+    assert.equal(dispatch({ prompt: clean.prompt, agent }), false);
+    assert.equal(dispatch(clean), true, JSON.stringify(dispatch.errors));
+    assert.equal(decodeSubagentInput(clean).mode, 'clean');
+    assert.equal(save({ action: 'save', agent, expected_revision: 0 }), true);
+    assert.equal(save({ action: 'save', agent, expected_revision: 0, prompt: clean.prompt }), false);
+    assert.equal(remove({ action: 'delete', agent_id: agent.id, expected_revision: 1 }), true);
+    assert.equal(remove({ action: 'save', agent_id: agent.id, expected_revision: 1 }), false);
+  }
 });

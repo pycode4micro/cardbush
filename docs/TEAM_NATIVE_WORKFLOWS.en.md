@@ -20,7 +20,7 @@ Employee and workflow definitions belong to the current Runtime host. Employees 
 
 `list_subagent_options({})` returns employee summaries, plugin roles and remote Agents without duplicating complete tools/configuration. Employee/tool catalogs support `query` and `next_offset`. Supply `agent_id` for a complete employee definition or `agent_type` for a plugin role. Use `section: "settings"` for models, defaults and trusted Hooks, or `section: "tools"` for tool scope. See [Progressive tool discovery](PROGRESSIVE_TOOL_DISCOVERY.en.md).
 
-Register through `subagent`:
+Load the registration schema with `get_tool_schema({name: "subagent", action: "save"})`, then pass these arguments to `call_tool` with target `subagent`. Load `action: "delete"` for removal. The default schema describes dispatch:
 
 ```json
 {"action":"save","expected_revision":0,"agent":{"id":"warehouse","name":"Inventory reviewer","description":"Check inventory and shipment conditions","system_prompt":"Answer only from inventory records; identify missing evidence.","guards":["read_only"]}}

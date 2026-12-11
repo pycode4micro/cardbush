@@ -61,6 +61,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   const hasOpened = useRef(active);
   useEffect(() => { if (active) hasOpened.current = true; }, [active]);
   const [entries, setEntries] = useState<ConversationEntry[]>([]), [ready, setReady] = useState(false);
+  const [workingTasks, setWorkingTasks] = useState(0);
   const [submitted, setSubmitted] = useState<SubmittedMessage[]>([]);
   const [pendingInputs, setPendingInputs] = useState<NonNullable<ConversationJournalSnapshot['pendingInputs']>>([]);
   const [messageMenu, setMessageMenu] = useState<AssistantMessageMenuTarget>();
@@ -97,7 +98,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     return [...entries.filter(entry => isAssistantPageMessage(entry) && !queuedIds.has(entry.id)), ...submitted
       .filter(item => !queuedIds.has(item.entry.id) && !entries.some(entry => entry.id === item.entry.id)).map(item => item.entry)];
   }, [entries, submitted, queuedMessages]);
-  const allTasks = useLoopSubagentTasks(sessionId, active && !floating && ready, active && !floating);
+  const allTasks = useLoopSubagentTasks(sessionId, active && !floating && ready, active && !floating, workingTasks);
   // Reset removes the journal; do not resurrect old tasks in a fresh conversation.
   const firstEntryAt = entries[0]?.createdAt;
   const currentTasks = useMemo(() => allTasks.filter(task => task.taskId && firstEntryAt &&
@@ -209,6 +210,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       if (result.entries.length) setSubmitted(current => current.filter(item => !result.entries.some(entry => entry.id === item.entry.id)));
       setEventNeedsResponse(result.eventNeedsResponse === true);
       setBusy(result.busy);
+      setWorkingTasks(result.workingTasks ?? 0);
       setAssistantActivity(result.activity ?? (result.busy ? 'thinking' : result.workingTasks ? 'working' : 'idle'), result.expression, result.toolName, result.activeEvent);
       setRuntimeError(result.error); setRetry(result.retry);
       setUserMessagePrediction(current => JSON.stringify(current) === JSON.stringify(result.userMessagePrediction) ? current : result.userMessagePrediction);

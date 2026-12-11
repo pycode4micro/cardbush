@@ -22,7 +22,7 @@ Team 是 Runtime 内置能力，入口位于原 Team 页面和输入框的 `/tea
 {"action":"save","expected_revision":0,"agent":{"id":"warehouse","name":"库存员","description":"核对库存与出库条件","system_prompt":"仅依据库存记录回答；缺少依据时说明缺口。","guards":["read_only"]}}
 ```
 
-以上是 `subagent` 的注册参数。创建使用 `expected_revision: 0`；修改和删除必须带当前 revision，防止覆盖其他编辑者的修改。
+使用 `get_tool_schema({name: "subagent", action: "save"})` 加载注册参数，再通过 `call_tool` 调用 `subagent`。删除时加载 `action: "delete"`。默认定义用于派发。创建使用 `expected_revision: 0`，修改和删除必须带当前 revision，防止覆盖其他编辑者的修改。
 
 ```json
 {"agent_id":"warehouse","prompt":"核对 SKU-42 的可用库存。"}

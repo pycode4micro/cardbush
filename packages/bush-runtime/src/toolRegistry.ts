@@ -83,6 +83,11 @@ export interface ToolRegistration<TInput = unknown> {
   supersededBy?: string;
   /** New-catalog presentation only. Frozen declarations are never passed here. */
   projectModelDefinition?: ToolDefinitionProjector;
+  /** Optional operation-specific definitions for schema discovery. Execution keeps the canonical decoder. */
+  disclosureActions?: {
+    defaultAction: string;
+    project: Record<string, (definition: ToolDefinition) => ToolDefinition>;
+  };
   /** Capability availability for discovery, independent of argument validation and permission. */
   modelAvailable?: (request: ModelRequest) => boolean;
   /** History-bound maintenance/discovery calls cannot be wrapped by call_tool. */
@@ -294,6 +299,7 @@ function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): Any
   return {
     supersededBy: candidate.supersededBy,
     projectModelDefinition: candidate.projectModelDefinition,
+    disclosureActions: candidate.disclosureActions,
     modelAvailable: hasPresetRoute(candidate)
       ? request => presetAllows(request, candidate) && candidate.modelAvailable?.(request) !== false
       : candidate.modelAvailable,

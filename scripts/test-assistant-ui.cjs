@@ -31,7 +31,7 @@ async function buildFixture(directory, scenario) {
       if (source === './assistantBackend' || source.endsWith('/assistantBackend.ts')) return '\0assistant-backend.ts';
       if (source === '../../backend/conversationJournal' && importer?.endsWith('useTaskbarUnread.ts')) return '\0assistant-reply-status.ts';
       if (source === './eventBackend' && importer?.endsWith('useEventExecution.ts')) return '\0assistant-event-backend.ts';
-      if (source === '../subagents/useLoopSubagentTasks' && importer?.endsWith('AssistantView.tsx')) return '\0assistant-tasks.ts';
+      if (source === '../../backend/api' && importer?.endsWith('useLoopSubagentTasks.ts')) return '\0assistant-task-api.ts';
     }, load(id) {
       if (id === '\0assistant-reply-status.ts') return `
         import {isAssistantPageMessage} from '@cardbush/bush-protocol';
@@ -47,12 +47,12 @@ async function buildFixture(directory, scenario) {
           return {unread,generation:fixture.generation??0,latest:latest&&{id:latest.id,at:latest.createdAt}};
         }`;
       if (id === '\0assistant-event-backend.ts') return `export const eventBackend={read:async()=>structuredClone(fixture.eventSnapshot??{events:[],detections:[],permissions:[],solutions:[]})};`;
-      if (id === '\0assistant-tasks.ts') return `import {useEffect,useState} from 'react';export function useLoopSubagentTasks(){const [tasks,setTasks]=useState(()=>[...(fixture.tasks??[])]);useEffect(()=>{const refresh=()=>setTasks([...(fixture.tasks??[])]);window.addEventListener('fixture-tasks',refresh);return()=>window.removeEventListener('fixture-tasks',refresh);},[]);return tasks;}`;
+      if (id === '\0assistant-task-api.ts') return `export async function fetchSubagentTasks(){return structuredClone(fixture.tasks??[]);}`;
       if (id === '\0assistant-backend.ts') return `
         import {splitStreamAttachmentMentions} from ${file('src/shared/chatAttachments.ts')};
         import {assistantInputAttachments} from ${file('src/features/assistant/assistantTimeline.ts')};
         export const assistantBackend={ensure:async()=>({id:'personal-assistant',metadata:{task_dir:${JSON.stringify(directory)}}}),contextVersion:()=>fixture.generation??0,voice:()=>({list:async()=>[],execute:async()=>({})}),
-          read:async(after=0)=>{if(fixture.holdRead)await new Promise(resolve=>fixture.releaseRead=resolve);if(fixture.failRead)throw Error('fixture read failed');return {entries:fixture.entries.slice(after),pendingInputs:structuredClone(fixture.pendingInputs??[]),reportIssues:structuredClone(fixture.reportIssues??[]),cursor:fixture.entries.length,reactions:structuredClone(fixture.reactions??{}),busy:fixture.busy,activity:fixture.activity,toolName:fixture.toolName,expression:fixture.expression,error:fixture.runtimeError??'',canRetry:!!fixture.runtimeError&&!fixture.busy,retry:fixture.retry??null,workingTasks:0,generation:fixture.generation??0,management:structuredClone(fixture.management),activeEvent:structuredClone(fixture.activeEvent),eventNeedsResponse:!!fixture.eventNeedsResponse};},
+          read:async(after=0)=>{if(fixture.holdRead)await new Promise(resolve=>fixture.releaseRead=resolve);if(fixture.failRead)throw Error('fixture read failed');return {entries:fixture.entries.slice(after),pendingInputs:structuredClone(fixture.pendingInputs??[]),reportIssues:structuredClone(fixture.reportIssues??[]),cursor:fixture.entries.length,reactions:structuredClone(fixture.reactions??{}),busy:fixture.busy,activity:fixture.activity,toolName:fixture.toolName,expression:fixture.expression,error:fixture.runtimeError??'',canRetry:!!fixture.runtimeError&&!fixture.busy,retry:fixture.retry??null,workingTasks:fixture.workingTasks??0,generation:fixture.generation??0,management:structuredClone(fixture.management),activeEvent:structuredClone(fixture.activeEvent),eventNeedsResponse:!!fixture.eventNeedsResponse};},
           react:async(messageId,reaction)=>{if(fixture.failReact)throw Error('fixture reaction failed');fixture.reactions??={};if(reaction)fixture.reactions[messageId]=reaction;else delete fixture.reactions[messageId];return {reactions:structuredClone(fixture.reactions)};},
           answerPermission:async(answer)=>{if(fixture.failPermission)throw Error('Approval connection failed');(fixture.permissionAnswers??=[]).push(answer);fixture.management.permissions=fixture.management.permissions.filter(item=>item.permissionId!==answer.permissionId);},
           stop:async()=>{fixture.stops=(fixture.stops??0)+1;fixture.busy=false;fixture.retry=null;fixture.runtimeError='已停止回复，可以稍后重试。';},
@@ -108,6 +108,12 @@ async function buildFixture(directory, scenario) {
           {id:'p',originTurnId:'report-parent',role:'assistant',content:'## 今日重点\\n\\n先确认方向，再逐步推进。\\n\\n- 保留关键资料\\n- 后台任务可以继续执行',source:'page',visibility:'conversation',createdAt:new Date().toISOString()},
           {id:'loop',role:'user',content:'不应显示的工具日志',source:'task',visibility:'internal',createdAt:new Date().toISOString()}
         ],busy:false};
+        const interval = window.setInterval.bind(window);
+        window.setInterval = (callback, delay, ...args) => interval(delay === 2500
+          ? (...values) => { if (!fixture.pauseTaskPoll) callback(...values); }
+          : callback, delay, ...args);
+        window.addEventListener('fixture-tasks', () => window.dispatchEvent(new CustomEvent('cardbush:subagent-dispatch',
+          { detail: { parentSessionId: 'personal-assistant' } })));
         if (${scenario === 'sidebar-layout'}) {
           Object.defineProperties(document,{hasFocus:{value:()=>true},hidden:{get:()=>false}});
           const createdAt = new Date(Date.now()+1000).toISOString();
@@ -473,7 +479,11 @@ runElectronFixture(app, async () => {
     assert.equal(await read('fixture.sent.at(-1).spoken'),false);
     await read('fixture.portal(false);void 0');await until('document.querySelector(".assistant-composer-dock textarea")');
     assert.equal(await read('document.querySelector(".assistant-composer-dock textarea").value'),'');
-    await read(`fixture.tasks=[{taskId:'task-visible',origin:'subagent',parentSessionId:'personal-assistant',childSessionId:'child-execution',parentTurnId:'voice_turn_fixture',agentName:'桌面整理',requestPrompt:'整理桌面应用清单',status:'running',terminal:false,createdAt:new Date().toISOString(),remote:{agentId:'ssh-1',taskId:'remote-task'}}];window.addEventListener('cardbush:open-work-summary-inspector',e=>fixture.taskDetail=e.detail);window.dispatchEvent(new Event('fixture-tasks'));void 0`);
+    // Assistant dispatches in Runtime. Prove the journal drives the real task feed
+    // while its periodic refresh is paused and no renderer dispatch is emitted.
+    await read(`fixture.pauseTaskPoll=true;fixture.workingTasks=1;
+      fixture.tasks=[{taskId:'task-visible',origin:'subagent',parentSessionId:'personal-assistant',childSessionId:'child-execution',parentTurnId:'voice_turn_fixture',agentName:'桌面整理',requestPrompt:'整理桌面应用清单',status:'running',terminal:false,createdAt:new Date().toISOString(),remote:{agentId:'ssh-1',taskId:'remote-task'}}];
+      window.addEventListener('cardbush:open-work-summary-inspector',e=>fixture.taskDetail=e.detail);void 0`);
     const badge = 'document.querySelector("[data-work-summary-toggle] .work-summary-badge")';
     const summaryRow = '.work-summary-subagent-task';
     const transcriptRows = 'document.querySelectorAll(".assistant-messages .assistant-message-row").length';
@@ -512,7 +522,7 @@ runElectronFixture(app, async () => {
     assert.equal(await read(`${badge}.hasAttribute("data-spinning")`), false);
     await read(`fixture.tasks[1]={...fixture.tasks[1],raw:{...fixture.tasks[1].raw,executionStartedAt:new Date().toISOString()}};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     await until(`${badge}?.hasAttribute("data-spinning") && document.querySelector("${summaryRow} .work-summary-subagent-status").textContent === "运行中"`);
-    await read(`fixture.tasks=fixture.tasks.map(task=>({...task,status:'completed',terminal:true,completedAt:new Date().toISOString()}));window.dispatchEvent(new Event('fixture-tasks'));void 0`);
+    await read(`fixture.tasks=fixture.tasks.map(task=>({...task,status:'completed',terminal:true,completedAt:new Date().toISOString()}));fixture.workingTasks=0;void 0`);
     await until(`document.querySelector("${summaryRow} .work-summary-subagent-status")?.textContent === "已完成" && !${badge}`);
     assert.equal(await read(transcriptRows), rowCount, 'dispatch, continuations and completion add no transcript rows');
     assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要');
@@ -539,6 +549,7 @@ runElectronFixture(app, async () => {
       'a shared status does not repeat the total');
     assert.equal(await read('document.querySelectorAll(".work-summary-subagent-list .work-summary-subagent-status.complete").length'), 0,
       'the overview shows the count without individual children');
+    await read('fixture.pauseTaskPoll=false;void 0');
     await click('[data-work-summary-toggle]');
     await until('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-expanded")==="true"');
     await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));void 0');

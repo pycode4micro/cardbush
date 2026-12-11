@@ -10,6 +10,21 @@ import { presetAllows, presetToolRoute } from './registeredAgentPresets.js';
 
 const protocol = TOOL_SCHEMA_PROTOCOL;
 const revision = (definition: ToolDefinition) => createHash('sha256').update(JSON.stringify(definition)).digest('hex');
+const schemaKey = (name: string, action?: string) => action === undefined ? name : JSON.stringify([name, action]);
+
+function disclosedDefinition(registry: ToolRegistry, definition: ToolDefinition, requestedAction?: string) {
+  const actions = registry.resolve(definition.name)?.disclosureActions;
+  const action = requestedAction ?? actions?.defaultAction;
+  if (action === undefined) return { definition, revision: revision(definition) };
+  const project = actions && Object.hasOwn(actions.project, action) ? actions.project[action] : undefined;
+  if (!project) throw Object.assign(new Error('The requested tool action has no separate schema.'), {
+    code: 'tool_schema_action_unknown', details: { toolName: definition.name, action, availableActions: Object.keys(actions?.project ?? {}) },
+  });
+  const presented = project(definition);
+  return { definition: presented, toolAction: action, availableActions: Object.keys(actions!.project),
+    revision: createHash('sha256').update(JSON.stringify([definition, action, presented])).digest('hex') };
+}
+
 function available(registry: ToolRegistry, request: ModelRequest, name: string) {
   return registry.resolve(name)?.modelAvailable?.(request) !== false;
 }
@@ -31,21 +46,28 @@ export function synchronizeBuiltinSchemas(registry: ToolRegistry, request: Model
   const loaded: Record<string, string> = {};
   for (const { output } of toolSchemaReceipts(messages, request.sessionId, 'get_tool_schema', protocol)) {
     for (const candidate of output.matches) {
-      const receipt = candidate as { name?: string; revision?: string; source?: string };
+      const receipt = candidate as { name?: string; revision?: string; source?: string; toolAction?: string };
       if (receipt.source !== 'native') continue;
       const parsed = toolDefinitionSchema.safeParse(receipt);
       const definition = registry.resolve(receipt.name ?? '')?.definition;
-      if (definition && request.tools.some(tool => tool.name === definition.name) && receipt.revision === revision(definition) &&
-        parsed.success && JSON.stringify(parsed.data) === JSON.stringify(definition)) loaded[definition.name] = receipt.revision;
+      if (!definition || !request.tools.some(tool => tool.name === definition.name) || !parsed.success) continue;
+      try {
+        // Receipts written before action-specific disclosure used the canonical definition.
+        const expected = receipt.toolAction === undefined ? { definition, revision: revision(definition) }
+          : disclosedDefinition(registry, definition, receipt.toolAction);
+        if (receipt.revision === expected.revision && JSON.stringify(parsed.data) === JSON.stringify(expected.definition))
+          loaded[schemaKey(definition.name, receipt.toolAction)] = receipt.revision;
+      } catch { /* A removed action no longer satisfies the prerequisite. */ }
     }
   }
   request.metadata.builtinToolSchemas = loaded;
 }
 
-export function builtinSchemaRequiredError(name: string) {
-  return Object.assign(new Error('Load the current definition with get_tool_schema, then call it through call_tool using the returned full arguments. No tool was executed.'), {
+export function builtinSchemaRequiredError(name: string, action?: string) {
+  const load = { name, ...(action ? { action } : {}) };
+  return Object.assign(new Error(`Load the current definition with get_tool_schema(${JSON.stringify(load)}), then call it through call_tool using the returned arguments. No tool was executed.`), {
     code: 'builtin_schema_required',
-    details: { toolName: name, load: { name: 'get_tool_schema', arguments: { name } } },
+    details: { toolName: name, load: { name: 'get_tool_schema', arguments: load } },
   });
 }
 
@@ -92,10 +114,12 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
   const schema = z.object({
     name: z.string().min(1).optional(),
     names: z.array(z.string().min(1)).min(1).max(16).optional(),
-  }).strict().refine(value => (value.name !== undefined) !== (value.names !== undefined), 'Provide name or names, not both.');
+    action: z.string().min(1).max(100).optional(),
+  }).strict().refine(value => (value.name !== undefined) !== (value.names !== undefined), 'Provide name or names, not both.')
+    .refine(value => !value.action || value.name !== undefined, 'An action requires one tool name.');
   registry.register({
     directInvocation: true,
-    definition: { name: 'get_tool_schema', description: 'Load complete current tool definitions: name for one exact native/MCP name, or names for up to 16. Read the returned schemas before calling call_tool({name, arguments}); direct controls use their returned invocation. Use search_plugins only to discover names. Batch errors are per name; deferred definitions still need loading, and oversized schemas require a complete archive read. Loading executes no target and grants no permissions.', inputSchema: z.toJSONSchema(schema, { io: 'input' }) },
+    definition: { name: 'get_tool_schema', description: 'Load complete current tool definitions: name for one exact native/MCP name, or names for up to 16. For one tool, action selects an operation when availableActions is present. Read the returned schema before calling call_tool({name, arguments}); direct controls use their returned invocation. Use search_plugins only to discover names. Batch errors are per name; oversized schemas require a complete archive read. Loading executes no target and grants no permissions.', inputSchema: z.toJSONSchema(schema, { io: 'input' }) },
     manifest: { effect_kind: 'observation', operation: 'tools.schema', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
     parallelSafe: true, decodeInput: value => schema.parse(value),
     execute: context => {
@@ -106,11 +130,14 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
         try {
           name = resolveToolReferenceName(reference, context.turn);
           const definition = callableDefinition(registry, context.turn?.request, name, true);
-          const loaded = registry.resolve(definition.name)?.mcpHook ? loadMcpToolSchema(registry, context.turn!.request, definition.name) : undefined;
-          if (loaded?.hostCapabilities) hostCapabilities = loaded.hostCapabilities;
-          matches.push(loaded ? { ...loaded.matches[0]!, invocation: loaded.invocation } : {
-            ...definition, source: 'native', revision: revision(definition), invocation: nativeToolInvocation(registry, definition.name, context.turn?.request),
-          });
+          if (registry.resolve(definition.name)?.mcpHook && context.input.action === undefined) {
+            const loaded = loadMcpToolSchema(registry, context.turn!.request, definition.name);
+            if (loaded.hostCapabilities) hostCapabilities = loaded.hostCapabilities;
+            matches.push({ ...loaded.matches[0]!, invocation: loaded.invocation });
+          } else {
+            const { definition: presented, ...facts } = disclosedDefinition(registry, definition, context.input.action);
+            matches.push({ ...presented, ...facts, source: 'native', invocation: nativeToolInvocation(registry, definition.name, context.turn?.request) });
+          }
         } catch (error) {
           if (!context.input.names) throw error;
           const registration = name && registry.resolve(name);
@@ -143,7 +170,14 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
       }
       synchronizeMcpDiscovery(registry, context.turn!.request, context.turn!.contextMessages);
       if (registry.resolve(name)?.mcpHook) mcpInvocationTarget(registry, context.turn, name);
-      else if ((context.turn!.request.metadata.builtinToolSchemas as Record<string, string>)[definition.name] !== revision(definition)) throw builtinSchemaRequiredError(definition.name);
+      else {
+        const loaded = context.turn!.request.metadata.builtinToolSchemas as Record<string, string>;
+        const action = registry.resolve(name)?.disclosureActions && typeof context.input.arguments.action === 'string'
+          ? context.input.arguments.action : undefined;
+        const expected = disclosedDefinition(registry, definition, action);
+        if (loaded[schemaKey(name, expected.toolAction)] !== expected.revision && loaded[name] !== revision(definition))
+          throw builtinSchemaRequiredError(name, expected.toolAction);
+      }
       return { name: definition.name, input: context.input.arguments };
     },
     execute: () => { throw new Error('call_tool must use the shared Tool execution coordinator.'); },

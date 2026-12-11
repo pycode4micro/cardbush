@@ -1,4 +1,7 @@
-/** Action-specific fields shared by the public contract and execution checks.
+import type { ToolDefinition } from '@cardbush/bush-protocol';
+import { presentTool } from './toolPresentation.js';
+
+/** Action-specific fields shared by discovery and execution checks.
  * Keep a portable object schema: providers do not consistently accept root
  * unions/conditionals. Cross-field rules are explicit in the field descriptions
  * and enforced by the decoder, before any child is started or guided. */
@@ -11,6 +14,33 @@ export const SUBAGENT_ARGUMENTS = {
 } as const;
 export function onlySubagentArguments(input: Record<string, unknown>, kind: keyof typeof SUBAGENT_ARGUMENTS) {
   return Object.keys(input).every(key => (SUBAGENT_ARGUMENTS[kind] as readonly string[]).includes(key));
+}
+
+export const subagentDisclosureActions = {
+  defaultAction: 'run',
+  project: {
+    run: (definition: ToolDefinition) => presentTool(definition, {
+      fields: Object.keys(definition.inputSchema.properties as object).filter(field => field !== 'agent' && field !== 'expected_revision'),
+      actions: ['run'],
+      properties: { action: { type: 'string', enum: ['run'], default: 'run', description: 'Dispatch or continue a child thread.' } },
+    }),
+    save: (definition: ToolDefinition) => registrationDefinition(definition, 'save',
+      'Create or update a saved Agent configuration. Use expected_revision 0 to create, or the observed revision to update. No child is started.'),
+    delete: (definition: ToolDefinition) => registrationDefinition(definition, 'delete',
+      'Delete a saved Agent configuration using its ID and observed revision. Recorded threads are retained.'),
+  },
+};
+
+function registrationDefinition(definition: ToolDefinition, action: 'save' | 'delete', description: string): ToolDefinition {
+  const fields = SUBAGENT_ARGUMENTS[action];
+  const projected = presentTool(definition, {
+    description, fields, actions: [action],
+    properties: {
+      action: { type: 'string', enum: [action] },
+      ...(action === 'delete' ? { agent_id: { type: 'string', minLength: 1, description: 'ID of the saved Agent configuration to delete.' } } : {}),
+    },
+  });
+  return { ...projected, inputSchema: { ...projected.inputSchema, required: [...fields] } };
 }
 
 export function subagentInputSchema(schema: Record<string, unknown>): Record<string, unknown> {

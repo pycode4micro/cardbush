@@ -30,7 +30,7 @@ test('Claude signed multi-round Team and employee configuration keeps the exact 
   const workflow = { id: 'fixture-flow', name: 'Fixture workflow', nodes: [{ id: 'draft', agent_id: 'writer', prompt: 'Write a draft' }] };
   const operations = [['get_tool_schema', { name: 'team' }],
     ['call_tool', { name: 'team', arguments: { action: 'save', definition: workflow, expected_revision: 0 } }],
-    ['get_tool_schema', { name: 'subagent' }],
+    ['get_tool_schema', { name: 'subagent', action: 'save' }],
     ['call_tool', { name: 'subagent', arguments: { action: 'save', expected_revision: 0,
       agent: { id: 'reviewer', name: 'Reviewer', system_prompt: 'Review the draft', allowed_tools: [] } } }],
     ['team', { action: 'get', team_id: workflow.id }]];

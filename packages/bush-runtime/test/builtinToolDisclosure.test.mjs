@@ -1,5 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -21,7 +22,8 @@ function fixture(names, sessionId = 's') {
     const native = nativeRegistry.resolve(name);
     registry.register({ definition: structuredClone(native?.definition ?? { name, description: `Inspect ${name}`,
       inputSchema: { type: 'object', properties: {}, additionalProperties: false } }),
-      projectModelDefinition: native?.projectModelDefinition, modelAvailable: native?.modelAvailable, directInvocation: native?.directInvocation,
+      projectModelDefinition: native?.projectModelDefinition, disclosureActions: native?.disclosureActions,
+      modelAvailable: native?.modelAvailable, directInvocation: native?.directInvocation,
       manifest, decodeInput: x => x, execute: () => ({ inspected: name }) });
   }
   registerBuiltinToolDisclosure(registry);
@@ -190,6 +192,9 @@ test('compact delegation does not offer clean mode without its required system p
   const loaded = await f.load('subagent');
   assert.deepEqual(loaded.matches[0].inputSchema.properties.mode.enum, ['fork', 'clean']);
   assert.equal(loaded.matches[0].inputSchema.properties.system_prompt.minLength, 1);
+  assert.deepEqual(loaded.matches[0].inputSchema.properties.action.enum, ['run']);
+  assert.equal(loaded.matches[0].inputSchema.properties.agent, undefined);
+  assert.equal(loaded.matches[0].inputSchema.properties.expected_revision, undefined);
   assert.equal(loaded.invocation.tool, 'call_tool');
   assert.deepEqual(f.definitions(), initial, 'reading the full definition does not mutate the compact catalog');
   const withoutRecall = fixture(['subagent']);
@@ -197,6 +202,24 @@ test('compact delegation does not offer clean mode without its required system p
   const full = withoutRecall.definitions().find(tool => tool.name === 'subagent');
   assert.deepEqual(full.inputSchema.properties.mode.enum, ['fork', 'clean']);
   assert.equal(full.inputSchema.properties.system_prompt.minLength, 1, 'full definitions keep mode and its required configuration together');
+});
+
+test('operation receipts cannot authorize another action and historical full receipts still resolve', async () => {
+  const f = fixture(['subagent']);
+  await f.load('subagent');
+  const save = { name: 'subagent', arguments: { action: 'save', agent: { id: 'reviewer', name: 'Reviewer', system_prompt: 'Review.' }, expected_revision: 0 } };
+  const failure = await f.run('call_tool', save);
+  assert.equal(failure.error.code, 'builtin_schema_required');
+  assert.deepEqual(failure.error.details.load.arguments, { name: 'subagent', action: 'save' });
+  assert.equal((await f.run('get_tool_schema', { name: 'subagent', action: 'toString' })).error.code, 'tool_schema_action_unknown');
+  const definition = f.registry.resolve('subagent').definition;
+  const revision = createHash('sha256').update(JSON.stringify(definition)).digest('hex');
+  f.messages.push(
+    { role: 'assistant', content: '', toolCalls: [{ id: 'legacy', name: 'get_tool_schema', argumentsText: '{"name":"subagent"}' }] },
+    { role: 'tool', toolCallId: 'legacy', content: JSON.stringify({ protocol: 'bush.tool_schema.v1', sessionId: 's', action: 'load',
+      matches: [{ ...definition, revision, source: 'native' }] }) },
+  );
+  assert.equal((await f.run('call_tool', save)).kind, 'returned');
 });
 
 test('task guidance has no alternate legacy observer even in restricted scopes', () => {
