@@ -807,6 +807,7 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
 }
 
 .conversation-work-summary {
+  --work-summary-content-font-size: calc(13px * var(--ui-font-scale, 1));
   position: absolute;
   left: auto;
   right: var(--work-summary-anchor-right, 12px);
@@ -974,7 +975,7 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
   min-width: 0;
   flex: 1;
   overflow: hidden;
-  font-size: calc(13px * var(--ui-font-scale, 1));
+  font-size: var(--work-summary-content-font-size);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1023,14 +1024,22 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
   text-align: start;
 }
 
+.work-summary-change-details button {
+  font-size: var(--work-summary-content-font-size);
+}
+
 :is(.work-summary-output-actions, .work-summary-change-details) button:hover {
   text-decoration: underline;
 }
 
-.work-summary-execution-states {
+.work-summary-execution-states,
+.work-summary-empty {
   margin: 4px 3px 2px;
-  color: var(--text-mid);
-  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-size: var(--work-summary-content-font-size);
+}
+
+.work-summary-execution-states {
+  color: var(--text);
   display: flex;
   flex-wrap: wrap;
   gap: 2px 10px;
@@ -1044,9 +1053,7 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
 .local-file-type-icon.audio { --file-icon-color: #389b99; }
 
 .work-summary-empty {
-  margin: 4px 3px 2px;
-  color: var(--text-mid);
-  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: color-mix(in srgb, var(--text) 75%, var(--text-mid));
 }
 
 .work-summary-history-list {

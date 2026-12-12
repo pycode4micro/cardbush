@@ -93,6 +93,18 @@ app.whenReady().then(async () => {
       const counts = await run(`[...document.querySelectorAll('.work-summary-section-title > span')].map(count => count.getBoundingClientRect().right)`);
       assert.equal(counts.length, 4);
       assert.equal(new Set(counts).size, 1, 'all section counts share a right edge');
+      const [heading, file, empty] = await run(`[
+        '.work-summary-section.outputs h3',
+        '.work-summary-file-name',
+        '.work-summary-subagents .work-summary-empty',
+      ].map(selector => {
+        const { color, fontSize } = getComputedStyle(document.querySelector(selector));
+        return { color, size: parseFloat(fontSize) };
+      })`);
+      for (const content of [file, empty]) {
+        assert.notEqual(content.color, heading.color, `${theme} summary separates content from headings by color`);
+        assert.ok(content.size > heading.size, `${theme} summary content is larger than its headings`);
+      }
       fs.writeFileSync(path.resolve('tmp', `work-summary-outputs-${theme}.png`), (await window.webContents.capturePage()).toPNG());
     }
     server = http.createServer((request, response) => {
@@ -124,7 +136,7 @@ app.whenReady().then(async () => {
     assert.equal(await run('document.querySelectorAll(".work-summary-file-list button").length'), 0);
     await run('unmountFixture()');
     assert.deepEqual(errors, []);
-    console.log('Work summary: aligned counters, four empty states, direct previews, review navigation and media playback passed.');
+    console.log('Work summary: heading and content hierarchy, aligned counters, four empty states, direct previews, review navigation and media playback passed.');
   } finally {
     window.destroy();
     if (server) await new Promise(resolve => server.close(resolve));
