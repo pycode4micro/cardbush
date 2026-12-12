@@ -1,4 +1,7 @@
 import { attachMcpResultFallback, McpResultValidationError } from "./resultFallback.js";
+import { connectThreadService, isThreadReceiver, type ThreadHost } from './agentThreads.js';
+import { McpResourceSubscriptions } from './resourceSubscriptions.js';
+export { mcpSubscriptionFingerprint } from './agentThreads.js';
 import { projectMcpResult } from './modelResult.js';
 import { mcpDiscoveryError, mcpDiscoveryIssue, startupFailure } from './discoveryFailure.js';
 export { mcpDiscoveryError, mcpDiscoveryIssue } from './discoveryFailure.js';
@@ -34,6 +37,7 @@ import { ManagedStdioClientTransport, McpProcessError } from './managedStdio.js'
 import { isResourceAdmissionError } from '@cardbush/bush-runtime/processes';
 import {
   BUSH_MCP_SNAPSHOT_RESULT_PROTOCOL,
+  MCP_THREAD_SERVICE,
   actionManifestTemplateSchema,
   mcpSnapshotSchema,
   type McpServerSnapshot,
@@ -52,6 +56,8 @@ import {
 } from "@cardbush/bush-runtime";
 
 interface ConnectedServer {
+  subscriptions?: McpResourceSubscriptions;
+  threads?: ReturnType<typeof connectThreadService>;
   config: McpServerSnapshot;
   client: Client;
   transport: Transport;
@@ -90,6 +96,7 @@ interface ConnectionUpdate {
 }
 
 export interface McpClientManagerOptions {
+  threadHost?: ThreadHost;
   network?: (server: McpServerSnapshot, signal?: AbortSignal) => Promise<{ fetch: typeof fetch; env: Record<string, string> }>;
   closeOAuthOnClose?: boolean;
   openai?: { getToken: OpenAiTokenProvider; fetch?: typeof fetch };
@@ -281,7 +288,7 @@ export class McpClientManager {
           ...(lastError ? { lastError } : {}),
           ...(lastFailure ? { lastFailure } : {}),
           // Only published tools belong to the active catalog, including while a replacement connects.
-          tools: current?.tools.map(tool => ({ remoteName: tool.remote.name, runtimeName: tool.runtimeName })) ?? [],
+          tools: current?.tools.filter(tool => !isThreadReceiver(tool)).map(tool => ({ remoteName: tool.remote.name, runtimeName: tool.runtimeName })) ?? [],
         };
       }),
     }) as McpSnapshotResult;
@@ -489,7 +496,7 @@ export class McpClientManager {
             this.#pendingCatalogs.delete(connection.client);
           }
         }
-        this.#registry.replaceOwned('runtime_mcp', next.flatMap(connection => connection.tools.map(tool => {
+        this.#registry.replaceOwned('runtime_mcp', next.flatMap(connection => connection.tools.filter(tool => !isThreadReceiver(tool)).map(tool => {
           const current = this.#connections.includes(connection) && this.#registry.resolve(tool.runtimeName);
           return current ? current as ToolRegistration<Record<string, unknown>> : this.#registration(connection, tool);
         })));
@@ -499,6 +506,7 @@ export class McpClientManager {
     this.#connections = next;
     for (const [id, update] of this.#updates) if (update.connection && next.includes(update.connection)) this.#updates.delete(id);
     this.#trackCleanup(this.#retireConnections(previous.filter(connection => !next.includes(connection))));
+    for (const connection of next) if (!previous.includes(connection)) this.#syncThreadService(connection);
     const pendingRetirement = next.some(connection => this.#updates.has(connection.config.id) ||
       !desired.servers.some(server => server.id === connection.config.id));
     if (!pendingRetirement && [...this.#updates.values()].every(update => update.state === 'failed')) {
@@ -544,7 +552,7 @@ export class McpClientManager {
 
   fork(registry: ToolRegistry): McpClientManager {
     if (this.#closed) throw new Error('MCP manager is closed.');
-    const fork = new McpClientManager({ ...this.#options, registry, turnControlServers: [], canApply: () => true, closeOAuthOnClose: false });
+    const fork = new McpClientManager({ ...this.#options, registry, threadHost: undefined, turnControlServers: [], canApply: () => true, closeOAuthOnClose: false });
     fork.#parent = this;
     this.#forks.add(fork);
     return fork;
@@ -682,14 +690,41 @@ export class McpClientManager {
     if (this.#connections.includes(connection)) {
       const previous = new Map(connection.tools.map(tool => [tool.runtimeName, tool]));
       this.#registry.replaceOwned('runtime_mcp', this.#connections.flatMap(item => {
-        return (item === connection ? next : item.tools).map(tool => {
+        return (item === connection ? next : item.tools).filter(tool => !isThreadReceiver(tool)).map(tool => {
           const current = this.#registry.resolve(tool.runtimeName);
           const unchanged = item !== connection || isDeepStrictEqual(previous.get(tool.runtimeName), tool);
           return current && unchanged ? current as ToolRegistration<Record<string, unknown>> : this.#registration(item, tool);
         });
       }));
     }
+    if (!isDeepStrictEqual(connection.tools, next)) {
+      connection.threads?.close();
+      connection.threads = undefined;
+    }
     connection.tools = next;
+  }
+
+  #syncThreadService(connection: ConnectedServer) {
+    if (!this.#options.threadHost || !this.#connections.includes(connection)) return;
+    if (connection.health !== 'ready' || connection.draining || connection.retired) {
+      connection.threads?.close();
+      connection.threads = undefined;
+      connection.subscriptions?.close();
+      connection.subscriptions = undefined;
+      return;
+    }
+    if (connection.threads) return;
+    const { config, client } = connection;
+    const report = (message: string) => this.#onServerStderr?.({ serverId: config.id, message });
+    try {
+      const onFailure = (error?: unknown) => {
+        if (error === undefined || isMcpConnectionFailure(error))
+          this.#invalidateConnection(connection, client, error ?? Error('thread_subscription_closed'));
+        else this.#recordAuthenticationFailure(connection, error);
+      };
+      connection.threads = connectThreadService(this.#options.threadHost, config, client, connection.tools, report, onFailure,
+        () => connection.subscriptions ??= new McpResourceSubscriptions(client, report, onFailure));
+    } catch { report('thread_service_conflict'); }
   }
 
   #registration(
@@ -866,7 +901,7 @@ export class McpClientManager {
             {
               name: tool.remote.name,
               arguments: input,
-              _meta: mcpRequestMetadata(context, connection.config.id, tool.remote),
+              _meta: mcpRequestMetadata(context, connection.config.id, tool.remote, connection.threads),
             },
             {
               signal,
@@ -1148,6 +1183,10 @@ export class McpClientManager {
     await Promise.allSettled(connections.map(connection => {
       if (connection.retired && connection.retirement) return connection.retirement;
       connection.draining = true;
+      connection.threads?.close();
+      connection.threads = undefined;
+      connection.subscriptions?.close();
+      connection.subscriptions = undefined;
       this.#drainingConnections.add(connection);
       connection.recoveryAbort?.abort();
       if (force) {
@@ -1173,6 +1212,7 @@ export class McpClientManager {
     connection: ConnectedServer,
     recoveryOwner: "cardbush_supervisor",
   ): void {
+    this.#syncThreadService(connection);
     this.#onServiceStateChange?.({
       serverId: connection.config.id,
       health: connection.health,
@@ -1189,7 +1229,13 @@ function mcpRequestMetadata(
   context: Pick<ToolHandlerContext<unknown>, 'requestId' | 'sessionId' | 'turnId' | 'turn'>,
   serverId: string,
   tool: McpTool,
+  threads?: ConnectedServer['threads'],
 ): Record<string, unknown> {
+  const request = context.turn?.request;
+  if (request?.metadata.agentThreadServiceTurn) {
+    if (!threads) throw Error('thread_service_unavailable');
+    return { [MCP_THREAD_SERVICE]: threads.identity(request, runtimeToolName(serverId, tool.name)) };
+  }
   const rawContext = context.turn?.request.metadata.mcpContext;
   const declared = rawContext != null && typeof rawContext === "object" && !Array.isArray(rawContext)
     ? rawContext as Record<string, unknown>

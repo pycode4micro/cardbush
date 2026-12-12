@@ -67,6 +67,7 @@ test('the release plan includes the asset library on both CI hosts and respects 
     assert.equal(count('test-main-window-placement.cjs'), Number(platform === 'win32'));
     assert.equal(count('test-local-applications-native.mjs'), Number(platform === 'win32'));
     assert.equal(count('test-plugin-uninstall-worker.cjs'), 1);
+    assert.equal(count('test-mcp-plugin-subscriptions.mjs'), 1);
     assert.equal(count('test-app-views.cjs'), 0);
     assert.equal(count('run-plugin-market-live.mjs'), 0);
     assert.equal(new Set(release.map(test => JSON.stringify([test.file, test.args]))).size, release.length);

@@ -335,7 +335,7 @@ export class AssistantConversation {
     const consumed = this.journal.modelHistory(PERSONAL_ASSISTANT_SESSION).read().entryIds;
     const references = this.journal.resultReferences(PERSONAL_ASSISTANT_SESSION);
     const deliveryPending = this.journal.read(PERSONAL_ASSISTANT_SESSION).some(entry => entry.source === 'task' &&
-      !consumed.has(entry.id) && (references.has(entry.id) || entry.id.startsWith('bridge-delivery-')));
+      !consumed.has(entry.id) && (references.has(entry.id) || entry.id.startsWith('bridge-delivery-') || entry.id.startsWith('mcp-event-')));
     if (this.pending || deliveryPending || this.results.ready(PERSONAL_ASSISTANT_SESSION).length) { this.pending = true; void this.pump(); }
     else this.scheduleMaintenance();
   }
@@ -1292,6 +1292,21 @@ export class AssistantConversation {
       }
     }, 1200);
     this.timer.unref?.();
+  }
+  notifyPluginEvent(receipt: string, origins: string[], content: string) {
+    const session = PERSONAL_ASSISTANT_SESSION, id = 'mcp-event-' + receipt;
+    if (this.stopped || !this.deps.exists(session)) throw Error('thread_service_unavailable');
+    const entries = this.journal.read(session);
+    if (!origins.every(origin => entries.some(entry => entry.id === origin && isLocalEntry(entry) && isAuthoredInput(entry))))
+      throw Error('thread_assistant_origin_required');
+    // Journal admission is idempotent across restarts, including a lost MCP acknowledgement.
+    if (entries.some(entry => entry.id === id)) return;
+    this.journal.append(session, { id, role: 'user', source: 'task', visibility: 'internal', responseTo: origins,
+      createdAt: new Date().toISOString(), content });
+    this.invalidateCompletion(origins);
+    if (this.completionTurn?.accepts(origins, 'task')) this.deps.wakeTurn?.(session, this.completionTurn.turnId, 'peer_message');
+    this.pending = true;
+    void this.pump();
   }
   notifyTeamResult(run: TeamRun) {
     if (this.stopped || !this.configured || run.parentSessionId !== PERSONAL_ASSISTANT_SESSION) return;

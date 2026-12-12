@@ -12,6 +12,7 @@ export * from "./coordinationStore.js";
 export * from "./coordinationTools.js";
 export * from "./fileCoordinationPersistence.js";
 export * from "./inMemoryRuntimeHost.js";
+export type { McpThreadEndpoint } from './agentThreadService.js';
 export type { RuntimeInternalTaskOptions, RuntimeInternalTaskRunner } from './runtimeInternalTask.js';
 export type { RuntimeExecutionOptions, RuntimeExecutionProgress } from './runtimeTurnExecution.js';
 export * from "./interactionTools.js";

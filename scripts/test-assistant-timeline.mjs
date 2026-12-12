@@ -20,7 +20,7 @@ test('remote admission and worker observations use the same queue projection as 
   assert.equal(isQueuedSubagentTask({...receipt,raw:{...receipt.raw,observation:{state:'working'}}}),false,'a later worker observation supersedes admission');
 });
 
-test('Assistant and ordinary work summaries retain one stable entry through queued and completed child turns', () => {
+test('child task projection retains one stable entry through queued and completed turns', () => {
   const first = { taskId:'original',parentSessionId:'parent',childSessionId:'child',childTurnId:'first',agentName:'Inspector',requestPrompt:'Original work',
     status:'running',terminal:false,createdAt:'2026-11-15T08:33:36Z',updatedAt:'2026-11-15T08:36:00Z',raw:{},usage:{} };
   const queued = { ...first,taskId:'queued',childTurnId:'next',requestPrompt:'Both hosts are Ubuntu',createdAt:'2026-11-15T08:33:47Z',updatedAt:'2026-11-15T08:33:47Z',raw:{queuedAfterTaskId:first.taskId} };

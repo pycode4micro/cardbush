@@ -13,6 +13,7 @@ export interface SubagentModelSelection extends SubagentModelOption {
 }
 
 export interface SubagentModelCatalog {
+  isPrepared?: (binding: RuntimeProviderBindingRef) => Promise<boolean>;
   list: (signal?: AbortSignal) => Promise<SubagentModelOption[]>;
   resolve: (id: string, signal?: AbortSignal) => Promise<SubagentModelSelection>;
 }

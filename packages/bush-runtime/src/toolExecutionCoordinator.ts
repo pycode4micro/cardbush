@@ -206,6 +206,10 @@ export class ToolExecutionCoordinator {
       );
     }
     const registration = this.#registry.resolve(toolCall.name);
+    if (turn?.request.metadata.agentThreadServiceTurn &&
+        (registration?.registrationOwner !== 'runtime_mcp' || !registration.mcpHook)) {
+      return failedResult('tool_not_exposed', 'This service turn only allows its bound MCP actions.', undefined, {}, 'permission');
+    }
     if (registration?.sessionScope && registration.sessionScope !== identity.sessionId) return failedResult('tool_not_exposed', 'This tool belongs to another Agent session.');
     if (registration?.mcpHook?.modelVisible === false && turn?.request.metadata.mcpAppInvocation !== true) return failedResult('tool_not_exposed', 'This MCP tool is available only to its app interface.');
     if (!registration) {

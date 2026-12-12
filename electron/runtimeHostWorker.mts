@@ -50,7 +50,7 @@ import {
   type SubagentPermissionPolicy,
   AutomationScheduler,
 } from '@cardbush/bush-runtime';
-import { McpClientManager, McpOAuthCoordinator, mcpDiscoveryError, mcpDiscoveryIssue, type CredentialState } from '@cardbush/bush-mcp-client';
+import { McpClientManager, McpOAuthCoordinator, mcpDiscoveryError, mcpDiscoveryIssue, mcpSubscriptionFingerprint, type CredentialState } from '@cardbush/bush-mcp-client';
 import { MissingPluginEnvironmentError } from './pluginEnvironment.js';
 import { RuntimePluginState } from './runtimePluginState.mjs';
 import { ProxyFetchPool } from './proxyFetch.mjs';
@@ -476,6 +476,28 @@ async function executeRuntimeCommand(
       if (!suspendedPluginId) await host.refreshPluginHooks();
       const network = hostNetworkAvailable ? await mcpHost.request<McpNetwork>('network.configuration', {}, signal) : undefined;
       combined.servers = combined.servers.map(server => withMcpNetwork(server, network));
+      // Reconsider grants on every catalog refresh. Do not promote restored plugins to explicitly requested servers.
+      if (directory.size) {
+        let grants: Map<string, Set<string>>;
+        try { grants = host.pluginSubscriptions(); }
+        catch {
+          console.warn('[mcp-subscription] Cannot read subscription grants. Skipping automatic connections.');
+          grants = new Map();
+        }
+        for (const [id, hashes] of grants) {
+          const entry = directory.get(id);
+          if (!entry || entry.environmentError || entry.pluginId === suspendedPluginId ||
+              combined.servers.some(server => server.id === id)) continue;
+          signal.throwIfAborted();
+          try {
+            const server = mcpServerSnapshotSchema.parse(withMcpNetwork(mcpServerSnapshotSchema.parse(await entry.load()), network));
+            if (hashes.has(mcpSubscriptionFingerprint(server))) combined.servers.push(server);
+          } catch (error) {
+            if (error instanceof MissingPluginEnvironmentError) entry.environmentError = error;
+            console.warn('[mcp-subscription] Plugin configuration could not be restored:', id);
+          }
+        }
+      }
       const revision = effectiveMcp && combined.snapshotId === effectiveMcp.snapshotId && JSON.stringify(combined.servers) === JSON.stringify(effectiveMcp.servers)
         ? effectiveMcp.revision : Math.max(combined.revision, (effectiveMcp?.revision ?? 0) + 1);
       effectiveMcp = { ...combined, revision };
@@ -484,6 +506,7 @@ async function executeRuntimeCommand(
       sourcePluginRevision = appsConfig.revision;
       const result = suspendedPluginId ? await mcp.apply(effectiveMcp) : mcp.submit(effectiveMcp);
       if (uninstallPluginId && result.applicationState === 'applied') {
+        host.forgetPluginSubscriptions(uninstallPluginId);
         for (const server of removedServers) if (server.transport.kind !== 'stdio' && server.transport.auth !== 'openai') await mcpOAuth.logout(server);
       }
       if (uninstallPluginId) for (const entry of pluginServerDirectory.values()) {
@@ -1046,6 +1069,7 @@ host = new InMemoryRuntimeHost({
     },
   } : {}),
   subagentModels: {
+    ...(hostNetworkAvailable ? { isPrepared: async (binding: RuntimeProviderBindingRef) => (await providers()).hasBinding(binding) } : {}),
     list: signal => mcpHost.request<import('@cardbush/bush-runtime').SubagentModelOption[]>('subagent.models', {}, signal),
     resolve: async (modelId, signal) => {
       const selected = await mcpHost.request<{ modelId: string; model: string; binding: RuntimeProviderBindingRef; maxContextTokens?: number; maxOutputTokens?: number; reasoningEffort?: import('@cardbush/bush-protocol').ReasoningEffort }>('subagent.prepare-model', { modelId }, signal);
@@ -1086,6 +1110,7 @@ host = new InMemoryRuntimeHost({
   },
 });
 mcp = new McpClientManager({
+  threadHost: host,
   ...(hostNetworkAvailable ? { network: pluginNetwork } : {}),
   ...(process.env.CARDBUSH_MCP_DESKTOP_BRIDGE === '1' ? {
     oauth: mcpOAuth,

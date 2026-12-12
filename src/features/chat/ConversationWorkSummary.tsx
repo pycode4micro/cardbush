@@ -1,5 +1,4 @@
 import { uiText } from '../../i18n';
-import type { AssistantEventExecution } from '@cardbush/bush-protocol';
 import { ConversationHostContext } from '../conversationHost';
 import { useCallback, useContext, useEffect, useMemo, useState, type HTMLAttributes } from 'react';
 
@@ -13,7 +12,6 @@ import type {
   ChatMessage,
   SubagentDispatchEvent,
   SubagentTaskSnapshot,
-  TaskPlanSnapshot,
 } from '../../types';
 import {
   summarizeChangeReports,
@@ -31,59 +29,46 @@ import { RuntimeTaskPlan } from './TurnRuntimeDetails';
 import { ConversationWorkSummarySections } from './ConversationWorkSummarySections';
 const outputPageSize = 5;
 const noPathAliases: ProjectPathAlias[] = [];
-const noChangeReports: ConversationChangeReport[] = [];
 
 export function ConversationWorkSummary({
   language,
   sessionId,
   messages,
-  changeReports = noChangeReports,
+  changeReports,
   onOpenChangeReview,
   workspaceRoot = '',
   pathAliases = noPathAliases,
   subagentObservabilityAvailable = false,
-  subagentTaskSnapshots,
-  teamRunsSince,
   softVisible = true,
   running = false,
   activeTurnId = '',
-  taskPlan,
-  eventExecution,
-  onOpenEvent,
   hoverProps,
   keepOpenUntil,
 }: {
   language: AppLanguage;
   sessionId: string;
   messages: ChatMessage[];
-  changeReports?: ConversationChangeReport[];
+  changeReports: ConversationChangeReport[];
   onOpenChangeReview?: () => void;
   workspaceRoot?: string;
   pathAliases?: ProjectPathAlias[];
   subagentObservabilityAvailable?: boolean;
-  subagentTaskSnapshots?: SubagentTaskSnapshot[];
-  teamRunsSince?: string;
   softVisible?: boolean;
   running?: boolean;
   activeTurnId?: string;
-  taskPlan?: TaskPlanSnapshot;
-  eventExecution?: AssistantEventExecution;
-  onOpenEvent?: (eventId: string) => void;
   hoverProps?: HTMLAttributes<HTMLElement>;
   keepOpenUntil?: (completion: Promise<unknown>) => void;
 }) {
   const host = useContext(ConversationHostContext);
   const t = uiText(language);
   const [outputsExpanded, setOutputsExpanded] = useState(false);
-  const fetchedTasks = useSubagentTaskFeed(sessionId, subagentObservabilityAvailable && subagentTaskSnapshots === undefined);
-  const taskFeed = subagentTaskSnapshots ?? fetchedTasks;
+  const taskFeed = useSubagentTaskFeed(sessionId, subagentObservabilityAvailable);
   const allTasks = useMemo(() => childConversationSummaries(taskFeed), [taskFeed]);
   const runEvents = useMemo(() => messages.flatMap(message => (message.toolExecutions ?? [])
     .filter(tool => tool.state === 'completed' && tool.success && tool.name === 'team')
     .map(tool => tool.id)).join('|'), [messages]);
   const teamActivity = taskFeed.filter(task => task.origin === 'team').map(task => [task.taskId, task.status, task.updatedAt].join(':')).join('|');
-  const team = useTeamRunOverviews(host?.sessionId ?? sessionId, teamRunsSince,
-    softVisible && (subagentObservabilityAvailable || subagentTaskSnapshots !== undefined),
+  const team = useTeamRunOverviews(host?.sessionId ?? sessionId, softVisible && subagentObservabilityAvailable,
     JSON.stringify([running, runEvents, teamActivity]));
   const nodeIds = new Set(team.runs.flatMap(run => run.nodes.flatMap(node => [node.taskId, node.sessionId]).filter(Boolean)));
   const subagentTasks = allTasks.filter(task => task.origin !== 'team' && !(task.taskId && nodeIds.has(task.taskId)) && !(task.childSessionId && nodeIds.has(task.childSessionId)));
@@ -100,8 +85,8 @@ export function ConversationWorkSummary({
     [messages, changeReports, workspaceRoot, pathAliases],
   );
   const recentOutputs = outputsExpanded ? outputs : outputs.slice(0, outputPageSize);
-  const plan = useMemo(() => taskPlan ?? conversationTaskPlan(messages, running ? activeTurnId : ''),
-    [taskPlan, messages, running, activeTurnId]);
+  const plan = useMemo(() => conversationTaskPlan(messages, running ? activeTurnId : ''),
+    [messages, running, activeTurnId]);
 
   useEffect(() => {
     setOutputsExpanded(false);
@@ -122,19 +107,6 @@ export function ConversationWorkSummary({
       inert={!softVisible}
     >
       <div className="work-summary-overview">
-        {eventExecution && onOpenEvent && <div className="work-summary-section">
-          <div className="work-summary-section-title">
-            <strong>{t('conversationWorkSummary.eventExecution')}</strong>
-          </div>
-          <button type="button" className="work-summary-activity-row work-summary-event-task" title={eventExecution.title}
-            data-status={eventExecution.status} onClick={() => onOpenEvent(eventExecution.eventId)}>
-            <span className="work-summary-activity-main"><strong>{eventExecution.title}</strong></span>
-            <span className="work-summary-activity-status">
-              {t(eventExecution.status === 'waiting_user' ? 'sessionAttention.confirmationPending' : 'automationPanel.running')}
-            </span>
-          </button>
-        </div>}
-
         {plan && <div className="work-summary-section work-summary-plan">
           <RuntimeTaskPlan plan={plan} language={language} running={running} />
         </div>}

@@ -345,7 +345,7 @@ export function registerSubagentTool(
       return dispatch({ requestId: taskId, sessionId: request.sessionId, turnId: request.turnId,
         toolCall: { protocol: BUSH_TOOL_CALL_PROTOCOL, id: taskId, name: SUBAGENT_TOOL, argumentsText: '{}' },
         actionManifest: { protocol: BUSH_ACTION_MANIFEST_PROTOCOL, manifest_id: taskId, ...registration.manifest },
-        input: { taskId: anchor, mode: 'fork', prompt: text, delivery: 'queue', allowedTools: [] }, capabilityIds: [],
+        input: { taskId: anchor, mode: 'fork', prompt: text, delivery: 'queue', allowedTools: parent.tools.map(tool => tool.name) }, capabilityIds: [],
         turn: { request, contextMessages: [] }, invokeTool: async () => { throw Error('Thread delivery does not invoke parent tools.'); },
         recordWorkspaceChange: () => {},
       }, { taskId, serviceThread: true }, true);
@@ -596,7 +596,8 @@ export function registerSubagentTool(
             })
           : allowedTools;
         context = { ...context, input: { ...context.input, mode: 'clean', systemPrompt: registered.definition.system_prompt,
-          allowedTools: execution.serviceThread ? [] : availableTools, settings: decodeCleanAgentSettings((hostRole
+          allowedTools: execution.serviceThread ? context.input.allowedTools?.filter(name =>
+            !current.definition.allowed_tools || current.definition.allowed_tools.includes(name)) : availableTools, settings: decodeCleanAgentSettings((hostRole
             ? current.definition.settings : registered.definition.settings) ?? {}) } };
       }
       const inheritContext = previous?.inheritContext ?? context.input.mode === 'fork';
@@ -682,7 +683,13 @@ export function registerSubagentTool(
           } };
       }
       // Host adapters validate dependencies after acquiring Agent-local MCP connections.
-      if (execution.serviceThread) applyAgentThreadTurnPolicy(childRequest);
+      if (execution.serviceThread) {
+        // Only the intersection of the saved child catalog and the approved service's actions survives.
+        const policy = saved?.metadata.toolExecutionPolicy;
+        const actions = saved && policy !== 'none' && policy !== 'web_restricted'
+          ? childRequest.tools.filter(tool => context.input.allowedTools?.includes(tool.name)) : [];
+        applyAgentThreadTurnPolicy(childRequest, actions);
+      }
       else if (!profile?.mcpServers?.some(server => typeof server !== 'string')) validateAgentSkills(profile, childRequest, registry);
 
       // Copy host-authorized grants before execution, keeping the child's scope

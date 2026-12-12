@@ -70,7 +70,7 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
     fixture.tasks.push({ ...task, taskId: 'after-message', childSessionId: 'last-child', agentName: 'B', createdAt: new Date(lastMessage + 1000).toISOString() });
     window.dispatchEvent(new Event('fixture-tasks'));
   }void 0`);
-  await until('document.querySelector("[data-work-summary-toggle] .work-summary-badge")?.textContent === "11"');
+  await until('document.querySelector(".quick-input-status")?.textContent.includes("正在处理")');
   for (const [surface, count] of [['.assistant-messages', 20], ['.quick-input-transcript', 12]]) {
     assert.equal(await read(`document.querySelectorAll('${surface} .assistant-message-row').length`), count, 'child activity adds no transcript rows');
     assert.equal(await read(`document.querySelectorAll('${surface} .assistant-time-separator').length`), 1);
@@ -81,27 +81,11 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
   await read(`document.querySelector('.sidebar').style.flex = '0 0 48px';
     document.querySelector('.main-stage').style.flex = '0 0 345px'; void 0`);
   await until("Math.abs(document.querySelector('.sidebar').getBoundingClientRect().width - 48) <= 1");
-  await click('[data-work-summary-toggle]');
-  const group = '.work-summary-subagents';
-  const count = `document.querySelector('${group} .work-summary-section-title > span')?.textContent`;
-  const status = `document.querySelector('${group} [data-status=running]')?.textContent`;
-  await until(`${count} === '11'`);
-  assert.equal(await read(`document.querySelectorAll('${group} :is(button,[popover],svg)').length`), 0);
-  assert.equal(await read(`document.querySelector('${group}').textContent.includes("VeryLongUnbrokenSubagentName")`), false);
+  assert.equal(await read('document.querySelector("[data-work-summary-toggle], .conversation-work-summary")'), null);
   await read("document.querySelector('.main-stage').style.flex = '1 1 auto'; void 0");
-  await read('fixture.language("en");void 0');
-  await until(`${status} === fixture.uiText('en')('common.running')`);
-  await read(`fixture.tasks = fixture.tasks.map(task => ({...task, agentProfileId:'registered:artist'}));window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-  await read(`fixture.tasks.push({...fixture.tasks[0], taskId:'follow-up', createdAt:new Date(Date.parse(fixture.tasks.at(-1).createdAt)+1000).toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-  await until(`${count} === '11'`);
   win.setContentSize(370, 490);
   await until('innerWidth === 370');
-  assert.ok(await read(`(() => {
-    const bounds = document.querySelector('.conversation-work-summary').getBoundingClientRect();
-    return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
-  })()`), 'summary stays inside the narrow window');
-  await read(`fixture.tasks = [fixture.tasks[0]];window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-  await until(`${count} === '1'`);
+  assert.equal(await read('document.querySelector("[data-work-summary-toggle], .conversation-work-summary")'), null);
 
   await read(`{
     const original = fixture.entries[0];
@@ -114,5 +98,5 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
     assert.equal(ids.at(-1), 'text-report-late', 'new background reports follow journal order even when their timestamp goes backward');
     assert.equal(ids.at(-2), 'recent-19');
   }
-  console.log('Assistant timeline passed: timestamps, report append order, quick transcript grouping, localized thread counts and narrow-window layout. Screenshots: '+directory);
+  console.log('Assistant timeline passed: timestamps, report append order, quick transcript grouping and narrow-window layout. Screenshots: '+directory);
 };

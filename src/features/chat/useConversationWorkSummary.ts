@@ -6,7 +6,7 @@ import { ConversationHostContext } from '../conversationHost';
 
 const dockMinWidth = 1100;
 
-/** Shared header summary placement and dismissal for every conversation surface. */
+/** Work summary placement and dismissal within the chat pane. */
 export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement | null>, activeConversationId: string, inspectorOpen: boolean, available: boolean) {
   const host = useContext(ConversationHostContext);
   const toggleRef = useRef<HTMLButtonElement>(null);

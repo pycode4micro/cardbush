@@ -932,7 +932,7 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
   color: var(--text-mid);
 }
 
-.work-summary-section-title :is(strong, h3) {
+.work-summary-section-title > h3 {
   flex: 1;
   min-width: 0;
   margin: 0;
@@ -1138,59 +1138,6 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
 
 .work-summary-history-turn:hover > svg {
   transform: translateX(2px);
-}
-
-.work-summary-activity-row {
-  width: 100%;
-  min-width: 0;
-  min-height: 44px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 7px 7px 8px;
-  color: var(--text);
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-  border: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
-  border-radius: 9px;
-  text-align: left;
-}
-
-.work-summary-activity-row:is(:hover, :focus-visible) {
-  color: var(--text);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
-  outline: none;
-}
-
-.work-summary-activity-main {
-  min-width: 0;
-  display: grid;
-  gap: 3px;
-}
-
-.work-summary-activity-main strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text);
-  font-size: calc(12px * var(--ui-font-scale, 1));
-}
-
-.work-summary-activity-status {
-  max-width: 9em;
-  padding: 2px 5px;
-  overflow: hidden;
-  border-radius: 999px;
-  font-size: calc(10.5px * var(--ui-font-scale, 1));
-  text-overflow: ellipsis;
-  color: var(--text);
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-}
-
-.work-summary-event-task[data-status="waiting_user"] .work-summary-activity-status {
-  color: var(--warning);
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
 }
 
 @keyframes shadow-chat-breathe {

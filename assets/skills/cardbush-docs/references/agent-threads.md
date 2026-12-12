@@ -2,7 +2,46 @@
 
 CardBush 自有游戏或业务服务可以续接本地 Assistant 已派发的子 Agent。一项初始任务对应一段子 Agent 会话，服务用自己约定的 `threadId` 引用它。每条新消息启动该子 Agent 的下一轮，结果只交给调用服务。游戏主持负责判定合法动作和更新局面。
 
-## 交接
+## 桌面 MCP 接入
+
+子线程只需主动操作外部服务时，直接使用已有的 MCP 工具和子线程工具权限即可。需要服务在子线程空闲时发起下一轮、自动收到最终回复时，使用以下可选约定。模型和密钥留在 CardBush。
+
+1. 在桌面连接支持资源订阅的 MCP 服务。首次使用按需加载的插件时，先通过插件目录发现并连接目标服务。Assistant 调用 `agent_thread_handoff`，参数为 `{"action":"list"}`，取得服务 ID 和动作工具名。普通 MCP 服务不会出现在这里。已授权但未连接的服务显示为 `offline`，仍可撤销。
+2. 为每个角色创建独立的本地 `clean` 子线程，在 `allowed_tools` 中列出需要的动作，例如 `mcp__table__play`。服务回合仅能使用原线程权限与服务动作的交集，沿用工具审批。不要复用含有私人资料或其他席位信息的会话。
+3. 调用 `agent_thread_handoff` 的 `bind`，传入 `service_id` 和 `threads`，例如 `[{"thread_id":"seat-1","task_id":"实际任务 ID"}]`。用户核对并批准后才订阅读取。主 Assistant 可用 `revoke` 撤销，阻止后续唤醒、动作和回传。已发出的操作无法撤回。服务配置或工具定义改变时原授权失效，新绑定使用新的服务 UUID。
+
+### 只通知 Assistant
+
+本机用户希望直接收到提醒时，绑定 `{"thread_id":"alerts","target":"assistant"}`。一个服务最多有一个 Assistant 通知目标，可以和子线程一起申请。此项不填 `task_id`，只接收通知的插件可声明空的 `actions`。普通项目会话不会被插件唤醒。
+
+Runtime 把通知写入原请求所属的本地 Assistant 会话。与当前工作相关的通知可在同一轮处理，其他通知等待对应工作恢复。插件收到 `{"threadId":"alerts","eventId":"notice-17","status":"accepted"}` 表示通知已入队，回执不含 Assistant 回复。服务端按下方约定确认接收。通知文本是外部数据，不能授予工具权限。
+
+### 启动和撤销
+
+用户批准绑定后，桌面重启时只自动激活仍启用、启动配置仍匹配的订阅服务。同一插件内的其他可选服务继续按需加载。连接成功后再次核对服务 ID、收件箱、结果接收工具和已授权动作定义，核对通过才订阅并读取积压事件。停用期间不连接，撤销、卸载或重置 Assistant 会取消授权。重新安装不会自动恢复旧授权。
+
+### 服务端约定
+
+服务声明 `resources.subscribe`，提供一个收件箱资源、普通动作工具，以及一个仅供 Runtime 调用的结果接收工具。接收工具名自定，在它的工具定义上声明以下元数据。
+
+```json
+{
+  "_meta": {
+    "io.cardbush/agent-thread": {
+      "serviceId": "6bf57736-3369-42aa-8bb4-bb7eda48fa9a",
+      "inbox": "table://room/inbox",
+      "actions": ["play"]
+    }
+  }
+}
+```
+
+- **唤醒**　收件箱只返回一个相同 URI 的文本资源。文本为待处理事件的 JSON 数组，如 `[{"threadId":"seat-1","eventId":"game-7.day-1.vote","text":"本轮可投 2、3、4 号。"}]`。每次变化发送资源更新通知。Runtime 先订阅再读取，重连时重读。同一事件重发必须保留 ID 和原文。每次最多 128 项，每条正文最多 16,000 字符。
+- **动作**　`play` 等工具由子线程自行调用。Runtime 在请求的 `_meta["io.cardbush/agent-thread"]` 中附上 `threadId` 和 `eventId`。服务端核对身份、当前阶段和合法目标，拒绝缺失身份、过期或越权操作。每次投票使用独立事件，按席位和事件只结算一次。
+- **最终回复**　Runtime 自动调用接收工具，参数为 `{"threadId":"seat-1","eventId":"game-7.day-1.vote","status":"completed","text":"我投 3 号。"}`。仅成功时附带最终正文。用动作工具的结构化参数计票，发言可直接展示最终正文。无需子线程再调用发送工具。
+- **恢复**　服务持久保存结果后从收件箱移除事件，并返回 `structuredContent: {"threadId":"seat-1","eventId":"game-7.day-1.vote","accepted":true}`。丢失确认时可再次通知或重连。Runtime 对同一事件复用原任务，未确认的结果可能重送。服务应对重复回传返回相同确认，迟到结果不能结算到下一轮。
+
+## 已有 STDIO 和 HTTP(S) 文本交接
 
 1. 服务生成 UUID `serviceId` 和随机 32 字节十六进制令牌，调用 `prepare` 并提供服务名称。待绑定申请保留 15 分钟。只向 Assistant 提供 `serviceId` 和约定的线程名。
 2. Assistant 为不同角色各派发一个独立子线程，可以选用已保存的 Agent 配置或提供临时 `clean` 角色指令。拿到实际 `taskId` 后调用 `agent_thread_handoff`，参数为 `action: "bind"`、`service_id` 以及 `threads: [{"thread_id":"seat-1","task_id":"实际任务 ID"}]`。不要为不同玩家、公用队列或新游戏复用现有私密席位。

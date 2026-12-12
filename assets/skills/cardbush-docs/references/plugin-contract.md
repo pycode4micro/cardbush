@@ -32,7 +32,8 @@
 - 根清单提供身份信息，固定 `skills/` 和 `mcp.json` 提供标准能力；`extensions.com.openai` 提供展示信息与 Hooks。内联 OpenAI 对象存在时，完整替代 `.codex-plugin/plugin.json` 的扩展设置；否则使用该旧文件作扩展回退。扩展不能覆盖根清单身份，也不能改变标准 Skills/MCP 的发现位置。
 - 标准 `mcp.json` 声明 `$schema: https://agent-plugins.org/schemas/1.0.0/mcp.schema.json`，在 `mcpServers` 中配置服务，每项显式指定 `type: stdio` 或 `type: streamable-http`。
 - 旧 `.codex-plugin/plugin.json` 独立包继续支持相对 Skill 路径、内联或文件形式的 `mcpServers`。`author`、展示信息和图标可选；填写图标路径时文件必须存在。OpenAI 注册的 `apps` 可解析为应用别名和 ID，默认使用 CardBush 独立登录的 OpenAI 账户，也可在插件详情选择包内 MCP、已有服务或服务商地址；不能仅凭注册 ID 宣称已连接。
-- 已安装且启用的普通插件 MCP 会由 Runtime 自动加载，支持 stdio、HTTP 和 SSE；服务 ID 为 `plugin_<插件ID>_<服务ID>`（插件 ID 中的点替换为下划线），工具名以宿主实际返回为准。stdio 默认 cwd 为插件根目录，command/args/env/cwd 中可用 `${CARDBUSH_PLUGIN_ROOT}`。普通插件工具默认需要权限检查。Computer Use 和 Chrome 保留专用启动链。app 组件使用同一服务配置与命名空间，托管路线需登录 OpenAI 并在 ChatGPT 授权应用，直连路线需完成连接配置；均须验证实际工具。HTTP / SSE 支持独立 OAuth 登录、刷新与退出；凭据由桌面系统加密保管，不写进模型上下文。
+- 桌面端按需连接用户安装并启用的可选 MCP 服务。需要主动通知 Assistant 或唤醒指定子线程时，按[资源订阅约定](agent-threads.md#桌面-mcp-接入)声明收件箱与回执工具。只有用户批准绑定后，匹配的可选服务才会随桌面启动恢复订阅。插件声明本身不授予唤醒权限。
+- MCP 支持 stdio、HTTP 和 SSE，服务 ID 为 `plugin_<插件ID>_<服务ID>`（插件 ID 中的点替换为下划线），工具名以宿主实际返回为准。stdio 默认 cwd 为插件根目录，command/args/env/cwd 中可用 `${CARDBUSH_PLUGIN_ROOT}`。普通插件工具默认需要权限检查。Computer Use 和 Chrome 保留专用启动链。app 组件使用同一服务配置与命名空间，托管路线需登录 OpenAI 并在 ChatGPT 授权应用，直连路线需完成连接配置，均须验证实际工具。HTTP / SSE 支持独立 OAuth 登录、刷新与退出，凭据由桌面系统加密保管，不写进模型上下文。
 - 单独添加 MCP 连接使用 [MCP 接入](mcp-management.md) 和 `mcp__cardbush_management__*` 管理工具。这些工具管理 CardBush MCP 配置，不是通用插件包安装器，也不替代外部软件自己的扩展安装接口。
 
 插件详情提供 `config.mcp_servers.<别名>` 配置：启停、`default_tools_approval_mode`、`enabled_tools`、`disabled_tools`、逐工具 `tools.<工具名>.approval_mode`，以及连接和 OAuth 设置。权限只来自用户配置，包声明不能自行授予调用权限。MCP 的表单和 URL 询问通过桌面弹窗处理，接收输入前校验且保留任务归属；不能伪造用户回答或自动打开 URL 询问。

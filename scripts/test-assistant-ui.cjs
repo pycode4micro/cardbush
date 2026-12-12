@@ -155,7 +155,7 @@ async function buildFixture(directory, scenario) {
             <AssistantView active={active} language={language} transcriptVisible={active && !(desktopLayout && drawerLayout && !sidebarCollapsed)}
               noticeTarget={noticeTarget} onNoticeLocated={()=>setNoticeTarget(undefined)}
               composerControls={{...controls,...permissions}} prepare={async()=>{if(fixture.holdPrepare)await new Promise(resolve=>fixture.releasePrepare=resolve);return {sessionId:'personal-assistant',model:'fixture',userInput:'',...readAssistantPermissions()};}} inspectorOpen={inspector} onToggleInspector={()=>{fixture.inspected=true;setInspector(value=>!value);}}
-              composerPortalTarget={portal?target:null} subagentObservabilityAvailable browserTabs={[{kind:"browser",tabId:"test-tab",url:"https://example.com",title:"网页参考"}]}/></section>
+              composerPortalTarget={portal?target:null} browserTabs={[{kind:"browser",tabId:"test-tab",url:"https://example.com",title:"网页参考"}]}/></section>
             {portal&&<aside ref={setTarget} className="inspector-quick-input" style={{position:"fixed",bottom:20,left:300,width:450,zIndex:30}}/>}
           </>;
           return <div className={'app theme-'+theme} style={{height:'100vh',display:'flex',...(desktopLayout?{'--sidebar-width':'362px'}:{})}}><ApplicationVoiceHost><ProfileCenter language={language} ready={false} prepare={noop} settings={noop}>
@@ -328,25 +328,28 @@ runElectronFixture(app, async () => {
         showsIdentity: !!bar.querySelector('h1, .assistant-character'),
         rightAligned: [...bar.querySelectorAll('button')].map(button => button.getBoundingClientRect().left > left + width / 2)
       };
-    })()`), {showsIdentity: false, rightAligned: [true, true]}, 'Assistant leaves the header identity area empty and keeps both actions at the right');
+    })()`), {showsIdentity: false, rightAligned: [true]}, 'Assistant keeps only the right sidebar action in the header');
     assert.ok(await read('Math.abs(document.querySelector(".composer-surface").getBoundingClientRect().width-704)<1'),'shared default input width');
     assert.ok(await read('Math.abs(innerHeight-document.querySelector(".composer-surface").getBoundingClientRect().bottom-20)<1'),'shared bottom inset');
     await click('[data-inspector-toggle]');assert.equal(await read('fixture.inspected'),true);await until('!!document.querySelector(".assistant-view .topbar [data-inspector-toggle][aria-expanded=true]")');
     await read('fixture.inspector(false);void 0');await until('document.querySelector("[data-inspector-toggle]")');
     const summaryWindowSize = win.getSize();
-    const summaryPanel = '.assistant-view .conversation-work-summary.soft-panel-visible';
-    win.setSize(1417, summaryWindowSize[1]);
-    await until('document.querySelector(".assistant-chat").clientWidth >= 1100');
-    await until(`!!document.querySelector('${summaryPanel}')`);
-    await until(`document.querySelector('.assistant-view .composer-surface').getBoundingClientRect().right <
-      document.querySelector('${summaryPanel}').getBoundingClientRect().left`);
-    await until(`Math.abs(document.querySelector('.assistant-chat').getBoundingClientRect().right -
-      document.querySelector('${summaryPanel}').getBoundingClientRect().right - 16) <= 1`);
-    assert.equal(await read(`document.querySelector('${summaryPanel}').textContent.includes('工作摘要')`), false);
+    const summaryElements = '[data-work-summary-toggle], .conversation-work-summary';
+    for (const width of [1349, 1920]) {
+      win.setSize(width, summaryWindowSize[1]);
+      await until(`innerWidth === ${width}`);
+      await pause(280);
+      assert.equal(await read(`document.querySelector('${summaryElements}')`), null, 'wide Assistant leaves the summary absent');
+      const margins = await read(`(() => {
+        const pane = document.querySelector('.assistant-chat').getBoundingClientRect();
+        const composer = document.querySelector('.composer-surface').getBoundingClientRect();
+        return [composer.left - pane.left, pane.right - composer.right];
+      })()`);
+      assert.ok(Math.abs(margins[0] - margins[1]) <= 1, 'the composer stays centered in the full Assistant pane');
+      assert.equal(await read('document.querySelectorAll("[data-inspector-toggle]").length'), 1);
+    }
     win.setSize(...summaryWindowSize);
-    await until('!document.querySelector(".conversation-work-summary")');
-    await click('[data-work-summary-toggle]');await until('document.querySelector(".conversation-work-summary.soft-panel-visible")');
-    await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));void 0');await until('!document.querySelector(".conversation-work-summary")');
+    await until(`innerWidth === ${summaryWindowSize[0]}`);
     await fill('.assistant-composer-dock textarea','@网页参考');await until('document.querySelector(".composer-command-palette")?.textContent.includes("网页参考")');
     await fill('.assistant-composer-dock textarea','');
     await fill('.assistant-composer-dock textarea','快速输入仍属于助手');await read('fixture.portal(true);void 0');
@@ -487,16 +490,11 @@ runElectronFixture(app, async () => {
     assert.equal(await read('fixture.sent.at(-1).spoken'),false);
     await read('fixture.portal(false);void 0');await until('document.querySelector(".assistant-composer-dock textarea")');
     assert.equal(await read('document.querySelector(".assistant-composer-dock textarea").value'),'');
-    // Assistant dispatches in Runtime. Prove the journal drives the real task feed
-    // while its periodic refresh is paused and no renderer dispatch is emitted.
+    // A child started by the Runtime still updates quick input without adding a transcript row.
     await read(`fixture.pauseTaskPoll=true;fixture.workingTasks=1;
       fixture.tasks=[{taskId:'task-visible',origin:'subagent',parentSessionId:'personal-assistant',childSessionId:'child-execution',parentTurnId:'voice_turn_fixture',agentName:'桌面整理',requestPrompt:'整理桌面应用清单',status:'running',terminal:false,createdAt:new Date().toISOString(),remote:{agentId:'ssh-1',taskId:'remote-task'}}];
-      window.addEventListener('cardbush:open-work-summary-inspector',e=>fixture.taskDetail=e.detail);void 0`);
-    const badge = 'document.querySelector("[data-work-summary-toggle] .work-summary-badge")';
-    const threadCount = 'document.querySelector(".work-summary-subagents .work-summary-section-title > span")';
-    const threadStates = '.work-summary-subagents .work-summary-execution-states';
+      window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     const transcriptRows = 'document.querySelectorAll(".assistant-messages .assistant-message-row").length';
-    await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
     const transcriptText = await read('document.querySelector(".assistant-messages").textContent');
     await read('fixture.busy=true;fixture.activity="working";fixture.toolName="await";void 0');
     await until('document.querySelector(".assistant-messages .assistant-typing-bubble[role=status]")');
@@ -504,63 +502,21 @@ runElectronFixture(app, async () => {
       'waiting for a child does not insert UI-generated prose into the transcript');
     await read('fixture.busy=false;fixture.activity=undefined;fixture.toolName=undefined;void 0');
     await until('!document.querySelector(".assistant-messages .assistant-typing-bubble")');
-    assert.equal(await read(`getComputedStyle(${badge}, "::after").animationName`), 'cardbush-spin');
     assert.equal(await read(`${transcriptRows} === document.querySelectorAll(".assistant-messages [data-message-id]").length`), true);
     const rowCount = await read(transcriptRows);
-    await click('[data-work-summary-toggle]');
-    await until(`${threadCount}?.textContent === "1"`);
-    assert.equal(await read(`document.querySelector("${threadStates} [data-status=running]").textContent`), '运行中');
-    await click('.work-summary-subagents h3');
-    assert.equal(await read('Boolean(fixture.taskDetail)'), false, 'the thread heading only displays status');
-    assert.equal(await read('document.querySelectorAll(".work-summary-subagents :is(button,[popover],svg)").length'), 0);
-    await read(`const first=fixture.tasks[0];fixture.tasks.push({...first,taskId:'task-queued',childTurnId:'child-next-turn',requestPrompt:'用户补充：两台都是 Ubuntu',createdAt:new Date(Date.parse(first.createdAt)+1).toISOString(),raw:{queuedAfterTaskId:first.taskId}});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await read(`fixture.tasks[0]={...fixture.tasks[0],status:'completed',terminal:true};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until(`document.querySelector("${threadStates} [data-status=queued]")`);
-    assert.equal(await read(`document.querySelector("${threadStates} [data-status=queued]").textContent`),
-      await read('fixture.uiText("zh")("automationPanel.queued")'));
-    assert.equal(await read(`${threadCount}.textContent`), '1', 'queued continuations share the original thread');
-    assert.equal(await read(`${badge}.textContent`), '1');
-    assert.equal(await read(`${badge}.hasAttribute("data-spinning")`), false);
-    await read(`fixture.tasks[1]={...fixture.tasks[1],raw:{...fixture.tasks[1].raw,executionStartedAt:new Date().toISOString()}};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until(`${badge}?.hasAttribute("data-spinning") && document.querySelector("${threadStates} [data-status=running]")?.textContent === "运行中"`);
-    await read(`fixture.tasks=fixture.tasks.map(task=>({...task,status:'completed',terminal:true,completedAt:new Date().toISOString()}));fixture.workingTasks=0;void 0`);
-    await until(`document.querySelector("${threadStates} [data-status=completed]")?.textContent === "已完成" && !${badge}`);
-    assert.equal(await read(transcriptRows), rowCount, 'dispatch, continuations and completion add no transcript rows');
-    assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要');
-    await read(`fixture.tasks.push({taskId:'task-new',childSessionId:'child-new',agentName:'新子任务',origin:'subagent',
-      parentSessionId:'personal-assistant',parentTurnId:'next-turn',status:'running',terminal:false,
-      createdAt:new Date(Date.parse(fixture.tasks[1].completedAt)+1).toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
-    await until(`${threadCount}?.textContent === "2"`);
-    assert.deepEqual(await read(`Object.fromEntries([...document.querySelectorAll('${threadStates} li')]
-      .map(item => [item.dataset.status, item.textContent.trim()]))`), { running: '1 项运行中', completed: '1 项已完成' });
-    assert.equal(await read('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-label")'), '显示或隐藏工作摘要（1 个线程运行中或排队）');
-    await read(`fixture.tasks[2]={...fixture.tasks[2],status:'completed',terminal:true,completedAt:new Date().toISOString()};window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-    await until(`!${badge}`);
-    await click('[data-work-summary-toggle]');
-    await until('!document.querySelector(".conversation-work-summary")');
-    await read(`document.querySelector('[data-work-summary-toggle]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}));void 0`);
-    await until('document.querySelector(".conversation-work-summary.soft-panel-visible .work-summary-subagents .work-summary-section-title")');
-    assert.equal(await read('document.querySelector(".work-summary-subagents .work-summary-section-title span").textContent'), "2",
-      'summary counts both completed child conversations');
-    assert.equal(await read(`document.querySelector("${threadStates}").textContent`), '已完成',
-      'a shared status does not repeat the total');
-    assert.equal(await read('document.querySelectorAll(".work-summary-subagents button, .work-summary-team-runs button").length'), 0,
-      'execution groups are read-only');
-    await read('fixture.pauseTaskPoll=false;void 0');
-    await click('[data-work-summary-toggle]');
-    await until('document.querySelector("[data-work-summary-toggle]").getAttribute("aria-expanded")==="true"');
-    await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));void 0');
-    await until('!document.querySelector(".conversation-work-summary")');
+    await read('fixture.portal(true);void 0');
+    await until('document.querySelector(".quick-input-status")?.textContent.includes("正在处理")');
+    assert.equal(await read(`document.querySelector('${summaryElements}')`), null, 'running children do not restore a summary control');
+    await read(`fixture.tasks[0]={...fixture.tasks[0],status:'completed',terminal:true,completedAt:new Date().toISOString()};
+      fixture.workingTasks=0;window.dispatchEvent(new Event('fixture-tasks'));void 0`);
+    await until('!document.querySelector(".quick-input-status")?.textContent.includes("正在处理")');
+    assert.equal(await read(transcriptRows), rowCount, 'dispatch and completion add no transcript rows');
+    await read('fixture.pauseTaskPoll=false;fixture.portal(false);void 0');
     await menu();await choose('重置上下文');await until('document.querySelector(".confirm-action-dialog[open]")');
     await click('.confirm-action-dialog .danger');await until('document.querySelectorAll(".assistant-messages .assistant-message-row").length===0');
     await read(`fixture.entries.push({id:'after-task-reset',role:'user',content:'重新开始',source:'text',visibility:'conversation',createdAt:new Date().toISOString()});void 0`);
     await until('document.querySelectorAll(".assistant-message").length===1');
-    await click('[data-work-summary-toggle]');
-    await until('document.querySelector(".conversation-work-summary.soft-panel-visible")');
-    assert.deepEqual(await read(`[...document.querySelectorAll(".conversation-work-summary .work-summary-section-title > span")].map(node => node.textContent)`),
-      ['0', '0', '0', '0'], 'reset keeps the sections visible without resurrecting old work');
-    await click('[data-work-summary-toggle]');
+    assert.equal(await read(`document.querySelector('${summaryElements}')`), null, 'reset does not restore a summary control');
     await require('./helpers/assistant-reference-bubbles.cjs')({read,until,fill,click,pause,win,directory});
     await require('./helpers/assistant-markdown.cjs')({read,until,win});
     assert.deepEqual(errors, []);
@@ -588,7 +544,7 @@ runElectronFixture(app, async () => {
       fixture.pendingInputs=[{id:'queued-follow-up',text:'等本轮结束再处理',createdAt:fixture.entries.at(-1).createdAt,delivery:'queue'}];void 0`);
     await until('document.querySelector(".assistant-composer-dock [data-queue-item-id=queued-follow-up]")');
     assert.equal(await read('document.querySelector(".assistant-messages [data-message-id=queued-follow-up]")'), null, 'an explicitly queued follow-up stays in the queue');
-    console.log('Assistant UI passed: shared header/docking, inspector/summary, browser references, portal draft, responsive input alignment, scroll follow, simple Composer, file picker/send/retry, dictation draft, Markdown, private speech, model settings, history, bubble/reduced-motion animations and responsive themes. Screenshots: ' + directory);
+    console.log('Assistant UI passed: full-width conversation, right sidebar, browser references, portal draft, responsive input alignment, scroll follow, simple Composer, file picker/send/retry, dictation draft, Markdown, private speech, model settings, history, bubble/reduced-motion animations and responsive themes. Screenshots: ' + directory);
   } finally { win.destroy(); clearTimeout(deadline); }
 });
 }

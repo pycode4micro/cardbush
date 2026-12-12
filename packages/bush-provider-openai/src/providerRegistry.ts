@@ -152,6 +152,10 @@ export class ModelProviderRegistry implements ModelProvider {
     yield* provider.stream(request, options);
   }
 
+  hasBinding(reference: NonNullable<ModelRequest['providerBinding']>): boolean {
+    return this.#providers.has(bindingKey(reference.bindingId, reference.revision));
+  }
+
   #resolve(request: ModelRequest): ModelProvider | undefined {
     const reference = request.providerBinding;
     return reference

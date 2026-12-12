@@ -4,7 +4,7 @@ import { useFloatingAssistant } from './useFloatingAssistant';
 import { AssistantEventsDialog } from './events/AssistantEventsDialog';
 import { uiText } from '../../i18n';
 import { readUserPrompt, type UserPromptInput } from '@cardbush/bush-protocol';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { PERSONAL_ASSISTANT_SESSION, isAssistantPageMessage, type ConversationEntry, type AssistantReaction } from '@cardbush/bush-protocol';
 import type { ChatStreamRequest } from '../../backend/api';
 import { assistantVoiceMessages, journalMessages, type ConversationJournalSnapshot } from '../../backend/conversationJournal';
@@ -24,8 +24,6 @@ import { readAssistantProfile, saveAssistantProfile, useAssistantProfile } from 
 import { TopBar } from '../../components/TopBar';
 import { ScrollBottomButton } from '../chat/ScrollBottomButton';
 import { ConversationConnectionNotice, RuntimeStatusBanner } from '../chat/ChatStatusViews';
-import { ConversationWorkSummary } from '../chat/ConversationWorkSummary';
-import { useConversationWorkSummary } from '../chat/useConversationWorkSummary';
 import { useAssistantViewport } from './useAssistantViewport';
 import { ComposerPortalContext } from '../composer/ComposerPortalContext';
 import { QuickInputStatus } from '../composer/QuickInputStatus';
@@ -33,7 +31,7 @@ import type { BrowserPromptReference } from '../../shared/promptReferences';
 import '../chat/conversationComposerLayout.css';
 import './assistant.css';
 import { useLoopSubagentTasks } from '../subagents/useLoopSubagentTasks';
-import { childConversationSummaries, isQueuedSubagentTask } from '../subagents/subagentTaskPresentation';
+import { childConversationSummaries } from '../subagents/subagentTaskPresentation';
 import { usePublishRegionConversation } from '../inspector/RegionConversationContext';
 import { localInspectorWorkspace } from '../inspector/inspectorSessions';
 import { assistantInputEntry, assistantTimeLabel, assistantTimeSeparators } from './assistantTimeline';
@@ -44,17 +42,16 @@ import { copyText } from '../messageFeedback';
 const sessionId = PERSONAL_ASSISTANT_SESSION;
 type SubmittedMessage = { entry: ConversationEntry; prompt: UserPromptInput; state: 'preparing' | 'sending' | 'accepted' | 'failed' };
 export function AssistantView({ active, language, floating, prepare, observeActivity, ownsConfiguration = true, composerControls,
-  workSummaryAvailable = true, transcriptFooter, headerActionsTarget, inspectorOpen = false, onToggleInspector, noticeTarget, onNoticeLocated, transcriptVisible = active,
-  browserTabs = [], composerPortalTarget = null, windowMaximized = false, subagentObservabilityAvailable = false }: {
+  transcriptFooter, headerActionsTarget, inspectorOpen = false, onToggleInspector, noticeTarget, onNoticeLocated, transcriptVisible = active,
+  browserTabs = [], composerPortalTarget = null, windowMaximized = false }: {
   active: boolean; language: string; observeActivity?: boolean; floating?: { retainDraft?(value: boolean): void };
   prepare(): Promise<ChatStreamRequest>; ownsConfiguration?: boolean;
   composerControls?: AssistantComposerControls;
   noticeTarget?: { id: string }; onNoticeLocated?(): void; transcriptVisible?: boolean;
   transcriptFooter?: ReactNode;
   headerActionsTarget?: HTMLElement | null;
-  workSummaryAvailable?: boolean;
   inspectorOpen?: boolean; onToggleInspector?(): void; browserTabs?: BrowserPromptReference[];
-  composerPortalTarget?: HTMLElement | null; windowMaximized?: boolean; subagentObservabilityAvailable?: boolean;
+  composerPortalTarget?: HTMLElement | null; windowMaximized?: boolean;
 }) {
   const profile = useAssistantProfile();
   useEffect(() => { if (active) preloadMessageMarkdown(); }, [active]);
@@ -104,7 +101,6 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   const currentTasks = useMemo(() => allTasks.filter(task => task.taskId && firstEntryAt &&
     (task.createdAt || task.startedAt || '') >= firstEntryAt), [allTasks, firstEntryAt]);
   const taskSummaries = useMemo(() => childConversationSummaries(currentTasks), [currentTasks]);
-  const activeTasks = taskSummaries.filter(task => !task.terminal);
   // The Runtime journal cursor orders published messages. Timestamps label them.
   const timeline = useMemo(() => pageEntries.map(entry => ({ key: entry.id, at: entry.createdAt, entry })), [pageEntries]);
   const lastPageEntry = timeline.at(-1)?.key;
@@ -119,8 +115,6 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   const [userMessagePrediction, setUserMessagePrediction] = useState<ConversationJournalSnapshot['userMessagePrediction']>();
   const [eventNeedsResponse, setEventNeedsResponse] = useState(false);
   const [management, setManagement] = useState<ConversationJournalSnapshot['management']>();
-  const overallPlan = management?.plan?.plan;
-  const taskPlan = useMemo(() => overallPlan && { ...overallPlan, planId: overallPlan.plan_id, sessionId: overallPlan.session_id }, [overallPlan]);
   // Keep the indicator with its submitted bubble until the journal takes over.
   const pendingReply = submission === 'retry' || submitted.some(item => item.state !== 'failed');
   const replying = (busy || pendingReply) && !error && !runtimeError;
@@ -154,9 +148,6 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   const scroller = useRef<HTMLDivElement>(null), composerDock = useRef<HTMLDivElement>(null);
   const viewport = useAssistantViewport({ active: active && !floating, bodyRef: chatBody, dockRef: composerDock, scrollerRef: scroller, revision: lastPageEntry, portaled: Boolean(composerPortalTarget) });
   const activeEvent = useAssistantEventExecution();
-  const summaryAvailable = active && Boolean(composerControls) && workSummaryAvailable &&
-    (timeline.length > 0 || taskSummaries.length > 0 || Boolean(activeEvent));
-  const summary = useConversationWorkSummary(chatBody, sessionId, inspectorOpen, summaryAvailable);
   const historyLoaded = useRef(false), animationTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [arriving, setArriving] = useState<Set<string>>(() => new Set());
   const animateEntries = useCallback((ids: string[]) => {
@@ -448,14 +439,11 @@ export function AssistantView({ active, language, floating, prepare, observeActi
         }}/>, capsule.host);
   if (!active && !hasOpened.current) return null;
   const view = !composerControls ? <VoiceConversation target={target} disabled={!ready} active={active}>{floatingView}</VoiceConversation>
-    : <section className={`assistant-view chat-panel composer-layout-managed${summary.workSummaryPresence.mounted ? ' work-summary-requested' : ''}${summary.workSummaryPresence.visible ? ' work-summary-visible' : ''} ${summary.workSummaryDocked ? 'work-summary-docked' : 'work-summary-overlay'} ${windowMaximized ? 'window-maximized' : 'window-restored'}`}
+    : <section className={`assistant-view chat-panel composer-layout-managed ${windowMaximized ? 'window-maximized' : 'window-restored'}`}
     hidden={!active} aria-label={profile.name}>
     {floatingView}
     <TopBar language={language} inspectorOpen={inspectorOpen} onToggleInspector={onToggleInspector}
-      actionsTarget={headerActionsTarget} showActionTooltips={Boolean(headerActionsTarget)}
-      conversationContentAvailable={summaryAvailable} workSummaryVisible={summary.showWorkSummary}
-      workSummarySubagents={{ active: activeTasks.length, spinning: activeTasks.some(task => !isQueuedSubagentTask(task)) }}
-      workSummaryHoverProps={summary.workSummaryHoverProps} onToggleWorkSummary={summary.toggleWorkSummary}/>
+      actionsTarget={headerActionsTarget} showActionTooltips={Boolean(headerActionsTarget)}/>
     {eventDialog && active && <AssistantEventsDialog language={language} initialEventId={eventDialog.eventId} close={() => setEventDialog(undefined)}/>}
     {active && management?.permissions[0] && <AssistantPermissionCard key={management.permissions[0].permissionId}
       permission={management.permissions[0]} language={language} onResolved={refresh}/>}
@@ -473,12 +461,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     {eventNeedsResponse && <div className="assistant-event-response" role="status"><button type="button" onClick={() => setEventDialog({ eventId: activeEvent?.eventId })}>{uiText(language)('assistant.events.respond')}</button></div>}
     {retry && !error && !runtimeError && <ConversationConnectionNotice language={language}
       update={{ ...retry, sessionId, state: 'retrying', source: 'provider', reason: retry.code }}/>}
-    <div className="assistant-body"><div className="assistant-chat chat-body" ref={chatBody} style={{ '--work-summary-anchor-right': `${summary.workSummaryAnchorRight}px` } as CSSProperties}>
-      {summary.workSummaryPresence.mounted && <ConversationWorkSummary language={language} sessionId={sessionId} workspaceRoot={workspaceRoot} messages={pageMessages}
-          taskPlan={taskPlan} eventExecution={activeEvent} onOpenEvent={eventId => setEventDialog({ eventId })}
-          teamRunsSince={firstEntryAt} subagentTaskSnapshots={subagentObservabilityAvailable && firstEntryAt ? currentTasks : undefined}
-        hoverProps={summary.workSummaryPanelProps} keepOpenUntil={summary.keepWorkSummaryOpenUntil}
-        running={busy} softVisible={summary.workSummaryPresence.visible}/>}
+    <div className="assistant-body"><div className="assistant-chat chat-body" ref={chatBody}>
       <div className="chat-content-frame">
       <div className="assistant-messages message-list" ref={scroller} tabIndex={-1} role="log" aria-label={uiText(language)('assistantView.assistantConversation')}>
       <div className="message-list-content">
@@ -490,7 +473,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       <VoiceConversation target={target} disabled={!ready} active={active}>
         <div className="assistant-composer-dock composer-dock" ref={composerDock}>
           <ComposerPortalContext.Provider value={composerPortalTarget}>
-          <QuickInputStatus language={language} messages={pageMessages} sending={busy || activeTasks.some(task => task.origin === 'subagent')}
+          <QuickInputStatus language={language} messages={pageMessages} sending={busy || taskSummaries.some(task => !task.terminal && task.origin === 'subagent')}
             submitting={submitting} error={error || runtimeError}
             recovery={retry ? { ...retry, sessionId, state: 'retrying', source: 'provider' } : null} sessionId={sessionId}>
             {renderTimeline(timeline.slice(-12), true)}

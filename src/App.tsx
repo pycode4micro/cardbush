@@ -2220,10 +2220,8 @@ function CardbushApp() {
               headerActionsTarget={conversationTitlebar === 'assistant' ? conversationActionsTarget : null}
               transcriptVisible={readingAssistant} noticeTarget={readingAssistant ? assistantNoticeTarget : undefined} onNoticeLocated={clearAssistantNoticeTarget}
               transcriptFooter={section === 'assistant' ? eventInbox(PERSONAL_ASSISTANT_SESSION) : undefined}
-              workSummaryAvailable={workSummaryAvailable}
               inspectorOpen={inspectorOpen} onToggleInspector={toggleInspector} browserTabs={composerBrowserTabs} windowMaximized={windowMaximized}
               composerPortalTarget={section === 'assistant' && quickInputOpen ? quickInputTarget : null}
-              subagentObservabilityAvailable={backendCapabilities.subagentObservability && backendCapabilities.subagentObservabilityProtocol === SUBAGENT_DISPATCH_EVENT_PROTOCOL}
               composerControls={{ ...assistantModel, ...assistantPermissions, availableModels,
                 onConfigureModels: () => openSettings('models'), referencePlanMode: chat.referencePlanMode, onReferencePlanModeChange: chat.setReferencePlanMode,
                 reasoningLevelAvailable: backendCapabilities.reasoningLevelSelection,

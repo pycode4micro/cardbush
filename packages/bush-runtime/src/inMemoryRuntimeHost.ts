@@ -26,7 +26,7 @@ import { uiText } from '@cardbush/platform/i18n';
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { REALTIME_AGENT_TOOL_COMMAND, realtimeAgentToolRequestSchema } from '@cardbush/bush-protocol';
 import { AGENT_THREAD_SERVICE_COMMAND } from '@cardbush/bush-protocol';
-import { AgentThreadService } from './agentThreadService.js';
+import { AgentThreadService, type McpThreadEndpoint } from './agentThreadService.js';
 import { REALTIME_CONTEXT_COMPACTION_COMMAND, realtimeContextRequestSchema } from '@cardbush/bush-protocol';
 import { compactRealtimeContext } from './realtimeContextCompaction.js';
 import { REALTIME_TASK_SUMMARY_COMMAND, realtimeTaskSummaryRequestSchema } from '@cardbush/bush-protocol';
@@ -809,6 +809,14 @@ export class InMemoryRuntimeHost {
       this.#toolRegistry,
       this.#subagentTasks,
       async (request, signal, parentWorkspaceAuthority) => {
+        // The child resume record is durable, the provider registry is local to this worker.
+        const binding = request.providerBinding, models = options.subagentModels;
+        if (request.metadata.agentThreadServiceTurn && binding && models?.isPrepared && !await models.isPrepared(binding)) {
+          const selected = await models.resolve(binding.bindingId, signal);
+          if (selected.providerBinding.bindingId !== binding.bindingId || selected.model !== request.model)
+            throw Error('thread_model_binding_changed');
+          request = { ...request, providerBinding: selected.providerBinding };
+        }
         const terminal = await this.#runPluginChild(request, signal, parentWorkspaceAuthority);
         return {
           terminal,
@@ -860,8 +868,18 @@ export class InMemoryRuntimeHost {
     );
     this.#reconcileChildTasks = subagents?.reconcile;
     this.#agentThreads = new AgentThreadService(options.dataRoot ? join(runtimeDataRoot, 'agent-threads', 'services.json') : undefined, this.#subagentTasks, {
-      enqueue: (parent, anchor, task, text) => this.#withTurnAdmission(parent.sessionId, () => {
+      notifyAssistant: (id, origins, content) => this.#assistant.notifyPluginEvent(id, origins, content),
+      enqueue: (parent, anchor, task, text, endpoint) => this.#withTurnAdmission(parent.sessionId, () => {
         if (this.#shuttingDown || !subagents || !this.#sessions.hasSession(parent.sessionId)) throw Error('thread_service_unavailable');
+        if (endpoint) {
+          const tools = endpoint.actions.map(name => {
+            const tool = this.#toolRegistry.resolve(name);
+            if (!tool?.visibleToChild || tool.registrationOwner !== 'runtime_mcp' || tool.mcpHook?.server !== endpoint.server ||
+                tool.mcpHook.modelVisible === false) throw Error('thread_action_unavailable');
+            return tool.definition;
+          });
+          parent = { ...parent, tools };
+        }
         return subagents.enqueueThread(parent, anchor, task, text);
       }),
       reconcile: (owner, task) => subagents?.reconcile(owner, task),
@@ -1343,6 +1361,19 @@ export class InMemoryRuntimeHost {
     );
   }
 
+  attachMcpThreadService(endpoint: McpThreadEndpoint) {
+    if (this.#shuttingDown) throw Error('thread_service_unavailable');
+    return this.#agentThreads.attach(endpoint);
+  }
+
+  pluginSubscriptions() {
+    return this.#agentThreads.pluginSubscriptions();
+  }
+
+  forgetPluginSubscriptions(pluginId: string) {
+    this.#agentThreads.revokeSubscriptions(pluginId);
+  }
+
   async sendCommand(
     command: RuntimeHostCommand,
     signal?: AbortSignal,
@@ -1756,7 +1787,9 @@ export class InMemoryRuntimeHost {
           if (!this.#sessions.hasSession(input.sessionId)) throw new Error('Conversation no longer exists.');
           input.entry = await this.#attachments.retainConversationEntry(input.sessionId, input.entry);
         }
-        return this.#assistant.command(input);
+        const result = this.#assistant.command(input);
+        if (input.action === 'reset' && input.sessionId === PERSONAL_ASSISTANT_SESSION) this.#agentThreads.revokeSubscriptions();
+        return result;
       }
       case FRIENDS_COMMAND: {
         if (this.#shuttingDown) throw new Error('Runtime is shutting down.');
@@ -1917,6 +1950,7 @@ export class InMemoryRuntimeHost {
       }
       case SHUTDOWN_RUNTIME_COMMAND:
         this.#shuttingDown = true;
+        this.#agentThreads.close();
         this.#closeChildObservations?.();
         this.#cache.stop();
         await this.#assistantEvents.close();
@@ -5209,6 +5243,7 @@ export class InMemoryRuntimeHost {
 
   async #deleteSession(sessionId: string) {
     if (sessionId === FRIENDS_SESSION) await this.#assistantEvents.disconnect();
+    if (sessionId === PERSONAL_ASSISTANT_SESSION) this.#agentThreads.revokeSubscriptions();
     this.#assistant.forget(sessionId);
     this.#subagentTasks.delivery.forget(sessionId);
     this.#conversations.forget(sessionId);
