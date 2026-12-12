@@ -482,9 +482,9 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     {retry && !error && !runtimeError && <ConversationConnectionNotice language={language}
       update={{ ...retry, sessionId, state: 'retrying', source: 'provider', reason: retry.code }}/>}
     <div className="assistant-body"><div className="assistant-chat chat-body" ref={chatBody} style={{ '--work-summary-anchor-right': `${summary.workSummaryAnchorRight}px` } as CSSProperties}>
-      {summary.workSummaryPresence.mounted && <ConversationWorkSummary language={language} sessionId={sessionId} workspaceRoot={workspaceRoot} messages={pageMessages} changeReports={[]}
+      {summary.workSummaryPresence.mounted && <ConversationWorkSummary language={language} sessionId={sessionId} workspaceRoot={workspaceRoot} messages={pageMessages}
           taskPlan={taskPlan} eventExecution={activeEvent} onOpenEvent={eventId => setEventDialog({ eventId })}
-          teamRunsSince={firstEntryAt} onOpenChangeReview={() => {}} subagentTaskSnapshots={subagentObservabilityAvailable && firstEntryAt ? currentTasks : undefined}
+          teamRunsSince={firstEntryAt} subagentTaskSnapshots={subagentObservabilityAvailable && firstEntryAt ? currentTasks : undefined}
         hoverProps={summary.workSummaryPanelProps} keepOpenUntil={summary.keepWorkSummaryOpenUntil}
         running={busy} softVisible={summary.workSummaryPresence.visible}/>}
       <div className="chat-content-frame">

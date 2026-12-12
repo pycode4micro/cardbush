@@ -68,7 +68,7 @@ export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement
       hover.dismiss();
     };
     const closeOverlaySummaryWithKeyboard = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !chatBodyRef.current?.querySelector('.work-summary-task-history:popover-open')) {
+      if (event.key === 'Escape') {
         if (pinned) setManualOpen(undefined);
         hover.dismiss();
       }
@@ -79,7 +79,7 @@ export function useConversationWorkSummary(chatBodyRef: RefObject<HTMLDivElement
       document.removeEventListener('pointerdown', closeOverlaySummary);
       document.removeEventListener('keydown', closeOverlaySummaryWithKeyboard);
     };
-  }, [showWorkSummary, workSummaryDocked, pinned, setManualOpen, hover.dismiss, chatBodyRef]);
+  }, [showWorkSummary, workSummaryDocked, pinned, setManualOpen, hover.dismiss]);
   useEffect(() => {
     hover.close();
   }, [activeConversationId, host?.id, hover.close]);

@@ -10,7 +10,6 @@ export function useTeamRunOverviews(sessionId: string, since: string | undefined
   const host = useContext(ConversationHostContext);
   const scope = JSON.stringify([host?.id, sessionId, since]);
   const [state, setState] = useState<{ scope: string; runs: TeamRunOverview[]; failed: boolean }>();
-  const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (!enabled || !sessionId || (host && !host.runtime)) return;
     let disposed = false, timer: ReturnType<typeof setTimeout> | undefined;
@@ -32,7 +31,7 @@ export function useTeamRunOverviews(sessionId: string, since: string | undefined
     }
     void read();
     return () => { disposed = true; clearTimeout(timer); controller.abort(); };
-  }, [sessionId, since, enabled, scope, host?.runtime, host?.id, activity, retry]);
+  }, [sessionId, since, enabled, scope, host?.runtime, host?.id, activity]);
   return { runs: enabled && state?.scope === scope ? state.runs : empty,
-    failed: enabled && state?.scope === scope && state.failed, retry: () => setRetry(value => value + 1) };
+    failed: enabled && state?.scope === scope && state.failed };
 }

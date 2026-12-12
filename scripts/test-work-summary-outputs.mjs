@@ -32,7 +32,7 @@ test('recent outputs combine file changes, recursive tool artifacts and assistan
   assert.equal(result[0].name, 'voice.wav', 'new media should appear ahead of older edits');
   assert.equal(result.filter(item => item.path === 'D:/out/photo.png').length, 1);
   assert.equal(result.filter(item => item.name === 'uploader.py').length, 2, 'same basename is not the same file');
-  assert.equal(result.find(item => item.name === 'prep_refs.py').change.additions, 22);
+  assert.equal(result.find(item => item.name === 'prep_refs.py').path, 'D:/src/prep_refs.py');
   assert.equal(JSON.stringify({ messages, changes }), before);
 });
 
@@ -68,8 +68,15 @@ test('path aliases deduplicate changes and delivered media while remote signatur
   ])] })];
   const result = outputs(messages, [report('old', ['C:/old/clip.mp4'])], '', [{ from: 'C:/old', to: 'D:/moved' }]);
   assert.equal(result.length, 5);
-  assert.equal(result.find(item => item.change)?.change.path, 'C:/old/clip.mp4', 'review keeps its original selector');
-  assert.equal(result.find(item => item.change)?.type, 'video');
+  const moved = result.filter(item => item.path.replaceAll('\\', '/').toLowerCase() === 'd:/moved/clip.mp4');
+  assert.equal(moved.length, 1);
+  assert.equal(moved[0].type, 'video');
+});
+
+test('output previews resolve relative edit paths only when the conversation supplies a workspace', () => {
+  const changes = [report('code', ['src/change.ts'])];
+  assert.equal(outputs([], changes).length, 0);
+  assert.equal(outputs([], changes, 'C:/work')[0].path, 'C:/work/src/change.ts');
 });
 
 test('declared media works without extensions, including attachment-style and inline audio artifacts', () => {

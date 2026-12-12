@@ -306,6 +306,30 @@ test('a scoped report keeps quoted corrections in order and excludes shared and 
     [['original', 'user'], ['progress', 'assistant'], ['correction', 'user'], ['progress-after-correction', 'assistant']]);
 });
 
+test('preceding dialogue in a report requires a single adjacent local exchange', () => {
+  const previous = { ...entry('previous', 'Discuss the game'), attachments: [{ name: 'notes', path: '/previous/notes', type: 'file' }] };
+  const reply = { ...entry('game-reply', 'The seats use built-in bots', 'assistant'), responseTo: [previous.id] };
+  const followUp = entry('follow-up', 'Connect the subagents');
+  const context = (origins, journal) => JSON.parse(delegatedRequestContext(origins, journal).content);
+  const local = context([followUp], [previous, reply, { ...entry('notice'), source: 'task', visibility: 'internal' }, followUp]);
+  assert.deepEqual(local.previousExchange.map(item => item.messageId), [previous.id, reply.id]);
+  assert.ok(local.previousExchange.every(item => !('attachments' in item)));
+  assert.deepEqual(local.conversation.map(item => item.messageId), [followUp.id]);
+
+  const cases = [
+    { origin: followUp, preceding: [{ ...previous, botSourceRef: 'webhook:foreign' }, reply] },
+    { origin: followUp, preceding: [previous, { ...reply, responseTo: [previous.id, 'other'] }] },
+    { origin: followUp, preceding: [previous, reply, entry('parallel-request')] },
+    { origin: followUp, preceding: [previous] },
+    { origin: { ...followUp, botRecipientKey: 'remote' }, preceding: [previous, reply] },
+    { origin: { ...followUp, replyTo: { messageId: previous.id } }, preceding: [previous, reply] },
+  ];
+  for (const { origin, preceding } of cases)
+    assert.equal(context([origin], [...preceding, origin]).previousExchange, undefined);
+  const parallel = entry('parallel-request');
+  assert.equal(context([followUp, parallel], [previous, reply, followUp, parallel]).previousExchange, undefined);
+});
+
 for (const native of [false, true]) for (const scenario of [
   ...['completed', 'failed', 'stopped', 'unavailable'].map(status => ({ status })),
   { status: 'running', asynchronous: true },

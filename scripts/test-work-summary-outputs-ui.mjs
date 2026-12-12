@@ -19,7 +19,9 @@ import { inspectorSource } from '${local('src/features/inspector/inspectorTarget
 import { OPEN_INSPECTOR_EVENT } from '${local('src/features/inspector/inspectorEvents.ts')}';
 import '${local('src/styles/theme.css')}';
 import '${local('src/styles/app.css')}';
-window.cardbushDesktop = {};
+window.cardbushDesktop = { readTextPreview: async path => ({
+  path, content: 'print("Work summary preview")', encoding: 'utf-8', truncated: false,
+}) };
 window.reviewRequests = [];
 window.openRequests = [];
 const root = createRoot(document.getElementById('root'));

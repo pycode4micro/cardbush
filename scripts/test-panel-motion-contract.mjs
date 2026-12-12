@@ -251,7 +251,6 @@ assert.match(app, /<SidebarResizer\b[^>]*language=\{language\}\s+width=\{sidebar
 assert.match(sidebar, /soft-panel-motion/);
 assert.match(summary, /soft-panel-motion/);
 assert.doesNotMatch(summary, /work-summary-history-turn|historyTurnPageSize/);
-assert.match(summary, /openWorkSummaryInspector/);
 assert.match(workSummaryInspector, /<AssistantLoopHistoryBlock/);
 assert.match(app, /<WorkSummaryInspector/);
 assert.match(css, /\.work-summary-inspector\s*\{/);
@@ -262,8 +261,8 @@ assert.match(
 );
 assert.match(
   summary,
-  /className="work-summary-section outputs"[\s\S]*?<WorkSummaryTaskGroup[^>]*tasks=\{subagentTasks\}/,
-  'Summary keeps outputs and subagent dispatches; execution history belongs to the turn',
+  /<ConversationWorkSummarySections[\s\S]*?threadStates=\{threadStates\} teamStates=\{teamStates\}/,
+  'Summary hands execution status to the shared view while history stays with its turn',
 );
 assert.doesNotMatch(summary, /work-summary-tool-list|Tool activity|executions\.length/,
   'The redundant tool list and count are removed only from the summary');

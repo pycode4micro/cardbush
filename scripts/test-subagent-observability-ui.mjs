@@ -14,7 +14,6 @@ const source = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConversationWorkSummary } from '${local('src/features/chat/ConversationWorkSummary.tsx')}';
-import { fetchSubagentTask } from '${local('src/backend/api.ts')}';
 import '${local('src/styles/theme.css')}';
 import '${local('src/styles/app.css')}';
 const root = createRoot(document.getElementById('root'));
@@ -34,8 +33,7 @@ window.renderScenario = async (status, language = 'zh') => {
     createdAt:'2026-09-11T14:28:52.580Z',updatedAt:'2026-09-11T14:34:36.092Z',
     ...(status==='running'?{}:{completedAt:'2026-09-11T14:34:36.092Z'})
   };
-  // Runtime replies use its actual four-state protocol. No synthetic review
-  // fields: exercise the real API projection as well as both mounted views.
+  // Runtime replies use execution status from the actual task projection.
   window.fixtureClient = {
     command:async (cmd,decode)=>{if(cmd.kind==='runtime.team_workflow' && cmd.payload.action==='run_overviews')return decode([]);throw Error('Unexpected command');},
     listSubagentTasks:async () => [structuredClone(window.runtimeTask), ...(window.followupTask ? [structuredClone(window.followupTask)] : [])],
@@ -53,7 +51,6 @@ window.renderScenario = async (status, language = 'zh') => {
     },
     listSessions:async () => { window.sessionScans++; throw Error('Unexpected global session scan'); }
   };
-  const task = await fetchSubagentTask(window.runtimeTask.taskId, undefined, 'parent');
   root.render(<React.StrictMode><div className="app theme-dark" style={{display:'flex',width:'100%',height:'100vh',padding:24,gap:24}}>
     <div className="chat-panel work-summary-requested" style={{position:'relative',flex:'0 0 370px',minWidth:0}}><ConversationWorkSummary key={'summary-'+id} language={language} sessionId="parent"
       messages={[{id:'later-reply',role:'assistant',content:'其他任务已完成',status:'completed',turnId:'later-turn',toolExecutions:[{

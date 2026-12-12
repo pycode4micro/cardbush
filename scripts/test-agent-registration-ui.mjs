@@ -20,7 +20,6 @@ import {ConversationWorkSummary} from '${local('src/features/chat/ConversationWo
 import {LoopExecutionPreviews} from '${local('src/features/tools/LoopExecutionPreviews.tsx')}';
 import {WorkSummaryInspector} from '${local('src/features/chat/WorkSummaryInspector.tsx')}';
 import {workSummaryInspectorTab} from '${local('src/features/inspector/inspectorTabs.ts')}';
-import {conversationRegistrations} from '${local('src/features/team/toolAgentActivity.ts')}';
 import '${local('src/styles/theme.css')}';
 import '${local('src/styles/app.css')}';
 window.reads=[]; window.taskReads=0; window.detailReads=0; window.disposals=0;
@@ -75,7 +74,7 @@ function Fixture(){
     ...record,protocol:'bush.tool_execution_summary.v1',toolCall:{protocol:record.toolCall.protocol,id:record.toolCall.id,name:record.toolCall.name},
     agentActivity:agentToolActivity(record),resultAvailable:record.outcome==='returned'})));
   const message={id:'reply',conversationId:'parent',turnId:'turn',role:'assistant',content:'员工与团队已注册',toolExecutions:executions};
-  window.executions=executions;window.currentRegistrations=conversationRegistrations([message]);
+  window.executions=executions;
   const host=React.useMemo(()=>({id:'remote:fixture',sessionId:'parent',runtime:{client,dispose(){window.disposals++;}},
     plugins:[],pluginCommands:[],uploadFiles:async()=>[],openFile(){},toolDetails:async()=>{detailReads++;return records.map(runtimeHistoryToolExecution);},
     openWorkSummary:detail=>{window.opened=detail; window.openedTab=workSummaryInspectorTab(detail,'zh');setOpened(detail);}}),[mode]);

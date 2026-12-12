@@ -12,6 +12,9 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run(`
     window.summaryOriginal = { props: { ...chatProps }, theme: window.viewTheme };
     window.summaryReviews = [];
+    window.summaryPreviews = [];
+    window.trackSummaryPreview = event => summaryPreviews.push(event.detail.target);
+    addEventListener('cardbush:open-inspector', trackSummaryPreview);
     window.summaryPaneWidth = 1099;
     window.renderSummaryLayout = patch => {
       Object.assign(chatProps, patch);
@@ -20,7 +23,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
         h('main', { className: 'main-stage', style: { width: summaryPaneWidth + 'px', flex: '0 0 auto' } }, h(views.ChatPanel, chatProps))));
     };
     renderSummaryLayout({ activeConversationId: 'summary-layout', language: 'zh',
-      title: '工作摘要布局', loading: false, historyLoading: false, inspectorOpen: false,
+      title: '工作摘要布局', loading: false, historyLoading: false, inspectorOpen: false, activeProjectDir: 'C:/fixture',
       windowMaximized: false, draft: '保留尚未发送的内容',
       onOpenChangeReview: path => { summaryReviews.push(path ?? null); },
       messages: [
@@ -161,14 +164,15 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.equal(await run("document.querySelector('.conversation-work-summary').getAttribute('aria-label')"), '工作摘要');
     assert.equal(await run("document.querySelector('.conversation-work-summary').textContent.includes('工作摘要')"), false);
     assert.equal(await run("document.querySelector('.work-summary-section.outputs .work-summary-section-title span').textContent"), '1');
-    assert.ok(await run("document.querySelector('.conversation-work-summary').getBoundingClientRect().height < 200"),
-      'a summary with one output and one action fits its content');
+    assert.ok(await run("document.querySelector('.conversation-work-summary').getBoundingClientRect().height < 280"),
+      'the four short sections fit in a compact summary');
     assert.equal(await run("document.querySelector('.work-summary-file-name').textContent"), 'ChatPanel.tsx');
-    assert.deepEqual(await run("[...document.querySelectorAll('.work-summary-file-list small > *')].map(node => node.textContent)"), ['+24', '-3']);
+    assert.deepEqual(await run("[...document.querySelectorAll('.work-summary-diff-stats > *')].map(node => node.textContent)"), ['+24', '-3']);
     await run("document.querySelector('.work-summary-file-list button').click()");
-    await until("summaryReviews[0] === 'src/features/chat/ChatPanel.tsx'", 'summary opens the selected file review');
-    await run("document.querySelector('.work-summary-output-actions button').click()");
-    await until('summaryReviews.length === 2 && summaryReviews[1] === null', 'summary opens all changes');
+    await until("summaryPreviews[0] === 'C:/fixture/src/features/chat/ChatPanel.tsx'", 'output opens the existing file preview');
+    assert.deepEqual(await run('summaryReviews'), []);
+    await run("document.querySelector('.work-summary-change-details button').click()");
+    await until('summaryReviews.length === 1 && summaryReviews[0] === null', 'changes opens the existing review');
     await run("window.summaryComposer = document.querySelector('.composer-surface textarea'); window.summaryScroller = document.querySelector('.message-list'); void 0;");
     for (const theme of ['theme-bright', 'theme-dark']) {
       for (const maximized of [false, true]) {
@@ -348,7 +352,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.equal(await run("!!document.querySelector('.conversation-work-summary')"), false, 'resizing respects explicit dismissal');
     console.log('Work summary: compact height, internal scrolling, automatic dock, output actions, native transcript scrolling, themes and motion passed.');
   } finally {
-    await run('window.summaryTitlebarActions?.remove(); window.viewTheme = summaryOriginal.theme; Object.assign(chatProps, summaryOriginal.props); updateChat({ headerActionsTarget: summaryOriginal.props.headerActionsTarget });');
+    await run('removeEventListener("cardbush:open-inspector", trackSummaryPreview); window.summaryTitlebarActions?.remove(); window.viewTheme = summaryOriginal.theme; Object.assign(chatProps, summaryOriginal.props); updateChat({ headerActionsTarget: summaryOriginal.props.headerActionsTarget });');
     window.setContentSize(...originalSize);
     await window.webContents.removeInsertedCSS(fixtureCss);
   }

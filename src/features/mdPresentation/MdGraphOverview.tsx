@@ -11,10 +11,7 @@ export function MdGraphOverview({ document, flow, onOpen, language }: { document
   </button>;
 }
 
-export function MdGraphThumbnail({ document, flow, states }: { document: MdDocument; flow?: boolean;
-  states?: ReadonlyMap<string, { status: string; label: string }>;
-}) {
-  if (!document.nodes.length) return null;
+function MdGraphThumbnail({ document, flow }: { document: MdDocument; flow?: boolean }) {
   const layout = layoutNodes(document.nodes, flow);
   const points = new Map(document.nodes.map(node => [node.id, nodePosition(node) ?? layout.get(node.id)!]));
   const values = [...points.values()], x = Math.min(...values.map(point => point.x)) - 24, y = Math.min(...values.map(point => point.y)) - 24;
@@ -24,10 +21,9 @@ export function MdGraphThumbnail({ document, flow, states }: { document: MdDocum
         const from = points.get(id)!, to = points.get(node.id)!;
         return <path key={`${id}:${node.id}`} d={`M${from.x + 184},${from.y + 38} L${to.x},${to.y + 38}`} strokeDasharray={flow && !nodeDependencies(node).includes(id) ? '6 6' : undefined}/>;
       }))}
-      {document.nodes.map(node => { const point = points.get(node.id)!; const state = states?.get(node.id); return <g key={node.id} data-status={state?.status}>
+      {document.nodes.map(node => { const point = points.get(node.id)!; return <g key={node.id}>
         <rect x={point.x} y={point.y} width="184" height="76" rx="12"/>
-        <text x={point.x + 16} y={point.y + (state ? 32 : 44)}>{nodeName(node).slice(0, 12)}</text>
-        {state && <text x={point.x + 16} y={point.y + 58}>{state.label}</text>}
+        <text x={point.x + 16} y={point.y + 44}>{nodeName(node).slice(0, 12)}</text>
       </g>; })}
     </svg>;
 }

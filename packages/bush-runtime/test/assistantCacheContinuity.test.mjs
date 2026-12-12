@@ -176,45 +176,64 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: a late report a
         return;
       }
       yield* reply(request, { text: 'Final update for the original request.' });
-    } else yield* reply(request, { text: 'Foreground reply.' });
+    } else {
+      const text = request.messages.at(-1).content === 'Are the Werewolf seats using subagents?'
+        ? 'The seats still use built-in bots.' : 'Foreground reply.';
+      yield* reply(request, { text });
+    }
   } }, undefined, undefined, undefined, eventLog);
   const app = f.create();
-  app.assistant.command({ action: 'turn', sessionId: id, entry: entry('original'), profile: assistantProfileSchema.parse({}),
+  app.assistant.command({ action: 'turn', sessionId: id,
+    entry: entry('game-question', 'Are the Werewolf seats using subagents?'), profile: assistantProfileSchema.parse({}),
+    parent: { ...parent, turnId: 'game-question-turn' } });
+  await until(() => requests.length === 1 && !app.read().busy);
+  app.assistant.command({ action: 'turn', sessionId: id, entry: entry('original', 'Connect the subagents.'), profile: assistantProfileSchema.parse({}),
     parent: { ...parent, turnId: 'original-turn',
       providerState: { strategy: 'response_chain', previousResponseId: 'old-response', inputMessageOffset: 1 } } });
-  await until(() => requests.length === 1 && !app.read().busy);
-  app.send('newer');
   await until(() => requests.length === 2 && !app.read().busy);
-  const prefix = wire(requests[1]);
+  app.send('newer');
+  await until(() => requests.length === 3 && !app.read().busy);
+  const beforeReport = requests[2];
+  const prefix = wire(beforeReport);
   const cacheBefore = app.journal.readCacheChain(id);
-  assert.equal(cacheBefore.requestOrdinal, 2);
+  assert.equal(cacheBefore.requestOrdinal, 3);
   const before = app.read().entries;
 
   const at = new Date().toISOString();
   app.assistant.notifyTeamResult({ id: 'completed-run', teamId: 'team', parentSessionId: id, parentTurnId: 'original-turn',
     originMessageIds: ['original'], status: 'completed', createdAt: at, updatedAt: at, workflow: { nodes: [] }, nodes: [] });
-  await until(() => requests.length === 4 && !app.read().busy);
+  await until(() => requests.length === 5 && !app.read().busy);
   const published = app.read().entries.at(-1);
   assert.equal(published.content, 'Final update for the original request.');
   assert.deepEqual(published.responseTo, ['original']);
   assert.deepEqual(app.read().entries.slice(0, before.length), before);
   assert.deepEqual(app.journal.readCacheChain(id), cacheBefore);
-  assert.equal(params(requests[2]).previous_response_id, undefined);
+  const report = requests[3];
+  assert.equal(params(report).previous_response_id, undefined);
+  const assignment = JSON.parse(report.messages.find(message => message.name === 'delegated_user_request').content);
+  assert.deepEqual(assignment.previousExchange.map(message => message.text),
+    ['Are the Werewolf seats using subagents?', 'The seats still use built-in bots.']);
 
   app.assistant.close();
   const restarted = f.create();
   restarted.send('later-user-message');
-  await until(() => requests.length === 5 && !restarted.read().busy);
-  const latest = requests[4];
+  await until(() => requests.length === 6 && !restarted.read().busy);
+  const latest = requests[5];
+  assert.deepEqual(latest.messages.slice(0, beforeReport.messages.length), beforeReport.messages);
   assert.deepEqual(wire(latest).slice(0, prefix.length), prefix);
-  assert.equal(params(latest).prompt_cache_key, params(requests[1]).prompt_cache_key);
-  assert.equal(restarted.journal.readCacheChain(id).requestOrdinal, 3);
+  assert.equal(params(latest).prompt_cache_key, params(beforeReport).prompt_cache_key);
+  assert.equal(restarted.journal.readCacheChain(id).requestOrdinal, 4);
+  const dialogue = latest.messages.filter(message => !message.name && (message.role === 'user' || message.role === 'assistant'));
+  assert.deepEqual(dialogue.map(message => message.content), [
+    'Are the Werewolf seats using subagents?', 'The seats still use built-in bots.',
+    'Connect the subagents.', 'Foreground reply.', 'newer', 'Foreground reply.', 'later-user-message',
+  ]);
   assert.deepEqual(latest.messages.slice(-5).map(message => message.name ?? message.content), [
     'Foreground reply.', 'published_report_reference', 'published_report_content', 'turn_runtime_context', 'later-user-message',
   ]);
   assert.deepEqual(latest.messages.at(-3), { role: 'user', name: 'published_report_content',
     visibility: 'internal', content: published.content });
-  assert.ok(!latest.messages.some(message => message.name === 'background_task_result' ||
+  assert.ok(!latest.messages.some(message => message.name === 'delegated_user_request' || message.name === 'background_task_result' ||
     message.role === 'tool' && message.toolCallId === 'private-inspection'));
 });
 
@@ -380,6 +399,46 @@ test('verification reuses its assignment brief and retains new corrections or a 
   assert.equal(compacted.length, 1);
   assert.deepEqual(compacted[0].conversation.filter(message => message.role === 'user'), corrected[0].conversation.filter(message => message.role === 'user'));
   assert.ok(!requests.at(-1).messages.some(m => m.name === 'conversation_memory'));
+});
+
+test('a reopened report for an unquoted desktop follow-up keeps the preceding exchange separate from its assignment', async t => {
+  const requests = [];
+  const f = fixture(t, { async *stream(request) {
+    requests.push(request);
+    const texts = ['Five seats still use built-in bots.', 'Checking the connection.', 'New topic acknowledged.', 'The connection probe finished.'];
+    yield* reply(request, { text: texts[requests.length - 1] });
+  } });
+  let app = f.create();
+  for (const [key, text] of [
+    ['game-question', 'Are the five Werewolf seats connected to real subagents?'],
+    ['connect-seats', 'Connect the subagents.'],
+    ['other-topic', 'Open an unrelated workspace.'],
+  ]) {
+    app.assistant.command({ action: 'turn', sessionId: id, entry: entry(key, text),
+      parent: { ...parent, turnId: key }, profile: assistantProfileSchema.parse({}) });
+    await until(() => !app.read().busy);
+  }
+  const foreground = requests[1];
+  assert.ok(foreground.messages.some(m => m.content === 'Are the five Werewolf seats connected to real subagents?'));
+  assert.ok(foreground.messages.some(m => m.content === 'Five seats still use built-in bots.'));
+  const history = app.journal.modelHistory(id);
+  history.checkpoint(history.read().messages.length, 'Prior work archived.');
+  app.assistant.close();
+  app = f.create();
+  app.journal.append(id, { ...entry('probe-result'), source: 'task', visibility: 'internal', responseTo: ['connect-seats'] });
+  app.assistant.command({ action: 'retry', sessionId: id, parent, profile: assistantProfileSchema.parse({}) });
+  await until(() => !app.read().busy);
+  assert.equal(app.read().error, '');
+  const report = requests.at(-1);
+  const brief = JSON.parse(report.messages.find(m => m.name === 'delegated_user_request').content);
+  assert.deepEqual(brief.previousExchange.map(({ role, text }) => [role, text]),
+    [['user', 'Are the five Werewolf seats connected to real subagents?'], ['assistant', 'Five seats still use built-in bots.']]);
+  assert.deepEqual(brief.conversation.map(({ role, text }) => [role, text]),
+    [['user', 'Connect the subagents.'], ['assistant', 'Checking the connection.']]);
+  assert.doesNotMatch(JSON.stringify(report.messages), /unrelated workspace|New topic acknowledged|Prior work archived/);
+  assert.deepEqual(report.metadata.assistantEventEvidence.map(item => item.id), ['connect-seats']);
+  assert.equal(report.messages.at(-1).content, 'probe-result');
+  assert.deepEqual(app.read().entries.find(item => item.content === 'The connection probe finished.').responseTo, ['connect-seats']);
 });
 
 test('an identical user prompt in a later assignment cannot claim an earlier file verification', async t => {

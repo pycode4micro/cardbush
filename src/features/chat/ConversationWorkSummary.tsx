@@ -1,13 +1,6 @@
-import { resolveUiLanguage, uiText } from '../../i18n';
+import { uiText } from '../../i18n';
 import type { AssistantEventExecution } from '@cardbush/bush-protocol';
 import { ConversationHostContext } from '../conversationHost';
-import { localCanvasFilePath } from '../inspector/inspectorTargets';
-import {
-  CalendarClock,
-  ChevronDown,
-  ChevronRight,
-  FileOutput,
-} from 'lucide-react';
 import { useCallback, useContext, useEffect, useMemo, useState, type HTMLAttributes } from 'react';
 
 import {
@@ -26,30 +19,25 @@ import {
   summarizeChangeReports,
   type ConversationChangeReport,
 } from '../tools';
-import {
-  openWorkSummaryInspector,
-  SUBAGENT_DISPATCH_UI_EVENT,
-} from '../subagents/subagentObservabilityEvents';
-import { childConversationSummaries } from '../subagents/subagentTaskPresentation';
-import { FileTypeIcon } from '../chatMessages/FileTypeIcon';
+import { SUBAGENT_DISPATCH_UI_EVENT } from '../subagents/subagentObservabilityEvents';
+import { childConversationSummaries, isQueuedSubagentTask, subagentTaskPresentation } from '../subagents/subagentTaskPresentation';
 import { openInspector, openMediaInspector } from '../inspector/inspectorEvents';
 import type { ProjectPathAlias } from '../conversationScope';
-import { workSummaryOutputs } from './workSummaryOutputs';
-import { TeamWorkSummary } from '../team/TeamWorkSummary';
-import { TeamRunSummaryGroup } from '../team/TeamRunSummaryGroup';
+import { workSummaryOutputs, type WorkSummaryOutput } from './workSummaryOutputs';
+import { teamStatusLabel } from '../team/teamFlowGraph';
 import { useTeamRunOverviews } from '../team/useTeamRunOverviews';
-import { conversationRegistrations, withConversationAgentNames } from '../team/toolAgentActivity';
 import { conversationTaskPlan } from './conversationTaskPlan';
 import { RuntimeTaskPlan } from './TurnRuntimeDetails';
-import { WorkSummaryTaskGroup } from './WorkSummaryTaskGroup';
+import { ConversationWorkSummarySections } from './ConversationWorkSummarySections';
 const outputPageSize = 5;
 const noPathAliases: ProjectPathAlias[] = [];
+const noChangeReports: ConversationChangeReport[] = [];
 
 export function ConversationWorkSummary({
   language,
   sessionId,
   messages,
-  changeReports,
+  changeReports = noChangeReports,
   onOpenChangeReview,
   workspaceRoot = '',
   pathAliases = noPathAliases,
@@ -68,8 +56,8 @@ export function ConversationWorkSummary({
   language: AppLanguage;
   sessionId: string;
   messages: ChatMessage[];
-  changeReports: ConversationChangeReport[];
-  onOpenChangeReview: (filePath?: string) => void;
+  changeReports?: ConversationChangeReport[];
+  onOpenChangeReview?: () => void;
   workspaceRoot?: string;
   pathAliases?: ProjectPathAlias[];
   subagentObservabilityAvailable?: boolean;
@@ -86,11 +74,10 @@ export function ConversationWorkSummary({
 }) {
   const host = useContext(ConversationHostContext);
   const t = uiText(language);
-  const openSummary = host?.openWorkSummary ?? openWorkSummaryInspector;
   const [outputsExpanded, setOutputsExpanded] = useState(false);
   const fetchedTasks = useSubagentTaskFeed(sessionId, subagentObservabilityAvailable && subagentTaskSnapshots === undefined);
   const taskFeed = subagentTaskSnapshots ?? fetchedTasks;
-  const allTasks = useMemo(() => childConversationSummaries(withConversationAgentNames(taskFeed, messages)), [taskFeed, messages]);
+  const allTasks = useMemo(() => childConversationSummaries(taskFeed), [taskFeed]);
   const runEvents = useMemo(() => messages.flatMap(message => (message.toolExecutions ?? [])
     .filter(tool => tool.state === 'completed' && tool.success && tool.name === 'team')
     .map(tool => tool.id)).join('|'), [messages]);
@@ -100,6 +87,10 @@ export function ConversationWorkSummary({
     JSON.stringify([running, runEvents, teamActivity]));
   const nodeIds = new Set(team.runs.flatMap(run => run.nodes.flatMap(node => [node.taskId, node.sessionId]).filter(Boolean)));
   const subagentTasks = allTasks.filter(task => task.origin !== 'team' && !(task.taskId && nodeIds.has(task.taskId)) && !(task.childSessionId && nodeIds.has(task.childSessionId)));
+  const threadStates = subagentTasks.map(task => isQueuedSubagentTask(task)
+    ? { status: 'queued', label: t('automationPanel.queued') }
+    : { status: task.status, label: subagentTaskPresentation(task, language).label });
+  const teamStates = team.runs.map(run => ({ status: run.status, label: teamStatusLabel(run.status, language) }));
   const changeSummary = useMemo(
     () => summarizeChangeReports(changeReports),
     [changeReports],
@@ -111,13 +102,18 @@ export function ConversationWorkSummary({
   const recentOutputs = outputsExpanded ? outputs : outputs.slice(0, outputPageSize);
   const plan = useMemo(() => taskPlan ?? conversationTaskPlan(messages, running ? activeTurnId : ''),
     [taskPlan, messages, running, activeTurnId]);
-  const registrations = useMemo(() => conversationRegistrations(messages), [messages]);
 
   useEffect(() => {
     setOutputsExpanded(false);
   }, [sessionId]);
 
-  const panel = (
+  function openOutput(output: WorkSummaryOutput) {
+    if (host) host.openFile(output.path);
+    else if (output.type === 'document') openInspector(output.path, output.name);
+    else openMediaInspector(output.path, output.type, output.name);
+  }
+
+  return (
     <aside
       {...hoverProps}
       className={`conversation-work-summary soft-panel-motion ${softVisible ? 'soft-panel-visible' : 'soft-panel-hidden'}`}
@@ -132,12 +128,10 @@ export function ConversationWorkSummary({
           </div>
           <button type="button" className="work-summary-activity-row work-summary-event-task" title={eventExecution.title}
             data-status={eventExecution.status} onClick={() => onOpenEvent(eventExecution.eventId)}>
-            <span className="work-summary-activity-state running"><CalendarClock size={13} aria-hidden="true" /></span>
             <span className="work-summary-activity-main"><strong>{eventExecution.title}</strong></span>
-            <span className="work-summary-activity-status running">
+            <span className="work-summary-activity-status">
               {t(eventExecution.status === 'waiting_user' ? 'sessionAttention.confirmationPending' : 'automationPanel.running')}
             </span>
-            <ChevronRight size={14} aria-hidden="true" />
           </button>
         </div>}
 
@@ -145,73 +139,18 @@ export function ConversationWorkSummary({
           <RuntimeTaskPlan plan={plan} language={language} running={running} />
         </div>}
 
-        <div className="work-summary-section outputs">
-          <div className="work-summary-section-title">
-            <FileOutput aria-hidden="true" />
-            <h3>{t('conversationWorkSummary.recentOutputs')}</h3>
-            {outputs.length > 0 && <span>{new Intl.NumberFormat(resolveUiLanguage(language)).format(outputs.length)}</span>}
-          </div>
-          {recentOutputs.length === 0 && <p className="work-summary-empty">{t('conversationWorkSummary.noOutputs')}</p>}
-          {recentOutputs.length > 0 && (
-            <div className="work-summary-file-list">
-              {recentOutputs.map((output) => (
-                <button
-                  type="button"
-                  key={output.key}
-                  title={output.path.startsWith('data:') ? output.name : output.path}
-                  onContextMenu={host ? undefined : event => {
-                    const completion = openFileContextMenu(event, output.path, { language });
-                    if (completion) keepOpenUntil?.(completion);
-                  }}
-                  onClick={() => {
-                    if (host) { if (output.change && output.type === 'document') onOpenChangeReview(output.change.path); else host.openFile(output.path); return; }
-                    if (output.type !== 'document') openMediaInspector(output.path, output.type, output.name);
-                    else if (output.change && !localCanvasFilePath(output.path)) onOpenChangeReview(output.change.path);
-                    else openInspector(output.path, output.name);
-                  }}
-                >
-                  <FileTypeIcon path={output.path} fileName={output.name} mediaType={output.type === 'document' ? undefined : output.type} />
-                  <span className="work-summary-file-name">{output.name}</span>
-                  {output.change && output.type === 'document' ? (
-                    <small><b>+{output.change.additions}</b><i>-{output.change.deletions}</i></small>
-                  ) : (
-                    <small>{uiText(language)(`output.type.${output.type}`)}</small>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-          {(outputs.length > outputPageSize || changeSummary) && (
-            <div className="work-summary-output-actions">
-              {outputs.length > outputPageSize && (
-                <button type="button" aria-expanded={outputsExpanded} onClick={() => setOutputsExpanded(value => !value)}>
-                  {outputsExpanded
-                    ? uiText(language)('conversationWorkSummary.showLess')
-                    : uiText(language)('conversationWorkSummary.showMore', { value1: outputs.length - outputPageSize })}
-                  <ChevronDown size={12} />
-                </button>
-              )}
-              {changeSummary && (
-                <button type="button" onClick={() => onOpenChangeReview()}>
-                  {uiText(language)('conversationWorkSummary.reviewAllChanges')}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        <TeamWorkSummary key={sessionId} registrations={registrations} sessionId={sessionId} language={language} />
-        <WorkSummaryTaskGroup key={sessionId + ':subagents'} tasks={subagentTasks}
-          language={language} onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
-        <TeamRunSummaryGroup key={sessionId + ':teams'} runs={team.runs} tasks={allTasks} language={language}
-          onOpen={(task, title) => openSummary({ kind: 'subagent-task', sessionId, task, title })}/>
-        {team.failed && <div className="work-summary-section work-summary-run-error" role="status">
-          {t('teamWorkSummary.loadFailed')} <button type="button" onClick={team.retry}>{t('common.retry')}</button>
-        </div>}
+        <ConversationWorkSummarySections language={language} outputs={recentOutputs} outputCount={outputs.length}
+          extraOutputCount={Math.max(0, outputs.length - outputPageSize)} outputsExpanded={outputsExpanded}
+          onToggleOutputs={() => setOutputsExpanded(value => !value)} onOpenOutput={openOutput}
+          onOutputContextMenu={host ? undefined : (event, output) => {
+            const completion = openFileContextMenu(event, output.path, { language });
+            if (completion) keepOpenUntil?.(completion);
+          }}
+          changes={changeSummary} onOpenChangeReview={onOpenChangeReview}
+          threadStates={threadStates} teamStates={teamStates} teamLoadFailed={team.failed} />
       </div>
     </aside>
   );
-  return panel;
 }
 
 function useSubagentTaskFeed(sessionId: string, available: boolean) {

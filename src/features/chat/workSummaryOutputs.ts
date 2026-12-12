@@ -6,14 +6,13 @@ import { markdownLocalFileReference } from '../chatMessages/fileReferences';
 import { localMediaPath, mediaPresentationKey } from '../chatMessages/mediaPresentation';
 import { normalizeMarkdownContentForDisplay } from '../chatMessages/markdownFormat';
 import { splitMessageMedia } from '../messageImages';
-import type { ConversationChangeReport, ToolFileChange } from '../tools/toolChangeReports';
+import type { ConversationChangeReport } from '../tools/toolChangeReports';
 
 export type WorkSummaryOutput = {
   key: string;
   path: string;
   name: string;
   type: 'document' | 'image' | 'video' | 'audio';
-  change?: ToolFileChange;
 };
 
 type MediaReference = { path: string; type: WorkSummaryOutput['type'] };
@@ -86,7 +85,7 @@ export function workSummaryOutputs(
   const turnOrder = new Map(segments.filter(message => message.turnId).map(message => [message.turnId, messageOrder.get(message.id)!]));
   const byPath = new Map<string, WorkSummaryOutput & { order: number; sequence: number }>();
   let sequence = 0;
-  const add = (source: string, order: number, attachment?: Pick<ChatAttachment, 'name' | 'type'>, change?: ToolFileChange) => {
+  const add = (source: string, order: number, attachment?: Pick<ChatAttachment, 'name' | 'type'>) => {
     const decoded = localMediaPath(source);
     if (!decoded || attachment?.type === 'folder') return;
     const path = remapProjectPath(
@@ -94,24 +93,20 @@ export function workSummaryOutputs(
         ? decoded : markdownLocalFileReference(decoded, workspaceRoot)?.path ?? '',
       pathAliases,
     );
-    // Relative change paths are still reviewable when the conversation has no workspace.
-    const target = path || (change && !/^[a-z][a-z0-9+.-]*:/i.test(decoded) ? decoded : '');
-    if (!target) return;
-    const key = mediaPresentationKey(target);
+    if (!path) return;
+    const key = mediaPresentationKey(path);
     const previous = byPath.get(key);
-    const type = mediaType(target) ?? (attachment?.type !== 'document' ? attachment?.type : undefined) ?? previous?.type ?? 'document';
-    const next = {
-      key, path: target,
-      name: attachment?.name?.trim() || previous?.name || resourceBasename(target) || type,
-      type, change: change ?? previous?.change, order, sequence: sequence++,
-    };
-    if (previous && previous.order > order) {
-      byPath.set(key, { ...previous, change: previous.change ?? change });
-    } else byPath.set(key, next);
+    if (previous && previous.order > order) return;
+    const type = mediaType(path) ?? (attachment?.type !== 'document' ? attachment?.type : undefined) ?? previous?.type ?? 'document';
+    byPath.set(key, {
+      key, path,
+      name: attachment?.name?.trim() || previous?.name || resourceBasename(path) || type,
+      type, order, sequence: sequence++,
+    });
   };
   changeReports.forEach((report, index) => {
     const order = messageOrder.get(report.messageId) ?? turnOrder.get(report.turnId) ?? (index - changeReports.length);
-    report.files.forEach(file => add(file.path, order + 0.25, undefined, file));
+    report.files.forEach(file => add(file.path, order + 0.25));
   });
   segments.forEach((message, index) => {
     if (message.role !== 'assistant') return;

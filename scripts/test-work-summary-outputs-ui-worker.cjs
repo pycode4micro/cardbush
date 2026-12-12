@@ -18,7 +18,13 @@ app.whenReady().then(async () => {
     webPreferences: { contextIsolation: true, backgroundThrottling: false, offscreen: true } });
   const errors = [];
   window.webContents.on('console-message', event => { if (event.level === 'error') errors.push(event.message); });
-  const run = code => window.webContents.executeJavaScript(code, true);
+  const run = async code => {
+    try {
+      return await window.webContents.executeJavaScript(code, true);
+    } catch (error) {
+      throw new Error(`Failed renderer assertion: ${code}`, { cause: error });
+    }
+  };
   const waitFor = async (code, label) => {
     for (let i = 0; i < 100; i++) { if (await run(code)) return; await pause(50); }
     throw Error('Timed out: ' + label + '\n' + errors.join('\n'));
@@ -71,20 +77,22 @@ app.whenReady().then(async () => {
     }
     await run('document.querySelector(".work-summary-output-actions button[aria-expanded]").click()');
     await waitFor('document.querySelectorAll(".work-summary-file-list button").length === 7', 'expand earlier outputs');
-    assert.equal(await run('document.querySelector(".work-summary-file-list .python").textContent'), 'PY');
-    assert.equal(await run('getComputedStyle(document.querySelector(".work-summary-file-list .python")).fontSize'), '6px', 'file labels must not override icon badge styling');
     await clickFile('prep_refs.py');
-    assert.equal(await run('reviewRequests.at(-1)'), 'prep_refs.py');
-    await run('Array.from(document.querySelectorAll(".work-summary-output-actions button")).find(button=>button.textContent.includes("全部更改")).click()');
-    assert.equal(await run('reviewRequests.at(-1)'), '*');
+    assert.equal(await run('openRequests.at(-1).target'), 'C:/fixture/prep_refs.py');
+    await waitFor('document.body.innerText.includes("Work summary preview")', 'source file opens the existing text preview');
+    assert.equal(await run('reviewRequests.length'), 0, 'file clicks use the existing preview');
+    assert.equal(await run('document.querySelector(".work-summary-section.changes .work-summary-section-title span").textContent'), '4');
+    assert.equal(await run('document.querySelector(".work-summary-diff-stats").getAttribute("aria-label")'), '新增 88 行，删除 4 行');
+    await run('document.querySelector(".work-summary-change-details button").click()');
+    assert.deepEqual(await run('reviewRequests'), ['*']);
     for (const theme of ['bright', 'dark']) {
       await run(`mountFixture({artifacts:fixtureArtifacts, theme:${JSON.stringify(theme)}})`);
       await pause(100);
-      const layout = await run(`Array.from(document.querySelectorAll('.work-summary-file-list button')).map(button => {
-        const icon = button.querySelector('.local-file-type-icon').getBoundingClientRect(), text = button.querySelector('.work-summary-file-name').getBoundingClientRect();
-        return {width:icon.width, gap:text.left-icon.right, fits:button.scrollWidth<=button.clientWidth+1};
-      })`);
-      assert.ok(layout.every(row => row.width === 14 && row.gap >= 8 && row.fits), JSON.stringify(layout));
+      assert.equal(await run('document.querySelectorAll(".conversation-work-summary svg, .conversation-work-summary .local-file-type-icon, .conversation-work-summary [popover]").length'), 0);
+      assert.ok(await run(`[...document.querySelectorAll('.work-summary-file-list button')].every(button => button.scrollWidth<=button.clientWidth+1)`));
+      const counts = await run(`[...document.querySelectorAll('.work-summary-section-title > span')].map(count => count.getBoundingClientRect().right)`);
+      assert.equal(counts.length, 4);
+      assert.equal(new Set(counts).size, 1, 'all section counts share a right edge');
       fs.writeFileSync(path.resolve('tmp', `work-summary-outputs-${theme}.png`), (await window.webContents.capturePage()).toPNG());
     }
     server = http.createServer((request, response) => {
@@ -106,12 +114,17 @@ app.whenReady().then(async () => {
     }
     await run('mountFixture({artifacts:[],sessionId:"empty",language:"en"})');
     await waitFor('document.querySelector(".work-summary-section.outputs .work-summary-empty")?.textContent === "No file outputs yet"', 'session switch');
-    assert.equal(await run('document.querySelector(".work-summary-section.outputs h3").textContent'), 'Recent outputs');
-    assert.equal(await run('document.querySelector(".work-summary-section.outputs .work-summary-section-title > span")'), null, 'no empty output counter');
+    assert.deepEqual(await run(`[...document.querySelectorAll('.work-summary-section')].map(section => [
+      section.querySelector('h3').textContent, section.querySelector('.work-summary-section-title > span').textContent,
+      section.querySelector('.work-summary-empty').textContent,
+    ])`), [
+      ['Outputs', '0', 'No file outputs yet'], ['Changes', '0', 'No changes yet'],
+      ['Threads', '0', 'No threads yet'], ['Team', '0', 'No Team runs yet'],
+    ]);
     assert.equal(await run('document.querySelectorAll(".work-summary-file-list button").length'), 0);
     await run('unmountFixture()');
     assert.deepEqual(errors, []);
-    console.log('Work summary output icons, light/dark layout, review navigation, local/remote/inline media playback and session reset passed.');
+    console.log('Work summary: aligned counters, four empty states, direct previews, review navigation and media playback passed.');
   } finally {
     window.destroy();
     if (server) await new Promise(resolve => server.close(resolve));

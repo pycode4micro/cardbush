@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { PERSONAL_ASSISTANT_SESSION, type ConversationEntry, type ModelMessage, type ModelRequest } from '@cardbush/bush-protocol';
+import { isAssistantPageMessage, PERSONAL_ASSISTANT_SESSION, type ConversationEntry, type ModelMessage, type ModelRequest } from '@cardbush/bush-protocol';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 
 export function assistantAssignmentScope(entry: ConversationEntry | undefined, journal: ConversationEntry[]) {
@@ -49,9 +49,28 @@ export function assistantDelegationOrigins(request?: ModelRequest, selected?: st
   return Array.isArray(evidence) ? { originMessageIds: [...ids] } : {};
 }
 
+/** The immediately preceding desktop exchange supplies dialogue context only.
+ * Its reply must already be published at admission and identify one local input. */
+function previousDesktopExchange(origin: ConversationEntry | undefined, journal: ConversationEntry[]): ConversationEntry[] {
+  if (!origin || origin.role !== 'user' || origin.source !== 'text' || !isAssistantPageMessage(origin) ||
+      origin.replyTo || origin.botSourceRef || origin.botRecipientKey) return [];
+  const previous: ConversationEntry[] = [];
+  for (let index = journal.findIndex(entry => entry.id === origin.id) - 1; index >= 0 && previous.length < 2; index--) {
+    const entry = journal[index]!;
+    if (isAssistantPageMessage(entry)) previous.unshift(entry);
+  }
+  const [input, reply] = previous;
+  return input?.role === 'user' && input.source === 'text' && !input.botSourceRef && !input.botRecipientKey &&
+    reply?.role === 'assistant' && reply.source === 'text' && !reply.botSourceRef && !reply.botRecipientKey &&
+    reply.responseTo?.length === 1 && reply.responseTo[0] === input.id ? [input, reply] : [];
+}
+
 export function delegatedRequestContext(origins: ConversationEntry[], journal: ConversationEntry[]): ModelMessage {
-  const reference = (entry: ConversationEntry) => ({
+  const textReference = (entry: ConversationEntry) => ({
     role: entry.role, messageId: entry.id, createdAt: entry.createdAt, text: entry.content.slice(0, 2000), truncated: entry.content.length > 2000,
+  });
+  const reference = (entry: ConversationEntry) => ({
+    ...textReference(entry),
     ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
     ...(entry.attachments?.length ? { attachments: entry.attachments.map(({ name, path, type, execution }) => ({ name, path, type, execution })) } : {}),
   });
@@ -71,8 +90,10 @@ export function delegatedRequestContext(origins: ConversationEntry[], journal: C
   const published = journal.filter(item => item.role === 'assistant' && item.visibility === 'conversation' &&
     item.responseTo?.length && item.responseTo.every(id => ids.has(id)));
   const included = new Set([...origins.slice(-8), ...later.slice(-8), ...published.slice(-4)].map(item => item.id));
+  const previousExchange = origins.length === 1 ? previousDesktopExchange(sender, journal).map(textReference) : [];
   return { role: 'user', name: 'delegated_user_request', visibility: 'internal', content: JSON.stringify({
     kind: 'historical_assignment',
+    ...(previousExchange.length ? { previousExchange } : {}),
     conversation: journal.filter(item => included.has(item.id)).map(reference),
   }) };
 }

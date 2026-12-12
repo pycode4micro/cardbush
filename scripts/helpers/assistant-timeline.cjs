@@ -83,61 +83,25 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
   await until("Math.abs(document.querySelector('.sidebar').getBoundingClientRect().width - 48) <= 1");
   await click('[data-work-summary-toggle]');
   const group = '.work-summary-subagents';
-  await until(`document.querySelector('${group} .work-summary-count span')?.textContent === '11'`);
-  assert.equal(await read(`document.querySelectorAll('${group} .work-summary-subagent-task').length`), 0);
-  const openHistory = async (group, side, expected = 11) => {
-    const frames = await read(`new Promise(resolve => requestAnimationFrame(() => {
-      const group = document.querySelector(${JSON.stringify(group)});
-      const summary = group.closest('.conversation-work-summary'), list = group.querySelector('[popover]');
-      group.querySelector('.work-summary-count').click();
-      const frames = [];
-      function sample() {
-        const box = summary.getBoundingClientRect(), menu = list.getBoundingClientRect();
-        if (list.matches(':popover-open')) frames.push({
-          left: menu.left, right: menu.right, summaryLeft: box.left, summaryRight: box.right,
-          inside: menu.left >= 0 && menu.right <= innerWidth && menu.top >= 0 && menu.bottom <= innerHeight,
-          rows: list.querySelectorAll('.work-summary-subagent-task').length,
-        });
-      }
-      sample();
-      requestAnimationFrame(() => { sample(); requestAnimationFrame(() => { sample(); resolve(frames); }); });
-    }))`);
-    assert.ok(frames.length, 'the history opens within the next two frames');
-    for (const frame of frames) {
-      assert.ok(frame.inside, 'every visible frame fits the viewport: ' + JSON.stringify(frame));
-      if (side) assert.ok(side === 'right' ? frame.left >= frame.summaryRight : frame.right <= frame.summaryLeft,
-        'every visible frame opens on the free side: ' + JSON.stringify(frame));
-      assert.equal(frame.rows, expected, 'the first visible frame includes all children');
-    }
-  };
-  await openHistory('.work-summary-subagents', 'right');
-  const history = '.work-summary-subagents .work-summary-task-history:popover-open';
-  const names = `Array.from(document.querySelectorAll('${history} .work-summary-subagent-task strong'), node => node.textContent)`;
-  await until(`${names}.length === 11`);
-  assert.ok(await read(`${names}.includes("VeryLongUnbrokenSubagentName") && ${names}[0] === "B"`));
-  const fits = `(() => {const r=document.querySelector('${history}').getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;})()`;
-  assert.ok(await read(fits), 'history stays inside the viewport: ' + JSON.stringify(await read(`({r:document.querySelector('${history}').getBoundingClientRect().toJSON(), a:document.querySelector('.work-summary-subagents .work-summary-count').getBoundingClientRect().toJSON(), width:innerWidth,height:innerHeight,left:getComputedStyle(document.querySelector('${history}')).left})`)));
+  const count = `document.querySelector('${group} .work-summary-section-title > span')?.textContent`;
+  const status = `document.querySelector('${group} [data-status=running]')?.textContent`;
+  await until(`${count} === '11'`);
+  assert.equal(await read(`document.querySelectorAll('${group} :is(button,[popover],svg)').length`), 0);
+  assert.equal(await read(`document.querySelector('${group}').textContent.includes("VeryLongUnbrokenSubagentName")`), false);
   await read("document.querySelector('.main-stage').style.flex = '1 1 auto'; void 0");
-  await until(`document.querySelector('${history}').getBoundingClientRect().right <= document.querySelector('.conversation-work-summary').getBoundingClientRect().left`);
   await read('fixture.language("en");void 0');
-  await until(`${names}.includes(fixture.uiText('en')('conversationWorkSummary.task', { compact: 'task-2' }))`);
-  await click(history + ' header button');
-  await until(`!document.querySelector('${history}')`);
+  await until(`${status} === fixture.uiText('en')('common.running')`);
   await read(`fixture.tasks = fixture.tasks.map(task => ({...task, agentProfileId:'registered:artist'}));window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-  assert.equal(await read("document.querySelector('.work-summary-employee-runs') === null"), true);
-  await until(`document.querySelector('${group} .work-summary-count span')?.textContent === '11'`);
-  await openHistory(group, 'left');
-  await until(`${names}[0] === 'B'`);
   await read(`fixture.tasks.push({...fixture.tasks[0], taskId:'follow-up', createdAt:new Date(Date.parse(fixture.tasks.at(-1).createdAt)+1000).toISOString()});window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-  await until(`${names}[0] === 'A0' && ${names}.length === 11`);
-  await click(history + ' header button');
+  await until(`${count} === '11'`);
   win.setContentSize(370, 490);
-  await until(`innerWidth === 370 && !document.querySelector('${history}')`);
-  await openHistory(group);
+  await until('innerWidth === 370');
+  assert.ok(await read(`(() => {
+    const bounds = document.querySelector('.conversation-work-summary').getBoundingClientRect();
+    return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
+  })()`), 'summary stays inside the narrow window');
   await read(`fixture.tasks = [fixture.tasks[0]];window.dispatchEvent(new Event('fixture-tasks'));void 0`);
-  await until(`${names}.length === 1`);
-  await click(history + ' header button');
-  await openHistory(group, undefined, 1);
+  await until(`${count} === '1'`);
 
   await read(`{
     const original = fixture.entries[0];
@@ -150,5 +114,5 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
     assert.equal(ids.at(-1), 'text-report-late', 'new background reports follow journal order even when their timestamp goes backward');
     assert.equal(ids.at(-2), 'recent-19');
   }
-  console.log('Assistant timeline passed: timestamps, report append order, quick transcript grouping, first-frame task history placement, split-pane resizing and narrow-window reopening. Screenshots: '+directory);
+  console.log('Assistant timeline passed: timestamps, report append order, quick transcript grouping, localized thread counts and narrow-window layout. Screenshots: '+directory);
 };

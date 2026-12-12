@@ -940,13 +940,6 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
   font-weight: 600;
 }
 
-.work-summary-section-title > svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--text-mid);
-}
-
 .work-summary-section-title > span {
   color: var(--text-mid);
   font-size: calc(11px * var(--ui-font-scale, 1));
@@ -961,7 +954,7 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
 .work-summary-file-list button {
   min-width: 0;
   min-height: 31px;
-  padding: 3px 5px;
+  padding: 3px;
   border: 0;
   border-radius: 6px;
   display: flex;
@@ -995,37 +988,58 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
   font-style: normal;
 }
 
-.work-summary-file-list b {
+.work-summary-diff-stats b {
   color: var(--success);
 }
 
-.work-summary-file-list i {
+.work-summary-diff-stats i {
   color: var(--danger);
   font-style: normal;
 }
 
-.work-summary-output-actions {
+.work-summary-output-actions,
+.work-summary-change-details {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 8px;
+  padding: 2px 3px 0;
 }
 
-.work-summary-output-actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 2px;
+.work-summary-diff-stats {
+  display: flex;
+  gap: 5px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+
+:is(.work-summary-output-actions, .work-summary-change-details) button {
+  padding: 3px 0;
   border: 0;
   background: transparent;
   color: var(--text);
   font-size: calc(11px * var(--ui-font-scale, 1));
+  text-align: start;
 }
 
-.work-summary-output-actions button:hover { color: var(--text); }
-.work-summary-output-actions button[aria-expanded="true"] svg { transform: rotate(180deg); }
+:is(.work-summary-output-actions, .work-summary-change-details) button:hover {
+  text-decoration: underline;
+}
+
+.work-summary-execution-states {
+  margin: 4px 3px 2px;
+  color: var(--text-mid);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.work-summary-execution-states li { overflow-wrap: anywhere; }
+
 .local-file-type-icon.video { --file-icon-color: #a179cf; }
 .local-file-type-icon.audio { --file-icon-color: #389b99; }
 
@@ -1119,18 +1133,12 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
   transform: translateX(2px);
 }
 
-.work-summary-subagent-list {
-  min-width: 0;
-  display: grid;
-  gap: 6px;
-}
-
-:is(.work-summary-subagent-task, .work-summary-activity-row) {
+.work-summary-activity-row {
   width: 100%;
   min-width: 0;
-  min-height: 54px;
+  min-height: 44px;
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto 14px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 7px;
   padding: 7px 7px 7px 8px;
@@ -1141,71 +1149,42 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
   text-align: left;
 }
 
-.work-summary-event-task { min-height:44px; }
-
-:is(.work-summary-subagent-task, .work-summary-activity-row):is(:hover, :focus-visible) {
+.work-summary-activity-row:is(:hover, :focus-visible) {
   color: var(--text);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
   outline: none;
 }
 
-:is(.work-summary-subagent-state, .work-summary-activity-state) {
-  width: 20px;
-  height: 20px;
-  display: grid;
-  place-items: center;
-  border-radius: 7px;
-}
-
-:is(.work-summary-subagent-state, .work-summary-activity-state).running { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.work-summary-subagent-state.stopped { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
-.work-summary-subagent-state.complete { color: var(--success); background: color-mix(in srgb, #65b982 12%, transparent); }
-.work-summary-subagent-state.failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
-
-:is(.work-summary-subagent-main, .work-summary-activity-main) {
+.work-summary-activity-main {
   min-width: 0;
   display: grid;
   gap: 3px;
 }
 
-:is(.work-summary-subagent-main, .work-summary-activity-main) strong,
-.work-summary-subagent-main small {
+.work-summary-activity-main strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text);
+  font-size: calc(12px * var(--ui-font-scale, 1));
 }
 
-:is(.work-summary-subagent-main, .work-summary-activity-main) strong { color: var(--text); font-size: calc(12px * var(--ui-font-scale, 1)); }
-.work-summary-subagent-main small { color: var(--text); font-size: calc(11px * var(--ui-font-scale, 1)); }
-
-:is(.work-summary-subagent-status, .work-summary-activity-status) {
-  max-width: 76px;
+.work-summary-activity-status {
+  max-width: 9em;
   padding: 2px 5px;
   overflow: hidden;
   border-radius: 999px;
   font-size: calc(10.5px * var(--ui-font-scale, 1));
   text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 
-:is(.work-summary-subagent-status, .work-summary-activity-status).running { color: var(--text); background: color-mix(in srgb, var(--accent) 9%, transparent); }
-.work-summary-subagent-status.stopped { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
-.work-summary-subagent-status.complete { color: var(--success); background: color-mix(in srgb, #65b982 10%, transparent); }
-.work-summary-subagent-status.failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); }
-
-.work-summary-activity-status { max-width: 9em; white-space: normal; }
 .work-summary-event-task[data-status="waiting_user"] .work-summary-activity-status {
   color: var(--warning);
   background: color-mix(in srgb, var(--warning) 12%, transparent);
 }
-
-:is(.work-summary-subagent-task, .work-summary-activity-row) > svg {
-  color: var(--text);
-  transition: transform 140ms ease;
-}
-
-:is(.work-summary-subagent-task, .work-summary-activity-row):hover > svg { transform: translateX(2px); }
 
 @keyframes shadow-chat-breathe {
   0%, 100% {
