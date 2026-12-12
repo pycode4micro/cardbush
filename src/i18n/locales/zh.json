@@ -849,7 +849,6 @@
     "assistantView.connectSshManageHosts": "连接 SSH / 管理主机",
     "assistantView.remoteComputer": "云端电脑",
     "assistantView.replying": "正在回复",
-    "assistantView.childWorkInProgress": "子线程已接手，结果会在这里更新。",
     "assistantView.retryReply": "重试回复",
     "assistantView.retryReport": "重试汇报",
     "assistantView.reportForRequest": "「{request}」的汇报 · {status}",

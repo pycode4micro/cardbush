@@ -30,7 +30,6 @@
 .assistant-text-bubble { padding:14px 18px; border-radius:22px; background:var(--surface-strong, var(--surface, #8882)); overflow-wrap:anywhere; min-width:0; max-width:100%; }
 .assistant-message-assistant>.assistant-text-bubble { background:var(--user-bubble); }
 .assistant-activity-row { display:flex; align-items:center; gap:10px; padding-bottom:16px; }
-.assistant-background-progress { display:flex; align-items:center; max-inline-size:100%; min-block-size:36px; padding:6px 12px; border-radius:18px; background:var(--user-bubble); color:var(--text-mid); font-size:calc(12px * var(--ui-font-scale, 1)); overflow-wrap:anywhere; }
 .assistant-typing-bubble { display:flex; align-items:center; justify-content:center; gap:5px; width:56px; height:36px; flex-shrink:0; border-radius:20px; background:var(--user-bubble); }
 .assistant-typing-bubble>span { width:7px; height:7px; border-radius:50%; background:var(--text-soft); animation:assistant-typing 1.4s ease-in-out infinite; }
 .assistant-typing-bubble>span:nth-child(2) { animation-delay:.16s; }

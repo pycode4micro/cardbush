@@ -19,7 +19,7 @@ import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { FileMemoScope } from '../chatMessages/FileMemoScope';
 import { AssistantComposer, type AssistantComposerControls } from './AssistantComposer';
 import { AssistantCharacter } from './AssistantCharacter';
-import { setAssistantActivity, useAssistantEventExecution, useAssistantTool } from './assistantActivity';
+import { setAssistantActivity, useAssistantEventExecution } from './assistantActivity';
 import { readAssistantProfile, saveAssistantProfile, useAssistantProfile } from './assistantProfile';
 import { TopBar } from '../../components/TopBar';
 import { ScrollBottomButton } from '../chat/ScrollBottomButton';
@@ -105,12 +105,6 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     (task.createdAt || task.startedAt || '') >= firstEntryAt), [allTasks, firstEntryAt]);
   const taskSummaries = useMemo(() => childConversationSummaries(currentTasks), [currentTasks]);
   const activeTasks = taskSummaries.filter(task => !task.terminal);
-  const activeTool = useAssistantTool();
-  const lastEntry = pageEntries.at(-1);
-  const lastRequest = lastEntry?.role === 'user' ? lastEntry : undefined;
-  const waitingForChild = activeTasks.some(task => task.origin !== 'team' && (activeTool === 'await' ||
-    (lastRequest?.originTurnId && task.parentTurnId === lastRequest.originTurnId) ||
-    (Array.isArray(task.raw?.originMessageIds) && task.raw.originMessageIds.includes(lastRequest?.id))));
   // The Runtime journal cursor orders published messages. Timestamps label them.
   const timeline = useMemo(() => pageEntries.map(entry => ({ key: entry.id, at: entry.createdAt, entry })), [pageEntries]);
   const lastPageEntry = timeline.at(-1)?.key;
@@ -438,11 +432,9 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     </Fragment>)}</>;
   };
   const typingBubble = replying && <div className="message-list-item assistant-message-row assistant-activity-row" data-message-role="status">
-    {waitingForChild ? <div className="assistant-background-progress" role="status">
-      {uiText(language)('assistantView.childWorkInProgress')}
-    </div> : <div className="assistant-typing-bubble" role="status" aria-label={uiText(language)('assistantView.replying')}>
+    <div className="assistant-typing-bubble" role="status" aria-label={uiText(language)('assistantView.replying')}>
       <span aria-hidden="true"/><span aria-hidden="true"/><span aria-hidden="true"/>
-    </div>}
+    </div>
   </div>;
   const floatingView = floating && capsule.host && createPortal(
       <FloatingAssistantCapsule language={language} composing={capsule.surface === 'compose'} unread={capsule.unread}

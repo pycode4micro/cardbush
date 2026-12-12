@@ -9,7 +9,9 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (path) => readSourceFile(resolve(root, path), 'utf8');
 const app = readAppViewSources();
 const chat = read('src/hooks/useCardbushChat.ts');
+const chatPanel = read('src/features/chat/ChatPanel.tsx');
 const composer = read('src/features/composer/Composer.tsx');
+const topBar = read('src/components/TopBar.tsx');
 const windowFrame = read('src/components/WindowFrame.tsx');
 const messageBubble = read('src/features/chatMessages/MessageBubble.tsx');
 const api = read('src/backend/api.ts');
@@ -59,12 +61,17 @@ assert(
   'runtime errors must expose an inline localized retry action',
 );
 assert(
-  app.includes('onToggleWorkSummary={workSummaryAvailable && renderMessages.length > 0') &&
-    app.includes('onToggleInspector={onToggleInspector}') &&
-    app.includes('conversationContentAvailable={renderMessages.length > 0}') &&
-    app.includes('{conversationContentAvailable && onToggleWorkSummary && (') &&
-    !app.includes('conversationContentAvailable && onToggleInspector'),
-  'only the work summary requires conversation content; the sidebar stays available on welcome',
+  chatPanel.includes('const summaryAvailable = workSummaryAvailable && !embedded && !progressive && !loading && !showWelcome && renderMessages.length > 0;') &&
+    chatPanel.includes('conversationContentAvailable={renderMessages.length > 0}') &&
+    chatPanel.includes('onToggleWorkSummary={summaryAvailable ? toggleWorkSummary : undefined}') &&
+    topBar.includes('{conversationContentAvailable && onToggleWorkSummary && ('),
+  'the work summary requires an eligible, loaded conversation with messages',
+);
+assert(
+  chatPanel.includes('onToggleInspector={onToggleInspector}') &&
+    topBar.includes('{onToggleInspector && <button') &&
+    !topBar.includes('conversationContentAvailable && onToggleInspector'),
+  'the sidebar remains available on welcome independently of the work summary',
 );
 assert(
   app.includes('const [refreshError, setRefreshError]') &&

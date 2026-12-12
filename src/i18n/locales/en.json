@@ -850,7 +850,6 @@
     "assistantView.connectSshManageHosts": "Connect SSH / manage hosts",
     "assistantView.remoteComputer": "Remote computer",
     "assistantView.replying": "Replying",
-    "assistantView.childWorkInProgress": "Child threads are working. Results will appear here.",
     "assistantView.retryReply": "Retry reply",
     "assistantView.retryReport": "Retry report",
     "assistantView.reportForRequest": "Report for “{request}” · {status}",

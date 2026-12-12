@@ -497,11 +497,13 @@ runElectronFixture(app, async () => {
     const threadStates = '.work-summary-subagents .work-summary-execution-states';
     const transcriptRows = 'document.querySelectorAll(".assistant-messages .assistant-message-row").length';
     await until(`${badge}?.textContent === "1" && ${badge}.hasAttribute("data-spinning")`);
+    const transcriptText = await read('document.querySelector(".assistant-messages").textContent');
     await read('fixture.busy=true;fixture.activity="working";fixture.toolName="await";void 0');
-    await until('document.querySelector(".assistant-messages .assistant-background-progress")?.textContent.includes("子线程已接手")');
-    assert.equal(await read('document.querySelector(".assistant-messages .assistant-typing-bubble")'), null);
+    await until('document.querySelector(".assistant-messages .assistant-typing-bubble[role=status]")');
+    assert.equal(await read('document.querySelector(".assistant-messages").textContent'), transcriptText,
+      'waiting for a child does not insert UI-generated prose into the transcript');
     await read('fixture.busy=false;fixture.activity=undefined;fixture.toolName=undefined;void 0');
-    await until('!document.querySelector(".assistant-messages .assistant-background-progress")');
+    await until('!document.querySelector(".assistant-messages .assistant-typing-bubble")');
     assert.equal(await read(`getComputedStyle(${badge}, "::after").animationName`), 'cardbush-spin');
     assert.equal(await read(`${transcriptRows} === document.querySelectorAll(".assistant-messages [data-message-id]").length`), true);
     const rowCount = await read(transcriptRows);
