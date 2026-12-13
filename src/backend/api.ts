@@ -411,7 +411,6 @@ export const defaultBackendCapabilities: BackendCapabilities = {
   contextWindowUsage: false,
   capabilityDiscovery: false,
   workspaceChanges: false,
-  sessionTurnHistory: false,
   sessionActivityOrdering: false,
   agentVisualScenes: false,
   browserCookiePersistence: false,
@@ -557,7 +556,6 @@ export async function fetchBackendCapabilities(): Promise<BackendCapabilities> {
       workspaceChanges:
         features.has('authoritative_tool_execution_records') &&
         features.has('workspace_revert'),
-      sessionTurnHistory: true,
       sessionActivityOrdering: true,
       capabilityDiscovery: commands.has('runtime.get_tool_catalog_details'),
       taskPlan: features.has('explicit_plan_facts'),
@@ -1865,38 +1863,6 @@ export async function streamShadowConversationMessage(
     conversationId,
     content,
   });
-}
-
-export async function fetchSessionTurnMessages({
-  sessionId,
-  messageId,
-  signal,
-}: {
-  sessionId: string;
-  messageId: string;
-  signal?: AbortSignal;
-},
-  runtimeOverride?: ConversationRuntime,
-): Promise<ChatMessage[]> {
-  const runtime = conversationRuntime(runtimeOverride);
-  try {
-    const snapshot = await runtime.client.getSession(sessionId.trim(), signal);
-    const turn = snapshot?.turns.find((candidate) =>
-      candidate.messages.some((message) => message.messageId === messageId.trim()),
-    );
-    if (!turn) {
-      throw new Error(
-        uiText(undefined)('api.messageDoesNotExist'),
-      );
-    }
-    const restored = restoreRuntimeTurnAttachmentMetadata(turn);
-    return projectRuntimeTurnMessages({
-      ...restored,
-      messages: restored.messages.filter((message) => !isInternalRuntimeMessage(message)),
-    }, snapshot?.sessionId ?? sessionId);
-  } finally {
-    runtime.dispose();
-  }
 }
 
 export async function fetchSessionContextWindowUsage(

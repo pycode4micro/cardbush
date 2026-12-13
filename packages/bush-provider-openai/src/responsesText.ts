@@ -1,3 +1,5 @@
+import type { WebCitation } from '@cardbush/bush-protocol';
+import { webCitation } from './responsesWebSearch.js';
 import { ResponseOutputIndex } from './responsesOutputIndex.js';
 
 type TextKind = 'text' | 'refusal' | 'reasoning' | 'summary';
@@ -16,6 +18,30 @@ export class ResponseText {
   readonly #active = new Map<'text' | 'reasoning', number>();
   readonly #parts = new Map<string, { text: string; done: boolean }>();
   #hasReasoning = false;
+  readonly #annotations = new Map<string, Map<number, WebCitation>>();
+  readonly #offsets = new Map<string, number>();
+  #textLength = 0;
+
+  annotation(index: number, part: number, ordinal: number, value: unknown) {
+    const citation = webCitation(value);
+    if (!citation) return;
+    const key = JSON.stringify(['text', index, part]);
+    const entries = this.#annotations.get(key) ?? new Map<number, WebCitation>();
+    entries.set(ordinal, citation);
+    this.#annotations.set(key, entries);
+  }
+
+  citations(): WebCitation[] {
+    const result: WebCitation[] = [];
+    for (const [key, annotations] of this.#annotations) {
+      const offset = this.#offsets.get(key), part = this.#parts.get(key);
+      if (offset === undefined || !part) continue;
+      for (const { start, end, url } of annotations.values()) {
+        if (end <= part.text.length) result.push({ start: offset + start, end: offset + end, url });
+      }
+    }
+    return result;
+  }
   #leadingText: string | undefined = '';
   constructor(readonly outputIndex: ResponseOutputIndex) {}
 
@@ -28,6 +54,11 @@ export class ResponseText {
       throw new ResponseTextError();
     }
     const delta = done ? text.slice(previous.text.length) : text;
+    if (kind === 'text' || kind === 'refusal') {
+      if (!this.#parts.has(key)) this.#offsets.set(key, this.#textLength);
+      else if (delta && this.#offsets.get(key)! + previous.text.length !== this.#textLength) this.#offsets.delete(key);
+      this.#textLength += delta.length;
+    }
     this.#parts.set(key, { text: done ? text : previous.text + text, done });
     if (kind === 'text' && this.#leadingText !== undefined) {
       const buffered = this.#leadingText + delta;
@@ -69,7 +100,11 @@ export class ResponseText {
     if (item.type === 'reasoning') this.#active.set('reasoning', index);
     if (!completed) return;
     if (Array.isArray(item.content)) for (const [partIndex, part] of item.content.entries()) {
-      if (part?.type === 'output_text' && typeof part.text === 'string') this.#part('text', index, partIndex, part.text, true, append);
+      if (part?.type === 'output_text' && typeof part.text === 'string') {
+        this.#part('text', index, partIndex, part.text, true, append);
+        if (Array.isArray(part.annotations)) for (const [ordinal, value] of part.annotations.entries())
+          this.annotation(index, partIndex, ordinal, value);
+      }
       if (part?.type === 'refusal' && typeof part.refusal === 'string') this.#part('refusal', index, partIndex, part.refusal, true, append);
       if (part?.type === 'reasoning_text' && typeof part.text === 'string') this.#part('reasoning', index, partIndex, part.text, true, append);
     }

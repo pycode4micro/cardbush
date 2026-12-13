@@ -58,7 +58,7 @@ module.exports = async ({ run, until, window: win, root, click }) => {
   assert.doesNotMatch(await run('document.body.innerText'), /\bTeams\b|Agent Profiles/);
   assert.match(await run('document.body.innerText'), /清理应用缓存/);
   await run("Array.from(document.querySelectorAll('summary')).find(node => node.textContent === '存储清单').click()");
-  await until("document.querySelector('.storage-inventory-list')?.textContent.includes('子 Agent 注册')");
+  await until("document.querySelector('.storage-inventory-list strong')?.textContent === views.uiText('zh')('storage.category.registeredAgents')");
   await run(`
     const maintenanceRow = title => Array.from(document.querySelectorAll('.maintenance-action-row'))
       .find(row => row.querySelector('strong')?.textContent === title);
@@ -108,7 +108,7 @@ module.exports = async ({ run, until, window: win, root, click }) => {
   await until("document.body.innerText.includes('Restore bundled runtime assets')");
   assert.match(await run('document.body.innerText'), /Also clear browser cookies/);
   await run("Array.from(document.querySelectorAll('summary')).find(node => node.textContent === 'Storage inventory').parentElement.open = true");
-  await until("document.querySelector('.storage-inventory-list')?.textContent.includes('Registered subagents')");
+  await until("document.querySelector('.storage-inventory-list strong')?.textContent === views.uiText('en')('storage.category.registeredAgents')");
   assert.equal(await run("document.querySelector('.storage-inventory-list').scrollWidth <= document.querySelector('.storage-inventory-list').clientWidth + 1"), true);
   await run("document.querySelector('.runtime-asset-reset-panel').closest('details').open = true");
   await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');

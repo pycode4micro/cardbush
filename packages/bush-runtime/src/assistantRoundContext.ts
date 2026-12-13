@@ -1,3 +1,4 @@
+import { roundCapabilities } from './hostAgentContext.js';
 import { randomUUID } from 'node:crypto';
 import {
   AGENT_CORE_POLICY, DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS,
@@ -48,7 +49,7 @@ export async function assistantRoundRequest(deps: AssistantRoundServices, round:
   const messages = await assembleMessages(deps, round);
   signal.throwIfAborted();
   return { ...parent, protocol: 'bush.model_request.v1', requestId, messages, tools: roundTools,
-    requestCapabilities: { vision: parent.requestCapabilities?.vision === true, interactiveRequests: false },
+    requestCapabilities: { ...roundCapabilities(parent, roundTools), interactiveRequests: false },
     metadata: { ...parent.metadata, personalAssistant: true } };
 }
 

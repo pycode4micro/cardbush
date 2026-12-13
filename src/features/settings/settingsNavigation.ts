@@ -19,7 +19,9 @@ export const settingsLabels: Record<VisibleSettingsSection, LocalizedText> = {
   mcp: 'appCenterModel.plugins',
   browser: 'settingsNavigation.browser',
   'computer-use': 'settingsNavigation.computerUse',
-  runtime: 'settingsNavigation.runtime',
+  runtime: 'sandboxSettingsPanel.commandSandbox',
+  terminal: 'settingsView.defaultTerminal',
+  'plugin-runtimes': 'pluginRuntimes.title',
   proxy: 'pluginManagementPanel.networkProxy',
   cache: 'settingsNavigation.dataMaintenance',
   diagnostics: 'settingsNavigation.diagnosticsAbout',
@@ -39,13 +41,15 @@ export const settingsDescriptions: Record<VisibleSettingsSection, LocalizedText>
   mcp: 'settingsNavigation.managePluginsSkillsAndAppConnections',
   browser: 'settingsNavigation.configureTheStartPageAndBrowserUse',
   'computer-use': 'settingsNavigation.manageDesktopControlScreenshotsAndUserInput',
-  runtime: 'settingsNavigation.checkAndInstallTheSandboxManageCommand',
+  runtime: 'settingsDirectory.sandboxDescription',
+  terminal: 'settingsView.chooseTheEmbeddedTerminalShellAgentTools',
+  'plugin-runtimes': 'pluginRuntimes.description',
   proxy: 'settingsNavigation.manageConnectionsForModelsThePluginMarketplace',
   cache: 'settingsNavigation.restoreArchivedItemsAndManageDataLogs',
   diagnostics: 'settingsNavigation.checkRuntimeHealthVersionAndEnvironmentInformation',
 };
 
-export type SettingsCategoryId = 'preferences' | 'personal' | 'connections' | 'tools' | 'data';
+export type SettingsCategoryId = 'preferences' | 'personal' | 'connections' | 'tools' | 'environment' | 'data';
 export type SettingsPage = 'overview' | SettingsCategoryId | SettingsSection;
 export type SettingsCategory = {
   id: SettingsCategoryId; label: MessageKey; description: MessageKey; sections: VisibleSettingsSection[];
@@ -56,19 +60,22 @@ export const settingsNavigationGroups: SettingsCategory[] = [
   { id: 'personal', label: 'settingsNavigation.personalization', description: 'settingsDirectory.personalDescription',
     sections: ['appearance', 'profile', 'summary_for_user'] },
   { id: 'connections', label: 'settingsDirectory.connections', description: 'settingsDirectory.connectionsDescription',
-    sections: ['models', 'mcp', 'ssh', 'proxy'] },
+    sections: ['models', 'ssh', 'proxy'] },
   { id: 'tools', label: 'settingsDirectory.tools', description: 'settingsDirectory.toolsDescription',
-    sections: ['browser', 'computer-use', 'runtime'] },
+    sections: ['mcp', 'browser', 'computer-use'] },
+  { id: 'environment', label: 'settingsNavigation.runtime', description: 'settingsDirectory.environmentDescription',
+    sections: ['runtime', 'terminal', 'plugin-runtimes'] },
   { id: 'data', label: 'settingsDirectory.data', description: 'settingsDirectory.dataDescription',
     sections: ['usage', 'cache', 'diagnostics'] },
 ];
 
-export function settingsDestination(page: SettingsPage) {
+export function settingsDestination(page: SettingsPage, groups = settingsNavigationGroups) {
   if (page === 'overview') return {};
-  const category = settingsNavigationGroups.find(group => group.id === page);
+  const category = groups.find(group => group.id === page);
   if (category) return { category };
   const section = visibleSettingsSection(page as SettingsSection);
-  return { section, category: settingsNavigationGroups.find(group => group.sections.includes(section)) };
+  const owner = groups.find(group => group.sections.includes(section));
+  return owner ? { section, category: owner } : {};
 }
 
 const keywords: Record<VisibleSettingsSection, MessageKey> = {
@@ -85,7 +92,9 @@ const keywords: Record<VisibleSettingsSection, MessageKey> = {
   mcp: 'settingsKeywords.chrome_mcp_skills_marketplace_accounts_oauth_search',
   browser: 'settingsKeywords.browser_use_chrome_edge_google_browser_home',
   'computer-use': 'settingsKeywords.computer_desktop_screenshot_pointer',
-  runtime: 'settingsKeywords.powershell_wsl_bash_sandbox_install_permissions_terminal',
+  runtime: 'settingsKeywords.sandbox',
+  terminal: 'settingsKeywords.terminal',
+  'plugin-runtimes': 'settingsKeywords.pluginRuntimes',
   proxy: 'settingsKeywords.mcp_http_https_socks_no_proxy_proxy',
   cache: 'settingsKeywords.archive_archived_chats_projects_cache_history_logs',
   diagnostics: 'settingsKeywords.runtime_product_host_version_about_health',

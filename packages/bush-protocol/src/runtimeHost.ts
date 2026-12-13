@@ -124,6 +124,7 @@ const segmentCompletedPayloadSchema = segmentIdentitySchema.extend({
 });
 
 const toolIdentitySchema = z.object({
+  hosted: z.literal(true).optional(),
   toolCallId: z.string().min(1),
   toolName: z.string().min(1),
   ordinal: z.number().int().nonnegative(),

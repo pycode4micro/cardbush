@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { webCitationSchema } from './webSearch.js';
 
 import { MESSAGE_ATTACHMENT_LIMIT } from "./fileTransfer.js";
 import { toolDefinitionSchema } from "./tool.js";
@@ -53,6 +54,7 @@ const assistantModelMessageSchema = z.object({
   content: z.string(),
   reasoningContent: z.string().optional(),
   providerReplay: modelReplayStateSchema.optional(),
+  webCitations: z.array(webCitationSchema).optional(),
   toolCalls: z
     .array(
       z.object({
@@ -83,6 +85,7 @@ export type ModelMessage = z.infer<typeof modelMessageSchema>;
 export const requestCapabilitiesSchema = z.object({
   vision: z.boolean().default(false),
   interactiveRequests: z.boolean().default(false),
+  webSearch: z.boolean().optional(),
 });
 
 export type RequestCapabilities = z.infer<typeof requestCapabilitiesSchema>;
@@ -252,6 +255,12 @@ export const modelEventSchema = z.discriminatedUnion("kind", [
     argumentsDelta: z.string().optional(),
   }),
   eventBaseSchema.extend({
+    kind: z.literal("hosted_tool"),
+    name: z.literal("web_search"),
+    index: z.number().int().nonnegative(),
+    status: z.enum(["running", "completed", "failed"]),
+  }),
+  eventBaseSchema.extend({
     kind: z.literal("usage"),
     inputTokens: z.number().int().nonnegative().optional(),
     outputTokens: z.number().int().nonnegative().optional(),
@@ -264,6 +273,7 @@ export const modelEventSchema = z.discriminatedUnion("kind", [
     // for execution. Absent evidence means no truncated batch may be run.
     completedToolCallIndices: z.array(z.number().int().nonnegative()).optional(),
     providerReplay: modelReplayDataSchema.optional(),
+    webCitations: z.array(webCitationSchema).optional(),
   }),
   eventBaseSchema.extend({
     kind: z.literal("response_failed"),

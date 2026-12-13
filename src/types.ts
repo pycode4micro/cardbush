@@ -23,6 +23,8 @@ export type SettingsSection =
   | 'browser'
   | 'computer-use'
   | 'runtime'
+  | 'terminal'
+  | 'plugin-runtimes'
   | 'ssh'
   | 'proxy'
   | 'subagents'
@@ -124,7 +126,6 @@ export interface BackendCapabilities {
   contextWindowUsage: boolean;
   capabilityDiscovery: boolean;
   workspaceChanges: boolean;
-  sessionTurnHistory: boolean;
   sessionActivityOrdering: boolean;
   agentVisualScenes: boolean;
   browserCookiePersistence: boolean;

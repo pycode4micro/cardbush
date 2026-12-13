@@ -8,6 +8,7 @@ import {
   type ModelReplayData,
   type ModelReplayState,
   type ToolCall,
+  type WebCitation,
 } from "@cardbush/bush-protocol";
 
 import { createHash } from 'node:crypto';
@@ -33,6 +34,7 @@ export interface CompletedModelRound {
   finishReason?: string;
   usage: ModelRoundUsage;
   providerReplay?: ModelReplayState;
+  webCitations?: WebCitation[];
 }
 
 export interface FailedModelRound {
@@ -103,6 +105,7 @@ export async function executeModelRound(
   let completed = false;
   let providerResponseId: string | undefined;
   let providerReplay: ModelReplayData | undefined;
+  let webCitations: WebCitation[] | undefined;
   let failure: Extract<ModelEvent, { kind: "response_failed" }> | undefined;
   let lastSequence = -1;
   const usage: ModelRoundUsage = {};
@@ -168,6 +171,7 @@ export async function executeModelRound(
         finishReason = event.finishReason;
         completedToolCallIndices = event.completedToolCallIndices;
         providerReplay = event.providerReplay;
+        webCitations = event.webCitations;
         break;
       case "response_failed":
         failure = event;
@@ -228,6 +232,7 @@ export async function executeModelRound(
     toolCalls,
     finishReason,
     usage,
+    ...(webCitations?.length ? { webCitations } : {}),
     ...(replay ? {
       providerReplay: {
         ...structuredClone(replay),

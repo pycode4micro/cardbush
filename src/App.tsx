@@ -2268,7 +2268,6 @@ function CardbushApp() {
                 }
                 skills={chat.skills}
                 disabledSkillNames={disabledSkillNames}
-                turnHistoryAvailable={backendCapabilities.sessionTurnHistory}
                 subagentObservabilityAvailable={
                   backendCapabilities.subagentObservability &&
                   backendCapabilities.subagentObservabilityProtocol ===

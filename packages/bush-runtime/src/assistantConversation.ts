@@ -12,7 +12,7 @@ import { assistantPublishedReportContent } from './assistantModelHistory.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import type { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import type { PredicateObservation } from './eventPredicate.js';
-import { applyWebhookTurnPolicy, capPermissionMode, botContextMessage, createTurnTimeContext, promptModelContent, type BotContext } from '@cardbush/bush-protocol';
+import { applyWebhookTurnPolicy, capPermissionMode, botContextMessage, createTurnTimeContext, promptModelContent, withWebCitations, type BotContext } from '@cardbush/bush-protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { assistantConversationRequestSchema, conversationEntrySchema, isAssistantPageMessage, assistantPageInputSchema, assistantPageTool, PERSONAL_ASSISTANT_SESSION,
@@ -864,6 +864,8 @@ export class AssistantConversation {
       const roundTools = closing ? [] : modelTools;
       let request: ModelRequest;
       let result: Awaited<ReturnType<typeof executeBufferedModelRound>>;
+      const hosted = new Set<string>();
+      const clearHosted = () => { for (const id of hosted) directTools.cancel(id); hosted.clear(); };
       let attemptNumber = 1, providerInputSequence: number | undefined;
       try {
         await consumeGuidance();
@@ -883,7 +885,18 @@ export class AssistantConversation {
           return executeBufferedModelRound(this.deps.provider, request, {
             signal: attempt, wait: this.deps.wait, reservedToolCallIds: history.toolCallIds(),
             retryEmpty: () => !published,
-            onRetry: status => { if (!attempt.aborted) this.retry = status; },
+            onHostedTool: event => {
+              const id = request.requestId + ':hosted:' + event.index;
+              if (event.status === 'running') {
+                hosted.add(id);
+                directTools.start(id, event.name);
+              } else {
+                hosted.delete(id);
+                if (event.status === 'completed') directTools.finish(id);
+                else directTools.cancel(id);
+              }
+            },
+            onRetry: status => { clearHosted(); if (!attempt.aborted) this.retry = status; },
             ...(cacheTrace ? {
               onAttempt: number => { attemptNumber = number; providerInputSequence = undefined; },
               onInputProjection: projection => {
@@ -898,7 +911,7 @@ export class AssistantConversation {
         signal.throwIfAborted();
         if (closing) return { reason: 'tool_round_limit', reportUnavailable: true };
         throw error;
-      }
+      } finally { clearHosted(); }
       signal.throwIfAborted();
       if (result.usage.inputTokens !== undefined) cacheTrace?.append({ kind: 'model_request_usage', payload: {
         ...result.usage, inputTokens: result.usage.inputTokens, round: round + 1, attempt: attemptNumber,
@@ -942,7 +955,9 @@ export class AssistantConversation {
         this.completionTurn = undefined;
         if (text) {
           const replyId = reportId ? reportReplyId(reportId) : `text-${randomUUID()}`;
-          const reply = spoken ? { content: text } : assistantReplyReference(text, evidence);
+          const linked = withWebCitations(result.text, result.webCitations).trim();
+          const reply = spoken ? { content: text } : assistantReplyReference(
+            conversationEntrySchema.shape.content.safeParse(linked).success ? linked : text, evidence);
           publish({ id: replyId, role: 'assistant', ...reply, createdAt: new Date().toISOString(), source: spoken ? 'voice' : 'text', visibility: 'conversation', ...(spoken ? { voiceMode: 'chained' as const } : {}) });
           this.replyExpression = expression ? { mood: expression, replyId, expiresAt: Date.now() + 6000 } : undefined;
         }

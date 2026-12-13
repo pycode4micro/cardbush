@@ -35,6 +35,8 @@ const expectedSections = [
   'browser',
   'computer-use',
   'runtime',
+  'terminal',
+  'plugin-runtimes',
   'ssh',
   'proxy',
   'mcp',
@@ -81,9 +83,15 @@ assert.match(app, /settings\.guidance\?\.deliveryMode === 'immediate'/);
 assert.match(navigation, /profile: 'settingsNavigation.personalization'/);
 assertUiMessage(navigation, 'settingsNavigation.personalization', { zh: '个性化', en: 'Personalization' });
 assert.match(directory, /personal: SlidersHorizontal/);
+assert.match(navigationBlock, /id: 'connections'[^]*?sections: \['models', 'ssh', 'proxy'\]/);
+assert.match(navigationBlock, /id: 'tools'[^]*?sections: \['mcp', 'browser', 'computer-use'\]/);
+assert.match(navigationBlock, /id: 'environment'[^]*?sections: \['runtime', 'terminal', 'plugin-runtimes'\]/);
 const runtimePanel = settings.match(
   /if \(effectiveSection === 'runtime'\)[\s\S]*?if \(effectiveSection === 'proxy'\)/,
 )?.[0] ?? '';
+assert.match(runtimePanel, /'runtime'\) return <SandboxSettingsPanel/);
+assert.match(runtimePanel, /'terminal'\) return <TerminalSettingsPanel/);
+assert.match(runtimePanel, /'plugin-runtimes'\) return <PluginRuntimeSettings/);
 assert.match(generalPanel, /name="language-mode"/);
 assert.doesNotMatch(runtimePanel, /name="guidance-delivery-mode"/);
 assert.match(profilePanel, /<ConversationStyleSettings/);

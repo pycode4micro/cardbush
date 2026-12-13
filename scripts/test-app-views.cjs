@@ -744,7 +744,7 @@ runElectronFixture(app, async () => {
         availableProjects: [{ id: 'project', title: 'Fixture project', rootPath: 'D:/fixture' }],
         projectContext: '', messages: [], activeGoal: null, goalAvailable: false,
         goalCancelling: false, goalWaiting: false, changeReports: [], skills: [], disabledSkillNames: new Set(),
-        visualInputAvailable: false, visualInputEnabled: false, turnHistoryAvailable: false,
+        visualInputAvailable: false, visualInputEnabled: false,
         subagentObservabilityAvailable: false, shadowAvailable: false, shadowAccentColor: '#999999',
         shadowThemeVariables: {}, thinkingVisible: false, guidanceDeliveryMode: 'queue',
         loading: true, historyLoading: false, sending: false, stopping: false, activeTurnId: '',

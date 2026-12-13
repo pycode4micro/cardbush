@@ -1,0 +1,55 @@
+.settings-shell .plugin-runtimes {
+  container: runtime-settings / inline-size;
+  --runtime-control-height: 34px;
+  --runtime-column-gap: clamp(16px, 3cqi, 32px);
+}
+.settings-shell .plugin-runtimes .settings-card-body { padding: 0; }
+.runtime-versions { font-size: calc(13px * var(--ui-font-scale, 1)); }
+.runtime-columns, .runtime-row {
+  display: grid;
+  grid-template-columns: minmax(84px, .38fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px var(--runtime-column-gap);
+  align-items: center;
+}
+.runtime-columns, .runtime-column-label, .runtime-unset, .runtime-row > small {
+  color: var(--text-soft);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-weight: 400;
+}
+.runtime-columns { padding-bottom: 10px; }
+.runtime-row { border-top: 1px solid var(--border); padding-block: 14px; }
+.runtime-row:last-child { padding-bottom: 0; }
+.runtime-row > strong { font-weight: 570; }
+.runtime-row > small, .runtime-input-error { grid-column: 1 / -1; }
+.runtime-input-error { color: var(--danger); }
+.runtime-column-label { display: none; }
+.runtime-control {
+  min-inline-size: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px 8px;
+}
+.settings-shell .runtime-control :is(.settings-field, .settings-dropdown) { min-width: 0; }
+.settings-shell .runtime-control :is(.settings-field input, .settings-dropdown-trigger, .secondary-button) {
+  min-height: var(--runtime-control-height);
+  box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
+}
+.settings-shell .runtime-control .settings-field input { width: 100%; }
+.runtime-control .runtime-unset { grid-column: 1 / -1; }
+@container runtime-settings (width < 720px) {
+  .runtime-columns { display: none; }
+  .runtime-row { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .runtime-columns + .runtime-row { border-top: 0; padding-top: 0; }
+  .runtime-row > strong, .runtime-column-label { grid-column: 1 / -1; }
+  .runtime-column-label { display: block; }
+  .runtime-control .settings-field { display: contents; }
+  .runtime-control .settings-field input { grid-column: 1; }
+}
+@container runtime-settings (width < 580px) {
+  .runtime-row { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
+}
+@container runtime-settings (width < 290px) {
+  .runtime-control { grid-template-columns: minmax(0, 1fr); }
+}

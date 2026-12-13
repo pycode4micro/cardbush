@@ -1,4 +1,4 @@
-import { readUserPrompt, promptContextMetadata } from '@cardbush/bush-protocol';
+import { readUserPrompt, promptContextMetadata, withWebCitations } from '@cardbush/bush-protocol';
 import type {
   SessionMessage as RuntimeSessionMessage,
   SessionSnapshot as RuntimeSessionSnapshot,
@@ -195,7 +195,8 @@ export function projectRuntimeSessionMessage(
     id: message.messageId,
     messageId: message.messageId,
     role,
-    content: prompt?.text ?? message.message.content,
+    content: message.message.role === 'assistant' ? withWebCitations(message.message.content, message.message.webCitations)
+      : prompt?.text ?? message.message.content,
     conversationId: sessionId,
     turnId: message.turnId,
     createdAt: message.createdAt,

@@ -13,13 +13,14 @@ export interface StoredImageRecovery {
 
 /** Store output items and replay evidence without response anchors or credentials. */
 export function responsesReplayData(response: Response, toolSearchMode?: ResponsesToolSearchMode,
-  compatibilityMode = false, hasStreamedReasoning = false, storedImageRecovery?: StoredImageRecovery): ModelReplayData | undefined {
+  compatibilityMode = false, hasStreamedReasoning = false, storedImageRecovery?: StoredImageRecovery, webSearchRejected = false): ModelReplayData | undefined {
   const items = Array.isArray(response.output) && response.output.every(isReplayItem) ? response.output : [];
   // Retain provenance even when a compatible stream sends reasoning before an
   // empty or unsupported terminal snapshot. There are no items to replay then.
-  if (!items.length && !toolSearchMode && !compatibilityMode && !hasStreamedReasoning && !storedImageRecovery) return undefined;
+  if (!items.length && !toolSearchMode && !compatibilityMode && !hasStreamedReasoning && !storedImageRecovery && !webSearchRejected) return undefined;
   return { format: REPLAY_FORMAT, data: { items: structuredClone(items),
     ...(compatibilityMode ? { compatibilityMode: true } : {}),
+    ...(webSearchRejected ? { webSearchRejected: true } : {}),
     ...(storedImageRecovery ? { storedImageRecovery } : {}),
     ...(toolSearchMode ? { toolSearchMode } : {}) } };
 }
@@ -42,6 +43,11 @@ export function historicalCompatibilityMode(request: ModelRequest): boolean {
   return request.messages.some(message => message.role === "assistant" &&
     message.providerReplay?.format === REPLAY_FORMAT && modelReplayMatches(message, request) &&
     message.providerReplay.data.compatibilityMode === true);
+}
+
+export function historicalWebSearchRejection(request: ModelRequest): boolean {
+  return request.messages.some(message => message.role === 'assistant' && message.providerReplay?.format === REPLAY_FORMAT &&
+    message.providerReplay.data.webSearchRejected === true && modelReplayMatches(message, request));
 }
 
 export function canProjectResponsesReasoningText(
@@ -127,11 +133,16 @@ export function clientToolSearchArguments(item: { arguments: unknown }): string 
 }
 
 type ReplayItem = Extract<Response["output"][number],
-  { type: "message" | "reasoning" | "function_call" | "tool_search_call" }>;
+  { type: "message" | "reasoning" | "function_call" | "tool_search_call" | "web_search_call" }>;
 
 function isReplayItem(value: unknown): value is ReplayItem {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
+  if (item.type === 'web_search_call') {
+    const action = item.action as { type?: unknown } | undefined;
+    return typeof item.id === 'string' && !!item.id && (item.status === 'completed' || item.status === 'failed') &&
+      ['search', 'open_page', 'find_in_page'].includes(String(action?.type));
+  }
   if (item.type === "tool_search_call") return isClientToolSearchCall(item);
   if (item.type === "reasoning") {
     return typeof item.id === "string" && Array.isArray(item.summary);

@@ -118,7 +118,7 @@ import type {
   ThemeMode,
 } from '../../types';
 import { recordUiPerformanceMetric } from '../../shared/uiPerformanceTrace';
-import { cssEscape } from '../../shared/cssEscape';
+import { scrollToTurnMessage } from './quickContextIndex';
 import { observeWindowScrollDiagnostics, windowScrollDiagnosticsActive } from './windowScrollDiagnostics';
 import { scrollDebug, scrollDebugEnabled } from './scrollDebug';
 import {
@@ -168,7 +168,6 @@ export function ChatPanel({
   changeReports,
   skills,
   disabledSkillNames,
-  turnHistoryAvailable,
   subagentObservabilityAvailable,
   shadowAvailable,
   shadowAccentColor,
@@ -276,7 +275,6 @@ export function ChatPanel({
   changeReports: ConversationChangeReport[];
   skills: SkillSummary[];
   disabledSkillNames: Set<string>;
-  turnHistoryAvailable: boolean;
   subagentObservabilityAvailable: boolean;
   shadowAvailable: boolean;
   shadowAccentColor: string;
@@ -1714,11 +1712,7 @@ export function ChatPanel({
       if (historyPages?.hasMore && !historyPages.loadingOlder && !historyPages.historyError) void loadEarlier();
       return;
     }
-    const target = scroller.querySelector<HTMLElement>(`[data-message-id="${cssEscape(message.id)}"]`);
-    if (!target) return;
-    markUserDetachedFromBottom('turn-navigation');
-    const position = scroller.scrollTop + target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-    scroller.scrollTo({ top: Math.max(0, position - 16), behavior: 'instant' });
+    if (!scrollToTurnMessage(scroller, message.id, markUserDetachedFromBottom)) return;
     scroller.focus({ preventScroll: true });
     lastScrollTopRef.current = scroller.scrollTop;
     onTurnLocated?.();
@@ -2120,7 +2114,7 @@ export function ChatPanel({
             language={language}
             messages={renderMessages}
             sessionId={activeConversationId}
-            turnHistoryAvailable={turnHistoryAvailable}
+            onBeforeJump={markUserDetachedFromBottom}
             hasEarlier={historyPages?.hasMore}
             loadingEarlier={historyPages?.loadingOlder}
             onLoadEarlier={loadEarlier}

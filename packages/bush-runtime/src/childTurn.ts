@@ -6,6 +6,7 @@ import {
   individuationPreferenceText,
   DEFAULT_CHILD_AGENT_DISABLED_TOOLS,
   modelMessageSchema,
+  withWebCitations,
   runtimeProviderBindingRefSchema,
   reasoningEffortSchema,
   capPermissionMode,
@@ -220,6 +221,7 @@ export function buildChildTurnRequest(input: {
     reasoningEffort: settings.reasoning_effort ?? (modelPolicy ? modelPolicy.reasoningEffort : parentRequest.reasoningEffort),
     requestCapabilities: {
       vision: parentRequest.requestCapabilities?.vision ?? false,
+      ...(parentRequest.requestCapabilities?.webSearch === false ? { webSearch: false } : {}),
       interactiveRequests: false,
     },
     permissionMode,
@@ -277,7 +279,8 @@ export function resolveChildTurn(
   const finalMessage = committed?.messages.find(
     (message) => message.messageId === finalMessageId,
   )?.message;
-  const finalResponse = finalMessage?.role === "assistant" ? finalMessage.content : "";
+  const finalResponse = finalMessage?.role === "assistant"
+    ? withWebCitations(finalMessage.content, finalMessage.webCitations) : "";
   let errorMessage = status === "completed"
     ? ""
     : String(result.terminal.payload.reason || "child_turn_failed");

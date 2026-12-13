@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { ModelEvent, RuntimeEvent, ToolCall } from "@cardbush/bush-protocol";
+import { withWebCitations, type WebCitation, type ModelEvent, type RuntimeEvent, type ToolCall } from "@cardbush/bush-protocol";
 import { FileEditPreviewProjector } from './fileEditPreviewProjector.js';
 
 import type {
@@ -46,6 +46,7 @@ export class RuntimeEventProjector {
   #reasoningContent = "";
   #finalResponse: boolean | undefined;
   #lastAssistantSegment?: ActiveSegment;
+  readonly #hosted = new Map<number, { hosted: true; toolCallId: string; toolName: string; ordinal: number; assistantMessageId: string }>();
 
   constructor(
     eventLog: InMemoryRuntimeEventLog,
@@ -89,10 +90,27 @@ export class RuntimeEventProjector {
         return this.#appendDelta("reasoning", event.delta);
       case "text_delta":
         return this.#appendDelta("assistant", event.delta);
+      case 'hosted_tool': {
+        // Display a provider receipt without manufacturing a function call or local tool result.
+        const payload = this.#hosted.get(event.index) ?? { hosted: true as const, toolCallId: this.#messageId + ':hosted:' + event.index,
+          toolName: event.name, ordinal: event.index, assistantMessageId: this.#messageId };
+        const events = this.flush();
+        if (!this.#hosted.has(event.index)) {
+          this.#hosted.set(event.index, payload);
+          events.push(this.#eventLog.append(this.#identity, { kind: 'tool_running', payload }));
+        }
+        if (event.status !== 'running') {
+          this.#hosted.delete(event.index);
+          events.push(this.#eventLog.append(this.#identity, event.status === 'completed'
+            ? { kind: 'tool_returned', payload }
+            : { kind: 'tool_failed', payload: { ...payload, error: { kind: 'tool', code: 'hosted_search_failed', message: 'hosted_search_failed', details: {} } } }));
+        }
+        return events;
+      }
       case "response_completed":
-        return this.completeOpenSegment();
+        return [...this.cancelHosted(), ...this.completeOpenSegment(event.webCitations)];
       case "response_failed":
-        return [...this.finishFileEdits(), ...this.completeOpenSegment()];
+        return [...this.cancelHosted(), ...this.finishFileEdits(), ...this.completeOpenSegment()];
       case "response_started":
       case "usage":
         return this.flush();
@@ -114,7 +132,14 @@ export class RuntimeEventProjector {
     }
   }
 
-  completeOpenSegment(): RuntimeEvent[] {
+  cancelHosted(): RuntimeEvent[] {
+    const events = [...this.#hosted.values()].map(payload => this.#eventLog.append(this.#identity,
+      { kind: 'tool_cancelled', payload: { ...payload, reason: 'provider_interrupted' } }));
+    this.#hosted.clear();
+    return events;
+  }
+
+  completeOpenSegment(citations?: WebCitation[]): RuntimeEvent[] {
     const events = this.flush();
     if (!this.#active) return [];
     const active = this.#active;
@@ -127,7 +152,9 @@ export class RuntimeEventProjector {
           messageId: this.#messageId,
           segmentId: active.segmentId,
           ordinal: active.ordinal,
-          content: active.content,
+          content: active.channel === 'assistant'
+            ? withWebCitations(active.content, citations, this.#assistantContent.length - active.content.length)
+            : active.content,
           ...(active.channel === 'assistant' && this.#finalResponse !== undefined ? { finalResponse: this.#finalResponse } : {}),
         },
       } as const),
@@ -136,15 +163,15 @@ export class RuntimeEventProjector {
 
   finishFileEdits(accepted: readonly ToolCall[] = []): RuntimeEvent[] { return this.#fileEdits.finish(accepted); }
 
-  appendAssistantText(content: string): RuntimeEvent[] {
+  appendAssistantText(content: string, citations?: WebCitation[]): RuntimeEvent[] {
     const events = this.#appendDelta("assistant", content);
-    events.push(...this.completeOpenSegment());
+    events.push(...this.completeOpenSegment(citations));
     return events;
   }
 
   /** Seal visible partial output as process text, never as a final answer. */
   interrupt(): RuntimeEvent[] {
-    const discarded = this.finishFileEdits();
+    const discarded = [...this.cancelHosted(), ...this.finishFileEdits()];
     const activeAssistant = this.#active?.channel === 'assistant';
     this.#finalResponse = false;
     const events = [...discarded, ...this.completeOpenSegment()];

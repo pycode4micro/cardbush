@@ -12,8 +12,8 @@ const quickContextSource = readSourceFile(
   path.join(process.cwd(), 'src', 'features', 'chat', 'QuickContextRail.tsx'),
   'utf8',
 );
-const backendApiSource = readSourceFile(
-  path.join(process.cwd(), 'src', 'backend', 'api.ts'),
+const navigationSource = readSourceFile(
+  path.join(process.cwd(), 'src', 'features', 'chat', 'quickContextIndex.ts'),
   'utf8',
 );
 const chatScrollSource = readSourceFile(
@@ -210,71 +210,23 @@ assert.match(
   /scroller\.addEventListener\('scroll', updateVisibleTurn/,
   'The context rail must follow viewport scrolling',
 );
-assert.match(
-  quickContextSource,
-  /const jumpToSelectedTurn = \(\) => \{[\s\S]*?data-message-id[\s\S]*?scroller\.scrollTo\([\s\S]*?behavior:/,
-  'Turn details must provide a real jump back to the source message',
-);
-assertUiMessage(quickContextSource, 'quickContextRail.jumpToTurn', { zh: '跳转到该轮', en: 'Jump to turn' });
+assert.match(quickContextSource, /onChoose=\{jumpToTurn\}[\s\S]*onClick=\{\(\) => onChoose\(message\)\}/);
+assert.match(quickContextSource, /scrollToTurnMessage\(scroller, message.id, onBeforeJump\)/);
+assert.match(navigationSource, /data-message-id[\s\S]*beforeJump\?\.\('turn-navigation'\)[\s\S]*scroller\.scrollTo\([\s\S]*behavior: 'instant'/);
+assert.match(appSource, /onBeforeJump=\{markUserDetachedFromBottom\}/, 'reading another turn cancels pending auto-follow');
+assertUiMessage(quickContextSource, 'quickContextRail.navigationHelp', {
+  zh: '滚轮浏览轮次。按上下方向键选择，Home 和 End 到达首尾，点击或按回车直接跳转。',
+  en: 'Scroll to browse turns. Choose with Up or Down, use Home or End to reach either end, then click or press Enter to jump.',
+});
 const contextRailStyles = styles.slice(
   styles.indexOf('.quick-context-rail {'),
   styles.indexOf('.quick-context-pre-test-header {'),
 );
-assert.match(
-  contextRailStyles,
-  /\.quick-context-popovers\s*\{[\s\S]*?--quick-context-bottom-inset/,
-  'Context previews must share the measured composer boundary',
-);
-assert.doesNotMatch(
-  contextRailStyles,
-  /100vw|58vh/,
-  'Preview sizes must use the conversation region, not the entire window across an inspector',
-);
-assert.match(
-  contextRailStyles,
-  /max-height:\s*min\(460px, 100%\)/,
-  'A short conversation must bound the preview height',
-);
-assert.match(
-  contextRailStyles,
-  /\.quick-context-turn\s*\{[\s\S]*?min-height:\s*0;[\s\S]*?overflow-y:\s*auto/,
-  'Preview content must shrink and scroll without clipping its header or footer',
-);
-assert.match(
-  contextRailStyles,
-  /\.quick-context-panel\s*\{[^}]*top:\s*50%;[^}]*transform:\s*translateY\(-50%\)/,
-  'Turn previews must stay centered inside the conversation area above the composer',
-);
-assert.match(
-  quickContextSource,
-  /fetchSessionTurnMessages\(\{[\s\S]*?sessionId,[\s\S]*?messageId: turn\.serverMessageId/,
-  'Quick Turn details must fetch the complete committed Turn instead of a truncated message window',
-);
-assert.doesNotMatch(
-  quickContextSource,
-  /fetchSessionMessageWindow|after:\s*12/,
-  'Quick Turn details must not depend on a fixed-size message window',
-);
-assert.match(
-  readSourceFile(path.resolve('src/features/chat/quickContextIndex.ts'), 'utf8'),
-  /function quickTurnPreviewMessages[\s\S]*?message\.role === 'user'[\s\S]*?!isContextGuidance[\s\S]*?transcript_kind === 'assistant_final'[\s\S]*?\.reverse\(\)\.find/,
-  'Quick Turn details must render the user request and protocol-marked final assistant reply, with a legacy fallback',
-);
-assert.match(
-  quickContextSource,
-  /previewMessages\.map\(\(message\)[\s\S]*?<MarkdownContent content=\{message\.content\}/,
-  'Quick Turn details must reuse the main chat Markdown renderer for the compact final projection',
-);
-assert.doesNotMatch(
-  quickContextSource,
-  /selectedTurnMessages\.map\(/,
-  'Quick Turn details must not render raw tool and intermediate-loop messages',
-);
-assert.match(
-  backendApiSource,
-  /export async function fetchSessionTurnMessages[\s\S]*?snapshot\?\.turns\.find[\s\S]*?projectRuntimeTurnMessages/,
-  'The backend must project the complete stored Turn through the standard chat projection protocol',
-);
+assert.doesNotMatch(contextRailStyles, /quick-context-(?:panel|popovers|message)|100vw|58vh/, 'rail stays in the conversation with no overlay');
+assert.match(contextRailStyles, /@container quick-context \(width < 600px\)[\s\S]*?display: none/, 'hide when the reading pane is too narrow');
+assert.doesNotMatch(quickContextSource, /HoverPreview|role="dialog"|aria-haspopup|aria-expanded|fetchSession(?:TurnMessages|MessageWindow)|backend\/api/,
+  'a tick is a local navigation button without a second conversation or history request');
+assert.match(navigationSource, /message.role !== 'user' \|\| isTurnGuidanceMessage\(message\)/, 'only source prompts are targets');
 assert.doesNotMatch(
   quickContextSource,
   /filter\(\(message\) => message\.role === 'user'\)\.slice\(/,
@@ -296,8 +248,7 @@ assert.match(
   'Rail scrolling uses native wheel motion without blocking the browser default',
 );
 assert.match(quickContextSource,/event.stopPropagation\(\)/,'Rail browsing cannot scroll the conversation underneath');
-assert.match(quickContextSource,/requestIdleCallback\(read/,'Hover excerpts are read lazily after painting');
-assert.match(quickContextSource,/cancelIdleCallback\(idle\)/,'Cancelled hover work is disposed');
+assert.doesNotMatch(quickContextSource, /requestIdleCallback|turnHoverText/, 'hover does not schedule excerpt work');
 const contextTickTrackRule = styles.match(
   /\.quick-context-ticks\s*\{([^}]*)\}/,
 )?.[1] ?? '';

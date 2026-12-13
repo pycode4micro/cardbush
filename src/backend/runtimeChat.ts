@@ -633,6 +633,7 @@ async function consumeRuntimeEvents(
         const terminalExecution = toolLifecycle(event);
         liveToolExecutions.set(event.payload.toolCallId, terminalExecution);
         request.onToolExecution?.(terminalExecution);
+        if (event.payload.hosted) break; // Provider-owned activity has no local execution record.
         const loading = loadToolExecutionWithTimeout(
           runtime,
           {

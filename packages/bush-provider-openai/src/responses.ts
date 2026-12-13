@@ -31,12 +31,13 @@ import { siwcFailure, siwcFetch, siwcResponsesParams } from './siwc.js';
 import { SIWC } from '@cardbush/bush-protocol';
 import { namedMessageContent, resolveLocalImageInputs } from './modelInputs.js';
 import { assertRequestBodyBudget, DEFAULT_REQUEST_BODY_MAX_BYTES, requestBodyBudget } from "./requestBodyBudget.js";
-import { canProjectResponsesReasoningText, historicalCompatibilityMode, historicalStoredImageRecovery, isClientToolSearchCall, portableResponsesReplay, replayResponsesOutput, responsesReplayData, type ResponsesToolSearchMode, type StoredImageRecovery } from "./responsesReplay.js";
+import { canProjectResponsesReasoningText, historicalCompatibilityMode, historicalStoredImageRecovery, historicalWebSearchRejection, isClientToolSearchCall, portableResponsesReplay, replayResponsesOutput, responsesReplayData, type ResponsesToolSearchMode, type StoredImageRecovery } from "./responsesReplay.js";
 import { ResponseToolCalls } from "./responsesToolCalls.js";
+import { HostedWebSearch, WEB_SEARCH_CAPABILITY } from './responsesWebSearch.js';
 import { ResponseText, ResponseTextError } from "./responsesText.js";
 import { ResponseOutputIndex, ResponseOutputIdentityError } from "./responsesOutputIndex.js";
 import { discoveryInputProjection, hasMcpDiscovery, historicalToolSearchMode, responseTools, TOOL_SEARCH_CAPABILITY } from "./responsesToolSearch.js";
-import { compatibleToolImageProjection, responsesCompatibilityRejection, RESPONSES_COMPATIBILITY_CAPABILITY } from "./responsesCompatibility.js";
+import { compatibleToolImageProjection, responsesCompatibilityRejection, webSearchRejected, RESPONSES_COMPATIBILITY_CAPABILITY } from "./responsesCompatibility.js";
 import { imageContinuationScope, responseImageBlock, responsesContinuationMissing, responsesStoredImageRejected, storedInlineImageDigests } from "./responsesContinuation.js";
 import { providerToolAliases, providerToolName } from "./toolNames.js";
 import { uniqueToolDeclarations } from "./responsesToolDeclarations.js";
@@ -55,6 +56,7 @@ export interface ResponseCreateProjectionOptions {
   disableProviderState?: boolean;
   toolSearchMode?: ResponsesToolSearchMode;
   compatibilityMode?: boolean;
+  disableWebSearch?: boolean;
 }
 
 interface ResponsesProjection {
@@ -63,6 +65,7 @@ interface ResponsesProjection {
   usesProviderState: boolean;
   toolSearchMode: ResponsesToolSearchMode;
   compatibilityMode: boolean;
+  disableWebSearch: boolean;
 }
 
 const INPUT_TOKEN_COUNT_CAPABILITY = "input_token_count";
@@ -80,6 +83,8 @@ export interface ResponseNormalizationState {
   toolCalls?: ResponseToolCalls;
   text?: ResponseText;
   outputIndex?: ResponseOutputIndex;
+  hostedSearch?: HostedWebSearch;
+  disableWebSearch?: boolean;
 }
 
 type EventBaseKeys = "protocol" | "requestId" | "sequence" | "createdAt";
@@ -109,7 +114,12 @@ export function normalizeResponseStreamEvent(
   const toolCalls = state.toolCalls ??= new ResponseToolCalls(outputIndex);
   const text = state.text ??= new ResponseText(outputIndex);
   try {
+    (state.hostedSearch ??= new HostedWebSearch(outputIndex)).observe(event, append);
     switch (event.type) {
+      case 'response.output_text.annotation.added':
+        outputIndex.observe(event.output_index, event.item_id, 'message');
+        text.annotation(event.output_index, event.content_index, event.annotation_index, event.annotation);
+        break;
       case "response.output_text.delta":
       case "response.output_text.done":
       case "response.refusal.delta":
@@ -147,14 +157,16 @@ export function normalizeResponseStreamEvent(
           for (const [position, item] of event.response.output.entries()) text.item(item, position, true, append, true);
         }
         appendResponseUsage(event.response, append);
+        const citations = text.citations();
         append({ kind: "response_completed",
+          ...(citations.length ? { webCitations: citations } : {}),
           finishReason: event.type === "response.incomplete" ? incompleteFinishReason(event.response)
             : toolCalls.hasCalls ? "tool_calls" : responseFinishReason(event.response),
           ...(completedToolCallIndices ? { completedToolCallIndices } : {}),
           // Keep projection mode pinned, but never replay an incomplete item or
           // bind its original batch to the accepted subset of calls.
           providerReplay: responsesReplayData(truncated ? { ...event.response, output: [] } : event.response,
-            state.toolSearchMode, state.compatibilityMode, !truncated && text.hasReasoning, state.storedImageRecovery) });
+            state.toolSearchMode, state.compatibilityMode, !truncated && text.hasReasoning, state.storedImageRecovery, state.disableWebSearch) });
         state.terminal = true;
         break;
       }
@@ -229,6 +241,9 @@ export function toResponsesCreateParams(
   options: ResponseCreateProjectionOptions = {},
 ): ResponseCreateParamsStreaming {
   const compatibilityMode = options.compatibilityMode ?? historicalCompatibilityMode(request);
+  const webSearch = request.requestCapabilities?.webSearch === true && !options.chatGpt && !compatibilityMode &&
+    !options.disableWebSearch && !historicalWebSearchRejection(request) && request.tools.length > 0 &&
+    !request.tools.some(tool => tool.name === 'web_search') && !['none', 'web_restricted'].includes(String(request.metadata.toolExecutionPolicy));
   const providerState = options.chatGpt || options.disableProviderState || compatibilityMode
     ? undefined
     : request.providerState;
@@ -245,11 +260,13 @@ export function toResponsesCreateParams(
   const projectImages = compatibilityMode ? compatibleToolImageProjection() : (items: ResponseInputItem[]) => items;
   const allowSynthesizedReasoning = !options.chatGpt &&
     (URL.parse(options.baseURL ?? OPENAI_API_ORIGIN)?.origin ?? OPENAI_API_ORIGIN) !== OPENAI_API_ORIGIN;
+  const tools = responseTools(request, toolSearchMode);
+  if (webSearch) tools?.push({ type: 'web_search' });
   const projected = uniqueToolDeclarations(request.messages.map((message, messageIndex) => ({
     messageIndex,
     items: projectImages(projectDiscovery(messageIndex,
-      toResponseInputItems(message, messageIndex, request, toolSearchMode, allowSynthesizedReasoning))),
-  })), responseTools(request, toolSearchMode), inputMessageOffset);
+      toResponseInputItems(message, messageIndex, request, toolSearchMode, allowSynthesizedReasoning, webSearch))),
+  })), tools, inputMessageOffset);
   const anchor = inputMessageOffset && !projected.replayFromStart ? request.messages[inputMessageOffset - 1] : undefined;
   // For a stored response the provider already owns the original call IDs.
   // Translate only the receipts for that anchor, never a full local replay.
@@ -298,6 +315,7 @@ function toResponseInputItems(
   request: ModelRequest,
   mode: ResponsesToolSearchMode,
   allowSynthesizedReasoning: boolean,
+  webSearch: boolean,
 ): ResponseInputItem[] {
   if (message.role === "tool") {
     return [{
@@ -311,7 +329,10 @@ function toResponseInputItems(
   }
   if (message.role === "assistant") {
     const replay = replayResponsesOutput(message, request);
-    if (replay) return mode === "function" ? portableResponsesReplay(replay) : replay;
+    if (replay) {
+      const items = webSearch ? replay : replay.filter(item => item.type !== 'web_search_call');
+      return mode === "function" ? portableResponsesReplay(items) : items;
+    }
     const items: ResponseInputItem[] = [];
     // Native OpenAI replays provider items. Compatible endpoints can rebuild
     // a missing reasoning item only from text bound to this model and connection.
@@ -397,7 +418,7 @@ export class OpenAIResponsesProvider implements ModelProvider {
     const projection = await this.#project(request, options);
     options.signal?.throwIfAborted();
     const full = toResponsesCreateParams(projection.request, { disableProviderState: true, chatGpt: Boolean(this.#config.chatGpt), baseURL: this.#client.baseURL,
-      toolSearchMode: projection.toolSearchMode, compatibilityMode: projection.compatibilityMode });
+      toolSearchMode: projection.toolSearchMode, compatibilityMode: projection.compatibilityMode, disableWebSearch: projection.disableWebSearch });
     const fingerprint = responsesInputFingerprint(full, full, request.providerBinding);
     options.onInputProjection?.(fingerprint);
     const budget = requestBodyBudget(projection.params, this.#maxRequestBodyBytes);
@@ -470,18 +491,20 @@ export class OpenAIResponsesProvider implements ModelProvider {
         assertRequestBodyBudget(budget);
         if (options.onInputProjection) {
           const full = toResponsesCreateParams(resolvedRequest, { disableProviderState: true, chatGpt: Boolean(this.#config.chatGpt), baseURL: this.#client.baseURL,
-            toolSearchMode: projection.toolSearchMode, compatibilityMode: projection.compatibilityMode });
+            toolSearchMode: projection.toolSearchMode, compatibilityMode: projection.compatibilityMode, disableWebSearch: projection.disableWebSearch });
           options.onInputProjection(responsesInputFingerprint(full, params, request.providerBinding));
         }
         const state: ResponseNormalizationState = {
           requestId: request.requestId, sequence: 0, started: false,
           ...(hasMcpDiscovery(resolvedRequest) ? { toolSearchMode: projection.toolSearchMode } : {}),
           compatibilityMode: projection.compatibilityMode,
+          disableWebSearch: projection.disableWebSearch,
           storedImageRecovery,
           toolAliases: providerToolAliases(resolvedRequest),
         };
         let pendingStart: ModelEvent | undefined;
         let outputExposed = false;
+        const offeredWebSearch = params.tools?.some(tool => tool.type === 'web_search');
         try {
           attempts.dispatch();
           const stream = await this.#client.responses.create(params, { signal: options.signal,
@@ -489,6 +512,12 @@ export class OpenAIResponsesProvider implements ModelProvider {
           for await (const providerEvent of stream) {
             options.signal?.throwIfAborted();
             const response = responseFromEvent(providerEvent);
+            if (offeredWebSearch &&
+                ((providerEvent.type === 'response.output_item.done' && providerEvent.item.type === 'web_search_call') ||
+                 response?.output?.some(item => item.type === 'web_search_call')) &&
+                this.#readCapability(resolvedRequest.model, WEB_SEARCH_CAPABILITY) !== 'supported') {
+              this.#observeCapability(resolvedRequest.model, WEB_SEARCH_CAPABILITY, 'supported', 'hosted_web_search_observed');
+            }
             if (projection.toolSearchMode === "native" &&
                 (response?.tools?.some(tool => tool.type === "tool_search" && tool.execution === "client") ||
                  (providerEvent.type === "response.output_item.done" && isClientToolSearchCall(providerEvent.item)))) {
@@ -502,7 +531,11 @@ export class OpenAIResponsesProvider implements ModelProvider {
             for (const event of normalizeResponseStreamEvent(providerEvent, state)) {
               options.signal?.throwIfAborted();
               if (event.kind === "response_started") { pendingStart = event; continue; }
-              if (event.kind === "response_failed") throw new ResponseAttemptFailure(event);
+              if (event.kind === "response_failed") {
+                const error = providerEvent.type === 'error' ? providerEvent : response?.error;
+                const param = error && 'param' in error ? error.param : undefined;
+                throw new ResponseAttemptFailure(event, typeof param === 'string' ? param : undefined);
+              }
               if (pendingStart) { yield pendingStart; pendingStart = undefined; }
               options.signal?.throwIfAborted();
               outputExposed = true;
@@ -538,7 +571,8 @@ export class OpenAIResponsesProvider implements ModelProvider {
           // protocol. Let Runtime retry the frozen request without persisting
           // a compatibility downgrade for this model and other conversations.
           if (failure.retryable) { yield failure; return; }
-          const parameter = error instanceof OpenAI.APIError ? error.param : undefined;
+          const parameter = error instanceof OpenAI.APIError ? error.param :
+            error instanceof ResponseAttemptFailure ? error.parameter : undefined;
           const missingContinuation = responsesContinuationMissing(failure, params, parameter);
           const rejectedStoredImage = !missingContinuation && !outputExposed && error instanceof OpenAI.APIError &&
             responsesStoredImageRejected(failure, params, parameter) ? this.#storedImageRecovery(resolvedRequest) : undefined;
@@ -554,6 +588,14 @@ export class OpenAIResponsesProvider implements ModelProvider {
             projection = await this.#project(resolvedRequest, options, false, true);
             continue;
           }
+          if (webSearchRejected(failure, params, parameter)) {
+            const retry = attempts.recover('negotiate_web_search', { outputExposed, signal: options.signal });
+            this.#observeCapability(request.model, WEB_SEARCH_CAPABILITY, 'unsupported', 'hosted_web_search_rejected');
+            this.#compatibilityDiagnostic(request, options, 'generation', retry ? 'retry' : 'next_request', failure);
+            if (!retry) { yield failure; return; }
+            projection = await this.#project(resolvedRequest, options);
+            continue;
+          }
           if (isToolCallValidationFailure(failure)) {
             // Runtime repairs the call by appending guidance. An invalid call
             // is not evidence to switch schemas and invalidate the cache prefix.
@@ -561,7 +603,7 @@ export class OpenAIResponsesProvider implements ModelProvider {
             yield failure;
             return;
           }
-          if (!responsesCompatibilityRejection(failure, params, error instanceof OpenAI.APIError ? error.param : undefined)) {
+          if (!responsesCompatibilityRejection(failure, params, parameter)) {
             this.#compatibilityDiagnostic(request, options, "generation", "failed", failure);
             yield failure;
             return;
@@ -625,12 +667,17 @@ export class OpenAIResponsesProvider implements ModelProvider {
       ? historicalToolSearchMode(resolvedRequest) ??
         (this.#readCapability(resolvedRequest.model, TOOL_SEARCH_CAPABILITY) === "unsupported" ? "function" : "native")
       : "function");
+    const disableWebSearch = resolvedRequest.requestCapabilities?.webSearch === true &&
+      (options.attempts?.hasRecovery('negotiate_web_search') === true ||
+       this.#readCapability(resolvedRequest.model, WEB_SEARCH_CAPABILITY) === 'unsupported');
     return {
       request: resolvedRequest,
+      disableWebSearch,
       params: toResponsesCreateParams(wireRequest, {
         chatGpt: Boolean(this.#config.chatGpt),
         baseURL: this.#client.baseURL,
         disableProviderState: !usesProviderState,
+        disableWebSearch,
         toolSearchMode,
         compatibilityMode,
       }),
@@ -673,7 +720,7 @@ export class OpenAIResponsesProvider implements ModelProvider {
 }
 
 class ResponseAttemptFailure extends Error {
-  constructor(readonly failure: Extract<ModelEvent, { kind: "response_failed" }>) {
+  constructor(readonly failure: Extract<ModelEvent, { kind: "response_failed" }>, readonly parameter?: string) {
     super(failure.message);
   }
 }

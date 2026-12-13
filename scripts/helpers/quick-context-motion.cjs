@@ -18,39 +18,39 @@ module.exports = async ({ run, until, window }) => {
       const start = performance.now();
       const sample = now => {
         contextTickFrames.push({ time: now - start, width: parseFloat(getComputedStyle(first, '::before').width),
-          preview: first.classList.contains('previewing') });
+          preview: !!document.querySelector('.turn-hover-preview,.quick-context-panel,.global-tooltip') });
         if (now - start < 480) requestAnimationFrame(sample); else contextTickMotionDone = true;
       };
       requestAnimationFrame(sample);
     }, { once: true });
   })()`);
   window.webContents.sendInputEvent({ type: 'mouseMove', x: points[0].x, y: points[0].y });
-  await until('contextTickMotionDone && !!document.querySelector(".turn-hover-preview")', 'single tick expansion');
+  await until('contextTickMotionDone', 'single tick expansion');
   const frames = await run('contextTickFrames');
   const settled = frames.filter(frame => frame.time >= 160);
-  assert.ok(settled.some(frame => !frame.preview) && settled.some(frame => frame.preview), 'observe both sides of delayed preview opening');
+  assert.ok(frames.every(frame => !frame.preview), 'no frame paints a preview or tooltip on hover');
   const finalWidth = settled.at(-1).width;
   assert.ok(settled.every(frame => Math.abs(frame.width - finalWidth) < .1),
-    'the initial hover reaches its final width before the preview opens, without a second expansion: ' + JSON.stringify(settled));
-  await run('window.contextRetainedHover = document.querySelector(".turn-hover-preview"); void 0');
+    'the hover settles without a second expansion: ' + JSON.stringify(settled));
+  assert.ok(finalWidth > 7, 'the hovered stroke still expands');
   for (const point of [points[1], points[2], points[3], points[0]]) {
     await run(`(() => {
       window.contextSwitchFrame = null;
       document.querySelector('[data-turn-message-id="${point.id}"]').addEventListener('pointerenter', () => {
         const start = performance.now();
         requestAnimationFrame(() => requestAnimationFrame(() => {
-          contextSwitchFrame = { id: document.querySelector('.quick-context-tick.previewing')?.dataset.turnMessageId,
-            sameCard: contextRetainedHover === document.querySelector('.turn-hover-preview'), elapsed: performance.now() - start };
+          contextSwitchFrame = { id: document.querySelector('.quick-context-tick:hover')?.dataset.turnMessageId,
+            clear: !document.querySelector('.turn-hover-preview, .quick-context-panel'), elapsed: performance.now() - start };
         }));
       }, { once: true });
     })()`);
     window.webContents.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y });
     await until('contextSwitchFrame !== null', 'adjacent tick follows pointer');
     const next = await run('contextSwitchFrame');
-    assert.equal(next.id, point.id, 'preview follows the new tick on the next frames: ' + JSON.stringify(next));
-    assert.equal(next.sameCard, true, 'switching keeps the card mounted instead of replaying its entrance');
+    assert.equal(next.id, point.id, 'hover follows the new tick on the next frames: ' + JSON.stringify(next));
+    assert.equal(next.clear, true, 'moving over adjacent ticks never opens a card');
   }
   window.webContents.sendInputEvent({ type: 'mouseMove', x: 10, y: 10 });
   await until('!document.querySelector(".turn-hover-preview")', 'leave motion fixture');
-  console.log('Context tick motion passed: one expansion across delayed opening and immediate preview switching without remounts.');
+  console.log('Context tick motion passed: single expansion and quiet switching between adjacent ticks.');
 };

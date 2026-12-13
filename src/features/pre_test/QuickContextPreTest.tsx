@@ -20,11 +20,11 @@ const examples: ChatMessage[] = [
   user('pt-13', 'Shadow 消息只在 loop 中出现，贴在输入框上沿，点击后接管输入区进行独立回复。'),
   assistant('pt-14', 'Shadow 与普通对话隔离，运行结束自动隐藏，默认使用淡绿色作为提示色。'),
   user('pt-14a', '会话很长时，需要沿着左侧刻度条回看前面的提问和回复。'),
-  assistant('pt-14b', '悬停刻度时预览提问，点击后再展开本轮会话。'),
+  assistant('pt-14b', '点击刻度直接跳到这轮提问。'),
   user('pt-15', 'Thinking 也放在输入框上沿，但是只读，不要写进主消息流，颜色需要在设置中选择。'),
   assistant('pt-16', 'Thinking 使用独立 SSE 事件和淡蓝色标签，与 Shadow 互斥展开。'),
-  user('pt-17', '展开历史会话后，希望可以直接跳回原位置，或者复制当时的回复。'),
-  assistant('pt-18', '会话预览底部保留跳转和复制操作，输入新内容不会打断回看。'),
+  user('pt-17', '回看历史时可以用键盘跳到其他提问吗？'),
+  assistant('pt-18', '用方向键选中刻度，按回车跳转。'),
 ];
 
 const preTestMessages = Array.from({ length: 20 }, (_, index) => {
@@ -74,10 +74,10 @@ export function QuickContextPreTest({ language }: { language: AppLanguage }) {
         <div className="quick-context-pre-test-composer">
           <textarea
             value={draft}
-            placeholder={uiText(language)('quickContextPreTest.typingKeepsTheSelectedTurnOpen')}
+            placeholder={uiText(language)('quickContextPreTest.draft')}
             onChange={(event) => setDraft(event.currentTarget.value)}
           />
-          <small>{uiText(language)('quickContextPreTest.hoverATickToPreviewItsPrompt')}</small>
+          <small>{uiText(language)('quickContextPreTest.navigate')}</small>
         </div>
       </div>
     </div>

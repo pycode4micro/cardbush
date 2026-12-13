@@ -290,15 +290,10 @@ assert.match(
   /<div className="markdown-content">/,
   'rendered Markdown must have an isolated hierarchy scope',
 );
-assert.match(
-  quickContextSource,
-  /<MarkdownContent content=\{message\.content\} language=\{language\} \/>/,
-  'Quick-context turn details must reuse the conversation Markdown renderer.',
-);
 assert.doesNotMatch(
   quickContextSource,
-  /<UserRound|<Bot/,
-  'Quick-context turn details must not prefix messages with role icons.',
+  /<MarkdownContent|<UserRound|<Bot|quick-context-message/,
+  'Turn navigation uses the original message and never mounts a second Markdown tree or role icons.',
 );
 assert.match(
   appStyles,
@@ -324,7 +319,7 @@ assert.match(
 );
 assert.match(
   messageBubbleSource,
-  /className="markdown-table-scroll"/,
+  /className=\{pending \? 'rich-block-loading' : 'markdown-table-scroll'\}[^>]*data-rich-block=\{phase\}>[\s\S]*?: <table \{\.\.\.props\}>\{children\}<\/table>/,
   'Markdown tables retain a bounded overflow fallback for unusually dense data',
 );
 assert.match(

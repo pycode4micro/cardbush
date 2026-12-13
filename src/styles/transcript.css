@@ -260,211 +260,22 @@
   background: color-mix(in srgb, var(--accent) 72%, var(--text-soft));
 }
 
-.quick-context-handle:hover,
-.quick-context-handle:focus-visible,
-.quick-context-rail.panel-open .quick-context-handle {
-  outline: 0;
-  background: transparent;
-}
-
 .quick-context-tick:hover,
 .quick-context-tick:focus-visible {
   outline: 0;
 }
 
 .quick-context-tick:hover::before,
-.quick-context-tick:focus-visible::before,
-.quick-context-tick.previewing::before {
-  /* Opening the delayed preview must not start a second expansion. */
+.quick-context-tick:focus-visible::before {
   width: 24px;
   background: var(--text);
 }
 
-.quick-context-popovers {
-  position: absolute;
-  inset: 0 0 max(0px, calc(var(--quick-context-bottom-inset, var(--composer-dock-height, 0px)) - 12px));
-  min-width: 0;
-  min-height: 0;
-  pointer-events: none;
-}
-
 /* 640px of usable conversation width, minus the rail's two 20px insets. */
 @container quick-context (width < 600px) {
-  .quick-context-handle,
-  .quick-context-popovers {
+  .quick-context-handle {
     display: none;
   }
-}
-
-.quick-context-panel {
-  position: absolute;
-  left: 36px;
-  top: 50%;
-  width: min(300px, max(0px, calc(100% - 36px)));
-  max-height: min(460px, 100%);
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
-  border-radius: 9px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  color: var(--text);
-  background: color-mix(in srgb, var(--surface-strong) 94%, transparent);
-  backdrop-filter: blur(18px) saturate(112%);
-  box-shadow: 0 18px 42px color-mix(in srgb, var(--shadow) 110%, transparent);
-  transform: translateY(-50%);
-  transform-origin: left center;
-  animation: quick-context-preview-in 140ms ease-out;
-  pointer-events: auto;
-}
-
-.quick-context-panel::before {
-  content: "";
-  position: absolute;
-  left: -24px;
-  top: 0;
-  width: 24px;
-  height: 100%;
-}
-
-.quick-context-panel.detail {
-  width: min(510px, max(0px, calc(100% - 48px)));
-}
-
-.quick-context-panel > header {
-  flex: 0 0 auto;
-  height: 36px;
-  padding: 0 8px 0 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 58%, transparent);
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.quick-context-panel > header strong {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(12px * var(--ui-font-scale, 1));
-  font-weight: 700;
-}
-
-.quick-context-close {
-  width: 24px;
-  height: 24px;
-  min-width: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-soft);
-  background: transparent;
-}
-
-.quick-context-close:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.quick-context-close {
-  margin-left: auto;
-}
-
-.quick-context-detail-loading {
-  display: block;
-  width: 64px;
-  height: 2px;
-  margin: 20px auto;
-  border-radius: 999px;
-  background: var(--text-soft);
-  animation: quick-context-breathe 900ms ease-in-out infinite alternate;
-}
-
-.quick-context-turn {
-  flex: 0 1 auto;
-  min-height: 0;
-  padding: 7px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-}
-
-.quick-context-message {
-  padding: 7px 8px;
-  border-radius: 7px;
-  display: block;
-  color: var(--text-mid);
-}
-
-.quick-context-message + .quick-context-message {
-  margin-top: 2px;
-}
-
-.quick-context-message.user {
-  background: color-mix(in srgb, var(--text) 5%, transparent);
-}
-
-.quick-context-message > div {
-  min-width: 0;
-}
-
-.quick-context-message small {
-  display: block;
-  margin-bottom: 2px;
-  color: var(--text-soft);
-  font-size: calc(9.5px * var(--ui-font-scale, 1));
-  font-weight: 700;
-}
-
-.quick-context-message .markdown-content {
-  overflow-wrap: anywhere;
-}
-
-.quick-context-panel > footer {
-  flex: 0 0 auto;
-  min-height: 42px;
-  padding: 6px 8px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 52%, transparent);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.quick-context-panel > footer button {
-  min-height: 29px;
-  padding: 0 9px;
-  border: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-mid);
-  background: var(--surface-soft);
-  font-size: calc(11px * var(--ui-font-scale, 1));
-}
-
-.quick-context-panel > footer button:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.quick-context-panel > footer button:disabled {
-  opacity: 0.45;
-}
-
-@keyframes quick-context-breathe {
-  from { opacity: 0.45; }
-  to { opacity: 1; }
-}
-
-@keyframes quick-context-preview-in {
-  from { opacity: 0; transform: translate(-5px, -50%); }
-  to { opacity: 1; transform: translate(0, -50%); }
 }
 
 .quick-context-pre-test-header {

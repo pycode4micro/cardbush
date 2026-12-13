@@ -200,8 +200,14 @@ app.whenReady().then(async () => {
     await until("document.querySelector('#global-agent-instructions')?.value.includes('中文')");
     if (process.env.CARDBUSH_SETTINGS_CASE === 'navigation') {
       await overview();
-      assert.equal(await run("document.querySelectorAll('.settings-directory > button').length"), 5);
+      assert.equal(await run("document.querySelectorAll('.settings-directory > button').length"), 6);
       assert.equal(await run("document.querySelectorAll('.sidebar').length"), 1);
+      await edit('.settings-search input', 'Python');
+      await until("!!document.querySelector('.settings-search-empty')");
+      await tap('.settings-search button');
+      await tap('[data-settings-target=environment]');
+      assert.deepEqual(await run("Array.from(document.querySelectorAll('[data-settings-section]'), b => b.dataset.settingsSection)"), ['runtime','terminal'], 'no empty section without a desktop runtime manager');
+      await overview();
       await tap('[data-settings-target=preferences]');
       await choose('[name=language-mode] + [role=combobox]', 'system');
       await choose('[name=guidance-delivery-mode] + [role=combobox]', 'immediate');
@@ -312,8 +318,30 @@ app.whenReady().then(async () => {
         };
         void 0;
       `);
-      await click('运行环境');
-      await until("runtimeRequests.length > 0");
+      await goTo('runtime');
+      assert.deepEqual(await run("Array.from(document.querySelectorAll('[data-settings-section]'), el => el.dataset.settingsSection)"),
+        ['runtime', 'terminal', 'plugin-runtimes']);
+      assert.deepEqual(await run('runtimeRequests'), [], 'sandbox checks do not load managed runtimes');
+      await goTo('terminal');
+      assert.deepEqual(await run("Array.from(document.querySelectorAll('[name=terminal-runtime]'), e=>e.value)"), ['powershell', 'wsl']);
+      await tap('[name=terminal-runtime][value=wsl]');
+      await until("settingsProps.settings.terminal.runtime === 'wsl'");
+      assert.deepEqual(await run('runtimeRequests'), [], 'terminal selection does not load managed runtimes');
+      await overview();
+      await edit('.settings-search input', '运行环境');
+      await until("document.querySelector('.settings-directory button:only-child')?.dataset.settingsTarget === 'environment'");
+      for (const keyword of ['Python', 'Node.js', '插件运行环境']) {
+        await edit('.settings-search input', keyword);
+        await until("!!document.querySelector('[data-settings-target=plugin-runtimes]')");
+        assert.equal(await run("document.querySelectorAll('.settings-directory button').length"), 1, keyword);
+      }
+      await tap('[data-settings-target=plugin-runtimes]');
+      await until("runtimeRequests.length > 0 && !!document.querySelector('[data-runtime=python] input[type=text]')");
+      assert.equal(await run("!!document.querySelector('.settings-sandbox-status, [name=terminal-runtime]')"),false,'deep link mounts only the selected controls');
+      await edit('[data-runtime=python] input[type=text]', '3..12');
+      await until("!!document.querySelector('[data-runtime=python] button:disabled') && !!document.querySelector('[data-runtime=python] [role=alert]')");
+      await edit('[data-runtime=python] input[type=text]', '');
+      await until("!document.querySelector('[data-runtime=python] button:disabled')");
       assert.ok(await run("runtimeRequests.every(r => r[0] === 'list')"));
       await click('安装并使用');
       await until("!!document.querySelector('[name=plugin-runtime-python]') || document.querySelector('.settings-content')?.textContent.includes('3.12.1')");
@@ -323,11 +351,16 @@ app.whenReady().then(async () => {
       await choose('[name=plugin-runtime-python] + [role=combobox]', '3.12.1');
       await until("document.querySelector('[name=plugin-runtime-python]')?.value === '3.12.1'");
       assert.ok(await run("runtimeRequests.some(r=>r[0]==='use' && r[1]==='python' && r[2]==='3.12.1')"));
+      await edit('[data-runtime=node] input[type=text]', '24');
+      await tap('[data-runtime=node] button.secondary-button');
+      await until("runtimeRequests.some(r=>r[0]==='install' && r[1]==='node' && r[2]==='24')");
+      assert.deepEqual(await run("runtimeRequests.filter(r=>r[0]==='install').map(r=>r[1])"),['python','node']);
+      assert.deepEqual(await run('failures'), []); assert.deepEqual(errors, []);
       console.log('Plugin runtime settings passed: offline opening, explicit installation, update and switching back.');
       return;
     }
     if (process.env.CARDBUSH_SETTINGS_CASE === 'sandbox') {
-      await click('运行环境');
+      await goTo('runtime');
       await until("document.querySelector('.settings-sandbox-status')?.textContent === '未安装'");
       assert.deepEqual(await run('sandboxCalls'), ['sandbox.get'], 'opening settings must never install');
       await run('sandboxStatus.canInstall = false'); await click('重新检测');
@@ -402,9 +435,9 @@ app.whenReady().then(async () => {
     await until("!!document.querySelector('.settings-content')");
 
     await overview();
-    const categoryIds = ['preferences', 'personal', 'connections', 'tools', 'data'];
+    const categoryIds = ['preferences', 'personal', 'connections', 'tools', 'environment', 'data'];
     const directoryIds = "Array.from(document.querySelectorAll('.settings-directory [data-settings-target]'), el => el.dataset.settingsTarget)";
-    assert.deepEqual(await run(directoryIds), categoryIds, 'all five categories are reachable');
+    assert.deepEqual(await run(directoryIds), categoryIds, 'all six categories are reachable');
     await click('快捷键');
     await until("document.querySelectorAll('[data-shortcut-row]').length === views.shortcutDefinitions.length");
     assert.deepEqual(await run("Array.from(document.querySelectorAll('[data-shortcut-row]'), item => item.dataset.shortcutRow).sort()"), await run("views.shortcutDefinitions.map(item => item.id).sort()"), 'all registered shortcuts are configurable without duplicate rows');
@@ -519,7 +552,7 @@ app.whenReady().then(async () => {
     await overview(); await edit('.settings-search input', '不存在的设置');
     await until("!!document.querySelector('.settings-search-empty')");
     await run("document.querySelector('.settings-search input').dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true }))");
-    await until("document.querySelectorAll('.settings-directory button').length === 5");
+    await until("document.querySelectorAll('.settings-directory button').length === 6");
     assert.deepEqual(await run(directoryIds), categoryIds, 'clearing search restores all categories');
     await run('renderComposer()');
     await until("!!document.querySelector('.composer-surface')");

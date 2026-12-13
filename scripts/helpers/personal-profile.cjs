@@ -101,7 +101,7 @@ module.exports = async ({win,BrowserWindow,openHome,openAssistant,wait,root,proj
   await action('settings');await visible('.settings-shell:not(.settings-inactive)');
   await visible('.settings-directory');
   assert.equal(await read("document.querySelectorAll('.sidebar').length"), 1, 'settings shares the workspace sidebar');
-  assert.equal(await read("document.querySelectorAll('.settings-directory button').length"), 5);
+  assert.equal(await read("document.querySelectorAll('.settings-directory button').length"), 6);
   await read("window.settingsSidebarIdentity=document.querySelector('.desktop-shell > .sidebar');void 0");
   await wait(() => read("Math.abs(settingsSidebarIdentity.getBoundingClientRect().right - document.querySelector('.settings-shell').getBoundingClientRect().left) < 2"), 'settings aligned with the visible sidebar');
   fs.writeFileSync(path.join(project,'tmp','settings-directory-overview.png'),(await current.webContents.capturePage()).toPNG());
@@ -143,6 +143,6 @@ module.exports = async ({win,BrowserWindow,openHome,openAssistant,wait,root,proj
   await menu();
   await read("document.querySelector('.profile-popover:popover-open').hidePopover();void 0");
   console.log('Sidebar passed: persistent navigation, overlay geometry, profile and project shortcuts.');
-  console.log('Settings directory passed: shared rail, five categories, disclosures, chronological Back, preserved draft, breadcrumb and workspace navigation.');
+  console.log('Settings directory passed: shared rail, six categories, disclosures, chronological Back, preserved draft, breadcrumb and workspace navigation.');
   console.log('Profile menu passed: real registration, webhook, events, native startup preference, lightweight and retained workspace, Assistant profile readback, settings.');
 };

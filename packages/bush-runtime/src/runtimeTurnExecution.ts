@@ -59,6 +59,9 @@ export class RuntimeTurnExecution {
       else { this.progress.reasoningChars += event.delta.length; this.progress.phase = 'reasoning'; }
       this.progress.lastProgressAt = Date.now();
       if (this.options.timeouts) this.arm('idle', this.options.timeouts.idleMs);
+    } else if (event.kind === 'hosted_tool') {
+      this.progress.lastProgressAt = Date.now();
+      if (this.options.timeouts) this.arm('idle', this.options.timeouts.idleMs);
     } else if (event.kind === 'usage') {
       this.progress.inputTokens = event.inputTokens ?? this.progress.inputTokens;
       this.progress.outputTokens = event.outputTokens ?? this.progress.outputTokens;

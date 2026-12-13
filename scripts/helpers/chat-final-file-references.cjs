@@ -46,6 +46,13 @@ module.exports = async ({ run, until, pause }) => {
     await pause(40);
     assert.equal(await run("retainedFinalFileLink === document.querySelector('.assistant-final-answer .local-file-reference')"), true, 'text updates preserve the resolved path component and DOM');
   }
+  const { withWebCitations } = await import('@cardbush/bush-protocol');
+  const source = 'https://example.org/research?a=1&b=2';
+  const cited = withWebCitations('Evidence.', [{ start: 0, end: 9, url: source }]);
+  await run(`referenceMessage = { ...referenceMessage, content: referenceMessage.content + '\\n\\n' + ${JSON.stringify(cited)} }; renderReferenceMessage(false)`);
+  const citation = `document.querySelector('.assistant-final-answer a[href^="https://example.org/"]')`;
+  await until(citation + "?.textContent === 'example.org'", 'inline hosted source');
+  assert.equal(await run(citation + ".getAttribute('href')"), source);
   await run("referenceMessage = { ...referenceMessage, role: 'user', metadata: {} }; renderReferenceMessage(false)");
   await until("document.querySelector('.user-bubble .local-file-reference') !== null", 'authored user references remain interactive');
   await run("cardbushDesktop.inspectLocalReference = originalInspectReference; renderView(null)");

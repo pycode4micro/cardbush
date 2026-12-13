@@ -203,7 +203,7 @@ import { createToolNameScope, type ToolNameScope } from './toolReferenceNames.js
 import { registerBuiltinToolDisclosure } from './builtinToolDisclosure.js';
 import { toolDefinitionUsage } from './toolDefinitionUsage.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
-import { hasFixedChildCatalog } from './hostAgentContext.js';
+import { hasFixedChildCatalog, roundCapabilities } from './hostAgentContext.js';
 import { boundPreset, presetAllows } from './registeredAgentPresets.js';
 import { omitToolImageDataFromText, snapshotMcpImages } from './toolImageContent.js';
 import type { SearchResultLimitProvider } from './searchResultLimit.js';
@@ -3491,9 +3491,11 @@ export class InMemoryRuntimeHost {
           // Hash the same validated request shape that the Provider receives.
           // In-memory Tool messages and replayed messages can have different JS key order.
           if (!fixedCatalog) synchronizeMcpDiscovery(this.#toolRegistry, request, dispatchMessages);
+          const projectedTools = this.#modelToolDefinitions(request);
           const roundRequest = modelRequestSchema.parse({
             ...request,
-            tools: this.#modelToolDefinitions(request),
+            tools: projectedTools,
+            requestCapabilities: roundCapabilities(request, projectedTools, contextCompactionRequired || !!activeContextCompaction),
             messages: dispatchMessages,
             maxOutputTokens: dispatchOutputTokens,
             providerState: dispatchProviderState,
@@ -3606,6 +3608,7 @@ export class InMemoryRuntimeHost {
               continueWithGuidance(projector); break;
             }
             archiveMaintenanceResponse();
+            projector.cancelHosted();
             projector.finishFileEdits();
             projector.completeOpenSegment();
             if (input.signal?.aborted) {
@@ -3631,6 +3634,7 @@ export class InMemoryRuntimeHost {
           if (!contextCompactionRequired && !isMaintenanceResponse) {
             deferredProviderEvents.forEach(event => { if (!bufferApprovalText || event.kind !== 'text_delta') projector.accept(event); });
           }
+          projector.cancelHosted();
           projector.completeOpenSegment();
           projector.finishFileEdits(result.status === 'completed' ? result.toolCalls : []);
           mergeUsage(usage, result.usage);
@@ -4157,11 +4161,12 @@ export class InMemoryRuntimeHost {
           }
         }
         if (completedRound.toolCalls.length === 0) {
-          if (bufferApprovalText && completedRound.text) completedProjector.appendAssistantText(completedRound.text);
+          if (bufferApprovalText && completedRound.text) completedProjector.appendAssistantText(completedRound.text, completedRound.webCitations);
           if (completedRound.text) {
             const assistantMessage: ModelMessage = {
               role: "assistant",
               content: completedRound.text,
+              ...(completedRound.webCitations ? { webCitations: completedRound.webCitations } : {}),
               ...(completedRound.providerReplay
                 ? { providerReplay: completedRound.providerReplay } : {}),
               ...(completedRound.reasoning
@@ -4294,6 +4299,7 @@ export class InMemoryRuntimeHost {
         const assistantMessage: ModelMessage = {
           role: "assistant",
           content: bufferApprovalText ? '' : completedRound.text,
+          ...(!bufferApprovalText && completedRound.webCitations ? { webCitations: completedRound.webCitations } : {}),
           ...(completedRound.providerReplay
             ? { providerReplay: completedRound.providerReplay } : {}),
           ...(completedRound.reasoning
@@ -4504,7 +4510,8 @@ export class InMemoryRuntimeHost {
     inputTokenUsage?: InputTokenUsage,
     localInputTokenEstimate = false,
   ) {
-    request = { ...request, tools: this.#modelToolDefinitions(request), messages, providerState };
+    const tools = this.#modelToolDefinitions(request);
+    request = { ...request, tools, requestCapabilities: roundCapabilities(request, tools), messages, providerState };
     const contextWindowTokens = Number(request.metadata.contextWindowTokens);
     if (!Number.isFinite(contextWindowTokens) || contextWindowTokens <= 0) {
       return undefined;

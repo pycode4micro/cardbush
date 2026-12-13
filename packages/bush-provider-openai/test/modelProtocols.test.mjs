@@ -56,7 +56,12 @@ test('actual SDK requests keep portable object tool schemas in new and frozen se
       const bodies = [], registry = new ToolRegistry(), sessions = new SessionStore(), sessionId = 'schema-compat';
       const provider = new Provider({ apiKey: 'fixture', baseURL: 'https://schema-fixture.invalid/v1', fetch: async (_url, init) => {
         const body = JSON.parse(init.body); bodies.push(body);
+        // Hosted declarations have a provider-defined contract. Only local
+        // function tools carry portable object parameter schemas.
+        assert.deepEqual(body.tools.filter(tool => tool.type === 'web_search'),
+          Provider === OpenAIResponsesProvider ? [{ type: 'web_search' }] : []);
         for (const tool of body.tools) {
+          if (tool.type === 'web_search') continue;
           const name = tool.function?.name ?? tool.name;
           const parameters = tool.function?.parameters ?? tool.parameters ?? tool.input_schema;
           assert.equal(parameters.type, 'object', `${name} must have an object root in the actual SDK request`);

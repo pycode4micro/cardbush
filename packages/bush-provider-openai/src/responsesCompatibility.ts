@@ -4,20 +4,38 @@ import type { ModelEvent } from "@cardbush/bush-protocol";
 /** Policy observation, not a claim that every individual extension is unsupported. */
 export const RESPONSES_COMPATIBILITY_CAPABILITY = "responses_generation_compatibility";
 
+type Failure = Extract<ModelEvent, { kind: 'response_failed' }>;
+
+function isUnsupported(failure: Failure) {
+  const code = failure.code.toLowerCase();
+  const message = failure.message;
+  return /(?:unsupported|not_supported|not_implemented|unknown_(?:parameter|field|tool|type)|unrecognized_(?:parameter|field|tool|type))/.test(code) ||
+    /\b(?:unsupported|not supported|does not support|not implemented|unknown (?:parameter|field|tool|type)|unrecognized (?:parameter|field|tool|type))\b/i.test(message);
+}
+
+/** A gateway can reject a function parameter without rejecting web search. */
+export function webSearchRejected(failure: Failure, params: ResponseCreateParamsStreaming, parameter?: string | null) {
+  if (!params.tools?.some(tool => tool.type === 'web_search') || failure.retryable ||
+      (failure.status !== undefined && ![400, 422].includes(failure.status))) return false;
+  const match = parameter?.match(/^tools(?:\[(\d+)\]|\.(\d+))(?:\.type)?$/);
+  if (match && params.tools[Number(match[1] ?? match[2])]?.type !== 'web_search') return false;
+  if (parameter && !match && !['tools', 'web_search'].includes(parameter)) return false;
+  if (!match && parameter !== 'web_search' && !/\bweb_search\b/i.test(failure.message)) return false;
+  return isUnsupported(failure) || failure.code === 'invalid_tool_type' ||
+    (failure.code === 'invalid_value' && !!match && parameter?.endsWith('.type') === true);
+}
+
 /** A fallback can only address an explicitly rejected feature present on the wire.
  * HTTP/auth/transport failures and ordinary input validation are not that evidence. */
 export function responsesCompatibilityRejection(
-  failure: Extract<ModelEvent, { kind: 'response_failed' }>,
+  failure: Failure,
   params: ResponseCreateParamsStreaming,
   parameter?: string | null,
 ): boolean {
   if (failure.retryable || (failure.status !== undefined && ![400, 422].includes(failure.status))) return false;
   if (parameter && /\b(?:parameters|schema)\b/i.test(parameter)) return false;
-  const code = failure.code.toLowerCase();
+  if (!isUnsupported(failure)) return false;
   const message = failure.message;
-  const unsupported = /(?:unsupported|not_supported|not_implemented|unknown_(?:parameter|field|tool|type)|unrecognized_(?:parameter|field|tool|type))/.test(code) ||
-    /\b(?:unsupported|not supported|does not support|not implemented|unknown (?:parameter|field|tool|type)|unrecognized (?:parameter|field|tool|type))\b/i.test(message);
-  if (!unsupported) return false;
   const feature = `${parameter ?? ''} ${message}`;
   const toolTypeIndex = parameter?.match(/^tools(?:\[(\d+)\]|\.(\d+))\.type$/);
   const rejectedNativeTool = toolTypeIndex && params.tools?.[Number(toolTypeIndex[1] ?? toolTypeIndex[2])]?.type === 'tool_search';

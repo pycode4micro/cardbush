@@ -16,6 +16,10 @@ module.exports = async ({ goTo, run, until, pause, window: win, root }) => {
       ? {protocol:'cardbush.product_host_ipc.v1',ok:true,value:{revision:1,servers:[]}} : sandboxCommand(command);
     cardbushDesktop.readBrowserConfiguration = async () => ({ revision:1, startPage:'https://www.google.com/' });
     cardbushDesktop.sshConnections = { list:async () => [{id:'fixture',name:'Development server',host:'fixture.invalid',username:'developer',port:22,defaultDirectory:'/workspace',authentication:'agent',status:'connected'}] };
+    cardbushDesktop.managePluginRuntime = async action => {
+      if (action !== 'list') throw Error('Layout must not change managed runtimes');
+      return [{kind:'python', active:'3.12.16', versions:['3.12.16','3.12.1']}, {kind:'node', active:'24.22.3', versions:['24.22.3']}];
+    };
     settingsProps.projects=[];
     settingsProps.settings.proxy={mode:'none',httpProxy:'',httpsProxy:'',noProxy:''};
     renderSettings();
@@ -68,7 +72,7 @@ module.exports = async ({ goTo, run, until, pause, window: win, root }) => {
     if (collapsed) fs.writeFileSync(path.join(root, 'tmp/settings-maximized-models.png'), (await win.webContents.capturePage()).toPNG());
   }
 
-  const pages = ['appearance', 'general', 'notifications', 'voice', 'profile', 'summary_for_user', 'browser', 'computer-use', 'models', 'shortcuts', 'usage', 'ssh', 'runtime', 'proxy', 'cache', 'diagnostics', 'mcp'];
+  const pages = ['appearance', 'general', 'notifications', 'voice', 'profile', 'summary_for_user', 'browser', 'computer-use', 'models', 'shortcuts', 'usage', 'ssh', 'runtime', 'terminal', 'plugin-runtimes', 'proxy', 'cache', 'diagnostics', 'mcp'];
   const inspect = `(() => {
     const content = document.querySelector('.settings-content');
     const visible = node => node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
@@ -112,9 +116,24 @@ module.exports = async ({ goTo, run, until, pause, window: win, root }) => {
       assert.deepEqual(state.overflowControls, [], `${page} at ${width}px: controls stay inside their cards`);
       assert.deepEqual(state.overlappingRows, [], `${page} at ${width}px: labels and controls do not overlap`);
       assert.ok(state.cards.length, `${page}: settings use grouped cards`);
+      if (page === 'plugin-runtimes') {
+        await until("document.querySelectorAll('.runtime-versions [role=combobox]').length===2");
+        const rows = await run(`Array.from(document.querySelectorAll('.runtime-row'), row =>
+          Array.from(row.querySelectorAll('button:not([role=option]),input[type=text]')).filter(el=>el.checkVisibility()).map(el=>{
+            const r=el.getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height,label:el.getAttribute('aria-label') || el.innerText};
+          }))`);
+        assert.equal(rows.length,2);
+        for (const row of rows) {
+          assert.equal(row.length,4);
+          assert.ok(row.every(control=>control.label && control.w>=72), 'all controls have room and a label: '+JSON.stringify(row));
+          assert.ok(row.every((control,i)=>Math.abs(control.x-rows[0][i].x)<1), 'runtime controls align in both rows');
+          if(width===1200) assert.ok(row.every(control=>Math.abs(control.y-row[0].y)<1),'all version controls share a line');
+          if(width===480) assert.ok(row[2].y>=row[0].y+row[0].h, 'install wraps under current version');
+        }
+      }
       if (page === 'appearance') reference = state.cards[0];
       for (const card of state.cards) assert.deepEqual(card, reference, `${page}: card surface matches Appearance`);
-      if (['general', 'notifications', 'profile', 'browser', 'models', 'shortcuts', 'ssh', 'mcp', 'usage', 'runtime', 'diagnostics'].includes(page)) {
+      if (['general', 'notifications', 'profile', 'browser', 'models', 'shortcuts', 'ssh', 'mcp', 'usage', 'runtime', 'terminal', 'plugin-runtimes', 'diagnostics'].includes(page)) {
         fs.writeFileSync(path.join(root, `tmp/settings-unified-${page}-${width}.png`), (await win.webContents.capturePage()).toPNG());
       }
       if (page === 'proxy') {
@@ -131,5 +150,5 @@ module.exports = async ({ goTo, run, until, pause, window: win, root }) => {
     assertCentered(overview, `${width}px overview`);
     if (width < 900) assert.ok(overview.singleColumn, 'narrow overview keeps the categories in a single column');
   }
-  console.log('Unified settings layout passed: centered overview and models at 1920px with both sidebar states, responsive columns, and 17 pages without overlap or overflow.');
+  console.log('Unified settings layout passed: centered overview and models at 1920px with both sidebar states, responsive columns, and 19 pages without overlap or overflow.');
 };

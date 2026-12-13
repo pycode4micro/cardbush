@@ -4,6 +4,7 @@ import { uiText, formatMessageList } from '../i18n';
 import { modelRequestHeaders } from '@cardbush/bush-protocol';
 import { normalizeAppearance, updateAppearanceProfile } from './appearance/appearancePreferences';
 import { useSettingsHost } from './settings/SettingsHostContext';
+import { TerminalSettingsPanel } from './settings/TerminalSettingsPanel';
 import { PluginRuntimeSettings } from './settings/PluginRuntimeSettings';
 import { SandboxSettingsPanel } from './settings/SandboxSettingsPanel';
 import { ModelsSettingsPanel } from './settings/ModelsSettingsPanel';
@@ -26,7 +27,7 @@ import { SettingsDropdown } from './settings/SettingsDropdown';
 import { NetworkProxySettings } from './settings/NetworkProxySettings';
 import { SettingsAppearancePanel } from './settings/SettingsAppearancePanel';
 import { UsageStatisticsPanel } from './settings/UsageStatisticsPanel';
-import { SettingsCard, SettingsDivider, SettingsRadio, SettingsSwitch, SettingsInput, InfoRow } from './settings/SettingsControls';
+import { SettingsCard, SettingsDivider, SettingsSwitch, SettingsInput, InfoRow } from './settings/SettingsControls';
 import './settings/settingsLayout.css';
 import { SettingsFormDialog } from './settings/SettingsFormDialog';
 import type { SettingsPage, VisibleSettingsSection } from './settings/settingsNavigation';
@@ -198,6 +199,7 @@ export function SettingsView({
     if (!active) return;
     return () => { window.dispatchEvent(new Event('cardbush:shared-configuration-updated')); };
   }, [active]);
+  const host = useSettingsHost();
   const [localPage, setLocalPage] = useState<SettingsPage>(initialSection);
   const page = onSectionChange ? initialSection : localPage;
   const setSection = onSectionChange ?? setLocalPage;
@@ -313,111 +315,11 @@ export function SettingsView({
       onThemePreferenceChange={onThemePreferenceChange}
       onSettingsChange={updateSettings}
       onImportFont={importFont} onResetFont={resetFont} onImportThemeStyle={importThemeStyle} onResetImportedThemeStyle={resetImportedThemeStyle} />;
-    if (effectiveSection === 'runtime') {
-      return (
-        <div className="settings-stack">
-          <SandboxSettingsPanel language={language}/>
-          <PluginRuntimeSettings language={language} visible={visible}/>
-          <SettingsCard
-            title={uiText(language)('settingsView.defaultTerminal')}
-            subtitle={
-              uiText(language)('settingsView.chooseTheEmbeddedTerminalShellAgentTools')
-            }
-          >
-            {backendCapabilities.terminalRuntimes.includes('auto') && <SettingsRadio
-              name="terminal-runtime" value="auto" title={uiText(language)('settingsView.automaticTerminal')}
-              subtitle={uiText(language)('settingsView.automaticTerminalDescription')}
-              checked={settings.terminal.runtime === 'auto'}
-              onChange={() => updateSettings(current => ({ ...current, terminal: { ...current.terminal, runtime: 'auto' } }))}
-            />}
-            {backendCapabilities.terminalRuntimes.includes('powershell') && <SettingsRadio
-              name="terminal-runtime"
-              value="powershell"
-              title={uiText(language)('settingsView.powershell')}
-              subtitle={
-                uiText(language)('settingsView.useInstalledPowershellForLocalPathsAnd')
-              }
-              checked={settings.terminal.runtime === 'powershell'}
-              onChange={() =>
-                updateSettings((current) => ({
-                  ...current,
-                  terminal: {
-                    ...current.terminal,
-                    runtime: 'powershell',
-                  },
-                }))
-              }
-            />}
-            {backendCapabilities.terminalRuntimes.includes('cmd') && <SettingsRadio
-              name="terminal-runtime" value="cmd" title={uiText(language)('settingsView.commandPrompt')}
-              subtitle={uiText(language)('settingsView.commandPromptDescription')}
-              checked={settings.terminal.runtime === 'cmd'}
-              onChange={() => updateSettings(current => ({ ...current, terminal: { ...current.terminal, runtime: 'cmd' } }))}
-            />}
-            {backendCapabilities.terminalRuntimes.includes('wsl') && (
-              <SettingsRadio
-                name="terminal-runtime"
-                value="wsl"
-                title={uiText(language)('settingsView.wsl')}
-                subtitle={
-                  uiText(language)('settingsView.runCommandsThroughWindowsSubsystemForLinux')
-                }
-                checked={settings.terminal.runtime === 'wsl'}
-                onChange={() =>
-                  updateSettings((current) => ({
-                    ...current,
-                    terminal: {
-                      ...current.terminal,
-                      runtime: 'wsl',
-                    },
-                  }))
-                }
-              />
-            )}
-            {backendCapabilities.terminalRuntimes.includes('git_bash') && (
-              <SettingsRadio
-                name="terminal-runtime"
-                value="git_bash"
-                title={uiText(language)('settingsView.git_bash')}
-                subtitle={
-                  uiText(language)('settingsView.useGitForWindowsBashForUnix')
-                }
-                checked={settings.terminal.runtime === 'git_bash'}
-                onChange={() =>
-                  updateSettings((current) => ({
-                    ...current,
-                    terminal: {
-                      ...current.terminal,
-                      runtime: 'git_bash',
-                    },
-                  }))
-                }
-              />
-            )}
-            {backendCapabilities.terminalRuntimes.includes('bash') && (
-              <SettingsRadio
-                name="terminal-runtime"
-                value="bash"
-                title={uiText(language)('settingsView.nativeShell')}
-                subtitle={
-                  uiText(language)('settingsView.useTheSystemShellFallingBackTo')
-                }
-                checked={settings.terminal.runtime === 'bash'}
-                onChange={() =>
-                  updateSettings((current) => ({
-                    ...current,
-                    terminal: {
-                      ...current.terminal,
-                      runtime: 'bash',
-                    },
-                  }))
-                }
-              />
-            )}
-          </SettingsCard>
-        </div>
-      );
-    }
+    if (effectiveSection === 'runtime') return <SandboxSettingsPanel language={language}/>;
+    if (effectiveSection === 'plugin-runtimes') return <PluginRuntimeSettings language={language} visible={visible}/>;
+    if (effectiveSection === 'terminal') return <TerminalSettingsPanel language={language}
+      available={backendCapabilities.terminalRuntimes} value={settings.terminal.runtime}
+      onChange={runtime => updateSettings(current => ({ ...current, terminal: { ...current.terminal, runtime } }))} />;
     if (effectiveSection === 'proxy') {
       return (
         <div className="settings-stack network-settings-stack">
@@ -538,7 +440,9 @@ export function SettingsView({
   };
 
   return <section className={`settings-shell${active ? '' : ' settings-inactive'}`} aria-hidden={!active || obscured} inert={!active || obscured}>
-    <SettingsDirectory language={language} page={page} active={active} version={applicationVersion} navigate={setSection} renderSection={renderSection}/>
+    <SettingsDirectory language={language} page={page} active={active} version={applicationVersion} navigate={setSection} renderSection={renderSection}
+      terminalAvailable={backendCapabilities.terminalRuntimes.length > 0}
+      pluginRuntimesAvailable={!host.remote && Boolean(window.cardbushDesktop?.managePluginRuntime)}/>
     {active && toast && <div className="settings-toast" role="status">{toast}</div>}
   </section>;
 }
