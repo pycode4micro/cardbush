@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { packageBuildOutputs, runtimeWorkspaces } from './lib/runtime-workspaces.mjs';
 import { packageAgent, verifyAgentPackage } from './package-agent.mjs';
 import { create as createTar, list as listTar } from 'tar';
 
@@ -24,13 +25,7 @@ export async function packageNpm(root, output, { npmCli = process.env.npm_execpa
   // One npm tarball serves Windows and Linux. Never publish a Linux-produced
   // tarball that silently omits the Windows process protection components.
   await packageAgent(root, stage, 'win32');
-  const workspaces = [];
-  for (const entry of await readdir(join(stage, 'packages'), { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const directory = join(stage, 'packages', entry.name);
-    const manifest = await readJson(join(directory, 'package.json'));
-    workspaces.push({ directory, manifest });
-  }
+  const workspaces = runtimeWorkspaces(stage);
   const internal = new Set(workspaces.map(item => item.manifest.name));
   const requested = { ...source.dependencies };
   for (const { manifest } of workspaces) Object.assign(requested, manifest.dependencies);
@@ -84,7 +79,12 @@ export async function packageNpm(root, output, { npmCli = process.env.npm_execpa
       'dist-electron/agentThreadCli.mjs', 'dist-electron/agentThreadTransport.mjs']) {
       if (!files.has(entry)) throw new Error(`npm omitted a required entry point: ${entry}`);
     }
-    for (const dependency of internal) {
+    for (const workspace of workspaces) {
+      const dependency = workspace.manifest.name;
+      for (const file of packageBuildOutputs(workspace)) {
+        const entry = 'node_modules/' + dependency + '/' + relative(workspace.directory, file).split(sep).join('/');
+        if (!files.has(entry)) throw new Error('npm omitted a public workspace entry: ' + entry);
+      }
       if (!files.has(`node_modules/${dependency}/package.json`)) throw new Error(`npm omitted bundled workspace: ${dependency}`);
     }
     for (const path of files) {

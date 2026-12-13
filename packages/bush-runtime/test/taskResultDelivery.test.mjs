@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { AssistantTaskMonitor } from '../dist/assistantTaskMonitor.js';
+import { AssistantResultBatch } from '../dist/assistantResultBatch.js';
 import { AssistantConversation } from '../dist/assistantConversation.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
 import { RuntimeTaskTools } from '../dist/taskTools.js';
@@ -556,4 +558,127 @@ for (const action of ['stop', 'inspect']) test(`normal parent turn owns the ${ac
   const messages = sessions.snapshot('parent').turns[0].messages;
   assert.deepEqual(messages.find(message => message.messageId === 'user').metadata, { fixture: 'kept' });
   assert.equal(messages.filter(message => message.metadata?.taskResultReferences?.length).length, 1);
+});
+
+test('committing a recovered reference stops monitoring exactly the matching attempt', () => {
+  const results = new TaskResultDelivery(), task = terminal('recovered');
+  results.watch(id, task);
+  const first = results.reserve(id, task);
+  first.release();
+  const other = results.reserveReference({ ...first.reference, attempt: 'older' });
+  other.commit();
+  assert.equal(results.watching(id), true);
+  const recovered = results.reserveReference(first.reference);
+  recovered.commit();
+  assert.equal(results.watching(id), false);
+  assert.deepEqual(results.ready(id), []);
+  results.restoreWatching(id, [{ ...task, resultWatched: true }]);
+  assert.equal(results.watching(id), false);
+});
+
+test('a live child wakes its parent through the task store without a refresh or a clock tick', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tasks = new SubagentTaskStore(), ready = [], errors = [];
+  let scans = 0, subscriptions = 0;
+  const monitor = new AssistantTaskMonitor({
+    tasks() { scans++; return tasks.list(id); },
+    waitForLiveTask(parent, taskId, signal) {
+      subscriptions++;
+      return tasks.waitForCompletion(parent, taskId, signal);
+    },
+  }, tasks.delivery, rows => ready.push(rows.map(row => row.taskId)), error => errors.push(error));
+  t.after(() => monitor.close());
+  for (const name of ['a', 'b']) {
+    const child = tasks.start({ parentSessionId: id, parentTurnId: 'origin', taskId: name, childSessionId: name,
+      childTurnId: 'work', prompt: name, inheritContext: false, inheritedMessageCount: 0 });
+    tasks.delivery.watch(id, child);
+    monitor.schedule();
+  }
+  monitor.schedule();
+  t.mock.timers.tick(60_000);
+  await yieldTurn();
+  assert.equal(subscriptions, 2);
+  assert.equal(scans, 0);
+  const finish = taskId => tasks.finish({ taskId, parentSessionId: id, status: 'completed',
+    finalResponse: taskId, errorMessage: '', usage: {} });
+  finish('b');
+  await yieldTurn();
+  assert.deepEqual(ready, [['b']]);
+  tasks.delivery.reserve(id, tasks.get(id, 'b')).commit();
+  t.mock.timers.tick(60_000);
+  await yieldTurn();
+  assert.equal(scans, 0, 'a settled sibling cannot force a snapshot scan for a live dispatch');
+  finish('a');
+  monitor.reset();
+  await yieldTurn();
+  assert.deepEqual(ready, [['b']], 'an event scheduled by the previous generation cannot reach a reset parent');
+  assert.deepEqual(errors, []);
+  assert.equal(scans, 0);
+});
+
+test('a recovered task with no live dispatch uses refresh and stops after confirmation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const results = new TaskResultDelivery(), task = terminal();
+  results.watch(id, { ...task, status: 'running' });
+  let polls = 0, received = 0;
+  const monitor = new AssistantTaskMonitor({
+    tasks: () => [task], waitForLiveTask: () => undefined, refreshTasks: async () => { polls++; },
+  }, results, rows => {
+    received++;
+    results.reserve(id, rows[0]).commit();
+  }, assert.fail);
+  t.after(() => monitor.close());
+  monitor.schedule();
+  t.mock.timers.tick(1200);
+  await yieldTurn();
+  t.mock.timers.tick(60_000);
+  await yieldTurn();
+  assert.equal(polls, 1);
+  assert.equal(received, 1);
+  assert.equal(results.watching(id), false);
+});
+
+test('a failed history append releases results for a retry and keeps different assignments independent', t => {
+  const journal = new ConversationJournal(temporary(t)), results = new TaskResultDelivery();
+  const tasks = ['a', 'b'].map(name => ({ ...terminal(name), originMessageIds: ['origin-' + name] }));
+  for (const task of tasks) results.watch(id, task);
+  const batch = new AssistantResultBatch(journal, results, () => tasks);
+  const entries = [];
+  batch.collect(entries);
+  assert.deepEqual(entries.map(row => row.responseTo), [['origin-a']]);
+  assert.throws(() => batch.commit(entries, () => { throw Error('history failed'); }), /history failed/);
+  batch.release();
+  assert.equal(results.phase(id, tasks[0]), 'ready');
+  assert.equal(results.phase(id, tasks[1]), 'ready');
+  const retry = new AssistantResultBatch(journal, results, () => tasks);
+  const persisted = journal.read(id);
+  const selected = retry.reserve(persisted, journal.resultReferences(id));
+  retry.commit(selected, references => journal.modelHistory(id).append([], selected.map(row => row.id), references));
+  retry.release();
+  assert.equal(results.phase(id, tasks[0]), 'delivered');
+  assert.equal(results.phase(id, tasks[1]), 'ready');
+  assert.equal(journal.read(id).length, 1);
+  assert.equal(journal.modelHistory(id).read().taskResults.length, 1);
+});
+
+test('a failed resource release cannot leave Assistant busy or block a follow-up', async t => {
+  const errors = [], journal = new ConversationJournal(temporary(t));
+  let releases = 0;
+  const assistant = new AssistantConversation(journal, {
+    provider: { async *stream(request) { yield* response(request, 'answered'); } },
+    exists: () => true, tasks: () => [], checkpoint: () => ({}), delegate: assert.fail,
+    releaseTurnResources: async () => { if (!releases++) throw Error('release failed'); },
+    onMaintenanceError: error => errors.push(error.message),
+  });
+  t.after(() => assistant.close());
+  for (const key of ['one', 'two']) {
+    const parent = { protocol: 'bush.session_turn_request.v1', requestId: key, sessionId: id, turnId: key, model: 'fixture',
+      prefixMessages: [], inputMessages: [{ messageId: key, message: { role: 'user', content: key } }], tools: [], metadata: {} };
+    assistant.command({ action: 'turn', sessionId: id, parent, profile: assistantProfileSchema.parse({}),
+      entry: { id: key, role: 'user', source: 'text', visibility: 'conversation', content: key, createdAt: new Date().toISOString() } });
+    await until(() => !assistant.command({ action: 'read', sessionId: id }).busy);
+  }
+  assert.deepEqual(errors, ['release failed']);
+  assert.equal(releases, 2);
+  assert.deepEqual(journal.read(id).filter(entry => entry.role === 'assistant').map(entry => entry.responseTo), [['one'], ['two']]);
 });

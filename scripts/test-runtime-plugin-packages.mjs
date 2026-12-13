@@ -30,7 +30,7 @@ test('Team is native and the host has no dependency on its former plugin package
   for (const file of ['package.json', 'packages/bush-runtime/package.json']) {
     const pkg = JSON.parse(await readFile(file, 'utf8'));
     assert.equal(Object.hasOwn(pkg.dependencies, '@cardbush/team-plugin'), false);
-    if (file === 'package.json') assert.doesNotMatch(pkg.scripts['build:runtime'], /team-plugin/);
+    if (file === 'package.json') assert.doesNotMatch(JSON.stringify([pkg.runtimeWorkspaces, pkg.scripts['build:runtime']]), /team-plugin/);
   }
   for (const file of ['src/plugins/team', 'electron/teamPlugin.ts']) await assert.rejects(access(file));
   for (const file of ['electron/runtimeHostWorker.mts', 'src/plugins/runtimeWorkspaces.tsx', 'src/plugins/runtimeExtensions.ts']) {

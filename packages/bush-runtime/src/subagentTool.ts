@@ -101,12 +101,12 @@ export interface SubagentExecutionOptions {
   onStarted?: (identity: { taskId: string; sessionId: string }) => Promise<void>;
   agent?: DefinitionReceipt<RegisteredAgent>;
   taskId?: string;
-  serviceThread?: true;
+  serviceThread?: { claim(): void };
   team?: { id: string; nodeId: string; runId: string; originMessageIds?: string[] };
 }
 export interface SubagentDispatcher {
   dispatch(context: ToolHandlerContext<SubagentInput>, options?: SubagentExecutionOptions): Promise<unknown>;
-  enqueueThread(parent: ModelRequest, anchor: string, taskId: string, text: string): Promise<unknown>;
+  enqueueThread(parent: ModelRequest, anchor: string, taskId: string, text: string, claim: () => void): Promise<unknown>;
   control(context: ToolHandlerContext<unknown>, control: RemoteControl): Promise<unknown>;
   reconcile(parentSessionId: string, taskId?: string): void;
   refreshResults(parentSessionId: string, signal?: AbortSignal): Promise<void>;
@@ -339,7 +339,7 @@ export function registerSubagentTool(
     });
   }
   return { dispatch, reconcile, refreshResults, closeObservations: () => observationShutdown.abort(),
-    enqueueThread: (parent, anchor, taskId, text) => {
+    enqueueThread: (parent, anchor, taskId, text, claim) => {
       const request = { ...parent, requestId: taskId, turnId: `turn-${taskId}` };
       const registration = registry.resolve(SUBAGENT_TOOL)!;
       return dispatch({ requestId: taskId, sessionId: request.sessionId, turnId: request.turnId,
@@ -348,7 +348,7 @@ export function registerSubagentTool(
         input: { taskId: anchor, mode: 'fork', prompt: text, delivery: 'queue', allowedTools: parent.tools.map(tool => tool.name) }, capabilityIds: [],
         turn: { request, contextMessages: [] }, invokeTool: async () => { throw Error('Thread delivery does not invoke parent tools.'); },
         recordWorkspaceChange: () => {},
-      }, { taskId, serviceThread: true }, true);
+      }, { taskId, serviceThread: { claim } }, true);
     },
     control: (context, control) => {
       if (context.turn?.request.metadata.agentRole === 'child') {
@@ -487,7 +487,7 @@ export function registerSubagentTool(
         return context.input.response ? childApprovalReceipt(receipt, context.input.response, context.input.reportApproval === true) : receipt;
       }
       // An older task ID addresses the same child even after a later continuation.
-      const running = previous && tasks.list(context.sessionId).find(task => task.childSessionId === previous.childSessionId && task.status === 'running' && !queuedChild(task));
+      const running = previous && tasks.runningForChild(context.sessionId, previous.childSessionId).find(task => !queuedChild(task));
       if (running && context.input.delivery !== 'queue') {
         try {
           const messageId = interactionMessageId(context);
@@ -512,7 +512,7 @@ export function registerSubagentTool(
         const target = (await options.remoteAgents.list(context.signal)).find(item => item.id === targetId);
         if (!target) throw new Error('The selected Agent connection is unavailable.');
         if (previous?.remote?.agentId && target.agentId !== previous.remote.agentId) throw new Error('The remote Agent identity changed. Start a new task after verifying the connection.');
-        if (previous && context.input.delivery !== 'queue' && tasks.list(context.sessionId).some(task => task.childSessionId === previous.childSessionId && task.status === 'running')) throw new Error('This child session is still running.');
+        if (previous && context.input.delivery !== 'queue' && tasks.runningForChild(context.sessionId, previous.childSessionId).length) throw new Error('This child session is still running.');
         const agentId = previous?.remote?.agentId ?? employee?.definition.remote?.agent_id ?? target.agentId;
         if (!agentId || target.agentId !== agentId) throw new Error('The remote worker identity is not verified or has changed. Revalidate the connection before dispatch.');
         const worker = previous?.remote?.worker ?? (employee ? { id: employee.definition.id, revision: employee.revision,
@@ -523,7 +523,8 @@ export function registerSubagentTool(
         const childSessionId = previous?.childSessionId ?? `delegated-${taskId}`;
         const childTurnId = `turn-${taskId}`;
         const preceding = previous && context.input.delivery === 'queue'
-          ? tasks.list(context.sessionId).filter(task => task.childSessionId === childSessionId && task.status === 'running').at(-1) : undefined;
+          ? tasks.runningForChild(context.sessionId, childSessionId).at(-1) : undefined;
+        execution.serviceThread?.claim();
         tasks.start({ taskId, ...origins, parentSessionId: context.sessionId, parentTurnId: context.turnId, childSessionId, childTurnId,
           agentName: previous?.agentName ?? worker?.name ?? resolveSubagentName({ name: context.input.name ?? target.name }) ?? fallbackSubagentName(childSessionId, parent.metadata.uiLanguage),
           prompt: context.input.prompt, inheritContext: false, inheritedMessageCount: 0, remote,
@@ -575,7 +576,7 @@ export function registerSubagentTool(
           metadata: { ...turn.request.metadata, workspaceDir, projectDir, sessionWorkspaceDir, taskRoots, userRoots } } } };
       }
       // Recheck after asynchronous loading; simultaneous resume calls must not fork the same identity.
-      if (previous && !queued && tasks.list(context.sessionId).some(task => task.childSessionId === previous.childSessionId && task.status === 'running')) throw new Error('This child session is still running.');
+      if (previous && !queued && tasks.runningForChild(context.sessionId, previous.childSessionId).length) throw new Error('This child session is still running.');
       const childSessionId = previous?.childSessionId ?? createSessionId();
       const childTurnId = createTurnId();
       const registered = saved?.metadata.registeredAgent as DefinitionReceipt<RegisteredAgent> | undefined
@@ -695,11 +696,12 @@ export function registerSubagentTool(
       // Copy host-authorized grants before execution, keeping the child's scope
       // independent. Model-supplied URLs or page IDs never grant browser access.
       if (!hostRole && !execution.serviceThread) await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
-      const preceding = previous && tasks.list(context.sessionId).filter(task => task.childSessionId === previous.childSessionId && task.status === 'running').at(-1);
+      const preceding = previous && tasks.runningForChild(context.sessionId, previous.childSessionId).at(-1);
       if (preceding && !queued) throw new Error('This child session is still running.');
       if (nested) checkNestedCapacity(context);
 
       const parent = context.turn!.request;
+      execution.serviceThread?.claim();
       tasks.start({ taskId, ...origins, parentSessionId: context.sessionId, parentTurnId: context.turnId,
         agentName,
         childSessionId, childTurnId, background, agentProfileId: registered ? `registered:${registered.definition.id}` : profile?.id, prompt: context.input.prompt, inheritContext, inheritedMessageCount: saved?.prefixMessages.length ?? inherited.length,

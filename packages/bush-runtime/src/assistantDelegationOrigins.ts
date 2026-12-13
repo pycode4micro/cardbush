@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto';
-import { isAssistantPageMessage, PERSONAL_ASSISTANT_SESSION, type ConversationEntry, type ModelMessage, type ModelRequest } from '@cardbush/bush-protocol';
+import { isAssistantPageMessage, PERSONAL_ASSISTANT_SESSION, type ConversationEntry, type ModelMessage, type ModelRequest, type SubagentTask } from '@cardbush/bush-protocol';
 import { withToolFailureFacts } from './toolFailureFacts.js';
+
+export const isAuthoredInput = (entry: ConversationEntry) => entry.role === 'user' && ['text', 'voice'].includes(entry.source);
+// Correlation is host-owned identity, never inferred from the text of a result.
+export const assignmentKey = (ids: string[] | undefined) => ids?.length ? JSON.stringify([...new Set(ids)].sort()) : undefined;
+export const sameAssignment = (left: string | undefined, right: string | undefined) => Boolean(left && left === right);
+export function taskOrigins(task: SubagentTask, entries: ConversationEntry[]) {
+  return task.originMessageIds ?? entries.filter(entry => isAuthoredInput(entry) && entry.originTurnId === task.parentTurnId).map(entry => entry.id).slice(-256);
+}
 
 export function assistantAssignmentScope(entry: ConversationEntry | undefined, journal: ConversationEntry[]) {
   if (!entry) return;

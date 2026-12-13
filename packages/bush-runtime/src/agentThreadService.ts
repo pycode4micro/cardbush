@@ -1,32 +1,16 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { timingSafeEqual } from 'node:crypto';
+import { AgentThreadStore, fault, sha256, type Binding, type Service } from './agentThreadStore.js';
+import { AgentThreadTurns, type ThreadRuntime } from './agentThreadTurns.js';
 import { z } from 'zod';
 import { resolveUiLanguage, uiText } from '@cardbush/platform/i18n';
 import { PERSONAL_ASSISTANT_SESSION, SUBAGENT_REMOTE_PROFILE, SUBAGENT_REMOTE_VERSION, agentThreadHandoffSchema,
-  agentThreadOperationSchema, modelRequestSchema, type AgentThreadHandoff, type ModelRequest } from '@cardbush/bush-protocol';
+  agentThreadOperationSchema, type AgentThreadHandoff, type ModelRequest } from '@cardbush/bush-protocol';
 import { isLocalRequest } from './hostAgentContext.js';
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
 import type { SubagentTaskStore } from './subagentTaskStore.js';
 import type { ToolRegistry } from './toolRegistry.js';
 
 const profile = { profile: SUBAGENT_REMOTE_PROFILE, version: SUBAGENT_REMOTE_VERSION };
-const bindingSchema = z.union([
-  z.object({ threadId: z.string(), taskId: z.string(), contextId: z.string() }).strict(),
-  z.object({ threadId: z.string(), target: z.literal('assistant'), origins: z.array(z.string()).min(1) }).strict(),
-]);
-const serviceSchema = z.object({ id: z.string().uuid(), name: z.string(), authHash: z.string().regex(/^[a-f0-9]{64}$/),
-  mcp: z.literal(true).optional(),
-  pluginId: z.string().optional(), activationHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  expiresAt: z.number(), revoked: z.boolean().optional(), parent: modelRequestSchema.optional(),
-  threads: z.array(bindingSchema), receipts: z.array(z.object({ threadId: z.string(), messageId: z.string(),
-    taskId: z.string(), digest: z.string(), failed: z.boolean().optional(), delivered: z.boolean().optional() })) });
-type Service = z.infer<typeof serviceSchema>;
-type Binding = z.infer<typeof bindingSchema>;
-type Receipt = Service['receipts'][number];
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
-const fault = (code: string) => Object.assign(Error(code), { code });
 type Assignment = Exclude<AgentThreadHandoff, { action: 'list' }>;
 
 export interface McpThreadEndpoint {
@@ -42,46 +26,22 @@ export interface McpThreadEndpoint {
 
 /** Durable service grants and message identity. Execution and terminal results belong to the existing subagent store. */
 export class AgentThreadService {
-  private services?: Service[];
-  private readonly admissions = new Map<string, Promise<void>>();
-  private readonly taskAdmissions = new Map<string, Promise<void>>();
+  private readonly store: AgentThreadStore;
+  private readonly turns: AgentThreadTurns;
+  private readonly restored = new Set<string>();
   private readonly endpoints = new Map<string, { endpoint: McpThreadEndpoint; subscription?: AbortController }>();
 
-  constructor(private readonly file: string | undefined, private readonly tasks: SubagentTaskStore, private readonly runtime: {
-    enqueue(parent: ModelRequest, anchor: string, taskId: string, text: string, endpoint?: McpThreadEndpoint): Promise<unknown>;
+  constructor(file: string | undefined, private readonly tasks: SubagentTaskStore, private readonly runtime: ThreadRuntime & {
     notifyAssistant(id: string, origins: string[], content: string): void;
-    reconcile(parentId: string, taskId?: string): void;
-  }) {}
-
-  private read() {
-    if (!this.services) {
-      try { this.services = this.file ? z.array(serviceSchema).parse(JSON.parse(readFileSync(this.file, 'utf8'))) : []; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; this.services = []; }
-    }
-    return this.services;
-  }
-
-  private save(service: Service) {
-    const state = [...this.read().filter(item => item.id !== service.id && (item.parent || item.expiresAt > Date.now())), service];
-    if (this.file) {
-      mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-      const temporary = `${this.file}.${randomUUID()}.tmp`;
-      try {
-        writeFileSync(temporary, JSON.stringify(state), { mode: 0o600, flag: 'wx', flush: true });
-        renameSync(temporary, this.file);
-      } finally { rmSync(temporary, { force: true }); }
-    }
-    this.services = state;
-  }
-
-  private current(id: string) {
-    return this.read().find(item => item.id === id && (item.parent || item.expiresAt > Date.now()));
+  }) {
+    this.store = new AgentThreadStore(file);
+    this.turns = new AgentThreadTurns(this.store, tasks, runtime);
   }
 
   /** Candidate launch hashes only. The live tool contract is verified separately before any resource read. */
   pluginSubscriptions() {
     const candidates = new Map<string, Set<string>>();
-    for (const service of this.read()) {
+    for (const service of this.store.all()) {
       if (!service.mcp || !service.pluginId || !service.activationHash || !service.parent || service.revoked) continue;
       const hashes = candidates.get(service.name) ?? new Set<string>();
       hashes.add(service.activationHash);
@@ -91,17 +51,25 @@ export class AgentThreadService {
   }
 
   revokeSubscriptions(pluginId?: string) {
-    for (const service of this.read()) {
-      if (!service.mcp || service.revoked || (pluginId !== undefined && service.pluginId !== pluginId)) continue;
-      this.save({ ...service, revoked: true });
-      this.endpoints.get(service.id)?.subscription?.abort();
+    for (const service of this.store.all()) {
+      if (service.revoked || !service.parent || (pluginId !== undefined && (!service.mcp || service.pluginId !== pluginId))) continue;
+      this.revoke(service);
     }
+  }
+
+  private revoke(service: Service) {
+    const revoked = { ...service, revoked: true };
+    this.store.save(revoked);
+    this.restored.delete(service.id);
+    this.turns.revoke(service.id);
+    this.endpoints.get(service.id)?.subscription?.abort();
+    return this.view(revoked);
   }
 
   /** Only a live host connection can present a service. Catalog discovery alone grants no access. */
   attach(endpoint: McpThreadEndpoint) {
     const id = endpoint.serviceId;
-    const existing = this.current(id);
+    const existing = this.store.current(id);
     if (this.endpoints.has(id) || existing && !existing.mcp) throw fault('thread_service_conflict');
     this.endpoints.set(id, { endpoint });
     this.subscribe(id);
@@ -113,9 +81,10 @@ export class AgentThreadService {
         this.endpoints.delete(id);
       },
       identity: (request: ModelRequest, action: string) => {
-        const service = this.current(id);
-        const receipt = service?.receipts.find(item => item.taskId === request.metadata.subagentTaskId);
-        const task = receipt && service?.parent && this.tasks.get(service.parent.sessionId, receipt.taskId);
+        const service = this.store.current(id);
+        const taskId = request.metadata.subagentTaskId;
+        const receipt = this.store.route(id, taskId);
+        const task = receipt && service?.parent && typeof taskId === 'string' && this.tasks.get(service.parent.sessionId, taskId);
         if (!service?.mcp || service.revoked || service.authHash !== endpoint.fingerprint ||
             this.endpoints.get(id)?.endpoint !== endpoint || !endpoint.actions.includes(action) ||
             !request.metadata.agentThreadServiceTurn || !receipt || !task || task.status !== 'running' ||
@@ -128,10 +97,13 @@ export class AgentThreadService {
   close() {
     for (const live of this.endpoints.values()) live.subscription?.abort();
     this.endpoints.clear();
+    this.restored.clear();
+    this.turns.close();
+    this.store.close();
   }
 
   private subscribe(id: string) {
-    const live = this.endpoints.get(id), service = this.current(id);
+    const live = this.endpoints.get(id), service = this.store.current(id);
     if (!live || live.subscription || !service?.mcp || !service.parent || service.revoked ||
         service.authHash !== live.endpoint.fingerprint) return;
     const { endpoint } = live;
@@ -139,11 +111,11 @@ export class AgentThreadService {
     const { signal } = live.subscription;
     endpoint.listen(async ({ threadId, eventId, text }) => {
       signal.throwIfAborted();
-      const current = this.current(id);
+      const current = this.store.current(id);
       const thread = current?.threads.find(item => item.threadId === threadId);
       if (!current?.parent || current.revoked || !thread) throw fault('thread_service_unavailable');
-      const receipt = this.admit(current, thread, eventId, text);
-      if (receipt.delivered) return;
+      const receipt = this.store.admit(current, thread, eventId, text);
+      if (receipt.state === 'delivered') return;
       if ('target' in thread) {
         // A plugin may notify the local Assistant. The Assistant's conversation is never an outbound reply.
         this.runtime.notifyAssistant(receipt.taskId, thread.origins, JSON.stringify({
@@ -151,21 +123,15 @@ export class AgentThreadService {
         }));
         await endpoint.deliver({ threadId, eventId, status: 'accepted' }, signal);
       } else {
-        const owner = current.parent.sessionId;
-        await this.taskAdmissions.get(receipt.taskId);
+        if (receipt.state === 'pending') this.turns.enqueue(current, thread, receipt.taskId, text,
+          { server: endpoint.server, actions: endpoint.actions, signal });
+        const result = await this.turns.observe(current, thread, eventId, signal, 'terminal');
         signal.throwIfAborted();
-        this.runtime.reconcile(owner, receipt.taskId);
-        await this.tasks.waitForCompletion(owner, receipt.taskId, signal);
-        signal.throwIfAborted();
-        const task = this.tasks.get(owner, receipt.taskId);
-        if (task && task.childSessionId !== thread.contextId) throw fault('thread_identity_changed');
-        const failed = !task && this.current(id)?.receipts.find(item => item.taskId === receipt.taskId)?.failed;
-        await endpoint.deliver({ threadId, eventId, status: task?.status ?? (failed ? 'failed' : 'unavailable'),
-          ...(task?.status === 'completed' ? { text: task.finalResponse } : {}) }, signal);
+        await endpoint.deliver({ threadId, eventId, status: result.status,
+          ...(result.status === 'completed' ? { text: result.output } : {}) }, signal);
       }
       signal.throwIfAborted();
-      const latest = this.current(id)!;
-      this.save({ ...latest, receipts: latest.receipts.map(item => item.taskId === receipt.taskId ? { ...item, delivered: true } : item) });
+      this.store.transition(receipt.taskId, 'delivered');
     }, signal);
   }
 
@@ -192,7 +158,7 @@ export class AgentThreadService {
     });
     if (new Set(threads.map(t => t.threadId)).size !== threads.length || new Set(threads.map(t => 'contextId' in t ? t.contextId : owner)).size !== threads.length)
       throw fault('duplicate_thread_binding');
-    if (this.read().some(item => item.id !== service.id && item.parent?.sessionId === owner && !item.revoked &&
+    if (this.store.all().some(item => item.id !== service.id && item.parent?.sessionId === owner && !item.revoked &&
       item.threads.some(bound => 'contextId' in bound && threads.some(candidate => 'contextId' in candidate && candidate.contextId === bound.contextId)))) throw fault('thread_already_handed_off');
     if (service.parent && JSON.stringify(threads) !== JSON.stringify(service.threads)) throw fault('thread_service_already_bound');
     return threads;
@@ -203,8 +169,8 @@ export class AgentThreadService {
       request.metadata.agentRole !== 'child' && !request.metadata.assistantReportId && isLocalRequest(request);
     const targets = (owner: string, input: Assignment, request?: ModelRequest) => {
       const endpoint = this.endpoints.get(input.service_id)?.endpoint;
-      const service: Service | undefined = this.current(input.service_id) ?? (endpoint && {
-        id: endpoint.serviceId, name: endpoint.server, authHash: endpoint.fingerprint, mcp: true, expiresAt: 0, threads: [], receipts: [],
+      const service: Service | undefined = this.store.current(input.service_id) ?? (endpoint && {
+        id: endpoint.serviceId, name: endpoint.server, authHash: endpoint.fingerprint, mcp: true, expiresAt: 0, threads: [],
         pluginId: endpoint.pluginId, activationHash: endpoint.activationHash,
       });
       if (!service) throw fault('thread_service_unavailable');
@@ -247,11 +213,11 @@ export class AgentThreadService {
         if (!request || !localOwner(request)) throw fault('thread_handoff_owner_required');
         if (context.input.action === 'list') {
           const services = [...this.endpoints.values()].map(({ endpoint }) => {
-            const service = this.current(endpoint.serviceId);
+            const service = this.store.current(endpoint.serviceId);
             const status = !service ? 'pending' : service.revoked ? 'revoked' : service.authHash !== endpoint.fingerprint ? 'changed' : 'bound';
             return { service_id: endpoint.serviceId, server: endpoint.server, actions: endpoint.actions, status };
           });
-          for (const service of this.read()) {
+          for (const service of this.store.all()) {
             if (service.mcp && !service.revoked && service.parent?.sessionId === context.sessionId && !this.endpoints.has(service.id))
               services.push({ service_id: service.id, server: service.name, actions: [], status: 'offline' });
           }
@@ -259,12 +225,7 @@ export class AgentThreadService {
         }
         const { capability, service, threads } = targets(context.sessionId, context.input, request);
         if (!context.capabilityIds.includes(capability)) throw fault('thread_handoff_changed');
-        if (context.input.action === 'revoke') {
-          const revoked = { ...service, revoked: true };
-          this.save(revoked);
-          this.endpoints.get(service.id)?.subscription?.abort();
-          return this.view(revoked);
-        }
+        if (context.input.action === 'revoke') return this.revoke(service);
         if (service.parent) return this.view(service);
         const workspaceKeys = ['workspaceDir', 'projectDir', 'sessionWorkspaceDir', 'projectId', 'taskRoots', 'userRoots', 'contextWindowTokens', 'uiLanguage'];
         const { requestId, sessionId, turnId, model, providerBinding, reasoningEffort, maxOutputTokens } = request;
@@ -273,7 +234,7 @@ export class AgentThreadService {
           metadata: { ...Object.fromEntries(workspaceKeys.filter(key => key in request.metadata).map(key => [key, request.metadata[key]])),
             subagentPermissionRouting: 'user', allowedSkills: [], individuation: { habits: false, predictions: false } } };
         const bound = { ...service, parent, threads };
-        this.save(bound);
+        this.store.save(bound);
         if (service.mcp) this.subscribe(service.id);
         return this.view(bound);
       },
@@ -283,7 +244,7 @@ export class AgentThreadService {
   async command(input: unknown, signal?: AbortSignal) {
     const { authorization, request } = z.object({ authorization: z.string().regex(/^[a-f0-9]{64}$/), request: agentThreadOperationSchema }).strict().parse(input);
     signal?.throwIfAborted();
-    const authHash = sha256(authorization), service = this.current(request.serviceId);
+    const authHash = sha256(authorization), service = this.store.current(request.serviceId);
     if (service?.mcp || this.endpoints.has(request.serviceId)) throw fault('thread_service_unauthorized');
     if (service && !timingSafeEqual(Buffer.from(service.authHash), Buffer.from(authHash))) throw fault('thread_service_unauthorized');
     if (request.operation === 'prepare') {
@@ -291,80 +252,27 @@ export class AgentThreadService {
         if (service.name !== request.name) throw fault('thread_service_conflict');
         return this.view(service);
       }
-      if (this.read().filter(item => !item.parent && item.expiresAt > Date.now()).length >= 64) throw fault('thread_service_capacity');
-      const pending: Service = { id: request.serviceId, name: request.name, authHash, expiresAt: Date.now() + 15 * 60_000, threads: [], receipts: [] };
-      this.save(pending); return this.view(pending);
+      if (this.store.all().filter(item => !item.parent && item.expiresAt > Date.now()).length >= 64) throw fault('thread_service_capacity');
+      const pending: Service = { id: request.serviceId, name: request.name, authHash, expiresAt: Date.now() + 15 * 60_000, threads: [] };
+      this.store.save(pending); return this.view(pending);
     }
     if (!service) throw fault('thread_service_unauthorized');
     if (request.operation === 'list') return this.view(service);
     const thread = service.threads.find(item => item.threadId === request.threadId);
     if (!service.parent || service.revoked || !thread || !('taskId' in thread)) throw fault('thread_service_unavailable');
-    const receipt = request.operation === 'message' ? this.admit(service, thread, request.messageId, request.text)
-      : service.receipts.find(item => item.threadId === thread.threadId && item.messageId === request.messageId);
-    if (!receipt) throw fault('thread_message_not_found');
-    const owner = service.parent.sessionId;
-    let task = this.tasks.get(owner, receipt.taskId);
-    if (request.operation === 'observe' && request.after !== undefined) {
-      if (request.after > (task?.revision ?? 0)) throw fault('invalid_cursor');
-      if (request.waitMs && request.after === (task?.revision ?? 0) && (task?.status === 'running' || this.taskAdmissions.has(receipt.taskId))) {
-        const timeout = new AbortController();
-        const timer = setTimeout(() => timeout.abort(), request.waitMs);
-        const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
-        try {
-          if (task) await this.tasks.waitForChange(owner, receipt.taskId, task.revision, combined);
-          else await Promise.race([this.taskAdmissions.get(receipt.taskId), delay(request.waitMs, undefined, { signal: combined })]);
-        }
-        catch (error) { if (!timeout.signal.aborted) throw error; }
-        finally { clearTimeout(timer); timeout.abort(); }
+    // Restore the durable queue once per service and host, before admitting any newer messages.
+    if (!this.restored.has(service.id)) {
+      for (const item of this.store.pending(service.id)) {
+        const route = service.threads.find(candidate => candidate.threadId === item.threadId);
+        if (route && 'taskId' in route) this.turns.enqueue(service, route, item.taskId, item.text);
       }
+      this.restored.add(service.id);
     }
-    signal?.throwIfAborted();
-    const current = this.current(service.id);
-    if (!current || current.revoked) throw fault('thread_service_unavailable');
-    this.runtime.reconcile(owner, receipt.taskId);
-    task = this.tasks.get(owner, receipt.taskId);
-    if (task && task.childSessionId !== thread.contextId) throw fault('thread_identity_changed');
-    const failed = current.receipts.find(item => item.taskId === receipt.taskId)?.failed;
-    return { ...profile, threadId: thread.threadId, messageId: receipt.messageId, taskId: receipt.taskId, cursor: task?.revision ?? 0,
-      ...(task ? { turnId: task.childTurnId } : {}),
-      status: task?.status === 'running' && task.queuedAfterTaskId && !task.executionStartedAt && !task.remoteAcceptedAt ? 'queued'
-        : task?.status ?? (failed ? 'failed' : this.taskAdmissions.has(receipt.taskId) ? 'queued' : 'unavailable'),
-      ...(task?.status === 'completed' ? { output: task.finalResponse } : {}),
-      ...(failed ? { code: 'thread_admission_failed' } : !task && !this.taskAdmissions.has(receipt.taskId) ? { code: 'outcome_unknown' } : {}) };
-  }
-
-  private admit(service: Service, thread: Binding, messageId: string, text: string): Receipt {
-    if (!service.parent || service.revoked) throw fault('thread_service_unavailable');
-    const digest = sha256(text);
-    const existing = service.receipts.find(item => item.threadId === thread.threadId && item.messageId === messageId);
-    if (existing && existing.digest !== digest) throw fault('thread_message_conflict');
-    if (existing) return existing;
-    if (service.receipts.length >= 10_000) throw fault('thread_receipt_capacity');
-    const receipt = { threadId: thread.threadId, messageId, digest,
-      taskId: `service-thread-${sha256(JSON.stringify([service.id, thread.threadId, messageId]))}` };
-    this.save({ ...service, receipts: [...service.receipts, receipt] });
-    if ('taskId' in thread) this.enqueue(service.parent, service.id, thread, receipt, text);
-    return receipt;
-  }
-
-  private enqueue(parent: ModelRequest, serviceId: string, thread: Extract<Binding, { taskId: string }>, receipt: Receipt, text: string) {
-    const key = JSON.stringify([parent.sessionId, thread.contextId]);
-    const work = (this.admissions.get(key) ?? Promise.resolve()).then(async () => {
-      const service = this.current(serviceId);
-      if (!service || service.revoked) throw fault('thread_service_unavailable');
-      const endpoint = this.endpoints.get(serviceId)?.endpoint;
-      if (service.mcp && endpoint?.fingerprint !== service.authHash) throw fault('thread_service_changed');
-      await this.runtime.enqueue(parent, thread.taskId, receipt.taskId, text, service.mcp ? endpoint : undefined);
-    }).catch(() => {
-      const current = this.current(serviceId);
-      if (current && !this.tasks.get(parent.sessionId, receipt.taskId)) {
-        this.save({ ...current, receipts: current.receipts.map(item => item.taskId === receipt.taskId ? { ...item, failed: true } : item) });
-      }
-    }).finally(() => {
-      if (this.admissions.get(key) === work) this.admissions.delete(key);
-      this.taskAdmissions.delete(receipt.taskId);
-    });
-    this.admissions.set(key, work); this.taskAdmissions.set(receipt.taskId, work);
-    void work.catch(() => {});
+    if (request.operation === 'message') {
+      const receipt = this.store.admit(service, thread, request.messageId, request.text);
+      if (receipt.state === 'pending') this.turns.enqueue(service, thread, receipt.taskId, request.text);
+    }
+    return { ...profile, ...await this.turns.observe(service, thread, request.messageId, signal,
+      request.operation === 'observe' ? request : undefined) };
   }
 }

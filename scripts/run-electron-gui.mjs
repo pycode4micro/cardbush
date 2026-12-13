@@ -1,3 +1,4 @@
+import { packageBuildOutputs, runtimeWorkspaces } from './lib/runtime-workspaces.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,45 +44,21 @@ function oldestMtime(files) {
   );
 }
 
-function packageBuildOutputs(packageRoot) {
-  const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
-  const targets = new Set();
-  const collect = (value) => {
-    if (typeof value === 'string' && /\.(?:[cm]?js)$/.test(value)) {
-      targets.add(path.join(packageRoot, value));
-    } else if (value && typeof value === 'object') {
-      Object.values(value).forEach(collect);
-    }
-  };
-  collect(manifest.exports);
-  collect(manifest.main);
-  return targets.size > 0 ? [...targets] : [path.join(packageRoot, 'dist', 'index.js')];
-}
-
 export function guiBuildState(projectRoot = path.resolve(import.meta.dirname, '..'), platform = process.platform) {
   const sourceExtension = /\.(?:ts|tsx|mts|mjs|js|jsx|css|scss|svg|png|ico|html)$/i;
   const sources = [
     ...filesUnder(path.join(projectRoot, 'src'), (file) => sourceExtension.test(file)),
+    ...filesUnder(path.join(projectRoot, 'src/i18n/locales'), file => file.endsWith('.json')),
+    ...filesUnder(path.join(projectRoot, 'assets/templates')),
+    ...filesUnder(path.join(projectRoot, 'assets/prompts'), file => file.endsWith('.md')),
+    ...filesUnder(path.join(projectRoot, 'assets/plugins/agentchatroom/src')),
     ...filesUnder(path.join(projectRoot, 'electron'), (file) => sourceExtension.test(file)),
   ];
-  const packagesRoot = path.join(projectRoot, 'packages');
-  const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
-  const runtimeWorkspaces = new Set([...packageJson.scripts['build:runtime'].matchAll(
-    /--workspace(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s&]+))/g,
-  )].map(match => match[1] || match[2] || match[3]));
-  // Independent plugins have their own build command. Their old dist files (or
-  // ignored leftovers from removed packages) cannot be repaired by a GUI build.
-  const packageDirectories = fs.existsSync(packagesRoot)
-    ? fs.readdirSync(packagesRoot, { withFileTypes: true }).filter((entry) => {
-      const manifest = path.join(packagesRoot, entry.name, 'package.json');
-      return entry.isDirectory() && fs.existsSync(manifest)
-        && runtimeWorkspaces.has(JSON.parse(fs.readFileSync(manifest, 'utf8')).name);
-    })
-    : [];
-  for (const entry of packageDirectories) {
-    const packageRoot = path.join(packagesRoot, entry.name);
+  const workspaces = runtimeWorkspaces(projectRoot);
+  for (const { directory: packageRoot } of workspaces) {
+    sources.push(...filesUnder(path.join(packageRoot, 'scripts'), file => /\.[cm]?js$/.test(file)));
     sources.push(...filesUnder(path.join(packageRoot, 'src'), (file) => sourceExtension.test(file)));
-    for (const configName of ['package.json', 'tsconfig.json']) {
+    for (const configName of ['package.json', 'tsconfig.json', 'tsconfig.cjs.json', 'build.mjs']) {
       const configPath = path.join(packageRoot, configName);
       if (fs.existsSync(configPath)) sources.push(configPath);
     }
@@ -89,6 +66,12 @@ export function guiBuildState(projectRoot = path.resolve(import.meta.dirname, '.
   for (const configName of [
     'package.json',
     'package-lock.json',
+    'scripts/lib/runtime-workspaces.mjs',
+    'scripts/build-runtime-workspaces.mjs',
+    'scripts/build-ui-language-packs.mjs',
+    'scripts/build-html-templates.mjs',
+    'scripts/build-prompt-templates.mjs',
+    'scripts/build-agentchatroom-plugin.mjs',
     'tsconfig.json',
     'tsconfig.node.json',
     'vite.config.mts',
@@ -102,10 +85,12 @@ export function guiBuildState(projectRoot = path.resolve(import.meta.dirname, '.
     path.join(projectRoot, 'dist', 'index.html'),
     path.join(projectRoot, 'dist-electron', 'main.js'),
     path.join(projectRoot, 'dist-electron', 'preload.js'),
-    ...packageDirectories.flatMap((entry) =>
-      packageBuildOutputs(path.join(packagesRoot, entry.name))
-    ),
+    ...workspaces.flatMap(packageBuildOutputs),
   ];
+  // The plugin builder preserves the mtime of identical bundles, so only check presence here.
+  const pluginOutput = path.join(projectRoot, 'assets/plugins/agentchatroom/runtime/index.mjs');
+  const missingPlugin = fs.existsSync(path.join(projectRoot, 'assets/plugins/agentchatroom/src/index.ts'))
+    && !fs.existsSync(pluginOutput);
   const voiceSources = ['native/voice/CardBushVoiceHost.cs', 'native/voice/WindowsVoices.cs', 'scripts/build-voice-native-host.mjs'].map(file => path.join(projectRoot, file));
   const voiceRequired = platform === 'win32' && voiceSources.every(file => fs.existsSync(file));
   const voiceOutput = path.join(projectRoot, 'dist-native/voice/CardBushVoiceHost.exe');
@@ -123,9 +108,10 @@ export function guiBuildState(projectRoot = path.resolve(import.meta.dirname, '.
   const nativeCurrent = platform !== 'win32' || Boolean(unavailableHost)
     || (nativeExecutablePresent && oldestMtime([nativeOutput]) >= newestMtime(processHostBuildInputs(projectRoot)));
   return {
-    current: oldestOutput >= newestSource && oldestOutput > 0 && nativeCurrent && voiceCurrent,
+    current: oldestOutput >= newestSource && oldestOutput > 0 && nativeCurrent && voiceCurrent && !missingPlugin,
     missingOutput: outputs.find((file) => !fs.existsSync(file))
       ?? (platform === 'win32' && !unavailableHost && !fs.existsSync(nativeOutput) ? nativeOutput : undefined)
+      ?? (missingPlugin ? pluginOutput : undefined)
       ?? (voiceRequired && !fs.existsSync(voiceOutput) ? voiceOutput : undefined),
     newestSource,
     oldestOutput,

@@ -95,7 +95,10 @@ test('bound roles use real clean children with private history, ordered turns, d
     },
   } });
   let runtime=start();
-  const bridge = { command: (kind, payload) => { bridgeCalls.push(kind); return runtime.sendCommand({ kind, payload }); } };
+  const bridge = { command: (kind, payload, signal) => {
+    if (kind === 'runtime.get_subagent_task') assert.ok(payload.waitMs > 0 && signal);
+    bridgeCalls.push(kind); return runtime.sendCommand({ kind, payload }, signal);
+  } };
   const receiver = createServer(async (req, res) => { let data=''; for await (const part of req) data+=part;
     callbacks.push(JSON.parse(data)); res.writeHead(200).end(); });
   receiver.listen(0,'127.0.0.1'); await once(receiver,'listening');
@@ -162,7 +165,7 @@ test('role receipt recovery reconciles the exact original turn and never repeats
   const calls=[];
   const runtime={async command(kind,payload){calls.push(kind); assert.equal(kind,'runtime.list_subagent_tasks');
     if(payload.parentTurnId==='webhook-'+known.id){ assert.equal(payload.parentSessionId,roleScope(id,known.message));
-      return [{status:'completed',finalResponse:'Recorded action'}]; } return []; }};
+      return [{...payload,status:'completed',finalResponse:'Recorded action'}]; } return []; }};
   let gateway;
   try{
     await seedConnections(root,[c],[known,unknown]);

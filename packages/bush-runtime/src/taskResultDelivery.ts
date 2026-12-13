@@ -59,8 +59,6 @@ export class TaskResultDelivery {
     for (const reference of references) {
       if (reference.sessionId !== sessionId) continue;
       this.record(reference);
-      const state = this.sessions.get(reference.sessionId)?.get(reference.taskId);
-      if (state?.attempt === reference.attempt) state.watched = false;
     }
   }
   private state(sessionId: string, task: SubagentTask): State {
@@ -95,6 +93,11 @@ export class TaskResultDelivery {
     return [...this.sessions.get(sessionId)?.values() ?? []]
       .filter(state => state.watched && this.phaseOf(sessionId, state) === 'ready').map(state => structuredClone(state.task));
   }
+  *watchedTasks(sessionId: string) {
+    for (const state of this.sessions.get(sessionId)?.values() ?? []) {
+      if (state.watched) yield { taskId: state.task.taskId, running: state.task.status === 'running' };
+    }
+  }
   watching(sessionId: string) {
     return [...this.sessions.get(sessionId)?.values() ?? []].some(state => state.watched);
   }
@@ -113,11 +116,7 @@ export class TaskResultDelivery {
     if (state.task.status === 'running') return;
     const lease = this.reserveReference(this.reference(sessionId, state));
     if (!lease) return;
-    return { ...lease, task: structuredClone(state.task), commit: () => {
-      if (!lease.active()) return;
-      lease.commit();
-      state.watched = false;
-    } };
+    return { ...lease, task: structuredClone(state.task) };
   }
   isDelivered(reference: TaskResultReference) {
     return this.committed.get(reference.sessionId)?.has(taskResultKey(reference)) ?? false;
@@ -127,6 +126,9 @@ export class TaskResultDelivery {
     let committed = this.committed.get(sessionId);
     if (!committed) this.committed.set(sessionId, committed = new Set());
     committed.add(key);
+    // Journal replay, live tool receipts and restored notices settle the same attempt.
+    const state = this.sessions.get(sessionId)?.get(reference.taskId);
+    if (state?.attempt === reference.attempt) state.watched = false;
     this.claims.get(sessionId)?.delete(key);
   }
   reserveReference(reference: TaskResultReference): ResultLease | undefined {

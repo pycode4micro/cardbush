@@ -66,3 +66,7 @@ Runtime 把通知写入原请求所属的本地 Assistant 会话。与当前工�
 `messageId` 是业务幂等键，`id` 只用于匹配 STDIO 请求与响应。同一服务、线程和 `messageId` 重发相同文本会返回原回执。更换文本会得到 `thread_message_conflict`。游戏可从对局、席位、回合和动作类型计算稳定 `messageId`，只在本局状态仍接受该动作时结算。
 
 断线后，用原 `threadId`、`messageId` 和最后的 `cursor` 继续 `observe`，或重发完全相同的 `message`。`waitMs` 最长 30 秒。连接断开不会停止已接纳的回合。Runtime 重启时可读取已持久化的结果，遇到 `stopped`、`failed` 或 `unavailable` 要保留原动作身份。`outcome_unknown` 表示宿主无法确认，业务服务应对账后再决定如何处理。
+
+HTTP 和 STDIO 在重启后首次通过授权的 `message` 或 `observe` 时按原接纳顺序恢复尚未提交的消息。已提交但没有任务记录时，Runtime 不会自动再执行一次。MCP 服务则保留未确认事件，在重连后通过收件箱再次提供。已确认事件的身份和正文摘要保留到撤销授权，不能以同一事件 ID 更换正文。
+
+重置个人 Assistant 会撤销已绑定的线程服务，包含 MCP 和 HTTP / STDIO。关闭单个插件只撤销对应插件的订阅。撤权后未启动的回合无法继续提交，已启动的执行可正常收尾，原服务不能再读取结果。

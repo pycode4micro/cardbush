@@ -1,7 +1,8 @@
-import { cp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { packageBuildOutputs, runtimeWorkspaces } from './lib/runtime-workspaces.mjs';
 import { verifyProcessResourceHost } from '../packages/bush-runtime/dist/processes.js';
 import { verifyAgentBundledAssets, verifyAgentBundledMcp } from '../dist-electron/agentBundledAssets.mjs';
 
@@ -28,6 +29,11 @@ const required = ['package.json', 'package-lock.json', 'bin/cardbush.mjs', 'bin/
 export async function verifyAgentPackage(root, platform = process.platform) {
   for (const file of required) {
     if (!(await stat(join(root, file))).isFile()) throw Error(`Agent package file is missing: ${file}`);
+  }
+  // A previously shipped Agent may predate the explicit workspace list.
+  if (Object.hasOwn(JSON.parse(await readFile(join(root, 'package.json'), 'utf8')), 'runtimeWorkspaces')) {
+    for (const file of runtimeWorkspaces(root).flatMap(packageBuildOutputs))
+      if (!(await stat(file)).isFile()) throw Error('Missing workspace output: ' + file);
   }
   await verifyAgentBundledAssets(join(root, 'assets'));
   await verifyAgentBundledMcp(root);
@@ -69,11 +75,8 @@ export async function packageAgent(root, output, platform = process.platform) {
   for (const name of ['README.md', 'desktop.md']) {
     await cp(join(root, 'deploy/bots', name), join(output, 'deploy/bots', name));
   }
-  for (const entry of await readdir(join(root, 'packages'), { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const from = join(root, 'packages', entry.name), to = join(output, 'packages', entry.name);
-    const manifest = await stat(join(from, 'package.json')).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    if (!manifest) continue;
+  for (const { directory: from } of runtimeWorkspaces(root)) {
+    const to = join(output, relative(root, from));
     await mkdir(to, { recursive: true });
     await cp(join(from, 'package.json'), join(to, 'package.json'));
     await cp(join(from, 'dist'), join(to, 'dist'), { recursive: true, filter });

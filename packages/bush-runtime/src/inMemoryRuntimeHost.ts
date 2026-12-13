@@ -1,3 +1,4 @@
+import { RuntimeWorkspaceAdmissions, workspaceSessionScope } from './runtimeWorkspaceAdmissions.js';
 import { firstTitleSource, summarizeConversationTitle } from './conversationTitle.js';
 import { collectTurnAttachments, createTurnTimeContext } from '@cardbush/bush-protocol';
 import { normalizeIdentity } from './workspaceAccessPolicy.js';
@@ -26,6 +27,7 @@ import { uiText } from '@cardbush/platform/i18n';
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { REALTIME_AGENT_TOOL_COMMAND, realtimeAgentToolRequestSchema } from '@cardbush/bush-protocol';
 import { AGENT_THREAD_SERVICE_COMMAND } from '@cardbush/bush-protocol';
+import { RuntimeShutdown } from './runtimeShutdown.js';
 import { AgentThreadService, type McpThreadEndpoint } from './agentThreadService.js';
 import { REALTIME_CONTEXT_COMPACTION_COMMAND, realtimeContextRequestSchema } from '@cardbush/bush-protocol';
 import { compactRealtimeContext } from './realtimeContextCompaction.js';
@@ -34,21 +36,20 @@ import { summarizeRealtimeTask } from './realtimeTaskSummary.js';
 import { RealtimeAgentDispatcher } from './realtimeAgent.js';
 import { collectUnreferencedCache, sessionCacheKeys, blobCacheEntries, memoryCacheEntry } from './cacheMaintenance.js';
 import { RuntimeUiError } from './runtimeUiError.js';
-import { resolveSourceMemo, resolveSourceReferences, validateSourceMemoLinks } from "./sourceMemo.js";
+import { validateSourceMemoLinks } from "./sourceMemo.js";
 import { hasPendingUserSummary, registerIndividuationTools } from './individuationTools.js';
 import { recallIndividuation, changedIndividuation, checkpointMemoryReferences, turnMemoryUserInput } from './individuationContext.js';
 import { historyMemoryScope, memoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
 import { AssistantMemory } from './assistantMemory.js';
 import { IndividuationMemory } from './individuationMemory.js';
 import { PERSONALIZATION_COMMAND, normalizeIndividuation, individuationSettingsSchema, assistantFeedbackInputSchema, modelRequestSchema as memoryModelSchema } from '@cardbush/bush-protocol';
-import { RESOLVE_SOURCE_MEMO_COMMAND, RESOLVE_SOURCE_REFERENCES_COMMAND, sourceReferencesRequestSchema } from "@cardbush/bush-protocol";
-import { resolveFileMemo, validateFileMemoLinks } from "./fileMemo.js";
+import { executionQueries, effectiveContextCompactionEvents } from './runtimeExecutionQueries.js';
+import { validateFileMemoLinks } from "./fileMemo.js";
 import { WorkspaceRedoStore } from './workspaceRedoStore.js';
 import { withWorkspaceFileAccess, createWorkspaceParent, writeWorkspaceFile, unlinkWorkspaceFile } from './workspaceFileAccess.js';
 import { isResourceAdmissionError } from './processResourceGuard.js';
 import { readFileBounded } from './workspaceFileRead.js';
 import { isDeepStrictEqual } from 'node:util';
-import { RESOLVE_FILE_MEMO_COMMAND } from "@cardbush/bush-protocol";
 import { EXTRACT_RUNTIME_SESSION_COMMAND, FORK_RUNTIME_SESSION_COMMAND, sessionExtractionRequestSchema, forkRuntimeSessionRequestSchema } from '@cardbush/bush-protocol';
 import { extractSessionSource } from './sessionExtraction.js';
 import { registerDesignTool } from './designTool.js';
@@ -71,24 +72,14 @@ import {
   GET_RUNTIME_PLAN_COMMAND,
   GET_RUNTIME_TOOL_CATALOG_COMMAND,
   GET_RUNTIME_TOOL_CATALOG_DETAILS_COMMAND,
-  GET_RUNTIME_SUBAGENT_TASK_COMMAND,
   GET_RUNTIME_SESSION_COMMAND,
   GET_RUNTIME_USER_MESSAGE_COMMAND,
   LIST_RUNTIME_USER_PROMPTS_COMMAND,
   runtimeUserPromptsRequestSchema,
   runtimeUserMessageIdentitySchema,
   LIST_RUNTIME_SESSIONS_COMMAND,
-  LIST_RUNTIME_TURN_CONTEXT_COMPACTIONS_COMMAND,
-  LIST_RUNTIME_TURN_EVENTS_COMMAND,
   UPDATE_RUNTIME_SESSION_METADATA_COMMAND,
-  GET_RUNTIME_TOOL_EXECUTION_COMMAND,
-  READ_RUNTIME_TOOL_RESULT_REFERENCE_COMMAND,
   parseToolResultReference,
-  toolResultReferenceRequestSchema,
-  HAS_RUNTIME_TOOL_IMAGE_ARTIFACT_COMMAND,
-  toolImageArtifactRequestSchema,
-  RESOLVE_RUNTIME_FILE_RECEIPT_COMMAND,
-  runtimeFileReceiptRequestSchema,
   INSPECT_RUNTIME_RECOVERY_COMMAND,
   RESUME_MODEL_TURN_COMMAND,
   RUN_MODEL_TURN_COMMAND,
@@ -98,8 +89,6 @@ import {
   CANCEL_RUNTIME_TOOL_COMMAND,
   BUSH_RUNTIME_STOP_RECEIPT_PROTOCOL,
   BUSH_RUNTIME_TOOL_CANCEL_RECEIPT_PROTOCOL,
-  LIST_RUNTIME_TURN_TOOL_EXECUTIONS_COMMAND,
-  LIST_RUNTIME_SUBAGENT_TASKS_COMMAND,
   CREATE_RUNTIME_GOAL_COMMAND,
   CREATE_RUNTIME_SESSION_COMMAND,
   DELETE_RUNTIME_SESSION_COMMAND,
@@ -119,16 +108,11 @@ import {
   runtimeSessionReadRequestSchema,
   runtimeSessionListRequestSchema,
   runtimeSessionTurnRequestSchema,
-  toolExecutionIdentitySchema,
-  turnToolExecutionsRequestSchema,
   runtimeEventKindSchema,
-  runtimeEventCursorSchema,
   runtimeTurnIdentitySchema,
   runtimeToolCancellationIdentitySchema,
   setRuntimePlanRequestSchema,
   summarizeTaskPlanWaiting,
-  subagentTaskIdentitySchema,
-  subagentTaskListRequestSchema,
   updateRuntimeGoalRequestSchema,
   updateRuntimeSessionMetadataRequestSchema,
   supersedeRuntimeSessionMessagesRequestSchema,
@@ -431,15 +415,19 @@ export class InMemoryRuntimeHost {
   readonly #taskWorkspaces?: TaskWorkspaceManager;
   readonly #workspaceTerminals = new TerminalSessionManager();
   readonly #remoteWorkspace?: RemoteWorkspaceBridge;
-  #workspaceActions = 0;
-  #workspaceActionSessions?: ReadonlySet<string>;
-  #switchingWorkspaceSession?: string;
-  #turnAdmissions = 0;
-  readonly #sessionAdmissions = new Map<string, number>();
+  readonly #admissions = new RuntimeWorkspaceAdmissions({
+    protect: (id, active) => this.#toolExecutions.protect(id, active),
+    settled: id => this.#admissionSettled(id),
+    active: scope => {
+      if (!scope) return this.#activeTurns.size > 0;
+      for (const key of this.#activeTurns) if (scope.has(JSON.parse(key)[0])) return true;
+      return false;
+    },
+  });
   readonly #capabilityGrants = new InMemoryRuntimeCapabilityStore();
   readonly #coordination: CoordinationStore;
   readonly #subagentTasks: SubagentTaskStore;
-  readonly #reconcileChildTasks?: (parentSessionId: string, taskId?: string) => void;
+  readonly #queries: ReturnType<typeof executionQueries>;
   readonly #agentThreads: AgentThreadService;
   readonly #refreshChildResults?: (parentSessionId: string, signal?: AbortSignal) => Promise<void>;
   readonly #closeChildObservations?: () => void;
@@ -494,7 +482,8 @@ export class InMemoryRuntimeHost {
   readonly #stopEnvironmentObservation: () => void;
   readonly #stopEventTriggers: () => void;
   readonly #contextCompactionAuthorizations = new Map<string, { state: ContextCompactionState; format: ContextCheckpointFormat }>();
-  #shuttingDown = false;
+  readonly #shutdown = new RuntimeShutdown<{ accepted: true; activeTurns: number }>();
+  get #shuttingDown() { return this.#shutdown.started; }
   readonly #cache = new RuntimeCacheMaintenance({
     idle: () => this.#idleForMaintenance(),
     collect: signal => this.#guardCacheMaintenance(() => this.#collectCaches(signal)),
@@ -512,7 +501,7 @@ export class InMemoryRuntimeHost {
           : session === PERSONAL_ASSISTANT_SESSION ? this.#assistant.pendingWaitWake(turn) : undefined;
     });
     this.#conversations = new RuntimeConversations({
-      busy: sessionId => this.#shuttingDown || this.#sessionAdmissions.has(sessionId) || !!this.#cache.active || this.#workspaceActions > 0,
+      busy: sessionId => this.#shuttingDown || (this.#admissions.count(sessionId) > 0) || !!this.#cache.active || this.#admissions.acting,
       signal: (sessionId, turnId) => this.#turnSignals.wake(sessionId, turnId, 'peer_message'),
       run: request => this.runSessionTurn(request),
       error: error => options.onRecoveryError?.(error instanceof Error ? error : new Error(String(error))),
@@ -588,6 +577,8 @@ export class InMemoryRuntimeHost {
       exists: id => this.#sessions.hasSession(id), tasks: id => this.#subagentTasks.list(id),
       teamRuns: id => this.#teams.listRuns(id),
       resultDelivery: this.#subagentTasks.delivery,
+      waitForLiveTask: (id, task, signal) => this.#subagentTasks.startedHere(id, task)
+        ? this.#subagentTasks.waitForCompletion(id, task, signal) : undefined,
       refreshTasks: async (id, signal) => { await this.#refreshChildResults?.(id, signal); },
       runningTaskCount: id => this.#subagentTasks.runningCount(id),
       childTool: id => {
@@ -866,10 +857,15 @@ export class InMemoryRuntimeHost {
         ...(options.loadPluginExtensions ? { loadPluginAgents: async () => (await options.loadPluginExtensions!()).agents } : {}),
       },
     );
-    this.#reconcileChildTasks = subagents?.reconcile;
+    this.#queries = executionQueries({
+      tools: this.#toolExecutions, events: this.#eventLog, tasks: this.#subagentTasks,
+      remote: this.#remoteWorkspace, reconcile: subagents?.reconcile, lifetime: this.#shutdown.signal,
+      hasSession: id => this.#sessions.hasSession(id),
+      readArchive: (locator, signal, session) => this.#readArchivedToolResultText(locator, signal, session),
+    });
     this.#agentThreads = new AgentThreadService(options.dataRoot ? join(runtimeDataRoot, 'agent-threads', 'services.json') : undefined, this.#subagentTasks, {
       notifyAssistant: (id, origins, content) => this.#assistant.notifyPluginEvent(id, origins, content),
-      enqueue: (parent, anchor, task, text, endpoint) => this.#withTurnAdmission(parent.sessionId, () => {
+      enqueue: (parent, anchor, task, text, claim, endpoint) => this.#withTurnAdmission(parent.sessionId, () => {
         if (this.#shuttingDown || !subagents || !this.#sessions.hasSession(parent.sessionId)) throw Error('thread_service_unavailable');
         if (endpoint) {
           const tools = endpoint.actions.map(name => {
@@ -880,7 +876,7 @@ export class InMemoryRuntimeHost {
           });
           parent = { ...parent, tools };
         }
-        return subagents.enqueueThread(parent, anchor, task, text);
+        return subagents.enqueueThread(parent, anchor, task, text, claim);
       }),
       reconcile: (owner, task) => subagents?.reconcile(owner, task),
     });
@@ -1183,27 +1179,16 @@ export class InMemoryRuntimeHost {
         STOP_RUNTIME_TURN_COMMAND,
         CANCEL_RUNTIME_TOOL_COMMAND,
         RUNTIME_TERMINAL_CONTROL_COMMAND,
-        GET_RUNTIME_TOOL_EXECUTION_COMMAND,
-        READ_RUNTIME_TOOL_RESULT_REFERENCE_COMMAND,
-        HAS_RUNTIME_TOOL_IMAGE_ARTIFACT_COMMAND,
-        RESOLVE_RUNTIME_FILE_RECEIPT_COMMAND,
-        RESOLVE_FILE_MEMO_COMMAND,
-        RESOLVE_SOURCE_MEMO_COMMAND,
-        RESOLVE_SOURCE_REFERENCES_COMMAND,
-        LIST_RUNTIME_TURN_TOOL_EXECUTIONS_COMMAND,
-        LIST_RUNTIME_TURN_CONTEXT_COMPACTIONS_COMMAND,
-        LIST_RUNTIME_TURN_EVENTS_COMMAND,
+        ...this.#queries.keys(),
         GET_RUNTIME_TOOL_CATALOG_COMMAND,
         GET_RUNTIME_TOOL_CATALOG_DETAILS_COMMAND,
         REVERT_RUNTIME_WORKSPACE_CHANGES_COMMAND,
         RESTORE_RUNTIME_WORKSPACE_CHANGES_COMMAND,
-        GET_RUNTIME_SUBAGENT_TASK_COMMAND,
         REALTIME_AGENT_TOOL_COMMAND,
         AGENT_THREAD_SERVICE_COMMAND,
         ASSISTANT_CONVERSATION_COMMAND,
         REALTIME_CONTEXT_COMPACTION_COMMAND,
         REALTIME_TASK_SUMMARY_COMMAND,
-        LIST_RUNTIME_SUBAGENT_TASKS_COMMAND,
         GET_RUNTIME_PLAN_COMMAND,
         SET_RUNTIME_PLAN_COMMAND,
         GET_RUNTIME_GOAL_COMMAND,
@@ -1291,7 +1276,7 @@ export class InMemoryRuntimeHost {
     return this.#activeTurns.size > 0 || this.#teams.hasActiveRuns();
   }
   #idleForMaintenance(): boolean {
-    return !(this.#shuttingDown || this.#workspaceActions || this.#activeTurns.size || this.#turnAdmissions ||
+    return !(this.#shuttingDown || this.#admissions.acting || this.#activeTurns.size || this.#admissions.hasTurns ||
       this.#teams.hasActiveRuns() || this.#assistant.working || this.#activeAppCommands || this.#mcpApps.busy ||
       this.#pluginBackground.busy || this.#automation?.busy || this.#extensions.busy);
   }
@@ -1308,7 +1293,7 @@ export class InMemoryRuntimeHost {
     return restored;
   }
   hasActiveWork(): boolean {
-    return Boolean(this.hasActiveTurns() || this.#turnAdmissions || this.#workspaceActions || this.#activeAppCommands ||
+    return Boolean(this.hasActiveTurns() || this.#admissions.hasTurns || this.#admissions.acting || this.#activeAppCommands ||
       this.#mcpApps.busy || this.#pluginBackground.busy || this.#extensions.busy || this.#workspaceTerminals.hasActiveProcesses());
   }
   async preparePluginUninstall(pluginId: string, signal?: AbortSignal): Promise<void> {
@@ -1324,12 +1309,12 @@ export class InMemoryRuntimeHost {
   }
   hasActiveSession(sessionId: string): boolean {
     if (this.#teams.hasActiveRuns(sessionId)) return true;
-    if ((this.#cache.active || this.#workspaceActions) && (!this.#workspaceActionSessions || this.#workspaceActionSessions.has(sessionId))) return true;
+    if (this.#admissions.acting ? this.#admissions.blocks(sessionId) : this.#cache.active) return true;
     return [...this.#activeTurnControllers.keys()].some(key => JSON.parse(key)[0] === sessionId);
   }
 
   canRunAutomation(sessionId: string): boolean {
-    return !this.#shuttingDown && !this.#sessionAdmissions.has(sessionId) && !this.hasActiveSession(sessionId);
+    return !this.#shuttingDown && this.#admissions.count(sessionId) === 0 && !this.hasActiveSession(sessionId);
   }
 
   #admissionSettled(sessionId?: string) {
@@ -1397,6 +1382,8 @@ export class InMemoryRuntimeHost {
     signal?.throwIfAborted();
     const extensionResult = this.#extensions.dispatch(command.kind, command.payload, signal);
     if (extensionResult) return extensionResult;
+    const query = this.#queries.get(command.kind);
+    if (query) return query(command.payload, signal);
 
     switch (command.kind) {
       case AGENT_REGISTRY_COMMAND: {
@@ -1606,7 +1593,7 @@ export class InMemoryRuntimeHost {
           const deleted = await this.#deleteSession(identity.sessionId);
           if (deleted) this.#cache.schedule();
           return { sessionId: identity.sessionId, deleted };
-        }, () => this.#sessionDeletionScope(identity.sessionId, signal));
+        }, { sessionId: identity.sessionId, signal });
       }
       case COLLECT_RUNTIME_CACHE_COMMAND:
         return this.#withCacheMaintenance(() => this.#collectCaches());
@@ -1629,7 +1616,8 @@ export class InMemoryRuntimeHost {
         return this.#sessions.list();
       case SWITCH_RUNTIME_WORKSPACE_COMMAND: {
         const input = workspaceSwitchSchema.parse(command.payload);
-        return this.#withWorkspaceSwitch(input.sessionId, async () => {
+        const lifetime = signal ? AbortSignal.any([signal, this.#shutdown.signal]) : this.#shutdown.signal;
+        return this.#withWorkspaceSwitch(input.sessionId, lifetime, async () => {
           const current = this.#sessions.snapshot(input.sessionId);
           if (!current || current.revision !== input.expectedRevision) throw new Error("会话已变化，请刷新后重试。 / Session changed; refresh and retry.");
           if (!this.#taskWorkspaces) throw new Error("Workspace switching requires persistent Runtime storage.");
@@ -1638,7 +1626,7 @@ export class InMemoryRuntimeHost {
           let targetDir: string;
           if (parseSshWorkspace(target)) {
             if (!this.#remoteWorkspace) throw Error('SSH execution is not available.');
-            targetDir = (await this.#remoteWorkspace.request('directory', { uri: target }, signal)).uri;
+            targetDir = (await this.#remoteWorkspace.request('directory', { uri: target }, lifetime)).uri;
           } else {
             if (!isAbsolute(target) || !(await stat(target)).isDirectory()) throw new Error("目标工作区目录不存在。 / The target workspace directory does not exist.");
             targetDir = await realpath(target);
@@ -1646,6 +1634,8 @@ export class InMemoryRuntimeHost {
           await this.#assertWorkspaceTerminalsStopped(input.sessionId);
           const oldRoot = current.metadata?.workspace_dir;
           if (typeof oldRoot === 'string' && this.#workspaceTerminals.hasRunningWithin(oldRoot)) throw new Error("请先停止当前工作区的终端，再切换工作区。 / Stop the workspace terminals before switching.");
+          // Cancellation is safe up to rebind. Once committed, finish updating the matching metadata.
+          lifetime.throwIfAborted();
           const workspace = await this.#taskWorkspaces.rebind(input.sessionId, input.projectDir ? targetDir : null);
           const projectDir = workspace?.sourceDir ?? null;
           const taskDir = projectDir ? null : targetDir;
@@ -1663,9 +1653,9 @@ export class InMemoryRuntimeHost {
       }
       case UPDATE_RUNTIME_SESSION_METADATA_COMMAND: {
         const input = updateRuntimeSessionMetadataRequestSchema.parse(command.payload);
-        if (this.#switchingWorkspaceSession === input.sessionId) throw new Error("A workspace switch is in progress. Retry the metadata update after it settles.");
+        if (this.#admissions.switching === input.sessionId) throw new RuntimeUiError('workspace.busy.metadata');
         const workspace = await this.#taskWorkspaces?.descriptor(input.sessionId);
-        if (this.#switchingWorkspaceSession === input.sessionId) throw new Error("A workspace switch is in progress. Retry the metadata update after it settles.");
+        if (this.#admissions.switching === input.sessionId) throw new RuntimeUiError('workspace.busy.metadata');
         // The workspace owner determines execution paths; renderer metadata
         // updates cannot rebind an existing managed task.
         return this.#sessions.updateMetadata(workspace
@@ -1693,67 +1683,6 @@ export class InMemoryRuntimeHost {
           runtimeSessionTurnRequestSchema.parse(command.payload),
           { signal },
         );
-      case RESOLVE_SOURCE_MEMO_COMMAND: {
-        const reference = (command.payload as { reference?: unknown })?.reference;
-        if (typeof reference !== "string") throw new Error("Source reference is required.");
-        return resolveSourceMemo(this.#toolExecutions, reference, this.#remoteWorkspace);
-      }
-      case RESOLVE_SOURCE_REFERENCES_COMMAND:
-        return resolveSourceReferences(this.#toolExecutions, sourceReferencesRequestSchema.parse(command.payload));
-      case RESOLVE_FILE_MEMO_COMMAND: {
-        const payload = command.payload as { reference?: unknown; sessionId?: unknown; turnId?: unknown; fileName?: unknown };
-        const reference = payload?.reference;
-        if (typeof reference !== "string") throw new Error("File memo reference is required.");
-        return resolveFileMemo(this.#toolExecutions, reference, {
-          sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : undefined,
-          turnId: typeof payload.turnId === 'string' ? payload.turnId : undefined,
-          fileName: typeof payload.fileName === 'string' ? payload.fileName : undefined,
-        }, this.#remoteWorkspace);
-      }
-      case HAS_RUNTIME_TOOL_IMAGE_ARTIFACT_COMMAND: {
-        const input = toolImageArtifactRequestSchema.parse(command.payload);
-        if (!this.#sessions.hasSession(input.sessionId)) throw new Error('Conversation is unavailable.');
-        return { found: this.#toolExecutions.hasImageArtifact(input.sessionId, input.path) };
-      }
-      case RESOLVE_RUNTIME_FILE_RECEIPT_COMMAND: {
-        const input = runtimeFileReceiptRequestSchema.parse(command.payload);
-        if (!this.#sessions.hasSession(input.sessionId)) throw new Error('Conversation is unavailable.');
-        return this.#toolExecutions.fileReceipt(input.sessionId, input.path, input.snapshotId) ?? null;
-      }
-      case GET_RUNTIME_TOOL_EXECUTION_COMMAND: {
-        const identity = toolExecutionIdentitySchema.parse(command.payload);
-        return this.#toolExecutions.get(
-          identity.sessionId,
-          identity.turnId,
-          identity.toolCallId,
-        ) ?? null;
-      }
-      case READ_RUNTIME_TOOL_RESULT_REFERENCE_COMMAND: {
-        const input = toolResultReferenceRequestSchema.parse(command.payload);
-        const text = await this.#readArchivedToolResultText(input.locator, signal, input.sessionId);
-        const end = Math.min(input.offset + 12000, text.length);
-        return { text: text.slice(input.offset, end), nextOffset: end < text.length ? end : null };
-      }
-      case LIST_RUNTIME_TURN_TOOL_EXECUTIONS_COMMAND: {
-        const input = turnToolExecutionsRequestSchema.parse(command.payload);
-        const records = input.detail === "summary"
-          ? this.#toolExecutions.listTurnSummaries(input.sessionId, input.turnId)
-          : this.#toolExecutions.listTurn(input.sessionId, input.turnId);
-        // Exit observations have their own archive receipt, but are not new
-        // model-issued tool calls. Keep live and restored tool timelines identical.
-        return records.filter(record => record.actionManifest?.operation !== 'terminal.completion');
-      }
-      case LIST_RUNTIME_TURN_EVENTS_COMMAND: {
-        const identity = runtimeTurnIdentitySchema.parse(command.payload);
-        const cursor = runtimeEventCursorSchema.parse(command.payload);
-        return this.#eventLog.replay(identity.sessionId, identity.turnId, cursor);
-      }
-      case LIST_RUNTIME_TURN_CONTEXT_COMPACTIONS_COMMAND: {
-        const input = runtimeTurnIdentitySchema.parse(command.payload);
-        return effectiveContextCompactionEvents(
-          this.#eventLog.replay(input.sessionId, input.turnId),
-        );
-      }
       case OBSERVE_RUNTIME_AGENT_COMMAND: {
         const input = runtimeAgentObservationSchema.parse(command.payload);
         if (this.#shuttingDown) return { observed: false };
@@ -1836,16 +1765,6 @@ export class InMemoryRuntimeHost {
             this.#subagentTasks.list(key).sort((a,b)=>Number(a.status==='running')-Number(b.status==='running')).slice(-16)
               .map(task=>({taskId:task.taskId,status:task.status,childSessionId:task.childSessionId}))), signal ? AbortSignal.any([controller.signal, signal]) : controller.signal);
         } finally { this.#voiceMaintenance.delete(key); }
-      }
-      case GET_RUNTIME_SUBAGENT_TASK_COMMAND: {
-        const identity = subagentTaskIdentitySchema.parse(command.payload);
-        this.#reconcileChildTasks?.(identity.parentSessionId, identity.taskId);
-        return this.#subagentTasks.get(identity.parentSessionId, identity.taskId) ?? null;
-      }
-      case LIST_RUNTIME_SUBAGENT_TASKS_COMMAND: {
-        const input = subagentTaskListRequestSchema.parse(command.payload);
-        this.#reconcileChildTasks?.(input.parentSessionId);
-        return this.#subagentTasks.list(input.parentSessionId, input.parentTurnId);
       }
       case GET_RUNTIME_PLAN_COMMAND: {
         const identity = runtimeCoordinationSessionSchema.parse(command.payload);
@@ -1949,27 +1868,33 @@ export class InMemoryRuntimeHost {
         };
       }
       case SHUTDOWN_RUNTIME_COMMAND:
-        this.#shuttingDown = true;
-        this.#agentThreads.close();
-        this.#closeChildObservations?.();
-        this.#cache.stop();
-        await this.#assistantEvents.close();
-        this.#conversations.close();
-        this.#stopEnvironmentObservation();
-        this.#stopEventTriggers();
-        this.#environment.close();
-        this.#agentExecutions.close();
-        await this.#teams.close();
-        this.#assistant.close();
-        for (const controller of this.#voiceMaintenance.values()) controller.abort();
-        await this.#memory.close();
-        this.#mcpApps.close();
-        this.#pluginBackground.stop();
-        for (const controller of this.#activeTurnControllers.values()) controller.abort();
-        await this.#workspaceTerminals.close();
-        this.#extensions.close();
-        await Promise.allSettled([...this.#pluginStartedSessions].filter(sessionId => ![...this.#activeTurnControllers.keys()].some(key => JSON.parse(key)[0] === sessionId)).map(sessionId => this.#pluginHooks.closeSession(sessionId)));
-        return { accepted: true, activeTurns: this.#activeTurns.size };
+        return this.#shutdown.run({
+          agentThreads: () => this.#agentThreads.close(),
+          childObservations: () => this.#closeChildObservations?.(),
+          cache: () => this.#cache.stop(),
+          turns: () => { for (const controller of this.#activeTurnControllers.values()) controller.abort(); },
+          voice: () => { for (const controller of this.#voiceMaintenance.values()) controller.abort(); },
+          background: () => this.#pluginBackground.stop(),
+          events: () => this.#assistantEvents.close(),
+          conversations: () => this.#conversations.close(),
+          environmentObserver: () => this.#stopEnvironmentObservation(),
+          eventTriggers: () => this.#stopEventTriggers(),
+          environment: () => this.#environment.close(),
+          executions: () => this.#agentExecutions.close(),
+          teams: () => this.#teams.close(),
+          assistant: () => this.#assistant.close(),
+          memory: () => this.#memory.close(),
+          terminals: () => this.#workspaceTerminals.close(),
+          extensions: () => this.#extensions.close(),
+          mcpApps: () => this.#mcpApps.close(),
+          pluginSessions: async () => {
+            const running = new Set([...this.#activeTurnControllers.keys()].map(key => JSON.parse(key)[0]));
+            const settled = await Promise.allSettled([...this.#pluginStartedSessions]
+              .filter(id => !running.has(id)).map(id => this.#pluginHooks.closeSession(id)));
+            const errors = settled.filter(result => result.status === 'rejected').map(result => result.reason);
+            if (errors.length) throw new AggregateError(errors);
+          },
+        }, () => ({ accepted: true, activeTurns: this.#activeTurns.size }));
       case STOP_RUNTIME_TURN_COMMAND: {
         const identity = runtimeTurnIdentitySchema.parse(command.payload);
         const key = JSON.stringify([identity.sessionId, identity.turnId]);
@@ -2067,6 +1992,7 @@ export class InMemoryRuntimeHost {
   }
 
   async #withAgentExecution(input: ModelRequest | RuntimeSessionTurnRequest, signal: AbortSignal | undefined, run: () => Promise<RuntimeEvent>) {
+    if (this.#shuttingDown) throw new Error("Runtime is shutting down.");
     const previous = this.#agentExecutions.get(input.sessionId, input.turnId);
     if (previous && ['queued', 'running', 'waiting'].includes(previous.status)) throw new Error('Agent execution is already active.');
     if (previous && this.#eventLog.isTerminal(input.sessionId, input.turnId)) throw new Error(`Turn ${input.turnId} is already terminal.`);
@@ -2109,7 +2035,7 @@ export class InMemoryRuntimeHost {
     return this.#withAgentExecution(input, options.signal, () => this.#withTurnAdmission(input.sessionId, async () => {
       const session = this.#sessions.snapshot(input.sessionId);
       const isChild = session?.metadata?.agentRole === 'child' || typeof session?.metadata?.delegationOwner === 'string';
-      if ((isChild || input.metadata?.agentRole === 'child') && ((this.#sessionAdmissions.get(input.sessionId) ?? 0) > 1 || this.hasActiveSession(input.sessionId))) {
+      if ((isChild || input.metadata?.agentRole === 'child') && (this.#admissions.count(input.sessionId) > 1 || this.hasActiveSession(input.sessionId))) {
         throw new Error('This child conversation already has a running turn. Send guidance or wait for it to finish.');
       }
       let request = input;
@@ -5158,69 +5084,34 @@ export class InMemoryRuntimeHost {
       this.#cache.interruptBackground();
       await this.#cache.active;
     }
-    if (this.#workspaceActions && (!this.#workspaceActionSessions || this.#workspaceActionSessions.has(sessionId))) {
-      throw Object.assign(new Error("A workspace action is in progress. Retry the Turn after it settles."), { code: 'runtime_workspace_busy' });
-    }
-    this.#turnAdmissions++;
-    this.#sessionAdmissions.set(sessionId, (this.#sessionAdmissions.get(sessionId) ?? 0) + 1);
-    this.#toolExecutions.protect(sessionId, true);
-    try { return await operation(); } finally {
-      this.#turnAdmissions--;
-      const remaining = (this.#sessionAdmissions.get(sessionId) ?? 1) - 1;
-      if (remaining) this.#sessionAdmissions.set(sessionId, remaining);
-      else { this.#sessionAdmissions.delete(sessionId); this.#toolExecutions.protect(sessionId, false); }
-      this.#admissionSettled(sessionId);
-    }
+    if (this.#shuttingDown) throw new Error("Runtime is shutting down.");
+    return this.#admissions.runTurn(sessionId, operation);
   }
 
-  async #withWorkspaceSwitch<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
-    const related = new Set([sessionId]);
-    // Child tasks may still be writing into their parent's workspace.
-    let changed = true;
-    const sessions = await this.#sessions.listMetadata();
-    while (changed) {
-      changed = false;
-      for (const session of sessions) if (!related.has(session.sessionId) && related.has(String(session.metadata?.parentSessionId))) {
-        related.add(session.sessionId); changed = true;
-      }
-    }
-    if (this.#cache.active || this.#workspaceActions || [...related].some(id => this.#sessionAdmissions.has(id)) ||
-      [...this.#activeTurns].some(key => related.has(JSON.parse(key)[0]))) {
-      throw new Error("请等待此会话及其子任务结束，再切换工作区。 / Wait for this conversation and its child tasks before switching workspaces.");
-    }
-    this.#switchingWorkspaceSession = sessionId;
-    this.#workspaceActions++;
-    try {
+  async #withWorkspaceSwitch<T>(sessionId: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+    const sessions = await this.#sessions.listMetadata(signal);
+    signal.throwIfAborted();
+    if (this.#cache.active) throw new RuntimeUiError('workspace.busy.switch');
+    // Read live relationships and acquire synchronously. A task journal alone
+    // identifies related sessions but is not proof of an active Turn.
+    const scope = workspaceSessionScope('switch', sessionId, sessions, this.#subagentTasks);
+    return this.#admissions.runAction({ kind: 'switch', scope, sessionId }, async () => {
       const result = await operation();
       // Old project membership cannot wake a conversation into a workspace it has left.
       this.#conversations.forget(sessionId);
       return result;
-    } finally { this.#workspaceActions--; this.#switchingWorkspaceSession = undefined; this.#admissionSettled(); }
+    });
   }
 
-  async #sessionDeletionScope(sessionId: string, signal?: AbortSignal): Promise<Set<string>> {
-    const related = new Set([sessionId]);
-    const sessions = await this.#sessions.listMetadata(signal);
-    signal?.throwIfAborted();
-    const target = sessions.find(session => session.sessionId === sessionId)?.metadata;
-    // A human-opened Shadow owns an independent, temporary lifetime. Closing
-    // it must not wait for the source turn (or siblings sharing that source).
-    // Ordinary delegated children still protect their active parent workflow.
-    const shadow = target?.temporary === true && typeof target.shadowConversationId === 'string' &&
-      target.shadowOfSessionId === target.parentSessionId && ['readonly', 'fork'].includes(String(target.shadowMode));
-    // A child can be admitted before it has a persisted session snapshot.
-    for (const id of related) {
-      const parent = sessions.find(session => session.sessionId === id)?.metadata?.parentSessionId;
-      if (!shadow && typeof parent === 'string') related.add(parent);
-      for (const child of sessions) if (child.metadata?.parentSessionId === id) related.add(child.sessionId);
-      for (const task of this.#subagentTasks.list(id)) related.add(task.childSessionId);
-    }
-    return related;
-  }
-
-  #withCacheMaintenance<T>(operation: () => Promise<T>, sessionScope?: () => Promise<ReadonlySet<string>>): Promise<T> {
+  #withCacheMaintenance<T>(operation: () => Promise<T>, target?: { sessionId: string; signal?: AbortSignal }): Promise<T> {
     // Claim the lease before the asynchronous deletion-scope read.
-    return this.#cache.run(async () => this.#guardCacheMaintenance(operation, sessionScope ? await sessionScope() : undefined));
+    return this.#cache.run(async () => {
+      if (!target) return this.#guardCacheMaintenance(operation);
+      const sessions = await this.#sessions.listMetadata(target.signal);
+      target.signal?.throwIfAborted();
+      const scope = workspaceSessionScope('delete', target.sessionId, sessions, this.#subagentTasks);
+      return this.#guardCacheMaintenance(operation, scope);
+    });
   }
 
   #guardCacheMaintenance<T>(operation: () => Promise<T>, sessionIds?: ReadonlySet<string>): Promise<T> {
@@ -5320,18 +5211,9 @@ export class InMemoryRuntimeHost {
     return result;
   }
 
-  async #withWorkspaceAction<T>(operation: () => Promise<T>, sessionIds?: ReadonlySet<string>, busyMessage?: string): Promise<T> {
-    const active = sessionIds
-      ? [...sessionIds].some(id => this.#sessionAdmissions.has(id)) || [...this.#activeTurns].some(key => sessionIds.has(JSON.parse(key)[0]))
-      : this.#activeTurns.size || this.#turnAdmissions;
-    if (active || this.#workspaceActions) {
-      if (busyMessage) throw new Error(busyMessage);
-      if (sessionIds) throw new Error('请等待此会话及其子任务结束，再删除会话。 / Wait for this conversation and its child tasks before deleting it.');
-      throw new Error("Workspace actions require active Turns and other workspace actions to settle first.");
-    }
-    this.#workspaceActions++;
-    this.#workspaceActionSessions = sessionIds;
-    try { return await operation(); } finally { this.#workspaceActions--; this.#workspaceActionSessions = undefined; this.#admissionSettled(); }
+  async #withWorkspaceAction<T>(operation: () => Promise<T>, scope?: ReadonlySet<string>): Promise<T> {
+    this.#shutdown.signal.throwIfAborted();
+    return this.#admissions.runAction(scope ? { kind: 'delete', scope } : { kind: 'exclusive' }, operation);
   }
 
   #publishWorkspace(workspace: WorkspaceDescriptor) {
@@ -5780,29 +5662,6 @@ interface ActiveContextCompactionLifecycle {
   attempt: number;
   assistantMessageId?: string;
   assistantContentOffset?: number;
-}
-
-function isContextCompactionEvent(
-  event: RuntimeEvent,
-): event is RuntimeContextCompactionEvent {
-  return event.kind === "context_compaction_started" ||
-    event.kind === "context_compaction_retrying" ||
-    event.kind === "context_compaction_completed" ||
-    event.kind === "context_compaction_failed" ||
-    event.kind === "context_compaction_cancelled";
-}
-
-function effectiveContextCompactionEvents(
-  events: RuntimeEvent[],
-): RuntimeContextCompactionEvent[] {
-  const supersededEventIds = new Set(
-    events.flatMap((event) =>
-      event.kind === "replay_reset" ? event.payload.supersededEventIds : []
-    ),
-  );
-  return events.filter((event): event is RuntimeContextCompactionEvent =>
-    isContextCompactionEvent(event) && !supersededEventIds.has(event.eventId)
-  );
 }
 
 function pendingContextCompactionLifecycle(

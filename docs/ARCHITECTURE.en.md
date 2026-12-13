@@ -54,6 +54,45 @@ A file under `electron/` does not imply an Electron runtime dependency. Converse
 
 `RuntimeExtensions` owns native extension registration, enablement, replacement and command dispatch. The Runtime host supplies conversation, environment and tool interfaces. The active generation publishes tools and conversation notices. Retired generations finish accepted calls and environment reads before cleanup. Package replacement and removal wait for the extension's asynchronous cleanup. Cancelling that wait leaves accepted operations running.
 
+## External services and task ownership
+
+| Entry point | Responsibility | Execution boundary |
+| --- | --- | --- |
+| MCP subscription | Connection, tool fingerprint, inbox and acknowledgement | Bound children receive only authorized actions. Assistant notifications return an acknowledgement only |
+| HTTP / STDIO | Token validation, text delivery and cursor reads | A service can address existing bound threads without gaining instance management rights |
+| Role webhook | The adapter supplies an isolated identity and policy. `agent-thread-client` owns continuation, observation and revocation | A role keeps its own conversation. Lookup uses both parent session and turn |
+| Remote Worker | Execution and observation on another Runtime | Worker authorization and execution retain their own protocol |
+
+`AgentThreadService` owns grants. `AgentThreadTurns` serializes MCP and text admission per child and rechecks authority at dispatch. Different children can run concurrently. `SubagentTaskStore` owns execution outcomes and indexes waiters by parent session and task ID. Role webhooks use bounded task waits in place of 250 ms IPC polling. Cancellation of an observation is distinct from stopping execution.
+
+`AgentThreadStore` persists grants and message identities in `agent-threads/services.sqlite`. Initialization imports the old `services.json` in one transaction and leaves the original untouched. Only the database receives subsequent writes. Reusing a service, thread and message ID with different text is rejected. HTTP and STDIO restore unsubmitted messages on first authenticated use after restart. MCP services own their inboxes. A claimed message with no task record yields `outcome_unknown` and is never automatically run again. Acknowledged receipts retain compact replay identities until revocation. Live backups must include committed WAL data.
+
+Plugin background acknowledgements and activation records share `SessionIdSetStore` with the existing filenames and JSON array format. This store, attachments, MCP App context and observations use `KeyedSerialQueue` to serialize updates to each object within a process. Settled queues are released. Each Runtime and Electron worker uses `RuntimeShutdown` to share a single shutdown across callers, attempt all cleanup steps and aggregate failures.
+
+### Assistant result delivery
+
+`AssistantTaskMonitor` waits for live child completions by parent session and task ID. Restored workers and snapshot-only adapters require periodic refresh. Each timer rechecks which tasks still need a query. Reset and shutdown abort waits and prevent callbacks from a previous generation from waking a new conversation.
+
+`AssistantResultBatch` selects results by original message IDs within one reply. It journals notices, appends result references with the model context and then acknowledges delivery. If the context append fails, the next execution can reclaim the notices. Live receipts and recovered references settle through `TaskResultDelivery`. A receipt from an earlier attempt cannot end observation of a newer one. Cleanup errors are reported separately so the next reply can proceed.
+
+`runtimeExecutionQueries.ts` advertises and handles tool records, source and file references, event replay, compaction history and task queries in one table. The host retains the ordering of cache maintenance, cancellation and extension dispatch. Host shutdown interrupts waiting queries. Cancelling or timing out a read leaves the underlying task running.
+
+### Assistant requests and workspace operations
+
+Before each model call, `AssistantConversation` consumes guidance and task results, then passes the current request and tools to `assistantRoundContext.ts`. Foreground requests preserve journal order and refresh bridge status on retry. Reports read only the original brief, the matching receipts and facts for that round. Compaction takes complete exchanges and preserves the active input and the two most recent units. Cancellation stops further source reads and model submission.
+
+`RuntimeWorkspaceAdmissions` owns pending turn counts, tool record protection and workspace actions. A switch checks the session and descendants and honors cancellation until rebind. After rebind the host finishes committing the matching session metadata. Ordinary deletion also protects the parent workflow. Closing a temporary shadow covers only the shadow and its descendants. `workspaceSessionScope` indexes session metadata and uses task records to include child relationships missing from the snapshot. Task records establish relationships. Only pending admissions and running turns hold the turn lock.
+
+These paths previously lived in the model loop and the Runtime host. Command entry points, cancellation signals and persistence formats are unchanged. A single admission check replaces the separate workspace counters and repeated relationship scans. `assistantRoundContext.test.mjs`, `workspaceSwitch.test.mjs` and `cacheMaintenance.test.mjs` cover retry isolation, cancellation, delayed receipts, shadow lifetimes and concurrent actions.
+
+## Workspace builds and regression tests
+
+The root `runtimeWorkspaces` list names the packages shipped with the application. `scripts/lib/runtime-workspaces.mjs` orders them by declared dependencies for builds, desktop freshness checks, Agent and npm packaging, development tests and release tests. Register each new workspace directory, declare its direct dependencies, provide public entry points and include tests. Independently released plugins retain their own build process.
+
+- `npm run test:architecture` checks dependency declarations, cycles, private imports, build outputs, renderer boundaries and test discovery.
+- `npm run test:runtime` builds once and tests the selected workspaces. Windows scope tests run separately because other writers on the account invalidate the authorization cache.
+- After `npm run build`, desktop startup checks also cover locales, prompts, templates, the bundled chatroom plugin and build scripts. Native host verification precedes publication. A transient file lock retries only the atomic manifest replacement.
+
 ## Windows and loading boundaries
 
 Desktop startup, retry and exit share resource cleanup. Failed startups retain the original error and log each cleanup failure separately. Exit stops new requests and lets the Product Host finish. SSH and plugin networking close after Agent connections and account services finish.

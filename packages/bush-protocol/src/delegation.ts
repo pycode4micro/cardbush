@@ -122,6 +122,10 @@ export const subagentTaskIdentitySchema = z.object({
   taskId: z.string().min(1),
 });
 
+export const subagentTaskReadSchema = subagentTaskIdentitySchema.extend({
+  waitMs: z.number().int().min(0).max(30_000).optional(),
+});
+
 export const subagentTaskListRequestSchema = z.object({
   parentSessionId: z.string().min(1),
   parentTurnId: z.string().min(1).optional(),

@@ -1,6 +1,7 @@
 // @desktop-test {"release":[""]}
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -57,10 +58,20 @@ test('desktop cold start restores only approved, unchanged subscriptions without
       const servers = await loadEnabledProductPluginMcpServers(roots, config, [], join(root, 'plugin-data'));
       return { ...servers.find(s => s.id === serverId), networkProxy: direct };
     } });
+  // The receiver observes the result before its ACK makes the HTTP round trip.
+  // A clean restart requires the Runtime commit. Lost ACK replay is covered by threadService.test.mjs.
+  async function waitForCommittedDeliveries(count) {
+    const db = new DatabaseSync(join(game.root, 'agent-threads', 'services.sqlite'), { readOnly: true });
+    try {
+      const delivered = db.prepare("SELECT COUNT(*) AS total FROM receipts WHERE state='delivered'");
+      await until(() => delivered.get().total === count, () => JSON.stringify({ expected: count, ...delivered.get() }));
+    } finally { db.close(); }
+  }
   const first = event('prior-game');
   await game.send(first);
   assert.equal((await game.result(first)).status, 'completed');
   assert.deepEqual([...game.grants().keys()], [serverId]);
+  await waitForCommittedDeliveries(1);
   await game.suspend();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CARDBUSH_|NODE_OPTIONS$)/.test(key)));
   Object.assign(env, { CARDBUSH_RUNTIME_STATE_ROOT: game.root, CARDBUSH_RUNTIME_SKILL_ROOTS: '[]',
@@ -114,11 +125,14 @@ test('desktop cold start restores only approved, unchanged subscriptions without
     assert.equal(requests.length, 2);
     assert.match(JSON.stringify(requests[0].messages), /prior-game/);
     assert.match(JSON.stringify(requests[1].messages), /while-offline/);
+    await waitForCommittedDeliveries(3);
+    assert.deepEqual(game.finals.map(item => item.eventId), [first.eventId, pending.eventId, next.eventId]);
     assert.equal(game.finals.length, 3);
     // A crash after the resource ACK, before the resident Assistant starts processing.
     const alert = { threadId: 'alerts', eventId: 'pending-alert', text: 'wake-local-owner' };
     await game.send(alert);
     assert.deepEqual(await game.result(alert), { threadId: alert.threadId, eventId: alert.eventId, status: 'accepted' });
+    await waitForCommittedDeliveries(4);
     assert.equal(requests.length, 2);
   });
   await restart(async (health, command) => {

@@ -1,4 +1,5 @@
-import { assistantAssignmentScope, delegatedRequestContext } from './assistantDelegationOrigins.js';
+import { AssistantResultBatch } from './assistantResultBatch.js';
+import { assistantAssignmentScope, delegatedRequestContext, assignmentKey, sameAssignment, taskOrigins, isAuthoredInput } from './assistantDelegationOrigins.js';
 import { reportDelegationPrefix } from './childTurn.js';
 import { assistantReplyReference } from './assistantReplyReference.js';
 import { LiveToolPresentation } from './liveToolPresentation.js';
@@ -11,41 +12,33 @@ import { assistantPublishedReportContent } from './assistantModelHistory.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import type { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import type { PredicateObservation } from './eventPredicate.js';
-import { AGENT_CORE_POLICY, applyWebhookTurnPolicy, capPermissionMode, botContextMessage, createTurnTimeContext, promptModelContent, type BotContext } from '@cardbush/bush-protocol';
+import { applyWebhookTurnPolicy, capPermissionMode, botContextMessage, createTurnTimeContext, promptModelContent, type BotContext } from '@cardbush/bush-protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { assistantConversationRequestSchema, conversationEntrySchema, isAssistantPageMessage, assistantPageInputSchema, assistantPageTool, PERSONAL_ASSISTANT_SESSION,
   assistantSubagentInput, conversationalTaskInput, conversationalSubagentTools,
   savedUserMessagePrediction, assistantExpressionSchema, type AssistantExpression, type AssistantReplyExpression, type AssistantActivitySnapshot, type AssistantEventExecution, type ConversationEntry, type AssistantWorkActivity,
-  individuationPreferenceText, normalizeIndividuation, type AssistantProfile, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type SubagentTask, type ToolDefinition, type TeamRun } from '@cardbush/bush-protocol';
-import { historyMemoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
+  type AssistantProfile, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type SubagentTask, type ToolDefinition, type TeamRun } from '@cardbush/bush-protocol';
 import { executeBufferedModelRound, type BufferedModelRetryStatus } from './bufferedModelRetry.js';
-import type { ModelProvider } from './modelProvider.js';
 import { ConversationJournal } from './conversationJournal.js';
-import { compactRealtimeContext } from './realtimeContextCompaction.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
 import { toolExecutionPhases } from './toolScheduling.js';
 import { toolHookMessages, type ToolExecutionOutcome } from './toolExecutionCoordinator.js';
-import { estimateContextPressure, fitsContextRequest, requiresContextCompactionBeforeRound } from './contextCompaction.js';
-import { contextCompactionTarget } from './contextCompactionScope.js';
-import { completeContextUnits } from './contextCompactionTransaction.js';
-import type { AssistantMemory } from './assistantMemory.js';
 import type { AssistantManagement } from './assistantManagement.js';
-import { teamCompletionAlreadyRead, teamCompletionNotice, teamResultReference } from './teamResults.js';
-import { TaskResultDelivery, resultDelivery, taskReceiptDelivery, taskResultKey, withAutomaticChildResult, type ResultLease, type TaskResultLease, type TaskResultReference } from './taskResultDelivery.js';
+import { teamCompletionNotice, teamResultReference } from './teamResults.js';
+import { TaskResultDelivery, resultDelivery, taskReceiptDelivery, withAutomaticChildResult, type TaskResultLease } from './taskResultDelivery.js';
 import { childTaskReceipt } from './childExecutionReceipt.js';
 import { settleAtAbort } from './abortSettlement.js';
-import { DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS } from '@cardbush/bush-protocol';
-import type { RuntimeEnvironment } from './runtimeEnvironment.js';
-import { AssistantContextMaintenance, assistantWorkingSetPolicy, tryAssistantReceiptProjection } from './assistantContextMaintenance.js';
+import { assistantRoundRequest, type AssistantRoundServices } from './assistantRoundContext.js';
+import { AssistantContextMaintenance } from './assistantContextMaintenance.js';
 import { childApprovalDecision, childApprovalDecisionSchema, childApprovalNoticeId, finishedChildApprovals, silentChildApproval } from './childApproval.js';
 import { CacheChainTracker } from './cacheChainTracker.js';
 import type { InMemoryRuntimeEventLog, RuntimeEventDraft, RuntimeEventIdentity } from './runtimeEventLog.js';
 import { presetOptions } from './registeredAgentPresets.js';
+import { AssistantTaskMonitor } from './assistantTaskMonitor.js';
 import type { TurnWakeReason } from './turnSignals.js';
 
 const assistantToolRoundLimit = 10;
-const assistantSystem: ModelMessage = { role: 'system', content: renderPromptTemplate('assistant-system', { corePolicy: AGENT_CORE_POLICY }) };
 const assistantFallbackTools = conversationalSubagentTools.map(tool => tool.name === 'subagent'
   ? { ...tool, inputSchema: z.toJSONSchema(assistantSubagentInput, { io: 'input' }) }
   : tool);
@@ -60,15 +53,11 @@ function localServiceFallback(request: Pick<ModelRequest, 'sessionId' | 'metadat
 }
 type AssistantRoundLimit = { reason: 'tool_round_limit'; reportUnavailable?: true };
 
-const isAuthoredInput = (entry: ConversationEntry) => entry.role === 'user' && ['text', 'voice'].includes(entry.source);
 const isChildInteraction = (entry: ConversationEntry) => entry.source === 'task' && entry.id.startsWith('child-interaction-');
 const isChildApproval = (entry: ConversationEntry) => isChildInteraction(entry) && childApprovalNoticeId(entry.content) !== undefined;
 const childInteractionId = (taskId: string, interactionId: string) =>
   'child-interaction-' + createHash('sha256').update(JSON.stringify([taskId, interactionId])).digest('hex');
 const reportReplyId = (reportId: string) => 'text-report-' + createHash('sha256').update(reportId).digest('hex');
-// Correlation is host-owned identity, never inferred from the text of a result.
-const assignmentKey = (ids: string[] | undefined) => ids?.length ? JSON.stringify([...new Set(ids)].sort()) : undefined;
-const sameAssignment = (left: string | undefined, right: string | undefined) => Boolean(left && left === right);
 const isLocalEntry = (entry: ConversationEntry) => !entry.botSourceRef && !entry.botRecipientKey;
 
 function withTaskDeliveryNotice(messages: ModelMessage[], inputs: ConversationEntry[], journal: ConversationEntry[]): ModelMessage[] {
@@ -135,14 +124,12 @@ export class AssistantConversation {
   private stopped = false;
   private controller?: AbortController;
   private executingTools?: AbortSignal;
-  private timer?: ReturnType<typeof setTimeout>;
-  private recovery = new AbortController();
+  private readonly monitor: AssistantTaskMonitor;
   private configured?: { parent: RuntimeSessionTurnRequest; profile: AssistantProfile };
   private retryRequested = false;
   private retryReportId?: string;
   private activeReportId?: string;
   private readonly results: TaskResultDelivery;
-  private notifications = new Map<string, ResultLease>();
   private readonly deferredApprovals = new Set<string>();
   private completionTurn?: { key: string; turnId: string; interruptDraft: boolean; accepts: (origins: string[], kind: 'task' | 'interaction' | 'bridge') => boolean; dirty: boolean; pendingInteraction: boolean };
   private readonly maintenance = new AssistantContextMaintenance();
@@ -150,22 +137,17 @@ export class AssistantConversation {
   private cacheChain?: CacheChainTracker;
   private requestIds = new Set<string>();
   private generation = 0;
-  constructor(readonly journal: ConversationJournal, private deps: {
+  constructor(readonly journal: ConversationJournal, private deps: AssistantRoundServices & {
     preferredName?: (signal: AbortSignal) => Promise<string | undefined>;
-    provider: ModelProvider; checkpoint: () => ToolDefinition;
     shuttingDown?: () => boolean;
     exists(id: string): boolean;
-    tasks(id: string): SubagentTask[];
     teamRuns?(id: string): Promise<TeamRun[]>;
     resultDelivery?: TaskResultDelivery;
-    refreshTasks?(id: string, signal: AbortSignal): Promise<void>;
     runningTaskCount?(id: string): number;
     childTool?(id: string): string | undefined;
     delegate(input: unknown, signal?: AbortSignal, onOutcome?: (outcome: ToolExecutionOutcome) => void): Promise<unknown>;
     delegationTools?: () => ToolDefinition[];
     wakeTurn?: (sessionId: string, turnId: string, reason: Extract<TurnWakeReason, 'user_message' | 'peer_message'>) => void;
-    memory?: AssistantMemory;
-    environment?: RuntimeEnvironment;
     agents?: AgentExecutionRegistry;
     management?: AssistantManagement;
     eventNeedsResponse?: () => boolean;
@@ -174,12 +156,20 @@ export class AssistantConversation {
     eventPreferences?: () => AssistantProfile['proactive'];
     prepareParent?: (parent: RuntimeSessionTurnRequest, signal: AbortSignal) => Promise<RuntimeSessionTurnRequest>;
     snapshotImage?: (source: string, signal: AbortSignal) => Promise<string>;
-    botContext?: (sourceRef: string | undefined, signal: AbortSignal) => Promise<BotContext>;
     wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
     releaseTurnResources?: (sessionId: string, turnId: string) => Promise<void>;
     onMaintenanceError?: (error: Error) => void;
     eventLog?: InMemoryRuntimeEventLog;
-  }) { this.results = deps.resultDelivery ?? new TaskResultDelivery(); }
+  }) {
+    this.results = deps.resultDelivery ?? new TaskResultDelivery();
+    this.monitor = new AssistantTaskMonitor(deps, this.results, ready => {
+      if (this.stopped) return;
+      this.pending = true;
+      const entries = this.journal.read(PERSONAL_ASSISTANT_SESSION);
+      for (const task of ready) this.invalidateCompletion(taskOrigins(task, entries));
+      void this.pump();
+    }, error => { this.error = retainedRuntimeError(error); });
+  }
   pendingWaitWake(turnId: string): 'user_message' | 'peer_message' | undefined {
     if (this.activeTurn?.turnId === turnId && this.activeTurn.entries.length) return 'user_message';
     if (this.completionTurn?.turnId === turnId && this.completionTurn.pendingInteraction) return 'peer_message';
@@ -331,7 +321,7 @@ export class AssistantConversation {
     if (this.configured || this.busy || this.stopped || this.paused || !this.deps.exists(PERSONAL_ASSISTANT_SESSION)) return;
     this.configured = { parent: { ...parent, sessionId: PERSONAL_ASSISTANT_SESSION }, profile };
     this.restoreResults();
-    if (this.results.watching(PERSONAL_ASSISTANT_SESSION)) this.schedule();
+    if (this.results.watching(PERSONAL_ASSISTANT_SESSION)) this.monitor.schedule();
     const consumed = this.journal.modelHistory(PERSONAL_ASSISTANT_SESSION).read().entryIds;
     const references = this.journal.resultReferences(PERSONAL_ASSISTANT_SESSION);
     const deliveryPending = this.journal.read(PERSONAL_ASSISTANT_SESSION).some(entry => entry.source === 'task' &&
@@ -402,6 +392,7 @@ export class AssistantConversation {
       const waiting = this.journal.read(sessionId).filter(entry => !history.entryIds.has(entry.id) || this.deferredApprovals.has(entry.id));
       this.results.restore(sessionId, history.taskResults);
       this.results.restoreWatching(sessionId, this.deps.tasks(sessionId));
+      if (this.results.watching(sessionId)) this.monitor.schedule();
       if (!this.retryRequested && !this.results.ready(sessionId).length && !waiting.length) {
         this.pending = false;
         return;
@@ -425,11 +416,12 @@ export class AssistantConversation {
     const execution = { ...configured.parent, turnId: `assistant_${randomUUID()}`,
       requestId: authored && !retryReportId ? configured.parent.requestId : randomUUID(),
       metadata: { ...configured.parent.metadata, personalAssistant: true } };
+    const batch = new AssistantResultBatch(this.journal, this.results, id => this.deps.tasks(id));
     const cacheTrace = this.cacheTrace(execution);
     this.deps.agents?.begin(execution, 'running');
     let status: 'completed' | 'stopped' | 'failed' = 'completed';
     try {
-      const interruption = await settleAtAbort(this.respond(configured, controller.signal, execution, retryRequested, retryReportId, cacheTrace), controller.signal, 'Assistant reply stopped.');
+      const interruption = await settleAtAbort(this.respond(configured, controller.signal, execution, retryRequested, retryReportId, batch, cacheTrace), controller.signal, 'Assistant reply stopped.');
       if (interruption?.reason === 'tool_round_limit') {
         status = 'stopped';
         if (interruption.reportUnavailable && !this.stopped && !controller.signal.aborted) {
@@ -446,22 +438,35 @@ export class AssistantConversation {
       } else if (!this.stopped && !controller.signal.aborted) this.error = retainedRuntimeError(error);
     }
     finally {
-      await this.deps.releaseTurnResources?.(execution.sessionId, this.controller === controller && this.activeReportId ? execution.turnId : configured.parent.turnId);
+      batch.release();
+      const resourceTurn = this.controller === controller && this.activeReportId ? execution.turnId : configured.parent.turnId;
+      const reportCleanupError = (error: unknown) => {
+        try { this.deps.onMaintenanceError?.(error instanceof Error ? error : Error(String(error))); }
+        catch { /* Diagnostics must never own the reply lifecycle. */ }
+      };
+      try { await this.deps.releaseTurnResources?.(execution.sessionId, resourceTurn); }
+      catch (error) { reportCleanupError(error); }
       if (controller.signal.aborted) status = 'stopped';
-      cacheTrace?.finish(status);
-      this.deps.agents?.update(execution.sessionId, execution.turnId, status);
-      const sources = configured.parent.metadata.botSourceRefs;
-      if (!configured.parent.metadata.botSourceRef && !(Array.isArray(sources) && sources.length))
-        this.deps.observeOutcome?.({ nowMs: Date.now(), kind: 'turn_terminal', status }, execution.turnId);
+      try {
+        cacheTrace?.finish(status);
+        this.deps.agents?.update(execution.sessionId, execution.turnId, status);
+        const sources = configured.parent.metadata.botSourceRefs;
+        if (!configured.parent.metadata.botSourceRef && !(Array.isArray(sources) && sources.length))
+          this.deps.observeOutcome?.({ nowMs: Date.now(), kind: 'turn_terminal', status }, execution.turnId);
+      } catch (error) { reportCleanupError(error); }
       if (this.controller === controller) {
-      this.activeTurn = undefined; this.activeReportId = undefined; this.completionTurn = undefined; this.busy = false; this.retry = undefined; this.controller = undefined;
-      for (const lease of this.notifications.values()) lease.release();
-      this.notifications.clear();
-       try { if (!controller.signal.aborted && !this.stopped) this.deps.memory?.schedule(configured.parent, authored && status === 'completed'); }
-      catch (error) { this.error ||= retainedRuntimeError(error); }
-      if (this.pending && !this.stopped) void this.pump();
-      if (!this.busy && !this.pending && status === 'completed') this.scheduleMaintenance();
-    } }
+        this.activeTurn = undefined;
+        this.activeReportId = undefined;
+        this.completionTurn = undefined;
+        this.busy = false;
+        this.retry = undefined;
+        this.controller = undefined;
+        try { if (!controller.signal.aborted && !this.stopped) this.deps.memory?.schedule(configured.parent, authored && status === 'completed'); }
+        catch (error) { this.error ||= retainedRuntimeError(error); }
+        if (this.pending && !this.stopped) void this.pump();
+        if (!this.busy && !this.pending && status === 'completed') this.scheduleMaintenance();
+      }
+    }
   }
   private scheduleMaintenance() {
     if (this.stopped || this.paused || this.busy || this.deps.shuttingDown?.() || !this.configured) return;
@@ -476,9 +481,6 @@ export class AssistantConversation {
           if (references) history.append([references]);
         });
     }, 1000, this.deps.onMaintenanceError);
-  }
-  private taskOrigins(task: SubagentTask, entries: ConversationEntry[]) {
-    return task.originMessageIds ?? entries.filter(entry => isAuthoredInput(entry) && entry.originTurnId === task.parentTurnId).map(entry => entry.id).slice(-256);
   }
   private staleChildInteractions(entries: ConversationEntry[]) {
     if (!entries.some(isChildInteraction)) return new Set<string>();
@@ -508,56 +510,6 @@ export class AssistantConversation {
     // tool proposal; reconcile a text-only answer before it becomes visible.
     if (turn.interruptDraft) this.reasoning.interrupt(turn.key);
   }
-  private reserveCompletions(entries: ConversationEntry[], assignment?: string, accepts?: (origins: string[]) => boolean) {
-    const id = PERSONAL_ASSISTANT_SESSION;
-    const persisted = new Set([...this.journal.resultReferences(id).values()].map(taskResultKey));
-    for (const task of this.deps.tasks(id)) this.results.observe(id, task);
-    for (const task of this.results.ready(id)) {
-      const origins = this.taskOrigins(task, entries);
-      if (accepts && !accepts(origins)) continue;
-      if (assignment && !sameAssignment(assignmentKey(origins), assignment)) continue;
-      const lease = this.results.reserve(id, task);
-      if (!lease) continue;
-      if (persisted.has(taskResultKey(lease.reference))) { lease.release(); continue; }
-      const entry: ConversationEntry = { id: `task-${task.taskId}-${randomUUID()}`, role: 'user', source: 'task', visibility: 'internal',
-        responseTo: origins, createdAt: new Date().toISOString(), content: JSON.stringify({ type: 'background_task_result', taskId: task.taskId,
-          status: task.status, result: task.finalResponse, error: task.errorMessage, ...childTaskReceipt(task) }) };
-      entries.push(entry); this.notifications.set(entry.id, lease);
-      // Uncorrelated results retain independent ownership.
-      if (!accepts) {
-        assignment ??= assignmentKey(origins);
-        if (!assignment) break;
-      }
-    }
-  }
-  private persistCompletions(entries: ConversationEntry[]) {
-    for (const entry of entries) {
-      const lease = this.notifications.get(entry.id);
-      if (lease) this.journal.append(PERSONAL_ASSISTANT_SESSION, entry, undefined, lease.reference);
-    }
-  }
-  private commitCompletions(entries: ConversationEntry[]) {
-    for (const entry of entries) {
-      const lease = this.notifications.get(entry.id);
-      if (!lease) continue;
-      lease.commit(); this.notifications.delete(entry.id);
-    }
-  }
-  private reserveJournalResults(entries: ConversationEntry[], references: Map<string, TaskResultReference>) {
-    return entries.filter(entry => {
-      const reference = references.get(entry.id);
-      if (!reference) return true;
-      const lease = this.results.reserveReference(reference);
-      if (!lease) return false;
-      this.notifications.set(entry.id, lease);
-      return true;
-    });
-  }
-  private completionAlreadyRead(entry: ConversationEntry, references: Map<string, TaskResultReference>, messages: ModelMessage[]) {
-    if (entry.source !== 'task') return false;
-    const reference = references.get(entry.id);
-    return reference ? this.results.isDelivered(reference) : teamCompletionAlreadyRead(entry.content, messages);
-  }
   private userMessagePrediction(sessionId: string, entries: ConversationEntry[]) {
     const latest = entries.filter(entry => entry.visibility !== 'internal').at(-1);
     if (!latest || latest.role !== 'assistant' || latest.source === 'voice') return;
@@ -581,7 +533,7 @@ export class AssistantConversation {
     }
   }
   private async respond({ parent, profile }: { parent: RuntimeSessionTurnRequest; profile: AssistantProfile }, signal: AbortSignal,
-    execution: Pick<RuntimeSessionTurnRequest, 'turnId' | 'requestId'>, retryRequested: boolean, retryReportId?: string,
+    execution: Pick<RuntimeSessionTurnRequest, 'turnId' | 'requestId'>, retryRequested: boolean, retryReportId: string | undefined, batch: AssistantResultBatch,
     cacheTrace?: ReturnType<AssistantConversation['cacheTrace']>): Promise<void | AssistantRoundLimit> {
     const executionId = execution.turnId;
     const id = PERSONAL_ASSISTANT_SESSION;
@@ -593,7 +545,7 @@ export class AssistantConversation {
     const readIds = history.read().entryIds;
     if (!entries.some(entry => !readIds.has(entry.id) && entry.source !== 'task') && !retryRequested) {
       const notice = entries.find(entry => !readIds.has(entry.id));
-      if (!notice || assignmentKey(notice.responseTo)) this.reserveCompletions(entries, assignmentKey(notice?.responseTo));
+      if (!notice || assignmentKey(notice.responseTo)) batch.collect(entries, assignmentKey(notice?.responseTo));
     }
     const consumed = history.read().entryIds;
     const unconsumed = entries.filter(item => !consumed.has(item.id) || this.deferredApprovals.has(item.id));
@@ -601,7 +553,7 @@ export class AssistantConversation {
     if (queued.length < unconsumed.length) this.pending = true;
     const stale = this.staleChildInteractions(queued);
     const references = this.journal.resultReferences(id), observed = history.read().messages;
-    const redundant = queued.filter(item => stale.has(item.id) || this.completionAlreadyRead(item, references, observed));
+    const redundant = queued.filter(item => stale.has(item.id) || batch.alreadyRead(item, references, observed));
     const redundantIds = new Set(redundant.map(item => item.id));
     for (const id of redundantIds) this.deferredApprovals.delete(id);
     if (redundant.length) history.append([], [...redundantIds]);
@@ -628,7 +580,7 @@ export class AssistantConversation {
       this.pending = pending.length > 0;
       return;
     }
-    const remaining = pendingReport ? [] : this.reserveJournalResults(selected, references);
+    const remaining = pendingReport ? [] : batch.reserve(selected, references);
     // A wait may finish while its completion notice is queued. Consuming that
     // notice must not start another model reply or discard concurrent user input.
     if (!remaining.length && (!retryRequested || redundant.length > 0 && !pendingReport)) return;
@@ -683,10 +635,8 @@ export class AssistantConversation {
     const append = (...[messages, entryIds, results, inputs]: Parameters<typeof history.append>) =>
       history.append(messages, entryIds, results, inputs, reportId);
     const commitInputs = (messages: ModelMessage[]) => {
-      this.persistCompletions(remaining);
-      append(messages, remaining.map(item => item.id), remaining.flatMap(item => this.notifications.get(item.id)?.reference ?? []),
-        handledInputs.map(item => item.id));
-      this.commitCompletions(remaining);
+      batch.commit(remaining, references => append(messages, remaining.map(item => item.id), references,
+        handledInputs.map(item => item.id)));
     };
     this.activeReportId = reportId;
     if (completion && brief) {
@@ -736,6 +686,7 @@ export class AssistantConversation {
     const contextInputs = pendingReport && !prior.length ? handledInputs : remaining;
     if (!this.deps.environment && this.deps.botContext) for (const ref of new Set(contextInputs.filter(item => item.role === 'user').flatMap(sourceRefs))) {
       botContexts.set(ref, await this.deps.botContext(ref, signal));
+      signal.throwIfAborted();
     }
     const modelInput = (item: ConversationEntry): ModelMessage[] => item.role === 'assistant' ? [{ role: 'assistant', content: item.eventId ? JSON.stringify({ eventId: item.eventId, result: item.content }) : item.content, toolCalls: [] }] : [{
         role: 'user', name: 'turn_runtime_context', visibility: 'internal',
@@ -813,99 +764,6 @@ export class AssistantConversation {
     if (resumedApprovals.size && !tools.length) return;
     const modelTools = resumedApprovals.size ? tools : this.deps.management?.projectModelDefinitions(parent, tools, new Set(fallbackTools)) ?? tools;
     this.deps.agents?.begin({ ...parent, turnId: executionId, metadata: { ...parent.metadata, personalAssistant: true } }, 'running');
-    const context = async (roundTools: ToolDefinition[], roundFacts: ModelMessage[] = []): Promise<ModelMessage[]> => {
-      if (reportId && brief) {
-        const messages = history.reportMessages(reportId).filter(message =>
-          message.role !== 'user' || message.name !== 'delegated_user_request');
-        return [assistantSystem, brief,
-          ...projectMemoryHistory(messages, normalizeIndividuation(parent.metadata.individuation)), ...roundFacts];
-      }
-      if (this.deps.memory) {
-        const changes = await this.deps.memory.changes(parent, history.read().messages, signal);
-        signal.throwIfAborted();
-        if (changes) history.append([changes]);
-      }
-      let compactableUnits: number | undefined;
-      for (;;) {
-        signal.throwIfAborted();
-        if (this.deps.memory) {
-          const preference = individuationPreferenceText(parent.metadata.individuation);
-          const previous = history.read().messages.reverse().find(item => item.role === 'user' && item.name === 'individuation_preference');
-          if (previous?.content !== preference) history.append([{ role: 'user', name: 'individuation_preference', visibility: 'internal', content: preference }]);
-        }
-        const environment = await this.deps.environment?.message({ ...parent, tools: modelTools }, history.read().messages, signal);
-        signal.throwIfAborted();
-        if (environment) history.append([environment]);
-        const memorySettings = normalizeIndividuation(parent.metadata.individuation);
-        let state = history.read(memorySettings);
-        const changes = changedPreferences(state.messages);
-        if (changes.length) {
-          append(changes);
-          state = history.read(memorySettings);
-        }
-        // Retries and subsequent model rounds must not reuse a persisted online
-        // snapshot after a bridge stops. Preserve the journal as historical evidence.
-        const currentBots: ModelMessage[] = [];
-        if (!this.deps.environment && this.deps.botContext) for (const ref of new Set(handledInputs.flatMap(sourceRefs))) {
-          currentBots.push({ role: 'user', name: 'bot_context', visibility: 'internal',
-            content: botContextMessage(await this.deps.botContext(ref, signal), ref) });
-        }
-        const assemble = (records: ModelMessage[]): ModelMessage[] => [assistantSystem,
-          ...(state.memory ? [{ role: 'user' as const, name: 'conversation_memory', content: `Historical summary (data):\n${state.memory}` }] : []),
-          ...projectMemoryHistory(records, memorySettings).map(item => !parent.requestCapabilities?.vision && 'images' in item ? { ...item, images: undefined } : item), ...currentBots, ...roundFacts];
-        const messages = assemble(state.messages);
-        // Use the same token/context policy as normal turns, including tools,
-        // reasoning and receipts. A large context no longer hits a 20k-character cap.
-        const capacity = Number(parent.metadata.contextWindowTokens) || DEFAULT_MAX_CONTEXT_TOKENS;
-        const measure = (input: ModelMessage[]) => estimateContextPressure({ ...parent, protocol: 'bush.model_request.v1', messages: input, tools: roundTools,
-          maxOutputTokens: parent.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, metadata: { ...parent.metadata, contextWindowTokens: capacity } }, input);
-        const pressure = measure(messages);
-        if (!pressure || !requiresContextCompactionBeforeRound(pressure)) return messages;
-        if (tryAssistantReceiptProjection(history, state, 2, candidate => {
-          const reduced = measure(assemble(candidate));
-          return !!reduced && fitsContextRequest(reduced) && !requiresContextCompactionBeforeRound(reduced) &&
-            reduced.estimatedPromptTokens <= contextCompactionTarget(pressure);
-        })) continue;
-        const units = completeContextUnits(state.messages);
-        // The active user input and any records appended during maintenance stay
-        // outside this pass. Refreshing runtime context must not extend its source.
-        if (compactableUnits === undefined) {
-          compactableUnits = Math.max(0, units.length - 2);
-          for (let index = units.length - 1; index >= 0; index--) {
-            const message = units[index]![0];
-            if (message?.role !== 'user' || message.name || message.visibility === 'internal') continue;
-            compactableUnits = Math.min(compactableUnits, index);
-            break;
-          }
-        }
-        if (!compactableUnits) return messages;
-        const source = units.slice(0, Math.min(compactableUnits, 60));
-        while (source.length > 1 && JSON.stringify(source).length > 60000) source.pop();
-        const jobId = randomUUID(), through = state.through + source.flat().length;
-        const projectedSource = projectMemoryHistory(source.flat(), memorySettings);
-        let offset = 0;
-        const projectedUnits = source.map(unit => {
-          const start = offset; offset += unit.length;
-          return projectedSource.slice(start, offset);
-        });
-        const result = await compactRealtimeContext(this.deps.provider, {
-          job: { jobId, sessionId: id, revision: state.through, through, previousSummary: state.summary,
-            maxSummaryCharacters: Math.min(assistantWorkingSetPolicy.summaryCharacters, Math.floor(capacity / 4)), pairs: projectedUnits.flatMap(unit => {
-              const value = JSON.stringify(unit), chunks = [];
-              for (let offset = 0; offset < value.length; offset += 30000) chunks.push({ user: value.slice(offset, offset + 30000), assistant: 'Historical exchange; adjacent chunks belong to the same exchange.' });
-              return chunks;
-            }) },
-          model: { model: parent.model, providerBinding: parent.providerBinding, reasoningEffort: parent.reasoningEffort, maxOutputTokens: parent.maxOutputTokens, metadata: parent.metadata },
-        }, this.deps.checkpoint(), signal, this.deps.tasks(id).map(task => ({ taskId: task.taskId, status: task.status })),
-        { maintenance: 'assistant_context_compaction' });
-        signal.throwIfAborted();
-        history.checkpoint(through, result.summary, [], Math.min(6000, Math.floor(capacity * 0.2)),
-          state.summaryScope | historyMemoryScope(projectedSource));
-        compactableUnits -= source.length;
-        const references = this.deps.memory?.checkpointReferences(state.messages, history.read().messages);
-        if (references) history.append([references]);
-      }
-    };
     const publish = (entry: Parameters<ConversationJournal['append']>[1]) => {
       signal.throwIfAborted();
       const responseTo = [...new Set(handledInputs.flatMap(item => item.role === 'user'
@@ -937,26 +795,25 @@ export class AssistantConversation {
       if (!this.pending && !this.results.watching(id)) return;
       const latest = this.journal.read(id);
       const snapshot = history.read();
-      this.reserveCompletions(latest, undefined, acceptsOrigins);
+      batch.collect(latest, undefined, acceptsOrigins);
       const candidates = latest.filter(item => item.source === 'task' && !snapshot.entryIds.has(item.id) &&
         acceptsOrigins(item.responseTo ?? []) && (reportAssignment || isLocalEntry(item)));
       // An inspect receipt may settle while its terminal event is pending. The
       // receipt owns that exact result version, including in an active reply.
       const stale = this.staleChildInteractions(candidates);
       const references = this.journal.resultReferences(id);
-      const delivered = candidates.filter(item => stale.has(item.id) || this.completionAlreadyRead(item, references, snapshot.messages));
+      const delivered = candidates.filter(item => stale.has(item.id) || batch.alreadyRead(item, references, snapshot.messages));
       if (delivered.length) history.append([], delivered.map(item => item.id));
       if (closing && canHandleInteraction) this.deferChildApprovals(candidates, decidedApprovals);
-      const additions = this.reserveJournalResults(candidates.filter(item => !delivered.includes(item) &&
+      const additions = batch.reserve(candidates.filter(item => !delivered.includes(item) &&
         !this.deferredApprovals.has(item.id) &&
         (!isChildInteraction(item) || canHandleInteraction)), references);
       if (!additions.length) return;
       const messages = withTaskDeliveryNotice(additions.flatMap(modelInput), additions, latest);
       await prepareImages(messages);
       signal.throwIfAborted();
-      this.persistCompletions(additions);
-      append(messages, additions.map(item => item.id), additions.flatMap(item => this.notifications.get(item.id)?.reference ?? []), [...handledInputs, ...additions].map(item => item.id));
-      this.commitCompletions(additions);
+      batch.commit(additions, references => append(messages, additions.map(item => item.id), references,
+        [...handledInputs, ...additions].map(item => item.id)));
       entries.push(...additions); remaining.push(...additions); handledInputs.push(...additions);
       parent.inputMessages.push(...additions.map(item => ({ messageId: item.id, message: { role: 'user' as const, name: 'background_task_result', visibility: 'internal' as const, content: item.content } })));
       return true;
@@ -1013,10 +870,11 @@ export class AssistantConversation {
         // still open. The read-only closeout cannot settle it.
         if (closing && canHandleInteraction && !resumedApprovals.size) this.deferChildApprovals(handledInputs, decidedApprovals);
         const roundFacts = closing ? [await this.roundLimitFact(parent, evidence, signal)] : [];
-        request = { ...parent, protocol: 'bush.model_request.v1',
-          requestId: randomUUID(), messages: await context(roundTools, roundFacts), tools: roundTools,
-          requestCapabilities: { vision: parent.requestCapabilities?.vision === true, interactiveRequests: false },
-          metadata: { ...parent.metadata, personalAssistant: true } };
+        request = await assistantRoundRequest(this.deps, {
+          parent, history, modelTools, roundTools, roundFacts, changedPreferences, signal,
+          report: reportId && brief ? { id: reportId, brief } : undefined,
+          sourceRefs: () => new Set(handledInputs.flatMap(sourceRefs)),
+        });
         if (live?.entries.length || completionState?.dirty) { round--; continue; }
         result = await this.reasoning.run(live?.turnId ?? executionId, signal, attempt => {
           if (cacheTrace) cacheTrace.append({ kind: 'cache_chain_observed', payload: cacheTrace.tracker.observe(request) });
@@ -1138,7 +996,7 @@ export class AssistantConversation {
               signal.throwIfAborted();
             } else {
               const selected = tasks.filter(task => !task_ids?.length || task_ids.includes(task.taskId));
-              await run(() => { selected.forEach(task => this.results.watch(id, task)); this.schedule(); });
+              await run(() => { selected.forEach(task => this.results.watch(id, task)); this.monitor.schedule(); });
               output = { status: selected.some(task => task.status === 'running') ? 'watching' : 'settled', tasks: selected.map(task => ({
                 taskId: task.taskId, status: task.status, result: task.finalResponse.slice(0, 8000), ...childTaskReceipt(task),
               })) };
@@ -1264,34 +1122,9 @@ export class AssistantConversation {
     if (!receipt?.taskId || receipt.status === 'not_delivered' || (!resultDelivery(output) && ['completed', 'failed', 'stopped', 'unavailable'].includes(receipt.status ?? ''))) return output;
     const task = this.deps.tasks(PERSONAL_ASSISTANT_SESSION).find(task => task.taskId === receipt.taskId);
     if (task) this.results.watch(PERSONAL_ASSISTANT_SESSION, task);
-    this.schedule();
+    this.monitor.schedule();
     return task?.origin === 'subagent' && (receipt.status === 'running' || receipt.status === 'queued')
       ? withAutomaticChildResult(receipt, true) : output;
-  }
-  private schedule() {
-    if (this.timer || this.stopped) return;
-    const recovery = this.recovery;
-    this.timer = setTimeout(async () => {
-      try {
-      await this.deps.refreshTasks?.(PERSONAL_ASSISTANT_SESSION, recovery.signal);
-      if (this.stopped || recovery.signal.aborted) return;
-      for (const task of this.deps.tasks(PERSONAL_ASSISTANT_SESSION)) this.results.observe(PERSONAL_ASSISTANT_SESSION, task);
-      const ready = this.results.ready(PERSONAL_ASSISTANT_SESSION);
-      if (ready.length) {
-        this.pending = true;
-        const entries = this.journal.read(PERSONAL_ASSISTANT_SESSION);
-        for (const task of ready) this.invalidateCompletion(this.taskOrigins(task, entries));
-      }
-      void this.pump();
-      } catch (error) { if (!recovery.signal.aborted) this.error = retainedRuntimeError(error); }
-      finally {
-        if (this.recovery === recovery) {
-          this.timer = undefined;
-          if (this.results.watching(PERSONAL_ASSISTANT_SESSION)) this.schedule();
-        }
-      }
-    }, 1200);
-    this.timer.unref?.();
   }
   notifyPluginEvent(receipt: string, origins: string[], content: string) {
     const session = PERSONAL_ASSISTANT_SESSION, id = 'mcp-event-' + receipt;
@@ -1326,7 +1159,7 @@ export class AssistantConversation {
     const entries = this.journal.read(PERSONAL_ASSISTANT_SESSION);
     const id = childInteractionId(task.taskId, interactionId);
     if (entries.some(entry => entry.id === id)) return;
-    const responseTo = this.taskOrigins(task, entries);
+    const responseTo = taskOrigins(task, entries);
     this.journal.append(PERSONAL_ASSISTANT_SESSION, { id, role: 'user', source: 'task', visibility: 'internal',
       responseTo, createdAt: new Date().toISOString(), content });
     this.invalidateCompletion(responseTo, 'interaction');
@@ -1335,14 +1168,27 @@ export class AssistantConversation {
     this.pending = true; void this.pump();
   }
   forget(sessionId: string) {
-    if (sessionId === PERSONAL_ASSISTANT_SESSION) this.maintenance.cancel();
-    if (sessionId === PERSONAL_ASSISTANT_SESSION) this.modelFailures.reset();
-    if (sessionId === PERSONAL_ASSISTANT_SESSION) this.cacheChain = undefined;
-    if (sessionId === PERSONAL_ASSISTANT_SESSION) { this.recovery.abort(); this.recovery = new AbortController(); }
     this.deps.agents?.forget(sessionId);
-    if (sessionId === PERSONAL_ASSISTANT_SESSION) { this.replyExpression = undefined; this.directTools.clear(); }
-    if (sessionId === PERSONAL_ASSISTANT_SESSION) { this.activeTurn = undefined; this.completionTurn = undefined; this.generation++; this.controller?.abort(); this.controller = undefined; this.busy = false; this.error = ''; this.retry = undefined; this.pending = false; this.paused = false; this.configured = undefined; for (const lease of this.notifications.values()) lease.release(); this.notifications.clear(); this.results.forget(sessionId); this.requestIds.clear(); clearTimeout(this.timer); this.timer = undefined; }
     if (sessionId === PERSONAL_ASSISTANT_SESSION) {
+      this.maintenance.cancel();
+      this.modelFailures.reset();
+      this.cacheChain = undefined;
+      this.monitor.reset();
+      this.replyExpression = undefined;
+      this.directTools.clear();
+      this.activeTurn = undefined;
+      this.completionTurn = undefined;
+      this.generation++;
+      this.controller?.abort();
+      this.controller = undefined;
+      this.busy = false;
+      this.error = '';
+      this.retry = undefined;
+      this.pending = false;
+      this.paused = false;
+      this.configured = undefined;
+      this.results.forget(sessionId);
+      this.requestIds.clear();
       this.activeReportId = this.retryReportId = undefined; this.retryRequested = false;
       this.deferredApprovals.clear();
       const entries = this.journal.read(sessionId);
@@ -1351,5 +1197,5 @@ export class AssistantConversation {
     }
     this.journal.forget(sessionId);
   }
-  close() { this.stopped = true; this.maintenance.cancel(); this.recovery.abort(); this.controller?.abort(); clearTimeout(this.timer); }
+  close() { this.stopped = true; this.maintenance.cancel(); this.monitor.close(); this.controller?.abort(); }
 }

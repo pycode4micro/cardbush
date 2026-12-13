@@ -38,6 +38,7 @@ import {
   FileToolExecutionPersistence,
   InMemoryRuntimeEventLog,
   InMemoryRuntimeHost,
+  RuntimeShutdown,
   commandSandboxConfiguration,
   loadCommandSandboxConfiguration,
   CoordinationStore,
@@ -95,6 +96,7 @@ if (!parentPort) {
 // A forked Runtime has the same lifetime as its owning host, including crashes.
 if (process.send && !process.parentPort && !nodeParentPort) process.once('disconnect', () => process.exit(0));
 
+const shutdown = new RuntimeShutdown<{ accepted: true; drained: boolean }>();
 const operations = new Map<string, AbortController>();
 const mcpHost = new McpHostBridge(message => parentPort.postMessage(message));
 // Older desktop controllers expect their first non-bridge message to be a Runtime frame.
@@ -378,6 +380,23 @@ async function executeRuntimeCommand(
   command: { kind: string; payload: unknown },
   signal: AbortSignal,
 ) {
+  if (command.kind === SHUTDOWN_RUNTIME_COMMAND) {
+    if (!shutdown.started) {
+      for (const controller of operations.values()) if (controller.signal !== signal) controller.abort();
+      for (const controller of subscriptions.values()) controller.abort();
+    }
+    return shutdown.run({
+      host: () => host.sendCommand(command),
+      automation: () => automation?.close(),
+      drain: async () => {
+        const deadline = Date.now() + 5_000;
+        while (host.hasActiveWork() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+      },
+      mcp: () => mcp.close(),
+      pluginFetches: () => pluginFetches.close(),
+    }, () => ({ accepted: true, drained: !host.hasActiveWork() }));
+  }
+  if (shutdown.started) throw new Error('Runtime is shutting down.');
   if (desktopAssistant && command.kind === 'runtime.sync_assistant_residency') {
     const enabled = await mcpHost.request<boolean>('assistant.is-resident', {});
     residentMode = enabled;
@@ -411,20 +430,6 @@ async function executeRuntimeCommand(
     return automation.manage(command.payload);
   }
   if (command.kind === 'runtime.automation_start') { automation?.start(); return { started: Boolean(automation) }; }
-  if (command.kind === SHUTDOWN_RUNTIME_COMMAND) {
-    for (const controller of operations.values()) {
-      if (controller.signal !== signal) controller.abort();
-    }
-    await host.sendCommand(command, signal);
-    await automation?.close();
-    const deadline = Date.now() + 5_000;
-    while (host.hasActiveTurns() && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    await mcp.close();
-    await pluginFetches.close();
-    return { accepted: true, drained: !host.hasActiveTurns() };
-  }
   if (command.kind === UPSERT_RUNTIME_PROVIDER_BINDING_COMMAND) {
     return (await providers()).upsert(runtimeProviderBindingConfigSchema.parse(command.payload));
   }

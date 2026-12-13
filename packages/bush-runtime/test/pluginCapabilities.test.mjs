@@ -116,6 +116,20 @@ test('Background Agents persist results, deliver once, stop on cancellation and 
   await Promise.resolve(); manager.stop('s', 't'); await cancelled; assert.equal(tasks.get('s', 'cancel').status, 'stopped');
 });
 
+test('concurrent background acknowledgements are cumulative in memory and after restart', async t => {
+  const root = await temp(t), tasks = new SubagentTaskStore();
+  const manager = new PluginBackgroundTasks(root, tasks);
+  const ids = Array.from({ length: 12 }, (_, i) => 'parallel-' + i);
+  for (const id of ids) {
+    tasks.start({ parentSessionId: 'owner', taskId: id, parentTurnId: 't', childSessionId: id, childTurnId: 'ct',
+      prompt: 'task', inheritContext: false, inheritedMessageCount: 0, background: true });
+    tasks.finish({ parentSessionId: 'owner', taskId: id, status: 'completed', finalResponse: 'ok', errorMessage: '', usage: {} });
+  }
+  await Promise.all(ids.map(id => manager.acknowledge('owner', [id])));
+  assert.equal((await manager.results('owner')).length, 0);
+  assert.equal((await new PluginBackgroundTasks(root, tasks).results('owner')).length, 0);
+});
+
 test('Real host projects MCP schemas only through discovery to the provider', async t => {
   const root = await temp(t), registry = new ToolRegistry(); registry.register(mcp('mcp__docs__lookup', 'docs'));
   let round = 0;

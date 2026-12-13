@@ -114,7 +114,15 @@ const workSummaryInspectorSource = fs.readFileSync(
 );
 assert.doesNotMatch(summarySource, /data-testid="work-summary-history"/);
 assert.match(bubbleSource, /completedHistory\.length > 0 \|\| taskPlan[\s\S]*?<AssistantCompletedDisclosure/);
-assert.match(summarySource, /openWorkSummaryInspector/);
+// The summary opens files and change review. Turn references own history navigation.
+assert.doesNotMatch(summarySource, /openWorkSummaryInspector/);
+assert.match(summarySource, /onOpenOutput=\{openOutput\}/);
+assert.match(summarySource, /onOpenChangeReview=\{onOpenChangeReview\}/);
+const referenceSource = fs.readFileSync(path.join(process.cwd(), 'src/features/composer/PromptReferenceLink.tsx'), 'utf8');
+const inspectorSource = fs.readFileSync(path.join(process.cwd(), 'src/features/chat/WorkSummaryInspector.tsx'), 'utf8');
+assert.match(referenceSource, /openWorkSummaryInspector\(\{ kind: 'turn-history', sessionId: reference.sessionId, turnId: reference.turnId/);
+assert.match(referenceSource, /host\.openWorkSummary\?\.\(\{ kind: 'turn-history', sessionId: reference.sessionId, turnId: reference.turnId/);
+assert.match(inspectorSource, /detail.kind === 'turn-history'\s*\? <TurnHistoryInspector/);
 assert.match(workSummaryInspectorSource, /<AssistantLoopHistoryBlock/);
 
 const transcript = await loadChatTranscript();

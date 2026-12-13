@@ -405,3 +405,13 @@ test('UI declarations expose the server isError fact and original text without i
   assert.equal(counts().reads, 1, 'describing an error does not load a widget');
   assert.deepEqual(executions.get('s', 't', 'rejected').result, native, 'the recorded response is unchanged');
 });
+
+test('closing the host drains admitted context writes and preserves the last state', async t => {
+  const { host, view } = await fixture(t);
+  const writes = Array.from({ length: 12 }, (_, sequence) =>
+    host.command({ action: 'context', token: view.token, context: { sequence } }));
+  await host.close();
+  await Promise.all(writes);
+  assert.match(await host.context('s'), /"sequence":11/);
+  assert.equal((await host.cacheEntries()).filter(entry => entry.category === 'mcp_app_context').length, 1);
+});

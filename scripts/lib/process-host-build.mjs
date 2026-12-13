@@ -30,11 +30,24 @@ function digest(file) {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function writeJson(file, value) {
+function writeJson(file, value, inputs) {
+  const content = JSON.stringify(value);
+  // A live command may be reading the last verified manifest. Avoid replacing it on every build.
+  if (inputs && fs.existsSync(file) && fs.readFileSync(file, 'utf8') === content) {
+    const published = fs.statSync(file).mtimeMs;
+    if (inputs.every(input => fs.statSync(input).mtimeMs <= published)) return;
+  }
   const temporary = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(temporary, JSON.stringify(value));
-    fs.renameSync(temporary, file);
+    fs.writeFileSync(temporary, content);
+    for (let attempt = 0; ; attempt++) {
+      try { fs.renameSync(temporary, file); break; }
+      catch (error) {
+        if (attempt >= 5 || !['EBUSY', 'EPERM'].includes(error.code)) throw error;
+        // Synchronous build helper only. Leave the verified file in place throughout.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * 2 ** attempt);
+      }
+    }
   } finally { fs.rmSync(temporary, { force: true }); }
 }
 
@@ -100,7 +113,7 @@ export function buildProcessResourceHost({
     throw new Error(detail);
   }
 
-  writeJson(files.manifest, { fileName: files.fileName, sandboxVersion: 1, sandboxFileVersion: 3, sandboxScopeVersion: 4, sandboxTerminalVersion: 1 });
+  writeJson(files.manifest, { fileName: files.fileName, sandboxVersion: 1, sandboxFileVersion: 3, sandboxScopeVersion: 4, sandboxTerminalVersion: 1 }, files.inputs);
   fs.rmSync(files.unavailable, { force: true });
   log('Built and verified CardBush process resource host.');
   return { available: true };

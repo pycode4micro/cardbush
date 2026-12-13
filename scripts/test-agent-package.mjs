@@ -32,6 +32,13 @@ async function fixture(t) {
     await writeFile(join(source, 'packages', name, 'package.json'), '{}');
     await writeFile(join(source, 'packages', name, 'dist/index.js'), '');
   }
+  const targets = {
+    'bush-runtime': './dist/processResourceGuard.js', 'bush-protocol': './dist/transcriptPresentation.js',
+    'cardbush-platform': './dist/index.js', 'cardbush-apps-mcp': './dist/index.js', 'cardbush-chrome-mcp': './dist/index.js',
+  };
+  await writeFile(join(source, 'package.json'), JSON.stringify({ runtimeWorkspaces: Object.keys(targets) }));
+  for (const [name, main] of Object.entries(targets))
+    await writeFile(join(source, 'packages', name, 'package.json'), JSON.stringify({ name, main }));
   const browserEntry = join(source, 'assets/plugins/browser/runtime/chrome-devtools-mcp/build/src/bin');
   await mkdir(browserEntry, { recursive: true }); await writeFile(join(browserEntry, 'chrome-devtools-mcp.js'), '');
   await mkdir(join(source,'assets/skills'),{recursive:true});
@@ -40,6 +47,22 @@ async function fixture(t) {
   await writeFile(join(source,'assets/plugins/fixture/.codex-plugin/plugin.json'),JSON.stringify({name:'fixture',version:'1.0.0',description:'Fixture'}));
   return { root, source, output: join(root, 'output') };
 }
+test('only runtime workspaces ship and their secondary public entry points are checked', async t => {
+  const f = await fixture(t);
+  const other = join(f.source, 'packages', 'unrelated');
+  await mkdir(join(other, 'dist'), { recursive: true });
+  await writeFile(join(other, 'package.json'), '{"name":"unrelated"}');
+  await writeFile(join(other, 'dist/index.js'), 'unused');
+  const runtime = join(f.source, 'packages', 'bush-runtime');
+  await writeFile(join(runtime, 'package.json'), JSON.stringify({ name: 'bush-runtime', main: './dist/processResourceGuard.js',
+    exports: { './agent-thread-client': { import: './dist/agentThreadClient.js' } } }));
+  await assert.rejects(verifyAgentPackage(f.source, 'linux'), /agentThreadClient/);
+  await writeFile(join(runtime, 'dist/agentThreadClient.js'), 'export {}');
+  await packageAgent(f.source, f.output, 'linux');
+  await access(join(f.output, 'packages/bush-runtime/dist/agentThreadClient.js'));
+  await assert.rejects(access(join(f.output, 'packages/unrelated')), { code: 'ENOENT' });
+});
+
 test('Linux Agent packaging retains runtime and CommonJS dependencies without requiring Windows helpers', async t => {
   const f = await fixture(t);
   await writeFile(join(f.source, 'dist-electron/browserBootstrapRegistration.js'), 'obsolete registry bootstrap');

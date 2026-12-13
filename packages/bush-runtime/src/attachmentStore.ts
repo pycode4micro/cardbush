@@ -1,3 +1,4 @@
+import { KeyedSerialQueue } from './keyedSerialQueue.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { chmod, copyFile, link, lstat, mkdir, open, realpath, rm, stat, writeFile } from 'node:fs/promises';
@@ -9,14 +10,10 @@ import { MAX_MODEL_IMAGE_SOURCE_BYTES, ModelImageStore, readDataImage, readLocal
 
 // A retained original has one publisher across store instances in this Runtime.
 // In particular, a sibling validation must not pin its directory during publish.
-const publications = new Map<string, Promise<void>>();
+const publications = new KeyedSerialQueue();
 async function publishOriginal<T>(target: string, signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
   const key = process.platform === 'win32' ? target.toLowerCase() : target;
-  const result = (publications.get(key) ?? Promise.resolve()).then(() => { signal?.throwIfAborted(); return operation(); });
-  const settled = result.then(() => {}, () => {});
-  publications.set(key, settled);
-  try { return await result; }
-  finally { if (publications.get(key) === settled) publications.delete(key); }
+  return publications.run(key, () => { signal?.throwIfAborted(); return operation(); });
 }
 
 /** Originals belong to the workspace, not to the disposable model-image cache. */

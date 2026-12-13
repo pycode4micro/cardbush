@@ -264,7 +264,7 @@ export class AgentService {
       } });
     this.#marketplaces = new AgentPluginMarketplaces(extensionRoot, bundled, (pluginId, replace) => this.product.replacePlugin(pluginId, replace), env, configurationRoot);
     if (this.#toolsEnabled && !this.#webRestricted) this.#webhooks = new AgentWebhooks(root,
-      { command: (kind, payload) => this.#command(kind, payload),
+      { command: (kind, payload, signal) => this.runtime.transport.sendCommand({ kind, payload }, signal),
         prepareParent: (parent, signal) => prepareWebhookParentModels(parent, id => this.product.resolveSubagentModel(id), signal) },
       options.webhookPort);
   }

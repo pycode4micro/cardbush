@@ -20,6 +20,7 @@ export interface SubagentTaskPersistence {
 
 type ParentTasks = {
   latest: Map<string, SubagentTask>;
+  running: Map<string, Set<string>>;
   eventIds: Set<string>;
   cacheRows?: SubagentEvent[];
 };
@@ -33,7 +34,7 @@ export class SubagentTaskStore {
   readonly #createEventId: () => string;
   readonly #now: () => string;
   readonly #parents = new Map<string, ParentTasks>();
-  readonly #listeners = new Set<() => void>();
+  readonly #listeners = new Map<string, Set<(task: SubagentTask) => void>>();
   // Only this host's in-flight dispatches own execution. Journal replay restores history.
   readonly #liveByParent = new Map<string, Map<string, { sessionId: string; turnId: string } | undefined>>();
 
@@ -52,17 +53,36 @@ export class SubagentTaskStore {
     return this.#wait(parentSessionId, taskId, task => task?.status !== 'running', signal);
   }
 
+  async waitForTerminal(parent: string, taskId: string, waitMs: number, signal?: AbortSignal) {
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), waitMs);
+    try {
+      await this.waitForCompletion(parent, taskId, signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal);
+    } catch (error) {
+      if (!timeout.signal.aborted) throw error;
+    } finally { clearTimeout(timer); }
+    signal?.throwIfAborted();
+  }
+
   waitForChange(parentSessionId: string, taskId: string, revision: number, signal: AbortSignal): Promise<void> {
     return this.#wait(parentSessionId, taskId, task => task?.revision !== revision, signal);
   }
 
   #wait(parentSessionId: string, taskId: string, done: (task: SubagentTask | undefined) => boolean, signal: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
-      const cleanup = () => { this.#listeners.delete(check); signal.removeEventListener('abort', abort); };
+      const key = JSON.stringify([parentSessionId, taskId]);
+      const listeners = this.#listeners.get(key) ?? new Set<(task: SubagentTask) => void>();
+      const cleanup = () => {
+        listeners.delete(check);
+        if (!listeners.size) this.#listeners.delete(key);
+        signal.removeEventListener('abort', abort);
+      };
       const abort = () => { cleanup(); reject(signal.reason ?? new DOMException('Wait stopped', 'AbortError')); };
-      const check = () => { if (done(this.get(parentSessionId, taskId))) { cleanup(); resolve(); } };
+      const check = (task?: SubagentTask) => { if (done(task)) { cleanup(); resolve(); } };
       if (signal.aborted) { abort(); return; }
-      this.#listeners.add(check); signal.addEventListener('abort', abort, { once: true }); check();
+      const current = this.#load(parentSessionId).latest.get(taskId);
+      this.#listeners.set(key, listeners);
+      listeners.add(check); signal.addEventListener('abort', abort, { once: true }); check(current);
     });
   }
 
@@ -220,10 +240,20 @@ export class SubagentTaskStore {
     return task ? structuredClone(task) : undefined;
   }
 
+  /** Admission order within one conversation, including queued and replayed turns. */
+  runningForChild(parentSessionId: string, childSessionId: string): SubagentTask[] {
+    const state = this.#load(parentSessionId);
+    return Array.from(state.running.get(childSessionId) ?? [], id => structuredClone(state.latest.get(id)!));
+  }
+
   list(parentSessionId: string, parentTurnId?: string): SubagentTask[] {
     return [...this.#load(parentSessionId).latest.values()]
       .filter((task) => !parentTurnId || task.parentTurnId === parentTurnId)
       .map((task) => structuredClone(task));
+  }
+
+  *childSessionIds(parentSessionId: string) {
+    for (const task of this.#load(parentSessionId).latest.values()) yield task.childSessionId;
   }
 
   runningCount(parentSessionId: string): number {
@@ -268,7 +298,8 @@ export class SubagentTaskStore {
     this.#persistence?.append(event);
     apply(state, event);
     this.delivery.observe(parentSessionId, task);
-    for (const listener of this.#listeners) listener();
+    const listeners = this.#listeners.get(JSON.stringify([parentSessionId, task.taskId]));
+    if (listeners) for (const listener of listeners) listener(task);
   }
 }
 
@@ -280,7 +311,7 @@ export function projectSubagentTasks(
 }
 
 function replay(parentSessionId: string, events: SubagentEvent[], keepCacheRows: boolean): ParentTasks {
-  const state: ParentTasks = { latest: new Map(), eventIds: new Set(), cacheRows: keepCacheRows ? [] : undefined };
+  const state: ParentTasks = { latest: new Map(), running: new Map(), eventIds: new Set(), cacheRows: keepCacheRows ? [] : undefined };
   for (const candidate of events) {
     const event = subagentEventSchema.parse(candidate);
     validateTransition(parentSessionId, state, event);
@@ -291,6 +322,16 @@ function replay(parentSessionId: string, events: SubagentEvent[], keepCacheRows:
 
 function apply(state: ParentTasks, event: SubagentEvent) {
   state.latest.set(event.taskId, event.task);
+  const child = event.task.childSessionId;
+  if (event.task.status === 'running') {
+    let ids = state.running.get(child);
+    if (!ids) state.running.set(child, ids = new Set());
+    ids.add(event.taskId);
+  } else {
+    const ids = state.running.get(child);
+    ids?.delete(event.taskId);
+    if (!ids?.size) state.running.delete(child);
+  }
   state.eventIds.add(event.eventId);
   state.cacheRows?.push(event);
 }

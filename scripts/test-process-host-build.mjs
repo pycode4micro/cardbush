@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { buildProcessResourceHost, unavailableProcessHostBuild } from './lib/process-host-build.mjs';
 import { guiBuildState } from './run-electron-gui.mjs';
+import { runtimeWorkspaces } from './lib/runtime-workspaces.mjs';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cardbush-host-build-'));
@@ -23,7 +24,7 @@ function fixture(t) {
   write('native/process-guard/ProcessSandbox.cs', 'sandbox source');
   write('scripts/build-process-resource-host.mjs', 'builder');
   write('scripts/lib/process-host-build.mjs', 'build implementation');
-  write('package.json', JSON.stringify({ scripts: { 'build:runtime': 'npm run build --workspace active-plugin' } }));
+  write('package.json', JSON.stringify({ runtimeWorkspaces: [] }));
   write('src/main.ts', 'renderer');
   for (const name of ['dist/index.html', 'dist-electron/main.js', 'dist-electron/preload.js']) {
     const file = write(name, 'built output');
@@ -95,6 +96,23 @@ test('startup failure preserves the previous manifest byte for byte', t => {
   assert.equal(fs.readFileSync(f.manifest, 'utf8'), old);
   assert.equal(fs.existsSync(f.receipt), false, 'a strict build cannot reuse a development receipt');
   assert.equal(f.state.compiles, 1, 'a denied executable is not recompiled or renamed on every retry');
+});
+
+test('publishing retries transient locks and leaves an identical verified manifest untouched', t => {
+  const f = fixture(t);
+  f.ready();
+  const rename = fs.renameSync;
+  let publications = 0;
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    if (target === f.manifest && ++publications === 1) throw Object.assign(Error('busy'), { code: 'EBUSY' });
+    return rename(source, target);
+  });
+  f.build();
+  assert.equal(publications, 2);
+  f.build();
+  assert.equal(publications, 2);
+  assert.equal(f.state.probes, 2);
+  assert.equal(guiBuildState(f.root, 'win32').current, true);
 });
 
 test('successful retry verifies the existing executable and publishes it atomically', t => {
@@ -189,6 +207,7 @@ test('independent plugins and ignored output from removed workspaces do not forc
   const independent = f.write('packages/team-plugin/dist/index.js', 'separately built plugin');
   fs.utimesSync(independent, new Date(0), new Date(0));
   assert.equal(guiBuildState(f.root, 'win32').current, true);
+  f.write('package.json', JSON.stringify({ runtimeWorkspaces: ['active-plugin'] }));
   f.write('packages/active-plugin/package.json', '{"name":"active-plugin"}');
   assert.equal(guiBuildState(f.root, 'win32').current, false, 'current workspaces still require their outputs');
 });
@@ -196,6 +215,7 @@ test('independent plugins and ignored output from removed workspaces do not forc
 test('GUI checks declared ESM and CommonJS entry points without requiring a fictional index.js', t => {
   const f = fixture(t);
   f.ready(); f.build();
+  f.write('package.json', JSON.stringify({ runtimeWorkspaces: ['active-plugin'] }));
   f.write('packages/active-plugin/package.json', JSON.stringify({
     name: 'active-plugin', main: './dist-cjs/server.cjs',
     exports: { './server': { types: './dist/server.d.ts', import: './dist/server.mjs', require: './dist-cjs/server.cjs' },
@@ -213,4 +233,36 @@ test('GUI checks declared ESM and CommonJS entry points without requiring a fict
   fs.rmSync(missing);
   assert.equal(guiBuildState(f.root, 'win32').current, false);
   assert.equal(guiBuildState(f.root, 'win32').missingOutput, missing);
+});
+
+test('runtime build and GUI use the same package graph, independent of script syntax', t => {
+  const f = fixture(t);
+  const manifest = (name, dependencies) => f.write(`packages/${name}/package.json`,
+    JSON.stringify({ name: '@cardbush/' + name, dependencies }));
+  f.write('package.json', JSON.stringify({ runtimeWorkspaces: ['desktop', 'common'] }));
+  manifest('desktop', { '@cardbush/common': '*' });
+  manifest('common', { other: '*' });
+  assert.deepEqual(runtimeWorkspaces(f.root).map(item => item.manifest.name), ['@cardbush/common', '@cardbush/desktop']);
+  manifest('common', { '@cardbush/desktop': '*' });
+  assert.throws(() => guiBuildState(f.root), /Cyclic build dependency/);
+  manifest('common', { '@cardbush/missing': '*' });
+  assert.throws(() => runtimeWorkspaces(f.root), /Missing runtime workspace/);
+});
+
+test('changes to generated resources alone invalidate the GUI build', t => {
+  const f = fixture(t);
+  const plugin = f.write('assets/plugins/agentchatroom/runtime/index.mjs', 'bundled');
+  fs.utimesSync(plugin, new Date(0), new Date(0));
+  for (const file of ['assets/templates/panel.css.template', 'assets/prompts/role.md',
+    'src/i18n/locales/fr.json', 'assets/plugins/agentchatroom/src/index.ts', 'scripts/build-ui-language-packs.mjs']) {
+    assert.equal(guiBuildState(f.root, 'linux').current, true);
+    const source = f.write(file, 'changed');
+    const later = new Date(Date.now() + 120_000);
+    fs.utimesSync(source, later, later);
+    assert.equal(guiBuildState(f.root, 'linux').current, false, file);
+    fs.utimesSync(source, new Date(0), new Date(0));
+  }
+  fs.rmSync(plugin);
+  assert.equal(guiBuildState(f.root, 'linux').missingOutput, plugin);
+  assert.equal(guiBuildState(f.root, 'linux').current, false);
 });

@@ -1,6 +1,7 @@
 // A single build precedes this gate. Keep UI tests serial; their Electron fixtures share ports.
 import { spawnSync } from 'node:child_process';
-import { readdirSync, realpathSync } from 'node:fs';
+import { runtimeTestBatches } from './lib/runtime-workspaces.mjs';
+import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -11,30 +12,25 @@ if (process.platform === 'win32') {
   process.env.TEMP = temporary;
   process.env.TMP = temporary;
 }
-const packages = ['cardbush-platform', 'bush-protocol', 'bush-runtime', 'bush-product-agent',
-  'cardbush-product-host', 'bush-provider-openai', 'bush-mcp-client', 'cardbush-apps-mcp',
-  'cardbush-chrome-mcp', 'cardbush-document-tools', 'bush-runtime-electron'];
+const runtimeOnly = process.argv.includes('--runtime-only');
 function run(args) {
   const result = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit', windowsHide: true });
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
-run(['--test', 'scripts/test-desktop-discovery.mjs']);
-const tests = packages.flatMap(name => readdirSync(path.join(root, 'packages', name, 'test'))
-  .filter(file => file.endsWith('.test.mjs')).map(file => `packages/${name}/test/${file}`));
+run(['--test', 'scripts/test-runtime-workspaces.mjs']);
+if (!runtimeOnly) run(['--test', 'scripts/test-desktop-discovery.mjs']);
 run(['scripts/build-chrome-native-host.mjs', '--test']);
-if (process.platform === 'win32') {
+if (!runtimeOnly && process.platform === 'win32') {
   run(['scripts/build-chrome-native-host.mjs', '--validation']);
   run(['--test', 'scripts/test-chrome-connector-lifecycle.mjs', 'scripts/test-chrome-pairing.mjs', 'scripts/test-browser-connections.mjs', 'scripts/test-msix-packaging.mjs']);
   run(['scripts/test-chrome-legacy-cleanup.mjs']);
   run(['scripts/test-chrome-native-host.mjs']);
   run(['scripts/test-chrome-native-host-production.mjs']);
 }
-// Scope reuse assertions inspect an account-wide epoch; concurrent native
-// sandbox suites correctly invalidate it. Run those assertions in isolation.
-const scopeTests = tests.filter(file => file.endsWith('/windowsSandboxScope.test.mjs'));
-run(['--test', '--test-concurrency=3', '--test-timeout=300000', ...tests.filter(file => !scopeTests.includes(file))]);
-run(['--test', '--test-concurrency=1', '--test-timeout=300000', ...scopeTests]);
+for (const { concurrency, tests } of runtimeTestBatches(root))
+  run(['--test', '--test-concurrency=' + concurrency, '--test-timeout=300000', ...tests]);
+if (runtimeOnly) process.exit(0);
 run(['--test', 'scripts/test-windows-app-identity.mjs', 'scripts/test-windows-release-signatures.mjs', 'scripts/test-windows-compatibility.mjs']);
 run(['--test', 'scripts/test-release-privacy.mjs', 'scripts/test-repository-privacy.mjs']);
 run(['--test', 'scripts/test-process-host-build.mjs']);

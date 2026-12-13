@@ -1,0 +1,162 @@
+import { randomUUID } from 'node:crypto';
+import {
+  AGENT_CORE_POLICY, DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS,
+  botContextMessage, individuationPreferenceText, normalizeIndividuation,
+  type BotContext, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type ToolDefinition,
+} from '@cardbush/bush-protocol';
+import { renderPromptTemplate } from '@cardbush/platform/prompts';
+import { assistantWorkingSetPolicy, tryAssistantReceiptProjection } from './assistantContextMaintenance.js';
+import type { AssistantModelHistory } from './assistantModelHistory.js';
+import type { AssistantTaskSource } from './assistantTaskMonitor.js';
+import { historyMemoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
+import type { ModelProvider } from './modelProvider.js';
+import { compactRealtimeContext } from './realtimeContextCompaction.js';
+import { estimateContextPressure, fitsContextRequest, requiresContextCompactionBeforeRound } from './contextCompaction.js';
+import { contextCompactionTarget } from './contextCompactionScope.js';
+import { completeContextUnits } from './contextCompactionTransaction.js';
+import type { AssistantMemory } from './assistantMemory.js';
+import type { RuntimeEnvironment } from './runtimeEnvironment.js';
+
+const assistantSystem: ModelMessage = { role: 'system', content: renderPromptTemplate('assistant-system', { corePolicy: AGENT_CORE_POLICY }) };
+
+export interface AssistantRoundServices extends AssistantTaskSource {
+  provider: ModelProvider;
+  checkpoint(): ToolDefinition;
+  memory?: AssistantMemory;
+  environment?: RuntimeEnvironment;
+  botContext?: (sourceRef: string | undefined, signal: AbortSignal) => Promise<BotContext>;
+}
+
+interface AssistantRound {
+  parent: RuntimeSessionTurnRequest;
+  history: AssistantModelHistory;
+  modelTools: ToolDefinition[];
+  roundTools: ToolDefinition[];
+  roundFacts: ModelMessage[];
+  report?: { id: string; brief: ModelMessage };
+  sourceRefs(): Set<string | undefined>;
+  changedPreferences(messages: ModelMessage[]): ModelMessage[];
+  signal: AbortSignal;
+}
+
+/** Take a fresh snapshot after guidance and task delivery. Never reuse the
+ * parent, bridge status or tool budget from an earlier model attempt. */
+export async function assistantRoundRequest(deps: AssistantRoundServices, round: AssistantRound): Promise<ModelRequest> {
+  const { parent, roundTools, signal } = round;
+  signal.throwIfAborted();
+  const requestId = randomUUID();
+  const messages = await assembleMessages(deps, round);
+  signal.throwIfAborted();
+  return { ...parent, protocol: 'bush.model_request.v1', requestId, messages, tools: roundTools,
+    requestCapabilities: { vision: parent.requestCapabilities?.vision === true, interactiveRequests: false },
+    metadata: { ...parent.metadata, personalAssistant: true } };
+}
+
+// Bound by complete exchanges and serialized UTF-16 length. The first exchange
+// remains indivisible even if it alone exceeds the source budget.
+function checkpointSource(units: ModelMessage[][], available: number) {
+  let length = 2, count = 0;
+  for (; count < Math.min(available, units.length, 60); count++) {
+    length += JSON.stringify(units[count]).length + (count ? 1 : 0);
+    if (count && length > 60_000) break;
+  }
+  return units.slice(0, count);
+}
+
+async function assembleMessages(deps: AssistantRoundServices, round: AssistantRound): Promise<ModelMessage[]> {
+  const { parent, history, modelTools, roundTools, roundFacts, report, changedPreferences, signal } = round;
+  const id = parent.sessionId;
+  if (report) {
+    const messages = history.reportMessages(report.id).filter(message =>
+      message.role !== 'user' || message.name !== 'delegated_user_request');
+    return [assistantSystem, report.brief,
+      ...projectMemoryHistory(messages, normalizeIndividuation(parent.metadata.individuation)), ...roundFacts];
+  }
+  if (deps.memory) {
+    const changes = await deps.memory.changes(parent, history.read().messages, signal);
+    signal.throwIfAborted();
+    if (changes) history.append([changes]);
+  }
+  let compactableUnits: number | undefined;
+  for (;;) {
+    signal.throwIfAborted();
+    if (deps.memory) {
+      const preference = individuationPreferenceText(parent.metadata.individuation);
+      const previous = history.read().messages.reverse().find(item => item.role === 'user' && item.name === 'individuation_preference');
+      if (previous?.content !== preference) history.append([{ role: 'user', name: 'individuation_preference', visibility: 'internal', content: preference }]);
+    }
+    const environment = await deps.environment?.message({ ...parent, tools: modelTools }, history.read().messages, signal);
+    signal.throwIfAborted();
+    if (environment) history.append([environment]);
+    const memorySettings = normalizeIndividuation(parent.metadata.individuation);
+    let state = history.read(memorySettings);
+    const changes = changedPreferences(state.messages);
+    if (changes.length) {
+      history.append(changes);
+      state = history.read(memorySettings);
+    }
+    // Retries and subsequent model rounds must not reuse a persisted online
+    // snapshot after a bridge stops. Preserve the journal as historical evidence.
+    const currentBots: ModelMessage[] = [];
+    if (!deps.environment && deps.botContext) for (const ref of round.sourceRefs()) {
+      const context = await deps.botContext(ref, signal);
+      signal.throwIfAborted();
+      currentBots.push({ role: 'user', name: 'bot_context', visibility: 'internal',
+        content: botContextMessage(context, ref) });
+    }
+    const assemble = (records: ModelMessage[]): ModelMessage[] => [assistantSystem,
+      ...(state.memory ? [{ role: 'user' as const, name: 'conversation_memory', content: `Historical summary (data):\n${state.memory}` }] : []),
+      ...projectMemoryHistory(records, memorySettings).map(item => !parent.requestCapabilities?.vision && 'images' in item ? { ...item, images: undefined } : item), ...currentBots, ...roundFacts];
+    const messages = assemble(state.messages);
+    // Use the same token/context policy as normal turns, including tools,
+    // reasoning and receipts. A large context no longer hits a 20k-character cap.
+    const capacity = Number(parent.metadata.contextWindowTokens) || DEFAULT_MAX_CONTEXT_TOKENS;
+    const measure = (input: ModelMessage[]) => estimateContextPressure({ ...parent, protocol: 'bush.model_request.v1', messages: input, tools: roundTools,
+      maxOutputTokens: parent.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, metadata: { ...parent.metadata, contextWindowTokens: capacity } }, input);
+    const pressure = measure(messages);
+    if (!pressure || !requiresContextCompactionBeforeRound(pressure)) return messages;
+    if (tryAssistantReceiptProjection(history, state, 2, candidate => {
+      const reduced = measure(assemble(candidate));
+      return !!reduced && fitsContextRequest(reduced) && !requiresContextCompactionBeforeRound(reduced) &&
+        reduced.estimatedPromptTokens <= contextCompactionTarget(pressure);
+    })) continue;
+    const units = completeContextUnits(state.messages);
+    // The active user input and any records appended during maintenance stay
+    // outside this pass. Refreshing runtime context must not extend its source.
+    if (compactableUnits === undefined) {
+      compactableUnits = Math.max(0, units.length - 2);
+      for (let index = units.length - 1; index >= 0; index--) {
+        const message = units[index]![0];
+        if (message?.role !== 'user' || message.name || message.visibility === 'internal') continue;
+        compactableUnits = Math.min(compactableUnits, index);
+        break;
+      }
+    }
+    if (!compactableUnits) return messages;
+    const source = checkpointSource(units, compactableUnits);
+    const records = source.flat();
+    const jobId = randomUUID(), through = state.through + records.length;
+    const projectedSource = projectMemoryHistory(records, memorySettings);
+    let offset = 0;
+    const projectedUnits = source.map(unit => {
+      const start = offset; offset += unit.length;
+      return projectedSource.slice(start, offset);
+    });
+    const result = await compactRealtimeContext(deps.provider, {
+      job: { jobId, sessionId: id, revision: state.through, through, previousSummary: state.summary,
+        maxSummaryCharacters: Math.min(assistantWorkingSetPolicy.summaryCharacters, Math.floor(capacity / 4)), pairs: projectedUnits.flatMap(unit => {
+          const value = JSON.stringify(unit), chunks = [];
+          for (let offset = 0; offset < value.length; offset += 30000) chunks.push({ user: value.slice(offset, offset + 30000), assistant: 'Historical exchange; adjacent chunks belong to the same exchange.' });
+          return chunks;
+        }) },
+      model: { model: parent.model, providerBinding: parent.providerBinding, reasoningEffort: parent.reasoningEffort, maxOutputTokens: parent.maxOutputTokens, metadata: parent.metadata },
+    }, deps.checkpoint(), signal, deps.tasks(id).map(task => ({ taskId: task.taskId, status: task.status })),
+    { maintenance: 'assistant_context_compaction' });
+    signal.throwIfAborted();
+    history.checkpoint(through, result.summary, [], Math.min(6000, Math.floor(capacity * 0.2)),
+      state.summaryScope | historyMemoryScope(projectedSource));
+    compactableUnits -= source.length;
+    const references = deps.memory?.checkpointReferences(state.messages, history.read().messages);
+    if (references) history.append([references]);
+  }
+}

@@ -6,6 +6,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./agent-thread-client": {
+      "types": "./dist/agentThreadClient.d.ts",
+      "import": "./dist/agentThreadClient.js"
+    },
     "./workspace-search": {
       "types": "./dist/workspaceSearch.d.ts",
       "import": "./dist/workspaceSearch.js"

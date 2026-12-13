@@ -4,6 +4,8 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, realpath } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
 import test from 'node:test';
+import { SubagentTaskStore } from '../dist/subagentTaskStore.js';
+import { RuntimeWorkspaceAdmissions, workspaceSessionScope } from '../dist/runtimeWorkspaceAdmissions.js';
 import { InMemoryRuntimeHost, TaskWorkspaceManager, SessionStore, FileSessionEventPersistence } from '../dist/index.js';
 
 async function fixture(t) {
@@ -130,4 +132,95 @@ test('worktree copies and incomplete checkpoints cannot be silently abandoned', 
   await manager.create('pending', a, 'direct');
   await manager.beginTurn('pending', 'unfinished');
   await assert.rejects(new TaskWorkspaceManager(storage).rebind('pending', b), { code: 'workspace_checkpoint_pending' });
+});
+
+test('a local admission protects the workspace even when the metadata scan has no child yet', async t => {
+  const { a, b, storage } = await fixture(t);
+  const tasks = new SubagentTaskStore();
+  const gate = Promise.withResolvers(), started = Promise.withResolvers(), sessions = new SessionStore();
+  const host = new InMemoryRuntimeHost({ dataRoot: storage, subagentTaskStore: tasks, sessionStore: sessions,
+    provider: { async *stream(request) { started.resolve(); yield* provider(gate.promise).stream(request); } } });
+  await command(host, 'create_session', { sessionId: 'task', workspace: { sourceDir: a, mode: 'direct' }, metadata: {} });
+  const before = await snapshot(host);
+  const initialRows = await sessions.listMetadata();
+  sessions.listMetadata = async () => initialRows;
+  tasks.start({ parentSessionId: 'task', parentTurnId: 'turn', taskId: 'pending', childSessionId: 'unwritten',
+    childTurnId: 'child-turn', prompt: 'test', inheritContext: false, inheritedMessageCount: 0 });
+  const child = host.runSessionTurn(turn('child-turn', {}, 'unwritten'));
+  try {
+    await Promise.race([started.promise, child]);
+    await assert.rejects(switchTo(host, b), { messageKey: 'workspace.busy.switch' });
+    await assert.rejects(command(host, 'delete_session', { sessionId: 'task' }), { messageKey: 'workspace.busy.delete' });
+    assert.deepEqual(await snapshot(host), before);
+  } finally { gate.resolve(); await child; }
+  // A delayed task receipt cannot keep the finished child's workspace locked.
+  assert.equal((await switchTo(host, b)).metadata.projectDir, b);
+});
+
+for (const mode of ['abort', 'shutdown']) test(mode + ' during a delayed metadata scan never rebinds a workspace', async t => {
+  const { a, b, storage } = await fixture(t);
+  const sessions = new SessionStore(), controller = new AbortController();
+  const host = new InMemoryRuntimeHost({ dataRoot: storage, sessionStore: sessions });
+  await command(host, 'create_session', { sessionId: 'task', workspace: { sourceDir: a, mode: 'direct' }, metadata: {} });
+  const before = await snapshot(host);
+  const scan = sessions.listMetadata.bind(sessions);
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
+  sessions.listMetadata = async signal => {
+    const rows = await scan();
+    started.resolve(signal);
+    await gate.promise; // Simulate a slow persistence layer that ignores abort.
+    return rows;
+  };
+  const switching = host.sendCommand({ kind: 'runtime.switch_workspace', payload: {
+    sessionId: 'task', expectedRevision: before.revision, projectDir: b, projectId: 'b',
+  } }, controller.signal);
+  const rejected = assert.rejects(switching, { name: 'AbortError' });
+  const signal = await started.promise;
+  const stop = mode === 'shutdown' ? command(host, 'shutdown', {}) : controller.abort();
+  gate.resolve();
+  await Promise.all([rejected, stop]);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(sessions.snapshot('task'), before);
+  assert.equal((await command(host, 'get_workspace', { sessionId: 'task' })).workspace.sourceDir, a);
+  sessions.listMetadata = scan;
+  if (mode === 'abort') assert.equal((await switchTo(host, b)).metadata.projectDir, b);
+});
+
+test('deep workspace relationships, cycles, and temporary shadows have bounded, distinct scopes', () => {
+  const tasks = new SubagentTaskStore();
+  const chain = Array.from({ length: 5000 }, (_, i) => ({
+    sessionId: String(i), metadata: { parentSessionId: String((i + 4999) % 5000) },
+  })).reverse();
+  const rows = [...chain, { sessionId: 'sibling', metadata: { parentSessionId: '0' } },
+    { sessionId: 'shadow', metadata: { parentSessionId: '0', temporary: true, shadowConversationId: 'copy', shadowOfSessionId: '0', shadowMode: 'readonly' } },
+    { sessionId: 'descendant', metadata: { parentSessionId: 'shadow' } }];
+  assert.equal(workspaceSessionScope('switch', '0', rows, tasks).size, rows.length);
+  assert.equal(workspaceSessionScope('delete', 'sibling', rows, tasks).size, rows.length);
+  assert.deepEqual([...workspaceSessionScope('delete', 'shadow', rows, tasks)], ['shadow', 'descendant']);
+  assert.deepEqual([...workspaceSessionScope('switch', 'sibling', rows, tasks)], ['sibling']);
+});
+
+test('overlapping turn admissions hold protection until the last exit and failed actions release their scope', async () => {
+  const protection = [], signals = [];
+  const admissions = new RuntimeWorkspaceAdmissions({ protect: (...args) => protection.push(args),
+    active: () => false, settled: id => signals.push(id) });
+  const gate = Promise.withResolvers();
+  const first = admissions.runTurn('one', () => gate.promise);
+  await assert.rejects(admissions.runTurn('one', async () => { throw Error('model failure'); }), /model failure/);
+  assert.equal(admissions.count('one'), 1);
+  const exclusive = () => admissions.runAction({ kind: 'exclusive' }, async () => {});
+  await assert.rejects(exclusive(), { messageKey: 'workspace.busy.exclusive' });
+  await assert.rejects(admissions.runAction({ kind: 'delete', scope: new Set(['two']) }, async () => {
+    await assert.rejects(admissions.runTurn('two', async () => {}), { code: 'runtime_workspace_busy' });
+    await admissions.runTurn('one', async () => {});
+    throw Error('delete failed');
+  }), /delete failed/);
+  assert.equal(admissions.acting, false);
+  assert.deepEqual(protection, [['one', true]]);
+  gate.resolve();
+  await first;
+  assert.deepEqual(protection, [['one', true], ['one', false]]);
+  await exclusive();
+  assert.equal(admissions.hasTurns, false);
+  assert.deepEqual(signals, ['one', 'one', undefined, 'one', undefined]);
 });
