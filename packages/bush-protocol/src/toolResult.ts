@@ -22,7 +22,9 @@ export function returnedToolError(name: string, result: unknown, registeredMcp =
       }
     }
     return { kind: 'tool', code: text(declared?.code, 256) || 'mcp_tool_error',
-      message: message || 'The MCP tool reported an error.', details: { source: 'mcp', isError: true } };
+      message: message || 'The MCP tool reported an error.', details: { source: 'mcp', isError: true,
+        ...(typeof declared?.stage === 'string' && { stage: declared.stage }),
+        ...(typeof declared?.phase === 'string' && { phase: declared.phase }) } };
   }
   if (terminalToolOutcome(name, result) === 'failed') {
     const exitCode = native?.exitCode, signal = native?.signal;
@@ -36,6 +38,8 @@ export function returnedToolError(name: string, result: unknown, registeredMcp =
         : typeof exitCode === 'number' ? `Command exited with code ${exitCode}.`
         : text(signal, 128) ? `Command ended with signal ${text(signal, 128)}.` : `Command ${text(native?.state, 128) || 'failed'}.`),
       details: { source: 'terminal', ...(typeof exitCode === 'number' ? { exitCode } : {}), ...(typeof signal === 'string' ? { signal: text(signal, 128) } : {}),
+        ...(typeof diagnostic?.phase === 'string' && { phase: diagnostic.phase }),
+        ...(typeof native?.stage === 'string' && { stage: native.stage }),
         ...(typeof native?.commandStarted === 'boolean' ? { commandStarted: native.commandStarted } : {}),
         ...(typeof native?.nativeErrorCode === 'number' ? { nativeErrorCode: native.nativeErrorCode } : {}),
         ...(typeof native?.sandboxPath === 'string' ? { sandboxPath: native.sandboxPath } : {}),

@@ -30,7 +30,7 @@ import { presetAllows } from './registeredAgentPresets.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
 import { webToolDenial } from './webToolPolicy.js';
 import { ToolResourceScheduler, toolResourceScheduler } from './toolResourceScheduler.js';
-import { toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
+import { resolveExecutionFacts, toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
 import { resolveToolReferenceName } from './toolReferenceNames.js';
 import { annotateToolRouteRecovery } from './toolRouteRecovery.js';
 import { mcpSchedulingResources } from './toolScheduling.js';
@@ -141,23 +141,8 @@ export class ToolExecutionCoordinator {
     finally { trace.releaseAdmission?.(); }
     const error = outcome.kind === 'returned' ? outcome.resultError : outcome.error;
     const mutating = outcome.actionManifest?.mutating ?? this.#registry.resolve(toolCall.name)?.manifest.mutating ?? true;
-    const effects = outcome.workspaceChanges.length ? 'recorded' : trace.nestedEffects !== 'none' ? trace.nestedEffects
-      : trace.failureFacts?.effects ?? (trace.dispatched && mutating ? 'possible' : 'none');
-    const result = trace.nestedUncertain ? 'unknown'
-      : trace.failureFacts?.result ?? (outcome.kind === 'returned' || !trace.dispatched ? 'known' : 'unknown');
-    // A local preflight cannot erase a child that already ran or a recorded write.
-    const dispatched = trace.dispatched && (trace.failureFacts?.dispatch !== 'not_started'
-      || trace.nestedDispatched || effects !== 'none');
-    const execution: ToolExecutionFacts = {
-      dispatch: dispatched ? outcome.kind === 'returned' ? 'returned' : 'started' : 'not_started',
-      effects,
-      result,
-      recovery: !error ? 'none' : trace.denied || error.kind === 'permission' || outcome.kind === 'cancelled' ? 'do_not_retry'
-        : effects !== 'none' || dispatched && mutating && result === 'unknown' ? 'inspect_existing'
-        : trace.failureFacts?.recovery ?? (trace.dispatched && retryableObservation(error) ? 'retry' : 'correct_input'),
-    };
+    const execution = resolveExecutionFacts(outcome.kind, error, trace, mutating, outcome.workspaceChanges.length > 0);
     if (error) {
-      error.details = { ...error.details, execution };
       if (execution.effects === 'none' && execution.dispatch === 'not_started') {
         if (outcome.kind === 'returned' && outcome.result && typeof outcome.result === 'object') {
           withToolFailureFacts(outcome.result, { ...execution, dispatch: 'not_started' });
@@ -467,6 +452,11 @@ export class ToolExecutionCoordinator {
         releaseResources = await toolResourceScheduler(this.#registry).acquire(resources, signal);
       }
       signal?.throwIfAborted();
+      // A resumed machine may resolve an approval before the deadline timer runs.
+      const expiresAt = turn?.request.metadata.friendsExpiresAt;
+      if (typeof expiresAt === 'string' && Date.now() >= Date.parse(expiresAt)) {
+        return failedResult('event_expired', 'The scheduled occurrence expired before dispatch.', actionManifest, { inputDispatched: false });
+      }
       const queuedStop = dispatchStop?.();
       if (queuedStop) return failedResult('plugin_hook_stopped', queuedStop, actionManifest, {}, 'permission');
       if ((registration.mcpHook || registration.registrationOwner?.startsWith('extension:')) && this.#registry.resolve(toolCall.name) !== registration) {
@@ -532,6 +522,8 @@ export class ToolExecutionCoordinator {
               trace.nestedUncertain ||= nested.execution?.result === 'unknown';
               trace.denied ||= nested.kind !== 'returned' && nested.error.kind === 'permission';
               if (nestedOptions?.record) this.#observer.completed?.(nestedCall, nestedIdentity, nested);
+              if (nested.execution) nestedOptions?.onReceipt?.(nestedCall.id, nested.execution,
+                nested.kind === 'returned' ? (nested.hookFeedback === undefined && !nested.rejectToolResult ? nested.resultError : undefined) : nested.error);
               nestedOptions?.onHooks?.(nested.hookMessages ?? [], nested.hookStopTurn);
               nestedHookMessages.push(...(nested.hookMessages ?? []));
               nestedHookStopTurn ??= nested.hookStopTurn;
@@ -735,7 +727,7 @@ function errorDetails(error: unknown): Record<string, unknown> {
   } catch (cause) {
     details.detailsSerializationError = errorMessage(cause);
   }
-  for (const key of ["name", "path", "syscall"] as const) {
+  for (const key of ["name", "path", "syscall", "stage", "phase"] as const) {
     try {
       const value = Reflect.get(error, key);
       if (typeof value === "string") details[key] = value;
@@ -747,14 +739,6 @@ function errorDetails(error: unknown): Record<string, unknown> {
     try { const value = Reflect.get(error, key); if (key === 'status' ? typeof value === 'number' && Number.isInteger(value) : typeof value === 'boolean') details[key] = value; } catch { /* Hostile accessors are not evidence. */ }
   }
   return details;
-}
-
-function retryableObservation(error: RuntimeToolError): boolean {
-  if (error.details.retryable === false) return false;
-  const status = error.details.status;
-  if (typeof status === 'number') return [408, 429].includes(status) || status >= 500 && status <= 599 && ![501, 505].includes(status);
-  return error.kind === 'transport' || error.details.retryable === true ||
-    ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH'].includes(error.code);
 }
 
 function errorMessage(error: unknown): string {

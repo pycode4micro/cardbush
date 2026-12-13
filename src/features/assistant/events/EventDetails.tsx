@@ -6,6 +6,7 @@ import { InteractionCard } from '../../interactions/InteractionCard';
 import { solutionInteractionAnswer } from '../../interactions/solutionSelectionModel';
 import { createRuntimeInteractions } from '../../../runtime-client/RuntimeInteractionBridge';
 import { eventBackend } from './eventBackend';
+import { EventTiming } from './EventTiming';
 import { EventResultDisclosure } from '../../automations/EventResultDisclosure';
 import { useDisclosureState } from '../../navigation/useDisclosureState';
 
@@ -28,6 +29,14 @@ export function FriendsEventDetails({ event, snapshot, language, showHeading = t
         time: date.format(new Date(due.at)), zone,
       })}
     </p>}
+    {!!event.receipts?.length && <>
+      <EventTiming receipt={event.receipts[event.receipts.length - 1]!} details language={language} timeZone={zone}/>
+      {event.receipts.length > 1 && <details className="event-history" {...history}>
+        <summary>{t('assistant.events.runHistory')}</summary>
+        {event.receipts.slice(0, -1).reverse().map(receipt =>
+          <EventTiming key={receipt.turnId} receipt={receipt} details language={language} timeZone={zone}/>)}
+      </details>}
+    </>}
     {execution && execution.runs.length > 0 && <details className="event-history" {...history}>
       <summary>{t('assistant.events.runHistory')}</summary><ul>{[...execution.runs].reverse().map(run => {
         const label = <><time dateTime={run.at}>{date.format(new Date(run.at))}</time> · {t(run.status === 'awaiting_user_action' ? 'automationPanel.needsAttention' : `automationPanel.${run.status}`)}</>;

@@ -1,8 +1,10 @@
 import { projectMcpDiscoveryResult } from "./mcpToolDiscovery.js";
+import { modelPluginSearchResult } from './pluginSearch.js';
 import { resultDelivery, type ResultDelivery, type TaskResultReference } from './taskResultDelivery.js';
 import { projectArchivedToolResult } from './archivedToolResultProjection.js';
 import { withFileSourceLocator } from './fileSourceReceipt.js';
 import { DEFAULT_TOOL_RESULT_MAX_CHARS } from './toolResultBudget.js';
+import { diagnosticExcerpt, DIAGNOSTIC_CHARS, failurePreview, projectFailure } from './toolResultProjection.js';
 import { toolCallDisplay } from './toolDisplay.js';
 import { silentChildApproval } from './childApproval.js';
 import { isChildDelegationApproval } from './childAgentPolicy.js';
@@ -75,6 +77,7 @@ const TOOL_MESSAGE_OVERHEAD_TOKENS = 64;
 const MODEL_IMAGE_INPUT_ESTIMATED_TOKENS = 1_024;
 
 interface ModelToolResult {
+  failure?: ReturnType<typeof projectFailure>;
   content: string;
   format: "json" | "text" | "mcp_discovery" | "archive_read";
   appReference?: string;
@@ -343,7 +346,7 @@ export class RuntimeToolLoop {
         if (outcome.kind === 'returned' && outcome.resultError && outcome.hookFeedback === undefined) {
           // Keep recovery facts at the front of budgeted output; the native
           // response remains unchanged in its execution record.
-          renderedResults[ordinal] = recoveryReceipt(outcome) + '\n\n' +
+          renderedResults[ordinal] = JSON.stringify({ runtimeError: projectFailure(outcome.resultError, outcome.execution) }) + '\n\n' +
             (renderedResults[ordinal] ?? serializeNativeToolResult(modelFacingNativeToolResult(outcome.result, executedCall.name)));
         }
         const receipts = imageObservations[ordinal]!.flatMap(observation => observation.receipt ? [observation.receipt] : []);
@@ -384,29 +387,41 @@ export class RuntimeToolLoop {
     const modelResults = nativeResults.map((result, ordinal): ModelToolResult => {
       const name = executedCalls[ordinal]!.name;
       const text = renderedResults[ordinal];
-      const outcome = outcomes[ordinal];
-      if ((name === "mcp_search" || name === 'get_tool_schema') && outcome?.kind === "returned" && outcome.hookFeedback === undefined) {
+      const outcome = outcomes[ordinal]!;
+      if (outcome.kind !== 'returned') {
+        return { content: serializeNativeToolResult(modelFacingNativeToolResult(result, name)), format: 'json',
+          failure: projectFailure(outcome.error, outcome.execution) };
+      }
+      if (outcome.resultError && outcome.hookFeedback === undefined && text !== undefined) {
+        const failure = projectFailure(outcome.resultError, outcome.execution);
+        const prefix = JSON.stringify({ runtimeError: failure }) + '\n\n';
+        return { content: text, format: 'text', failure, appReference: appReferences[ordinal],
+          projectPreview: maxChars => {
+            const budget = Math.max(0, maxChars - prefix.length);
+            const preview = !imageObservations[ordinal]?.length ? this.#registry.projectModelResult(name, result, budget) : undefined;
+            return prefix + (preview ?? diagnosticExcerpt(text.slice(prefix.length), budget));
+          } };
+      }
+      if ((name === "mcp_search" || name === 'get_tool_schema') && outcome.hookFeedback === undefined) {
         return { content: serializeNativeToolResult(result), format: "mcp_discovery" };
       }
-      if (name === 'read_archived_tool_result' && outcome?.kind === 'returned' && outcome.hookFeedback === undefined) {
+      if (name === 'read_archived_tool_result' && outcome.hookFeedback === undefined) {
         return { content: serializeNativeToolResult(result), format: 'archive_read' };
       }
-      if (outcome?.kind === 'returned' && outcome.hookFeedback === undefined && !outcome.resultError &&
+      if (outcome.hookFeedback === undefined && !outcome.resultError &&
           !imageObservations[ordinal]?.length && this.#registry.resolve(name)?.projectModelPage) {
+        const page = name === 'search_plugins' && input.request && input.contextMessages
+          ? modelPluginSearchResult(result, input.request, input.contextMessages) : result;
         return { content: text ?? serializeNativeToolResult(modelFacingNativeToolResult(result, name)),
           format: text === undefined ? 'json' : 'text', appReference: appReferences[ordinal],
-          projectPage: maxChars => this.#registry.projectModelPage(name, result, maxChars, executedCalls[ordinal]) };
+          projectPage: maxChars => this.#registry.projectModelPage(name, page, maxChars, executedCalls[ordinal]) };
       }
       return text === undefined
         ? { content: serializeNativeToolResult(modelFacingNativeToolResult(result, name)), format: "json", appReference: appReferences[ordinal] }
         : { content: text, format: "text", appReference: appReferences[ordinal],
-          ...(outcome?.kind === 'returned' && outcome.hookFeedback === undefined &&
+          ...(outcome.hookFeedback === undefined &&
               !imageObservations[ordinal]?.length && this.#registry.resolve(name)?.projectModelResult
-            ? { projectPreview: (maxChars: number) => {
-                const prefix = outcome.resultError ? recoveryReceipt(outcome) + '\n\n' : '';
-                const preview = this.#registry.projectModelResult(name, result, Math.max(0, maxChars - prefix.length));
-                return preview === undefined ? undefined : prefix + preview;
-              } } : {}) };
+            ? { projectPreview: (maxChars: number) => this.#registry.projectModelResult(name, result, maxChars) } : {}) };
     });
     const ingressBudget = Number.isInteger(input.modelContextIngressBudgetTokens) &&
         Number(input.modelContextIngressBudgetTokens) >= 0
@@ -630,6 +645,7 @@ function projectNativeToolResultBody(
     if (projected !== undefined) return projected;
   }
   maxChars ??= DEFAULT_TOOL_RESULT_MAX_CHARS;
+  if (result.failure) maxChars = Math.min(maxChars, DIAGNOSTIC_CHARS);
   const page = result.projectPage?.(maxChars);
   if (page !== undefined) return page;
   const serialized = result.content;
@@ -641,6 +657,10 @@ function projectNativeToolResultBody(
     originalChars: serialized.length + (result.appReference ? result.appReference.length + 2 : 0),
     preview: "",
   };
+  if (result.failure && result.format === 'json') {
+    const projected = JSON.stringify(failurePreview({ ...receipt, runtimeError: result.failure }, serialized, maxChars));
+    return projected.length < serialized.length ? projected : serialized;
+  }
   const renderReceipt = (preview: string) => result.format === "text"
     ? `${JSON.stringify({ archived: true, locator, originalChars: receipt.originalChars, format: "text" })}\n\n${preview}`
     : serializeNativeToolResult({ ...receipt, preview });
@@ -658,11 +678,6 @@ function projectNativeToolResultBody(
     else upper = middle - 1;
   }
   return renderReceipt(serialized.slice(0, lower));
-}
-
-function recoveryReceipt(outcome: ToolExecutionOutcome) {
-  const error = outcome.kind === 'returned' ? outcome.resultError : outcome.error;
-  return JSON.stringify({ runtimeError: { kind: error?.kind, code: error?.code, message: error?.message.slice(0, 500), details: { execution: outcome.execution } } });
 }
 
 function projectNativeToolResults(

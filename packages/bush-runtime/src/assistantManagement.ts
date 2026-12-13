@@ -7,6 +7,7 @@ import { RuntimePermissionBroker } from './runtimePermissionBroker.js';
 import type { ToolExecutionStore } from './toolExecutionStore.js';
 import type { CoordinationStore } from './coordinationStore.js';
 import { synchronizeMcpDiscovery } from './mcpToolDiscovery.js';
+import { modelPluginSearchResult } from './pluginSearch.js';
 import { projectBuiltinDefinitions } from './builtinToolDisclosure.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
 import { pluginCommandDeniesTool } from './pluginCommandTools.js';
@@ -156,7 +157,9 @@ export class AssistantManagement {
       // Complete schemas are prerequisites, not pageable search summaries.
       if (disclosure) return outcome.result;
       // Page-aware tools keep continuation cursors instead of dumping catalogues.
-      const rendered = this.options.registry.projectModelPage(call.name, outcome.result, 12000, call);
+      const page = call.name === 'search_plugins' && !outcome.resultError
+        ? modelPluginSearchResult(outcome.result, executionRequest, request.messages) : outcome.result;
+      const rendered = this.options.registry.projectModelPage(call.name, page, 12000, call);
       return rendered ? JSON.parse(rendered) : outcome.result;
     } finally { this.identities.delete(call.id); this.executions.delete(call.id); }
   }

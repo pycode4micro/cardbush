@@ -1,4 +1,15 @@
+import { createHash } from 'node:crypto';
 import { fitToolResultPage } from './toolResultBudget.js';
+
+// Object key order is not a catalog revision; array order remains significant.
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.entries(value).filter(([, item]) => item !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, item]) => JSON.stringify(name) + ':' + canonical(item)).join(',') + '}';
+  return JSON.stringify(value) ?? 'null';
+}
+export function catalogRevision(value: unknown): string {
+  return createHash('sha256').update(canonical(value)).digest('hex');
+}
 
 /** Discovery receipts are bounded summaries; callers keep full records for explicit reads. */
 export interface CatalogQuery { query?: string; offset?: number; limit?: number }

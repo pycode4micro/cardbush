@@ -1,0 +1,17 @@
+.assistant-event-timing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--text-mid);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.assistant-text-bubble .assistant-event-timing { margin-bottom: 5px; }
+.assistant-text-bubble .assistant-event-timing[data-delayed=true] {
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: 8px;
+  color: var(--text);
+}
+.friends-event-details .assistant-event-timing { margin-block: 6px; }

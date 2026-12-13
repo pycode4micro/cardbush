@@ -258,6 +258,28 @@ test('the 32-call limit still rejects additional calls', { timeout: 8000 }, asyn
   assert.ok(count <= 32);
 });
 
+test('event deadline is checked again after a wait even before a delayed timer can abort the turn', async t => {
+  const f = fixture(t);
+  let time = Date.parse('2026-12-12T16:57:00+08:00'), calls = 0;
+  t.mock.method(Date, 'now', () => time);
+  f.request.metadata.friendsExpiresAt = '2026-12-12T09:00:00.000Z';
+  f.add('event_action', () => { calls++; return {}; });
+  assert.equal((await f.run('event_action')).kind, 'returned');
+  f.hooks.before = async () => {
+    time = Date.parse(f.request.metadata.friendsExpiresAt);
+    return { messages: [] };
+  };
+  const expired = await f.run('event_action');
+  assert.equal(expired.kind, 'failed');
+  assert.equal(expired.error.code, 'event_expired');
+  assert.equal(expired.error.details.inputDispatched, false);
+  assert.equal(calls, 1);
+  assert.equal(f.controller.signal.aborted, false);
+  delete f.request.metadata.friendsExpiresAt;
+  assert.equal((await f.run('event_action')).kind, 'returned');
+  assert.equal(calls, 2);
+});
+
 test('wall time includes queued work and cancels it on expiry', { timeout: 8000 }, async t => {
   const f = fixture(t), gate = f.gate(), clock = Date.now;
   let offset = 0, started = 0;

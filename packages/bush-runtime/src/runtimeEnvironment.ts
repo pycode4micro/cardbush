@@ -39,9 +39,13 @@ export class RuntimeEnvironment {
     const self = this.agents.get(request.sessionId, executionId) ?? this.agents.get(request.sessionId);
     // Inspectors retain complete observations. Model context separates current
     // work from unverified remote observations and omits terminal history.
-    const current = related.filter(fact => fact.agentId === self?.agentId && fact.executionId === self?.executionId || isActive(fact.status) || fact.status === 'unavailable');
-    const lastKnown = current.filter(fact => fact.transport === 'remote' && ['last_known', 'unavailable'].includes(fact.observationStatus ?? ''));
-    const live = current.filter(fact => !lastKnown.includes(fact));
+    // A voice call and a text turn can share an agent. Only the exact execution
+    // already present in self is redundant. Exclude it before paging peers.
+    const isSelf = (fact: RuntimeAgentFact) => fact.agentId === self?.agentId && fact.executionId === self.executionId;
+    const current = related.filter(fact => isSelf(fact) || isActive(fact.status) || fact.status === 'unavailable');
+    const peers = current.filter(fact => !isSelf(fact));
+    const lastKnown = peers.filter(fact => fact.transport === 'remote' && ['last_known', 'unavailable'].includes(fact.observationStatus ?? ''));
+    const live = peers.filter(fact => !lastKnown.includes(fact));
     const projectDir = typeof request.metadata.projectDir === 'string' ? request.metadata.projectDir : self?.projectDir ?? null;
     const workspaceDir = typeof request.metadata.workspaceDir === 'string' ? request.metadata.workspaceDir : self?.workspaceDir ?? projectDir;
     const mode = request.permissionMode ?? self?.permissionMode;

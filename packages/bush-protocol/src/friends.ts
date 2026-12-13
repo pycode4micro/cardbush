@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { EventReceipt, EventWindow } from './eventTiming.js';
 import { runtimeSessionTurnRequestSchema } from './session.js';
 import { assistantProfileSchema, type AssistantManagementSnapshot } from './assistantConversation.js';
 import type { RuntimeSolutionSelection } from './solutionSelection.js';
@@ -58,7 +59,7 @@ export const friendsCommandSchema = z.discriminatedUnion('action', [
 ]);
 export type FriendInput = z.infer<typeof friendInputSchema>;
 export type FriendsProfile = z.infer<typeof friendsProfileSchema>;
-export type FriendEventStatus = 'queued' | 'running' | 'watching' | 'waiting_user' | 'completed' | 'paused' | 'failed';
+export type FriendEventStatus = 'queued' | 'running' | 'watching' | 'waiting_user' | 'completed' | 'paused' | 'failed' | 'expired';
 const pageLabel = z.string().trim().min(1).max(100);
 const pageId = z.string().regex(/^[a-z0-9_-]{1,48}$/i);
 export const eventPresentationSchema = z.object({
@@ -95,6 +96,8 @@ export interface FriendsWorkEvent {
   collectorFailures?: number;
   currentInputId?: string;
   reminderText?: string;
+  timeWindow?: EventWindow;
+  receipts?: EventReceipt[];
   inputs: z.infer<typeof friendEvidenceSchema>[]; deliveryRoute?: z.infer<typeof friendDeliveryRouteSchema>; status: FriendEventStatus; archived: boolean; revision: number; createdAt: string; updatedAt: string;
   result?: { text: string; turnId: string; createdAt: string };
   decision?: { disposition: 'completed' | 'watching' | 'waiting_user'; basis: string; habitRefs: Array<{ id: string; revision: number }> };

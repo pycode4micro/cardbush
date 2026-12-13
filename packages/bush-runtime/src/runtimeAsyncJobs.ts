@@ -6,6 +6,7 @@ import type { ToolExecutionStore } from './toolExecutionStore.js';
 import type { JoinedSubagentResult } from './subagentTool.js';
 import type { TaskResultDelivery, TaskResultReference } from './taskResultDelivery.js';
 import { toolFailureFacts } from './toolFailureFacts.js';
+import { projectJobReceipt, stepReceipt, type ScriptReceiptObserver } from './toolResultProjection.js';
 
 type Job = RuntimeTaskHandle & { session: string; turn: string; toolCallId: string; controller: AbortController;
   completion: Promise<void>; permissionRequested: Promise<void>; hookStop?: string };
@@ -21,7 +22,9 @@ export class RuntimeAsyncJobs {
     const job = [...this.jobs.values()].find(job => job.kind === 'script' && job.session === session && job.turn === turn && job.toolCallId === toolCallId);
     return job && { taskId: job.task_id, permissionRequested: job.permissionRequested };
   }
-  start(context: ToolHandlerContext<unknown>, kind: 'question' | 'script', run: (signal: AbortSignal, onHooks: (messages: string[], stop?: string) => void, onPermissionWait: ToolPermissionWaitObserver) => Promise<unknown>) {
+  start(context: ToolHandlerContext<unknown>, kind: 'question' | 'script', run: (signal: AbortSignal,
+    onHooks: (messages: string[], stop?: string) => void, onPermissionWait: ToolPermissionWaitObserver,
+    onReceipt: ScriptReceiptObserver) => Promise<unknown>) {
     if (!context.turn) throw new Error('An active turn is required.');
     if ([...this.jobs.values()].filter(job => job.session === context.sessionId && job.turn === context.turnId).length >= 128) throw new Error('Turn background task capacity reached.');
     if ([...this.jobs.values()].filter(job => job.session === context.sessionId && ['running', 'waiting_user'].includes(job.status)).length >= 8) throw new Error('At most eight question/script tasks can be pending in a conversation. Reuse existing task handles.');
@@ -53,13 +56,15 @@ export class RuntimeAsyncJobs {
       revise();
     };
     const message = (async (): Promise<JoinedSubagentResult['message']> => {
+      const observed: ReturnType<typeof stepReceipt>[] = [];
       let result: unknown;
       let failure: RuntimeToolError | undefined;
       let execution: ToolExecutionFacts | undefined;
       const hookMessages: string[] = [];
       try {
         controller.signal.throwIfAborted();
-        result = await run(controller.signal, (messages, stop) => { hookMessages.push(...messages); job.hookStop ??= stop; }, onPermissionWait);
+        result = await run(controller.signal, (messages, stop) => { hookMessages.push(...messages); job.hookStop ??= stop; }, onPermissionWait,
+          (...args) => { observed.push(stepReceipt(...args)); });
         controller.signal.throwIfAborted();
         job.status = 'completed';
       } catch (rejection) {
@@ -72,13 +77,21 @@ export class RuntimeAsyncJobs {
         if (facts?.dispatch === 'not_started' && !cancelled) {
           execution = { dispatch: facts.dispatch, effects: facts.effects, result: facts.result, recovery };
         }
+        const cause = (error as { details?: unknown })?.details;
         failure = { kind: cancelled ? 'cancelled' : 'tool',
           code: cancelled ? 'async_task_cancelled' : typeof code === 'string' && code.trim() ? code : 'async_task_failed',
           message: error instanceof Error ? error.message : String(error),
-          details: { source: `${kind}_completion`, recovery, ...(execution ? { execution } : {}), cause: (error as { details?: unknown })?.details } };
+          details: { source: `${kind}_completion`, recovery, ...(execution ? { execution } : {}), cause,
+            ...(facts?.stage && { stage: facts.stage }) } };
         result = { error: failure, recovery };
       } finally { outer?.removeEventListener('abort', cancel); permissionWaits.clear(); job.summary = undefined; }
       revise();
+      const steps = failure || observed.some(step => step.code)
+        ? observed.filter(step => step.code || step.execution.effects !== 'none') : [];
+      if (steps.length) {
+        if (failure) failure.details.steps = steps;
+        else result = { ...result as object, steps };
+      }
       const rendered = JSON.stringify(result) ?? 'null';
       result = JSON.parse(rendered);
       if (failure) failure = (result as { error: RuntimeToolError }).error;
@@ -88,7 +101,7 @@ export class RuntimeAsyncJobs {
           ...(execution ? { execution } : {}),
           actionManifest: { ...context.actionManifest, mutating: false, effect_kind: 'observation', operation: `${kind}.completion` }, workspaceChanges: [] }, rendered);
       const locator = `tool-result://${[context.sessionId, context.turnId, id].map(encodeURIComponent).join('/')}`;
-      const receipt = { locator, ...(rendered.length <= 6000 ? { value: result } : { preview: rendered.slice(0, 6000), truncated: true }) };
+      const receipt = projectJobReceipt(locator, result, rendered, steps, failure, execution);
       job.result = receipt;
       if (kind === 'script' && hookMessages.length) {
         // A legacy wait can own delivery. Retain nested Hook feedback on that path too.

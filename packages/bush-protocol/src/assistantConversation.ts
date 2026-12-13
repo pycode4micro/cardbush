@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { eventReceiptSchema } from './eventTiming.js';
 import { runtimeSessionTurnRequestSchema } from './session.js';
 import type { PlanState } from './coordination.js';
 import type { RuntimePermissionRequest } from './runtimeHost.js';
@@ -52,6 +53,7 @@ export const conversationEntrySchema = z.object({
   // Real input entries consumed by this response; transports must not guess from adjacency.
   responseTo: z.array(z.string().min(1).max(220)).max(256).optional(),
   eventId: z.string().min(1).max(220).optional(),
+  eventReceipt: eventReceiptSchema.optional(),
   originTurnId: z.string().min(1).max(220).optional(),
   delivery: z.enum(['insert', 'queue']).optional(),
   botSourceRef: z.string().min(1).max(100).optional(),

@@ -9,6 +9,7 @@ import { findRecordedToolHandoff, validateToolHandoff } from '../dist/recordedTo
 import { validateConversation } from '../dist/sessionStore.js';
 import { collectCheckpointSkillExcerpts } from '../dist/checkpointSkillEvidence.js';
 import { readConversationHistory } from '../dist/conversationHistory.js';
+import { checkpointEvidence, projectAssistantReceipts } from '../dist/assistantHistoryProjection.js';
 import { preparedCompactionCases } from '../../../scripts/fixtures/prepared-compaction-cases.mjs';
 
 const now = '2026-10-23T08:00:00Z', sessionId = 'recorded';
@@ -129,6 +130,36 @@ for (const title of ['检查配置', { zh: '检查配置', en: 'Inspect config' 
   assert.equal(messages.at(-1).content, '  Exact final.\n');
   assert.equal(messages.some(m => m.content === 'Intermediate commentary'), false);
   validateConversation(messages);
+});
+
+test('long runtime failure keeps intent separate from observed effects in both histories with one foreground request', async t => {
+  const execution = { dispatch: 'started', effects: 'recorded', result: 'unknown', recovery: 'inspect_existing' };
+  const reason = 'Check that the file can be saved without side effects';
+  const details = { log, stage: 'write_journal', phase: 'after_commit', targetCommitted: true, execution };
+  const messages = [user('Check it'), call('save', 'fixture_save', { reason }),
+    receipt('save', { runtimeError: { kind: 'tool', code: 'journal_failed', message: 'Journal unavailable', details } }), assistant('Inspect the existing file.')];
+  const store = new SessionStore(), original = structuredClone(seed(store, turn('old', messages)).messages);
+  const seen = [], host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false,
+    provider: { countInputTokens: count, async *stream(input) { seen.push(structuredClone(input)); yield* done(input); } } });
+  t.after(() => shutdown(host));
+  assert.equal((await host.runSessionTurn(request())).payload.status, 'completed');
+  assert.equal(seen.length, 1); assert.equal(maintenance(seen[0]), false);
+  const entry = entries(seen[0].messages)[0];
+  assert.equal(entry.reason, reason);
+  const [update] = projectAssistantReceipts(messages, 0, 'gen', 1);
+  assert.equal(update.callId, 'save');
+  const projected = JSON.parse(update.content);
+  for (const receipt of [entry.receipt, projected]) {
+    assert.ok(JSON.stringify(receipt).length < 2400);
+    assert.equal(receipt.runtimeError.details.stage, 'write_journal');
+    assert.equal(receipt.runtimeError.details.targetCommitted, true);
+    assert.deepEqual(receipt.runtimeError.details.execution, execution);
+  }
+  const evidence = checkpointEvidence([], messages, 0, 4096).find(item => item.role === 'tool');
+  assert.equal(JSON.parse(evidence.text).reason, reason);
+  assert.equal(JSON.parse(evidence.text).failure.stage, 'write_journal');
+  assert.deepEqual(JSON.parse(evidence.text).failure.execution, execution);
+  assert.deepEqual(store.snapshot(sessionId).turns[0].messages, original);
 });
 
 test('keeps nested failures, denials, running jobs and nonzero terminal exits without treating dispatch as success', () => {

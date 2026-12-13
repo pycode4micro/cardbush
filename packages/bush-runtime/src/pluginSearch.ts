@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { searchLimitParameter, searchResultLimitSchema, type McpDiscoveryIssue, type ModelRequest } from '@cardbush/bush-protocol';
+import { searchLimitParameter, searchResultLimitSchema, type McpDiscoveryIssue, type ModelMessage, type ModelRequest } from '@cardbush/bush-protocol';
 import { z } from 'zod';
-import { catalogPage, catalogPageProperties, decodeCatalogQuery, discoveryDescription } from './catalogPage.js';
+import { catalogPage, catalogPageProperties, catalogRevision, decodeCatalogQuery, discoveryDescription } from './catalogPage.js';
+import { pairedToolReceipts } from './toolSchemaReceipts.js';
 import { MCP_SEARCH_CURSOR_LIMIT, MCP_SEARCH_QUERY_LIMIT } from './mcpToolSearch.js';
 import { rankPluginText } from './pluginTextSearch.js';
 import { resolveSearchResultLimit, type SearchResultLimitProvider } from './searchResultLimit.js';
@@ -90,6 +91,60 @@ function scopeAllows(request: ModelRequest, mode: 'skill' | 'mcp' | 'plugins') {
     (list.includes(old) || (mode === 'skill' && list.includes('Skill')))));
 }
 
+const directoryFields = ['available_servers', 'builtin_agents'] as const;
+type DirectoryField = typeof directoryFields[number];
+type DirectoryMap<T> = Partial<Record<DirectoryField, T>>;
+type DirectoryReceipt = Pick<Result, DirectoryField | 'mode' | 'matches' | 'mcp_scope' | 'unavailable_modes'> & {
+  server?: string; directory_revisions?: DirectoryMap<string>; unchanged_from?: DirectoryMap<string>;
+};
+const searchTools = new Set(['search_plugins']);
+
+function visibleDirectory(history: ModelMessage[]) {
+  const delivered = new Map<string, DirectoryReceipt>();
+  const previous: DirectoryMap<string> = {};
+  for (const { message } of pairedToolReceipts(history, searchTools)) {
+    let page: DirectoryReceipt;
+    try { page = JSON.parse(message.content); } catch { continue; }
+    if (!Array.isArray(page?.matches) || page.server || !['all', 'mcp'].includes(page.mode) ||
+        (Array.isArray(page.unavailable_modes) && page.unavailable_modes.includes('mcp'))) continue;
+    delivered.set(message.toolCallId, page);
+    // Parallel siblings compare against the same input and may observe different
+    // revisions. A reference always names the full result, never a sibling delta.
+    for (const field of directoryFields) {
+      previous[field] = page.unchanged_from?.[field] ?? message.toolCallId;
+    }
+  }
+  return { delivered, previous };
+}
+
+/** Diff only query-independent lists, against complete pages still in the model
+ * prefix. Native results, matches, live tool access and cursor versions stay independent. */
+export function modelPluginSearchResult(value: unknown, request: ModelRequest, history: ModelMessage[]) {
+  const result = value as Result;
+  if (!result?._page || result._page.server || !['mcp', 'all'].includes(result.mode) ||
+      !scopeAllows(request, 'mcp') || result.unavailable_modes?.includes('mcp')) return value;
+  const scope = result.mcp_scope === 'current_turn' ? request.turnId : null;
+  const revision = (field: DirectoryField, entries: unknown[]) => catalogRevision([request.sessionId, scope, field, entries]);
+  const { delivered, previous } = visibleDirectory(history);
+  const projected = { ...result }, revisions: DirectoryMap<string> = {}, references: DirectoryMap<string> = {};
+  for (const field of directoryFields) {
+    const entries = result[field], id = previous[field], prior = id ? delivered.get(id) : undefined, retained = prior?.[field];
+    if (!entries?.length) {
+      if (Array.isArray(retained) && retained.length) projected[field] = [];
+      continue;
+    }
+    const version = revision(field, entries);
+    if (id && prior?.mcp_scope === result.mcp_scope && prior?.directory_revisions?.[field] === version &&
+        Array.isArray(retained) && revision(field, retained) === version &&
+        JSON.stringify({ unchanged_from: id }).length < JSON.stringify(entries).length) {
+      delete projected[field];
+      references[field] = id;
+    } else revisions[field] = version;
+  }
+  return { ...projected, ...(Object.keys(revisions).length ? { directory_revisions: revisions } : {}),
+    ...(Object.keys(references).length ? { unchanged_from: references } : {}) };
+}
+
 /** Each host supplies only its own catalogs; never route a search to another host. */
 export function configurePluginSearch(registry: ToolRegistry, options: PluginSearchSources) {
   const existing = sourcesByRegistry.get(registry);
@@ -106,14 +161,21 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
     manifest: { effect_kind: 'observation', operation: 'plugins.search', risk: 'low', owner: 'runtime', dispatch_scope: 'parent_session', mutating: false },
     decodeInput: decode,
     projectModelPage: (value, budget) => {
-      const result = value as Result;
+      const { directory_revisions, ...result } = value as Result & DirectoryReceipt;
       const matches = result.matches.map(card => {
         if (card.kind !== 'mcp') return card;
         const { server, tool, ...summary } = card;
         return summary;
       });
-      return fitToolResultPage(matches.length, budget, count =>
-        JSON.stringify({ ...present(result, count), matches: matches.slice(0, count) }));
+      return fitToolResultPage(matches.length, budget, count => {
+        const page = { ...present(result, count), matches: matches.slice(0, count) };
+        // Optional version stamps never displace a match or require another page.
+        if (directory_revisions) {
+          const stamped = JSON.stringify({ ...page, directory_revisions });
+          if (stamped.length <= budget) return stamped;
+        }
+        return JSON.stringify(page);
+      });
     },
     execute: async context => {
       if (!context.turn) throw new Error('Plugin discovery requires a task.');

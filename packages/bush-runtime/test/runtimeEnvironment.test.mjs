@@ -70,7 +70,9 @@ test('environment scopes agents to the project or family and emits only changed 
   const first = await env.message(root, []), snapshot = JSON.parse(first.content);
   runtimeEnvironmentSnapshotSchema.parse(snapshot);
   assert.equal(first.role, 'user'); assert.equal(first.visibility, 'internal');
-  assert.deepEqual(snapshot.sections.agents.items.map(f => f.agentId), ['root', 'same', 'child']);
+  assert.equal(snapshot.sections.agents.self.agentId, 'root');
+  assert.deepEqual(snapshot.sections.agents.items.map(f => f.agentId), ['same', 'child']);
+  assert.deepEqual((await env.snapshot(root)).sections.agents.items.map(f => f.agentId), ['root', 'same', 'child']);
   assert.doesNotMatch(first.content, /secret|Private user request|password/);
   assert.equal(snapshot.sections.capabilities.interactiveRequests, false);
   assert.equal(await env.message(root, [first]), undefined);
@@ -204,9 +206,39 @@ test('model environment presents two modes while legacy user-root authority stay
   registry.begin(request('peer', { projectDir: '/shared' }), 'running');
   const model = JSON.parse((await env.message(root, [])).content);
   assert.equal(model.sections.capabilities.permissionMode, 'ask_for_approval');
-  assert.deepEqual(model.sections.agents.items.map(agent => agent.permissionMode), ['ask_for_approval', 'all_free']);
+  assert.equal(model.sections.agents.self.permissionMode, 'ask_for_approval');
+  assert.deepEqual(model.sections.agents.items.map(agent => agent.permissionMode), ['all_free']);
   assert.equal((await env.snapshot(root)).sections.capabilities.permissionMode, 'user_free');
   env.close();
+});
+
+test('model reports self once, retains concurrent executions and appends every transition after a legacy snapshot', async () => {
+  const req = request('root', { projectDir: '/project', workspaceDir: '/project/work' }), registry = new AgentExecutionRegistry();
+  registry.begin(req, 'running');
+  const self = registry.get('root', req.turnId);
+  const voice = { ...self, executionId: 'realtime_voice:call' };
+  const env = new RuntimeEnvironment({ get: () => ({ ...self }), related: () => [{ ...self }, { ...voice }] });
+  const legacy = await env.snapshot(req);
+  const first = { role: 'user', visibility: 'internal', name: 'runtime_environment', content: JSON.stringify(legacy) };
+  const history = [first], original = structuredClone(first);
+  for (const status of ['running', 'waiting', 'running']) {
+    self.status = status;
+    const message = await env.message(req, history), update = JSON.parse(message.content);
+    assert.equal(update.kind, 'update');
+    assert.deepEqual(Object.keys(update.sections), ['agents']);
+    assert.deepEqual(update.sections.agents, { self, items: [voice], total: 1 });
+    assert.equal(Boolean(update.observation), history.length === 1);
+    history.push(message);
+    assert.equal(await env.message(req, history), undefined);
+  }
+  voice.status = 'completed';
+  const finished = JSON.parse((await env.message(req, history)).content);
+  assert.deepEqual(finished.sections.agents, { self, items: [], total: 0, historicalCount: 1 });
+  assert.deepEqual(history[0], original);
+  assert.equal((await env.snapshot(req)).sections.agents.items.length, 2);
+  const restored = JSON.parse((await env.message(req, history.slice(-1))).content);
+  assert.equal(restored.kind, 'snapshot');
+  assert.deepEqual(restored.sections.agents, finished.sections.agents);
 });
 
 test('source failures cannot fail a turn, while cancellation remains cancellation', async () => {
@@ -258,8 +290,9 @@ test('completed history cannot displace live agents from the bounded environment
   assert.equal(agents.total, 82); assert.equal(agents.items.length, 64);
   assert.deepEqual(agents.items.slice(0, 2).map(fact => fact.agentId), ['self', 'live-peer']);
   const model = JSON.parse((await env.message(self, [])).content).sections.agents;
-  assert.deepEqual(model.items.map(fact => fact.agentId), ['self', 'live-peer']);
-  assert.equal(model.total, 2); assert.equal(model.historicalCount, 80);
+  assert.equal(model.self.agentId, 'self');
+  assert.deepEqual(model.items.map(fact => fact.agentId), ['live-peer']);
+  assert.equal(model.total, 1); assert.equal(model.historicalCount, 80);
 });
 
 test('model overview isolates remote observations while full inspector history remains available', async () => {
@@ -273,7 +306,9 @@ test('model overview isolates remote observations while full inspector history r
   const env = new RuntimeEnvironment({ get: () => self, related: () => structuredClone(facts) });
   const req = request('root');
   const message = await env.message(req, []), agents = runtimeEnvironmentSnapshotSchema.parse(JSON.parse(message.content)).sections.agents;
-  assert.deepEqual(agents.items.map(fact => fact.agentId), ['root']);
+  assert.deepEqual(agents.self, self);
+  assert.deepEqual(agents.items, []);
+  assert.equal(agents.total, 0);
   assert.deepEqual(agents.lastKnown.map(fact => fact.agentId), ['pending-remote', 'offline-remote']);
   assert.equal(agents.historicalCount, 2); assert.equal(agents.lastKnown[0].updatedAt, old.updatedAt);
   assert.ok(!message.content.includes('old-remote'));

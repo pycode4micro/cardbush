@@ -1046,10 +1046,11 @@ export class InMemoryRuntimeHost {
         hooks: request => this.#managementToolHooks(request) }),
       tools: this.#toolRegistry, clock: options.automation?.clock, conversationScheduler: options.automation,
       botContext: ref => this.#observeBotContext(PERSONAL_ASSISTANT_SESSION, ref),
+      deliveredAt: turnId => this.#assistant.journal.eventDeliveryTime(PERSONAL_ASSISTANT_SESSION, turnId),
       publish: notice => {
         this.#assistant.journal.append(PERSONAL_ASSISTANT_SESSION, {
           id: notice.turnId, originTurnId: notice.turnId, eventId: notice.eventId, role: 'assistant', source: 'page', visibility: 'conversation',
-          content: notice.text.slice(0, 64000), createdAt: notice.createdAt,
+          content: notice.text.slice(0, 64000), createdAt: notice.createdAt, eventReceipt: notice.eventReceipt,
         });
       },
       onError: error => options.onRecoveryError?.(error instanceof Error ? error : new Error(String(error))),

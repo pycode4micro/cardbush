@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { Copy, Quote, Reply, SmilePlus, X } from 'lucide-react';
+import { Copy, Quote, SmilePlus, X } from 'lucide-react';
 import { ASSISTANT_REACTIONS, type AssistantReaction, type ConversationEntry } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import './assistantMessageActions.css';
@@ -13,9 +13,9 @@ export function assistantQuoteText(entry: ConversationEntry | undefined, languag
 }
 
 export type AssistantMessageMenuTarget = { entry: ConversationEntry; x: number; y: number; selection: string; trigger: HTMLElement; disabled: boolean };
-export function AssistantMessageMenu({ target, language, reaction, pending, onClose, onReply, onCopy, onReact }: {
+export function AssistantMessageMenu({ target, language, reaction, pending, onClose, onQuote, onCopy, onReact }: {
   target: AssistantMessageMenuTarget; language: string; reaction?: AssistantReaction; pending: boolean;
-  onClose(): void; onReply(excerpt?: string): void; onCopy(): void; onReact(reaction: AssistantReaction): void;
+  onClose(): void; onQuote(excerpt?: string): void; onCopy(): void; onReact(reaction: AssistantReaction): void;
 }) {
   const t = uiText(language), menu = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(false), [position, setPosition] = useState<{ left: number; top: number }>();
@@ -33,7 +33,7 @@ export function AssistantMessageMenu({ target, language, reaction, pending, onCl
   }, [target]);
   const positioned = Boolean(position);
   useLayoutEffect(() => {
-    if (positioned) (menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)[data-menu-reply]')
+    if (positioned) (menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)[data-menu-quote]')
       ?? menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
   }, [target, positioned]);
   useEffect(() => {
@@ -70,8 +70,9 @@ export function AssistantMessageMenu({ target, language, reaction, pending, onCl
         aria-expanded={more} onClick={() => setMore(value => !value)}><SmilePlus/></button>
     </div>
     {more && <div className="assistant-menu-reactions assistant-extra-reactions" role="group" aria-label={t('assistantMessage.moreReactions')}>{ASSISTANT_REACTIONS.slice(6).map(emoji)}</div>}
-    <button type="button" role="menuitem" data-menu-reply disabled={target.disabled} onClick={() => onReply()}><Reply/><span>{t('assistantMessage.reply')}</span></button>
-    <button type="button" role="menuitem" disabled={target.disabled} onClick={() => onReply(target.selection.slice(0, 4000) || undefined)}><Quote/><span>{t(target.selection ? 'assistantMessage.quoteSelection' : 'assistantMessage.quote')}</span></button>
+    <button type="button" role="menuitem" data-menu-quote disabled={target.disabled} onClick={() => onQuote(target.selection.slice(0, 4000) || undefined)}>
+      <Quote aria-hidden="true"/><span>{t(target.selection ? 'assistantMessage.quoteSelection' : 'assistantMessage.quote')}</span>
+    </button>
     <button type="button" role="menuitem" onClick={onCopy}><Copy/><span>{t(target.selection ? 'assistantMessage.copySelection' : 'messageBubble.copy')}</span></button>
   </div>;
 }
@@ -82,7 +83,11 @@ export function AssistantQuote({ source, excerpt, paraphrase, language, assistan
   const t = uiText(language), name = source?.role === 'user' ? t('assistantMessage.you') : assistantName;
   return <div className={`assistant-message-quote${onCancel ? ' is-draft' : ''}`}>
     <button type="button" className="assistant-quote-link" onClick={event => onJump(event.detail === 0)} disabled={!source} title={t('assistantMessage.jumpToMessage')}>
-      <Quote aria-hidden="true"/><span><strong>{t(paraphrase ? 'assistantMessage.paraphraseFrom' : 'assistantMessage.quoteFrom', { name })}</strong><span>{paraphrase ?? assistantQuoteText(source, language, excerpt)}</span></span>
+      <Quote aria-hidden="true"/>
+      <span>
+        <strong>{onCancel ? name : t(paraphrase ? 'assistantMessage.paraphraseFrom' : 'assistantMessage.quoteFrom', { name })}</strong>
+        <span>{paraphrase ?? assistantQuoteText(source, language, excerpt)}</span>
+      </span>
     </button>
     {onCancel && <button className="assistant-quote-cancel" type="button" onClick={onCancel} title={t('assistantMessage.cancelQuote')} aria-label={t('assistantMessage.cancelQuote')}><X/></button>}
   </div>;

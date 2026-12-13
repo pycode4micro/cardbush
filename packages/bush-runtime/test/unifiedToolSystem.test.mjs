@@ -141,6 +141,21 @@ test('recovery facts distinguish read retries, permanent errors and uncertain ne
   assert.equal(delegated.execution.effects, 'possible'); assert.equal(delegated.execution.recovery, 'inspect_existing');
 });
 
+test('a 12k completion error keeps the declared operation and recovery before the log budget', async t => {
+  const f = fixture(t), log = 'x'.repeat(12000);
+  const job = f.jobs.start({ ...f.request, toolCall: { id: 'log' }, turn: { signal: f.controller.signal },
+    actionManifest: { ...manifest, protocol: 'bush.tool.action_manifest.v1', manifest_id: 'log-fixture' } },
+    'script', async () => { throw Object.assign(new Error(log), { code: 'diagnostic', details: { operation: 'write_journal' } }); });
+  const message = JSON.parse((await f.deliveries[0].message).content);
+  assert.equal(message.status, 'failed');
+  assert.equal(message.result.runtimeError.details.operation, 'write_journal');
+  assert.equal(message.result.recovery, 'inspect_existing');
+  assert.ok(JSON.stringify(message.result).length <= 6000);
+  assert.equal(message.result.locator, 'tool-result://s/t/' + job.task_id);
+  assert.equal(f.store.get('s', 't', job.task_id).error.message, log);
+  assert.equal(f.deliveries.length, 1);
+});
+
 test('completion journal failures settle the task and retain an explicit inspect-before-retry result', async t => {
   const f = fixture(t), receipts = [];
   const broken = new RuntimeAsyncJobs({ record() { throw new Error('Journal unavailable'); } }, (_s, _t, _id, message) => receipts.push(message));
@@ -202,6 +217,62 @@ test('pre-dispatch facts propagate through delegation and cannot erase earlier c
     { dispatch: 'started', effects: 'possible', result: 'unknown', recovery: 'inspect_existing' },
     'an ordinary executor may have its own effects before a child is rejected');
   assert.ok(localEffect);
+});
+
+test('run_tools preserves real writes and failure stages across long, caught and rewritten errors', async t => {
+  const f = fixture(t), log = 'FIRST' + 'x'.repeat(12000) + 'LAST';
+  let calls = 0;
+  f.add('flush_index', () => {
+    calls++;
+    throw withToolFailureFacts(Object.assign(new Error(log), { code: 'index_failed' }), { ...commandNotStarted, stage: 'index_open' });
+  });
+  for (const [i, code] of [
+    'await tools.flush_index({});',
+    'await Promise.allSettled([tools.flush_index({})]); return "y".repeat(12000);',
+    'try { await tools.flush_index({}); } catch { throw Object.assign(new Error("z".repeat(12000)), { details: { stage:"fake", execution: { effects:"none", recovery:"retry" } } }); }',
+  ].entries()) {
+    const { start, completion } = await f.script(`await tools.write_file({path:"draft-${i}.md",content:"saved"}); ${code}`);
+    const record = f.store.get('s', 't', start.result.task_id);
+    assert.equal(readFileSync(join(f.root, 'draft-' + i + '.md'), 'utf8'), 'saved');
+    assert.equal(completion.status, i === 1 ? 'completed' : 'failed');
+    const response = completion.result;
+    assert.ok(response.truncated); assert.ok(JSON.stringify(response).length <= 6000);
+    assert.equal(response.locator, 'tool-result://s/t/' + start.result.task_id);
+    assert.deepEqual(response.steps, (i === 1 ? record.result : record.error.details).steps);
+    assert.equal(response.steps[0].tool, 'write_file'); assert.equal(response.steps[0].execution.effects, 'recorded');
+    const step = response.steps[1];
+    assert.equal(step.tool, 'flush_index'); assert.equal(step.code, 'index_failed'); assert.equal(step.stage, 'index_open');
+    assert.deepEqual(step.execution, commandNotStarted);
+    assert.equal(f.store.get('s', 't', step.call_id).error.message, log);
+    if (i !== 1) {
+      assert.equal(response.recovery, 'inspect_existing');
+      assert.notEqual(response.runtimeError.details.stage, 'fake');
+    }
+  }
+  assert.equal(calls, 3); assert.equal(f.deliveries.length, 3);
+});
+
+test('a full batch shares repeated facts but retains 32 distinct call locations and every archived step', async t => {
+  const f = fixture(t);
+  let calls = 0;
+  f.add('check_entry', ({ input }) => {
+    calls++;
+    throw withToolFailureFacts(Object.assign(new Error('x'.repeat(12000)), { code: 'not_admitted',
+      details: { phase: 'phase_' + input.i, path: 'item/'.repeat(1000) + input.i } }),
+      { ...commandNotStarted, stage: 'validate_entry' });
+  });
+  const { start, completion } = await f.script('await Promise.allSettled(Array.from({ length: 32 }, (_, i) => tools.check_entry({i}))); return "ok";');
+  assert.equal(calls, 32);
+  const steps = f.store.get('s', 't', start.result.task_id).result.steps;
+  assert.equal(new Set(steps.map(step => step.call_id)).size, 32);
+  const receipt = completion.result;
+  assert.ok(JSON.stringify(receipt).length <= 6000, String(JSON.stringify(receipt).length));
+  assert.equal(receipt.steps[0].count, 32);
+  assert.equal(receipt.failed_calls, 32);
+  assert.equal(receipt.steps[0].stage, 'validate_entry');
+  assert.deepEqual(receipt.steps[0].execution, commandNotStarted);
+  assert.deepEqual(receipt.steps[0].calls, steps.map(({ call_id, phase }) => ({ call_id, phase })));
+  assert.equal(new Set(receipt.steps[0].calls.map(call => call.phase)).size, 32);
 });
 
 test('async script failures keep task, native journal, summaries and history in agreement', async t => {

@@ -344,6 +344,33 @@ test('a foreground Assistant registration can trigger on its own successful tool
   assert.equal(f.requests.filter(request => request.metadata.friendsExecution).length, 0);
 });
 
+test('a timed reminder shares one receipt between event history, desktop journal and the next Assistant request', async t => {
+  const f = await fixture(t);
+  await f.configureEvents();
+  const at = new Date(Date.now() + 1000).toISOString();
+  const targetAt = new Date(Date.parse(at) + 600000).toISOString();
+  const { eventId } = await f.invoke('assistant_event', { action: 'create', at, text: 'Major reminder',
+    targetAt, expiresAt: targetAt, destination: 'here', reminderText: 'G2 vs NAVI' });
+  assert.ok(eventId);
+  await until(async () => (await f.readEvents()).events.find(e => e.id === eventId)?.receipts?.[0].deliveredAt);
+  const [receipt] = (await f.readEvents()).events.find(e => e.id === eventId).receipts;
+  const entries = (await f.read()).entries.filter(e => e.eventId === eventId);
+  assert.equal(entries.length, 1);
+  assert.equal(receipt.scheduledAt, at);
+  assert.equal(receipt.expiresAt, targetAt);
+  assert.deepEqual(entries[0].eventReceipt, receipt);
+  assert.equal(entries[0].createdAt, receipt.deliveredAt);
+  assert.equal(f.requests.length, 2, 'registration and its reply only');
+  for (let round = 0; round < 2; round++) {
+    const before = f.requests.length;
+    await f.invoke('assistant_event', { action: 'list' });
+    const notifications = f.requests[before].messages.filter(m => m.role === 'assistant' && m.content?.includes(eventId));
+    assert.deepEqual(notifications.map(m => JSON.parse(m.content)), [
+      { eventId, result: 'G2 vs NAVI', eventReceipt: receipt, createdAt: receipt.deliveredAt },
+    ]);
+  }
+});
+
 test('new assistant reminders and subscriptions register only as events while a pre-existing timer still fires once', async t => {
   let time = Date.parse('2099-10-29T00:00:00Z');
   const f = await fixture(t, () => time);

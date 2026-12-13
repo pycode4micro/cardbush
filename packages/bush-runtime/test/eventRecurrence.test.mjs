@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { eventRecurrenceSchema } from '@cardbush/bush-protocol';
-import { nextEventOccurrence } from '../dist/eventRecurrence.js';
+import { latestDueOccurrence, nextEventOccurrence } from '../dist/eventRecurrence.js';
 
 function sequence(rule, after, expected) {
   const parsed = eventRecurrenceSchema.parse(rule);
@@ -9,6 +9,8 @@ function sequence(rule, after, expected) {
   for (const value of expected) {
     const next = nextEventOccurrence(parsed, cursor);
     assert.equal(next, new Date(value).toISOString());
+    assert.equal(latestDueOccurrence(parsed, Date.parse(next)), next);
+    assert.equal(latestDueOccurrence(parsed, Date.parse(next) + 1000), next);
     cursor = Date.parse(next);
   }
 }

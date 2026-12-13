@@ -1,5 +1,6 @@
 import { returnedToolError } from '@cardbush/bush-protocol';
 import { terminalEnvironmentDiagnostic } from './terminalEnvironmentDiagnostic.js';
+import { diagnosticExcerpt } from './toolResultProjection.js';
 
 function terminalNotice(value: Record<string, unknown>): string | undefined {
   const failure = returnedToolError('terminal_exec', value);
@@ -52,7 +53,8 @@ export function projectTerminalResult(result: unknown, maxChars: number): string
   }));
   const diagnostic = value.shellDiagnostic as Record<string, unknown> | undefined;
   if (diagnostic?.source === 'powershell') essentials.shellDiagnostic = {
-    source: 'powershell', phase: diagnostic.phase === 'working_directory' ? 'working_directory' : 'command', permissionDenied: diagnostic.permissionDenied === true,
+    source: 'powershell', ...(typeof diagnostic.phase === 'string' && { phase: diagnosticExcerpt(diagnostic.phase, 160) }),
+    permissionDenied: diagnostic.permissionDenied === true,
   };
   const sandbox = value.sandbox as Record<string, unknown> | undefined;
   if (sandbox && ['windows-appcontainer', 'linux-bubblewrap'].includes(String(sandbox.backend))) essentials.sandbox = { backend: sandbox.backend, network: sandbox.network };
@@ -73,22 +75,10 @@ export function projectTerminalResult(result: unknown, maxChars: number): string
     const text = value[key] as string;
     // Give diagnostics first claim on space, leaving room for stdout's tail.
     const budget = index === fields.length - 1 ? available : Math.min(text.length, Math.floor(available * 0.6));
-    const excerpt = terminalExcerpt(text, budget, key === 'stdout' ? 0.5 : 0.2);
+    const excerpt = diagnosticExcerpt(text, budget, key === 'stdout' ? 0.5 : 0.2);
     available -= excerpt.length;
     sections.push(`[${key}]\n${excerpt}`);
   }
   const preview = [metadata, ...sections].join('\n\n');
   return preview.length <= maxChars ? preview : minimum;
-}
-
-function terminalExcerpt(text: string, budget: number, headShare: number): string {
-  if (text.length <= budget) return text;
-  const omitted = '\n[… omitted; see archive …]\n';
-  if (budget <= omitted.length) return budget >= 3 ? '[…]' : '';
-  const headChars = Math.floor((budget - omitted.length) * headShare);
-  const tailChars = budget - omitted.length - headChars;
-  // Do not split a UTF-16 surrogate pair in either excerpt.
-  const head = text.slice(0, headChars).replace(/[\uD800-\uDBFF]$/, '');
-  const tail = text.slice(-tailChars).replace(/^[\uDC00-\uDFFF]/, '');
-  return head + omitted + tail;
 }

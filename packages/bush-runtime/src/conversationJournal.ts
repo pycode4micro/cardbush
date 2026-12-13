@@ -83,6 +83,10 @@ export class ConversationJournal {
   read(sessionId: string): ConversationEntry[] {
     return this.entries(sessionId).map(visibleEntry);
   }
+  eventDeliveryTime(sessionId: string, turnId: string) {
+    const entry = this.entries(sessionId).find(item => item.id === turnId && item.eventId);
+    return entry?.eventReceipt?.deliveredAt ?? entry?.createdAt;
+  }
   queuedSubmission(sessionId: string, entryId: string): QueuedSubmission | undefined {
     const submission = this.entries(sessionId).find(item => item.id === entryId)?.submission;
     return submission && structuredClone(submission);

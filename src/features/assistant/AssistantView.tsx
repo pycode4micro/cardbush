@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import { FloatingAssistantCapsule } from './FloatingAssistantCapsule';
 import { useFloatingAssistant } from './useFloatingAssistant';
 import { AssistantEventsDialog } from './events/AssistantEventsDialog';
+import { EventTiming } from './events/EventTiming';
 import { uiText } from '../../i18n';
 import { readUserPrompt, type UserPromptInput } from '@cardbush/bush-protocol';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -372,7 +373,10 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       <MessageFileAttachmentStrip attachments={(entry.attachments ?? []).filter(file => file.type !== 'image')} language={language}/>
     </section>}
     {entry.content && (entry.role === 'assistant'
-      ? <div className="assistant-text-bubble"><LiveReply live={arriving.has(entry.id)}><FileMemoScope sessionId={sessionId}><MarkdownContent content={entry.content} language={language} sourceFootnotes/></FileMemoScope></LiveReply></div>
+      ? <div className="assistant-text-bubble">
+        {entry.eventReceipt && <EventTiming receipt={entry.eventReceipt} language={language}/>}
+        <LiveReply live={arriving.has(entry.id)}><FileMemoScope sessionId={sessionId}><MarkdownContent content={entry.content} language={language} sourceFootnotes/></FileMemoScope></LiveReply>
+      </div>
       : <UserTextBubble className="assistant-text-bubble"><UserMessageDisclosure language={language}><UserMessageContent content={entry.content} language={language}/></UserMessageDisclosure></UserTextBubble>)}
     {reaction && <button type="button" className="assistant-message-reaction" disabled={reacting}
       title={uiText(language)('assistantMessage.removeReaction', { reaction: reactionName(language, reaction) })}
@@ -448,7 +452,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     {active && management?.permissions[0] && <AssistantPermissionCard key={management.permissions[0].permissionId}
       permission={management.permissions[0]} language={language} onResolved={refresh}/>}
     {messageMenu && active && <AssistantMessageMenu key={messageMenu.entry.id} target={messageMenu} language={language} reaction={reactions[messageMenu.entry.id]} pending={reacting}
-      onClose={closeMessageMenu} onReply={excerpt => {
+      onClose={closeMessageMenu} onQuote={excerpt => {
         const replyTo = { messageId: messageMenu.entry.id, ...(excerpt ? { excerpt } : {}) };
         quoteRevision.current++; quoteRef.current = replyTo; setQuote(replyTo); closeMessageMenu(); focusComposer();
       }} onCopy={() => {

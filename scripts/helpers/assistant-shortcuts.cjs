@@ -48,8 +48,8 @@ module.exports = async ({ read, until, fill, click, pause, win }) => {
   await read(`document.querySelector('[data-message-id="p"]').scrollIntoView({block:'center',behavior:'instant'});void 0`);
   await pause(200);
   await read(`document.querySelector('[data-message-id="p"] .assistant-text-bubble').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:400,clientY:180}));void 0`);
-  await until('!!document.querySelector(".assistant-message-menu [data-menu-reply]")');
-  await click('.assistant-message-menu [data-menu-reply]');
+  await until('!!document.querySelector(".assistant-message-menu [data-menu-quote]")');
+  await click('.assistant-message-menu [data-menu-quote]');
   await until('!!document.querySelector(".assistant-message-quote.is-draft")');
   await fill(input, '引用后立即发送'); await enter(['control','shift']); await sent(4, '引用后立即发送');
   assert.equal(await read('fixture.sendCalls[3].identity.replyTo.messageId'), 'p');

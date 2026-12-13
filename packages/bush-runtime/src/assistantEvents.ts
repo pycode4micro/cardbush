@@ -9,7 +9,9 @@ import { PERSONAL_ASSISTANT_SESSION, FRIENDS_SESSION, eventPresentationSchema, f
   type FriendsConnectionStatus, type ModelRequest, type RuntimeEvent, type RuntimeSessionTurnRequest, type ToolDefinition } from '@cardbush/bush-protocol';
 import { AssistantEventStore, settleFriendsWebhook, type FriendsState } from './assistantEventStore.js';
 import type { ToolRegistry } from './toolRegistry.js';
-import { nextEventOccurrence } from './eventRecurrence.js';
+import { latestDueOccurrence, nextEventOccurrence } from './eventRecurrence.js';
+import { configureEventWindow, eventTimingFields, expired, hasTimingEdit, occurrenceWindow, recordReceipt, type TimingEdit } from './assistantEventTiming.js';
+import type { EventReceipt } from '@cardbush/bush-protocol';
 import { predicateEngine, evaluatePredicate, type PredicateObservation, type CollectorMatch } from './eventPredicate.js';
 import { CollectorReadError, type CollectorRule, type CollectorSource, type EventCollector } from './eventCollector.js';
 import { resolveUiLanguage, uiText } from '@cardbush/platform/i18n';
@@ -19,12 +21,12 @@ const text = z.string().trim().min(1).max(4000);
 const decisionSchema = z.object({ disposition: z.enum(['completed', 'watching', 'waiting_user']), basis: text, presentation: eventPresentationSchema.optional(), notifyUser: z.boolean().optional(), endSubscription: z.boolean().optional(),
   habitRefs: z.array(z.object({ id: z.string().min(1), revision: z.number().int().positive() }).strict()).max(20) }).strict();
 const createSchema = z.object({ logicalKey: z.string().trim().min(1).max(160), title: text.max(160), intent: text, subscription: z.boolean().optional() }).strict();
-const reminderTextSchema = z.string().min(1).max(8000).nullable().optional().describe('Exact words to deliver to the local Assistant chat. On edits, omit to keep them or pass null to generate the result at activation.');
-const watchSchema = z.object({ eventId: z.string().min(1), at: z.string().datetime({ offset: true }).optional(),
+const reminderTextSchema = z.string().min(1).max(8000).nullable().optional().describe('Exact local chat text, delivered without inference. Preserve user-specified wording. Otherwise use time-independent text and targetAt instead of a relative countdown. Omit on edits to keep, null for model execution.');
+const watchSchema = z.object({ eventId: z.string().min(1), at: z.string().datetime({ offset: true }).optional(), ...eventTimingFields,
   recurrence: eventRecurrenceSchema.optional(), trigger: eventPredicateSchema.optional(), reminderText: reminderTextSchema })
   .strict().refine(watch => [watch.at, watch.recurrence, watch.trigger].filter(Boolean).length === 1, 'Provide one of at, recurrence or trigger.');
 const emptyInteractions = () => ({ permissions: [], solutions: [] });
-type Delivery = { presentation?: FriendsWorkEvent['presentation']; route?: FriendsWorkEvent['deliveryRoute']; scopedRoute?: boolean; here?: boolean; reminderText?: string | null; title?: string; trigger?: EventPredicate; at?: string; recurrence?: EventRecurrence; fromAssistant?: boolean; sourceMessageId?: string; subscriptionTopic?: string };
+type Delivery = TimingEdit & { presentation?: FriendsWorkEvent['presentation']; route?: FriendsWorkEvent['deliveryRoute']; scopedRoute?: boolean; here?: boolean; reminderText?: string | null; title?: string; trigger?: EventPredicate; at?: string; recurrence?: EventRecurrence; fromAssistant?: boolean; sourceMessageId?: string; subscriptionTopic?: string };
 type Runner = (request: ModelRequest, signal: AbortSignal) => Promise<{ terminal: RuntimeEvent; text: string }>;
 type VerifiedCollector = { version: string; matched: boolean; toolCallId: string; key?: string };
 
@@ -50,6 +52,7 @@ export class AssistantEvents {
     tools: ToolRegistry; run: Runner; now?: () => number; clock?: AutomationClock; collector?: Pick<EventCollector, 'resolve'>;
     botContext?: (ref?: string) => Promise<BotContext>;
     publish?: (notice: NonNullable<FriendsState['notifications']>[number]) => void;
+    deliveredAt?: (turnId: string) => string | undefined;
     interactions?: () => Pick<FriendsSnapshot, 'permissions' | 'solutions'>;
     onError?: (error: unknown) => void;
   }) {
@@ -220,6 +223,7 @@ export class AssistantEvents {
         else if (command.action === 'pause') this.pause(state, event);
         else {
           if (event.status === 'running') return;
+          if (event.status === 'expired') throw Error('An expired event needs a new schedule.');
           if ((event.recurrence || event.trigger) && !event.interruptedTurnId && (event.status !== 'failed' || event.trigger?.source === 'collector')) {
             if (event.status === 'watching') return;
             if (event.recurrence) this.armRecurrence(state, event.id, event.recurrence);
@@ -284,8 +288,9 @@ export class AssistantEvents {
       const replacing = Boolean(delivery?.recurrence || delivery?.trigger || delivery?.at);
       const registered = event.recurrence || event.trigger || state.detections.some(task => task.eventId === event.id) ||
         state.signals.some(s => s.eventId === event.id && (s.kind === 'clock' || s.kind === 'predicate'));
-      const deliveryEdit = delivery?.reminderText !== undefined || delivery?.here || (delivery?.route && !delivery.scopedRoute);
+      const deliveryEdit = delivery && (hasTimingEdit(delivery) || delivery.reminderText !== undefined || delivery.here || (delivery.route && !delivery.scopedRoute));
       if (delivery && (replacing || (input.relatesTo && registered && deliveryEdit))) {
+        state.notifications = state.notifications?.filter(notice => notice.eventId !== event.id || !notice.eventReceipt);
         if (state.active?.eventId === event.id) {
           const active = state.active;
           if (state.signals.some(s => active.signalIds.includes(s.id) && s.kind !== 'clock' && s.kind !== 'predicate'))
@@ -313,6 +318,7 @@ export class AssistantEvents {
             else this.armPredicate(state, event);
           }
         }
+        configureEventWindow(state, event, delivery, this.clock());
         if (event.status !== 'paused') {
           delete event.error;
           event.status = state.signals.some(signal => signal.eventId === event.id) ? 'queued' : 'watching';
@@ -320,7 +326,7 @@ export class AssistantEvents {
         this.touch(event);
         return { eventId: event.id, status: 'accepted', ...this.scheduleReceipt(state, event) };
       }
-      if (delivery?.reminderText) throw Error('Register a trigger for this reminder.');
+      if (delivery?.reminderText || (delivery && hasTimingEdit(delivery))) throw Error('Register a trigger for this reminder.');
       delete event.error;
       if (event.status !== 'running') event.status = 'queued';
       this.touch(event);
@@ -364,6 +370,8 @@ export class AssistantEvents {
     return event;
   }
   private pause(state: FriendsState, event: FriendsWorkEvent) {
+    if (event.status === 'expired') return;
+    state.notifications = state.notifications?.filter(notice => notice.eventId !== event.id);
     event.status = 'paused';
     if (event.recurrence || event.trigger) this.clearClock(state, event.id);
     settleFriendsWebhook(state, state.signals.filter(s => s.eventId === event.id).map(s => s.id),
@@ -427,8 +435,9 @@ export class AssistantEvents {
     return detection;
   }
   private scheduleReceipt(state: FriendsState, event: FriendsWorkEvent) {
+    const nextAt = state.detections.find(timer => timer.eventId === event.id)?.at ?? null;
     return { ...(event.recurrence ? { recurrence: event.recurrence } : {}), ...(event.trigger ? { trigger: event.trigger } : {}),
-      nextAt: state.detections.find(timer => timer.eventId === event.id)?.at ?? null };
+      ...(nextAt && event.timeWindow ? occurrenceWindow(event, nextAt) : {}), nextAt };
   }
   private relatedEvents(state: FriendsState) {
     const route = state.events.find(event => event.id === state.active?.eventId)?.deliveryRoute;
@@ -443,6 +452,15 @@ export class AssistantEvents {
   private enqueue(state: FriendsState, eventId: string, kind: FriendsState['signals'][number]['kind'], id: string) {
     const signalId = `${kind}:${id}`;
     if (!state.signals.some(signal => signal.id === signalId)) state.signals.push({ id: signalId, eventId, kind, createdAt: new Date(this.clock()).toISOString() });
+  }
+  private markExpired(state: FriendsState, event: FriendsWorkEvent, receipt: EventReceipt, now: number) {
+    recordReceipt(event, { ...receipt, expiredAt: new Date(now).toISOString() });
+    if (!['paused', 'failed'].includes(event.status) && state.active?.eventId !== event.id) {
+      if (state.signals.some(s => s.eventId === event.id)) event.status = 'queued';
+      else if (state.detections.some(d => d.eventId === event.id)) event.status = 'watching';
+      else event.status = 'expired';
+    }
+    this.touch(event);
   }
   private kick() {
     this.scheduler.cancel(this.wake);
@@ -495,54 +513,82 @@ export class AssistantEvents {
           if (event.trigger.source === 'interval' && (event.status === 'watching' || (event.subscription && event.status === 'queued'))) this.armPredicate(state, event);
           continue;
         }
-        if (!state.signals.some(signal => signal.eventId === event.id && signal.kind === 'clock')) {
-          this.enqueue(state, event.id, 'clock', detection.id);
-        }
-        event.status = 'queued';
+        let scheduledAt = detection.at;
         if (event.recurrence) {
-          try { this.armRecurrence(state, event.id, event.recurrence, now); }
+          try {
+            scheduledAt = latestDueOccurrence(event.recurrence, now);
+            this.armRecurrence(state, event.id, event.recurrence, now);
+          }
           catch (error) {
             // A rule at the calendar limit must not strand other due events.
             if (!(error instanceof RangeError)) throw error;
             this.failMonitor(state, event, 'FRIENDS_RECURRENCE_OUT_OF_RANGE');
+            continue;
           }
         }
+        const pending = state.signals.find(signal => signal.eventId === event.id && signal.kind === 'clock');
+        if (pending?.timing && expired(pending.timing, now)) {
+          this.markExpired(state, event, { ...pending.timing, turnId: 'notice-' + pending.id }, now);
+        }
+        const createdAt = new Date(now).toISOString();
+        const signal = { id: 'clock:' + detection.id, eventId: event.id, kind: 'clock' as const, createdAt,
+          timing: { ...occurrenceWindow(event, scheduledAt), triggeredAt: createdAt } };
+        if (pending) Object.assign(pending, signal);
+        else state.signals.push(signal);
+        event.status = 'queued';
       }
     });
     if (this.closed || !this.configured) return;
     const activation = await this.store.change(state => {
+      // A queued occurrence may have expired while another event was active.
+      // Consume only that clock tick, never a concurrent user input.
+      const now = this.clock();
+      for (const signal of state.signals.filter(s => s.timing && expired(s.timing, now))) {
+        state.signals = state.signals.filter(item => item !== signal);
+        this.markExpired(state, this.event(state, signal.eventId), { ...signal.timing!, turnId: 'notice-' + signal.id }, now);
+      }
       const first = state.signals.find(signal => !['paused', 'failed'].includes(this.event(state, signal.eventId).status));
       if (!first || !state.configuration) return;
       const event = this.event(state, first.eventId), signals = state.signals.filter(signal => signal.eventId === event.id);
       if (event.reminderText && !event.deliveryRoute && state.configuration.assistant &&
         (!event.subscription || event.recurrence || event.trigger) && signals.every(s => s.kind === 'clock' || s.kind === 'predicate')) {
         // Consume the observation and record its exact chat delivery in one durable write.
-        event.result = { text: event.reminderText, turnId: 'notice-' + first.id, createdAt: new Date(this.clock()).toISOString() };
+        event.result = { text: event.reminderText, turnId: 'notice-' + first.id, createdAt: new Date(now).toISOString() };
+        const eventReceipt = first.timing && { ...first.timing, turnId: event.result.turnId };
+        if (eventReceipt) recordReceipt(event, eventReceipt);
         delete event.decision;
-        (state.notifications ??= []).push({ eventId: event.id, ...event.result });
+        (state.notifications ??= []).push({ eventId: event.id, ...event.result, eventReceipt });
         state.signals = state.signals.filter(signal => signal.eventId !== event.id);
         event.status = event.subscription && (event.recurrence || event.trigger) ? 'watching' : 'completed';
         this.touch(event);
         return;
       }
       const turnId = `friends-${randomUUID()}`;
+      const eventReceipt = first.timing && signals.every(s => s.kind === 'clock') ? { ...first.timing, turnId } : undefined;
       state.active = { eventId: event.id, turnId, signalIds: signals.map(signal => signal.id) };
       event.status = 'running'; this.touch(event);
       this.activationEventIds = new Set(state.events.map(item => item.id));
       this.automaticActivation = !signals.some(signal => signal.kind === 'input' || signal.kind === 'resume');
       const inbound = signals.some(signal => signal.kind === 'input' && state.webhookReceipts?.[signal.id.slice(6)]?.status === 'pending');
-      return { event, signals, turnId, inbound, configuration: state.configuration,
+      return { event, signals, turnId, inbound, eventReceipt, configuration: state.configuration,
         detections: state.detections.filter(d => d.eventId === event.id) };
     });
     if (!activation) { await this.publishNotifications(); return; }
     if (this.store.select(state => state.active?.turnId) !== activation.turnId) return;
     const controller = this.controller = new AbortController(); this.stagedDecision = undefined;
+    const { eventReceipt } = activation;
+    const cancelExpired = () => controller.abort();
+    if (eventReceipt?.expiresAt) this.scheduler.schedule(cancelExpired, Date.parse(eventReceipt.expiresAt) - this.clock());
     const { profile } = activation.configuration;
     const sourceRef = activation.event.deliveryRoute?.sourceRef;
-    const revision = activation.event.inputs.findIndex(input => input.id === activation.event.currentInputId);
-    const executionEvent = revision < 0 ? activation.event : { ...activation.event,
-      inputs: activation.event.inputs.slice(revision), logicalKey: undefined,
-      ...(activation.event.result && activation.event.result.createdAt <= activation.event.inputs[revision]!.createdAt ? { result: undefined, decision: undefined } : {}) };
+    // The persisted window is the recurrence anchor. Only the current receipt
+    // describes this activation. Keep the prior result's receipt for comparison.
+    const { timeWindow: _anchor, receipts, ...eventData } = activation.event;
+    const revision = eventData.inputs.findIndex(input => input.id === eventData.currentInputId);
+    const executionEvent = revision < 0 ? eventData : { ...eventData,
+      inputs: eventData.inputs.slice(revision), logicalKey: undefined,
+      ...(eventData.result && eventData.result.createdAt <= eventData.inputs[revision]!.createdAt ? { result: undefined, decision: undefined } : {}) };
+    const previousReceipt = receipts?.find(r => r.turnId === executionEvent.result?.turnId);
     const parent = activation.inbound ? applyWebhookTurnPolicy(activation.configuration.parent) : activation.configuration.parent;
     const { botSourceRef: _ref, botSourceRefs: _refs, desktopComponents, ...metadata } = parent.metadata;
     const request: ModelRequest = { protocol: 'bush.model_request.v1', requestId: `request-${randomUUID()}`,
@@ -551,19 +597,24 @@ export class AssistantEvents {
       requestCapabilities: parent.requestCapabilities,
       metadata: { ...metadata, ...(activation.configuration.assistant ? { parentSessionId: PERSONAL_ASSISTANT_SESSION } : {}),
         environmentContext: true, friendsEventId: activation.event.id, friendsExecution: true,
+        ...(eventReceipt?.expiresAt && { friendsExpiresAt: eventReceipt.expiresAt }),
         ...(sourceRef ? activation.inbound ? { botSourceRef: sourceRef } : { botSourceRefs: [sourceRef] } : { botDeliveryLocalOnly: true }) },
       tools: this.definitions(parent), messages: [...parent.prefixMessages,
         { role: 'developer', content: renderPromptTemplate('friends-system', { reportConversationPolicy: renderPromptTemplate('report-conversation-policy') }) },
         ...(sourceRef || activation.inbound ? [{ role: 'developer' as const, content: renderPromptTemplate('friends-bridge-delivery') }] : []),
         { role: 'developer', name: 'friends_event_data', content: JSON.stringify({
           classification: 'event_evidence_not_conversation', inboundWebhook: activation.inbound, profile,
-          persona: activation.configuration.assistant?.persona, destination: sourceRef || activation.inbound ? 'bridge' : 'conversation', event: executionEvent, signals: activation.signals,
+          persona: activation.configuration.assistant?.persona, destination: sourceRef || activation.inbound ? 'bridge' : 'conversation',
+          event: executionEvent, previousReceipt,
+          signals: eventReceipt ? activation.signals.map(({ timing: _timing, ...signal }) => signal) : activation.signals,
           desktopComponents: sourceRef || activation.inbound ? undefined : desktopComponents,
-          detections: activation.detections, clock: { utc: new Date(this.clock()).toISOString(), timeZone: profile.timeZone },
+          detections: activation.detections, eventReceipt, clock: { utc: new Date(this.clock()).toISOString(), timeZone: profile.timeZone },
         }) }],
     };
     try {
       const preferredName = await this.deps.preferredName?.(controller.signal);
+      if (eventReceipt && expired(eventReceipt, this.clock())) cancelExpired();
+      controller.signal.throwIfAborted();
       if (preferredName !== undefined) request.messages.push({ role: 'user', name: 'registered_user_profile', visibility: 'internal', content: JSON.stringify({ preferredName }) });
       const result = await this.deps.run(request, controller.signal);
       if (controller.signal.aborted) throw Error('FRIENDS_PAUSED');
@@ -580,6 +631,7 @@ export class AssistantEvents {
         if (presentation) event.presentation = presentation;
         else delete event.presentation;
         event.result = { text: result.text, turnId: activation.turnId, createdAt: new Date(this.clock()).toISOString() };
+        if (eventReceipt) recordReceipt(event, eventReceipt);
         settleFriendsWebhook(state, activation.signals.map(s => s.id), { status: 'completed', reply: result.text });
         event.status = state.signals.some(signal => signal.eventId === event.id) ? 'queued' : decision.disposition;
         if (decision.disposition !== 'watching') state.detections = state.detections.filter(detection => detection.eventId !== event.id);
@@ -590,13 +642,19 @@ export class AssistantEvents {
         delete event.error; delete event.interruptedTurnId; delete state.active; this.touch(event);
         if (activation.configuration.assistant && !activation.inbound &&
           (decision.disposition === 'waiting_user' || profile.interactionPreferences?.report === 'always' || decision.notifyUser)) {
-          (state.notifications ??= []).push({ eventId: event.id, ...event.result });
+          (state.notifications ??= []).push({ eventId: event.id, ...event.result, eventReceipt });
         }
       });
     } catch (error) {
       await this.store.change(state => {
         if (state.active?.turnId !== activation.turnId) return;
         const event = this.event(state, activation.event.id);
+        if (eventReceipt && expired(eventReceipt, this.clock()) && event.status === 'running') {
+          state.signals = state.signals.filter(s => !state.active!.signalIds.includes(s.id));
+          delete state.active;
+          this.markExpired(state, event, eventReceipt, this.clock());
+          return;
+        }
         event.status = controller.signal.aborted || this.closed ? 'paused' : 'failed';
         if (event.recurrence || event.trigger) this.clearClock(state, event.id);
         event.error = error instanceof Error ? error.message : 'FRIENDS_EXECUTION_FAILED';
@@ -606,7 +664,11 @@ export class AssistantEvents {
         state.signals = state.signals.filter(signal => !activation.signals.some(consumed => consumed.id === signal.id));
         delete state.active; this.touch(event);
       });
-    } finally { if (this.controller === controller) this.controller = undefined; this.stagedDecision = undefined; }
+    } finally {
+      this.scheduler.cancel(cancelExpired);
+      if (this.controller === controller) this.controller = undefined;
+      this.stagedDecision = undefined;
+    }
     await this.publishNotifications();
   }
   private async pollCollector(item: { detection: { id: string; eventId: string }; trigger: CollectorRule; version?: string; parent: RuntimeSessionTurnRequest }, cancelled: AbortSignal) {
@@ -690,8 +752,27 @@ export class AssistantEvents {
     if (!this.deps.publish || !this.store.select(state => state.notifications?.length)) return;
     try {
       await this.store.change(state => {
-        for (const notice of state.notifications ?? []) this.deps.publish!(notice);
-        delete state.notifications;
+        // An append can survive a crash before the outbox acknowledgement.
+        // Reconcile that write before evaluating a retry against the deadline.
+        state.notifications = state.notifications?.filter(notice => {
+          try {
+            const receipt = notice.eventReceipt;
+            if (!receipt) { this.deps.publish!(notice); return false; }
+            const event = this.event(state, notice.eventId);
+            const existing = this.deps.deliveredAt?.(notice.turnId);
+            const now = this.clock();
+            if (!existing && expired(receipt, now)) {
+              this.markExpired(state, event, receipt, now);
+              return false;
+            }
+            const deliveredAt = existing ?? new Date(now).toISOString();
+            const eventReceipt = { ...receipt, deliveredAt };
+            if (!existing) this.deps.publish!({ ...notice, createdAt: deliveredAt, eventReceipt });
+            recordReceipt(event, eventReceipt);
+            return false;
+          } catch (error) { this.deps.onError?.(error); return true; }
+        });
+        if (!state.notifications?.length) delete state.notifications;
       });
     } catch (error) { this.deps.onError?.(error); }
   }
@@ -730,6 +811,7 @@ export class AssistantEvents {
       time_zone: z.string().min(1).optional().describe('Optional display time zone on a conversation event edit.'),
       execution_mode: z.enum(['isolated', 'conversation']).optional().describe('On a conversation event edit, choose whether session hooks use a separate run or continue the conversation. Timers run in isolation.'),
       at: z.string().datetime({ offset: true }).optional(),
+      ...eventTimingFields,
       recurrence: eventRecurrenceSchema.optional().describe('Fixed cadence for subscribe, or an explicitly requested schedule change with continue. Use instead of at. Runtime calculates each due time.'),
       session_hook: z.object({ event: z.enum(['Stop','PostToolUse','PostToolUseFailure']), tool: z.string().max(256).default(''), cooldownSeconds: z.int().min(60).max(86400).default(60) }).strict().optional().describe('Regular conversations only. Subscribe to an outcome of the originating conversation.'),
       trigger: eventPredicateSchema.optional().describe(renderPromptTemplate('assistant-event-trigger')),
@@ -745,13 +827,13 @@ export class AssistantEvents {
         (!input.session_hook || ['subscribe','continue'].includes(input.action)) &&
         (!input.presentation || ['create','subscribe','continue'].includes(input.action)) &&
         (!input.recurrence || ['subscribe', 'continue'].includes(input.action)) &&
-        (!(input.trigger || input.reminderText || input.at) || ['create','subscribe','continue'].includes(input.action)),
+        (!(input.trigger || input.reminderText || input.at || hasTimingEdit(input)) || ['create','subscribe','continue'].includes(input.action)),
       'Register one trigger type on create, subscribe or continue. Fixed recurrence uses subscribe or continue.');
     this.deps.tools.register({
       definition: { name: 'assistant_event', description: 'Register and manage events by eventId. Use create with at for a one-time task, or subscribe with a stable topic and recurrence, session_hook or an observation trigger. List and read saved events. Use continue to edit, pause or resume to change scheduling, and delete only on explicit request. For a conversation event, run queues one execution now and stop stops the current execution and pauses its schedule. Use results for saved scheduled execution summaries across local conversations or run_ids for their full output. Results do not mark anything read. Runs inherit the source conversation’s project, model and permissions. Notification routing inherits the current message or an explicitly selected verified source_ref for a local request.', inputSchema: z.toJSONSchema(schema) },
       projectModelDefinition: (definition, scope) => !scope.canRecall ? definition : presentTool(definition, {
         actions: ['list', 'read', 'create', 'subscribe', 'continue', 'pause', 'resume', 'run', 'stop', 'delete'],
-        fields: ['action', 'eventId', 'topic', 'text', 'at', 'recurrence', 'reminderText', 'destination', 'source_ref',
+        fields: ['action', 'eventId', 'topic', 'text', 'at', 'recurrence', 'targetAt', 'expiresAt', 'reminderText', 'destination', 'source_ref',
           'include_archived', 'query', 'offset', 'limit', 'expected_revision'],
         description: 'Manage events by eventId. Use create with at for a one-time task, or subscribe with a stable topic and recurrence. List or read events; use continue to edit and preserve the current timing unless asked to change it. Pause or resume scheduling. For conversation events, run queues one execution now and stop stops the current run and pauses scheduling. Delete only on explicit request. Runs inherit the source model, project and permissions. Delivery inherits the current route, or use a verified source_ref for an explicitly requested bridge. For saved results, condition or session-hook triggers, custom presentation, or advanced execution settings, load get_tool_schema(name="assistant_event") and call_tool with the full arguments.',
       }),
@@ -765,6 +847,9 @@ export class AssistantEvents {
       execute: async ({ input, turn, sessionId, toolCall }) => {
         if (!turn || turn.request.metadata.agentRole === 'child' || turn.request.metadata.toolExecutionPolicy === 'none') throw Error('FRIENDS_IDENTITY_REQUIRED');
         const meta = turn.request.metadata;
+        if (hasTimingEdit(input) && (sessionId !== PERSONAL_ASSISTANT_SESSION || conversationJobId(input.eventId))) {
+          throw Error('targetAt and expiresAt require an Assistant clock event.');
+        }
         if (input.action === 'results') {
           if (!this.deps.conversationScheduler || sessionId === FRIENDS_SESSION || meta.automationRunId || meta.toolExecutionPolicy === 'web_restricted' ||
               meta.botSourceRef || Array.isArray(meta.botSourceRefs) && meta.botSourceRefs.length || input.source_ref || input.destination === 'external') {
@@ -809,7 +894,10 @@ export class AssistantEvents {
         const event = events.find(item => item.id === input.eventId);
         const creating = input.action === 'create' || input.action === 'subscribe';
         if (!creating && !event) throw Error('FRIENDS_EVENT_NOT_FOUND');
-        if (input.action === 'read' && event) return { ...event, ...this.scheduleReceipt(snapshot, event) };
+        if (input.action === 'read' && event) {
+          const { timeWindow: _anchor, ...details } = event;
+          return { ...details, ...this.scheduleReceipt(snapshot, event) };
+        }
         if (input.action === 'run' || input.action === 'stop' || input.time_zone || input.execution_mode || input.expected_revision !== undefined) {
           throw Error('This operation requires a conversation event.');
         }
@@ -830,6 +918,7 @@ export class AssistantEvents {
           return this.submit({ id, text: input.text, createdAt: previous?.createdAt ?? new Date(this.clock()).toISOString(),
             ...(input.action === 'continue' ? { relatesTo: event!.id } : {}) }, { route, at: input.at && new Date(input.at).toISOString(),
             presentation: input.presentation, recurrence: input.recurrence, trigger: input.trigger, reminderText: input.reminderText, title: input.topic,
+            targetAt: input.targetAt, expiresAt: input.expiresAt,
             here: input.destination === 'here' || (!ref && creating), scopedRoute: refs.length > 0, fromAssistant: true, sourceMessageId: source?.id, subscriptionTopic: input.action === 'subscribe' ? input.topic : undefined }, verified);
         }
         if (input.action === 'delete') {
@@ -900,6 +989,7 @@ export class AssistantEvents {
           if ((event.recurrence || event.trigger) && this.automaticActivation) throw Error('A local detector is already registered. Use watching for its next observation.');
           delete event.recurrence;
           this.setTrigger(event, input.trigger, verified);
+          configureEventWindow(state, event, input, this.clock());
           this.clearClock(state, event.id);
           this.armPredicate(state, event);
           if (state.active?.eventId !== event.id) event.status = 'watching';
@@ -915,6 +1005,7 @@ export class AssistantEvents {
           if (event.recurrence && this.automaticActivation) throw Error('The fixed recurrence is already managed locally. Use watching for this delivery.');
           this.registerRecurrence(event, input.recurrence);
           const detection = this.armRecurrence(state, event.id, input.recurrence);
+          configureEventWindow(state, event, input, this.clock());
           if (state.active?.eventId !== event.id) event.status = 'watching';
           this.touch(event);
           return { status: 'registered', detection, recurrence: event.recurrence };
@@ -924,11 +1015,13 @@ export class AssistantEvents {
         if (Date.parse(input.at) <= this.clock()) throw Error('FRIENDS_FUTURE_TIME_REQUIRED');
         const old = state.detections.find(d => d.eventId === event.id);
         if (old?.at === new Date(input.at).toISOString()) {
+          configureEventWindow(state, event, input, this.clock());
           if (state.active?.eventId !== event.id && event.status !== 'watching') { event.status = 'watching'; this.touch(event); }
           return { status: 'exists', detection: old };
         }
         const detection = { id: `detection-${randomUUID()}`, eventId: event.id, at: new Date(input.at).toISOString() };
         state.detections = [...state.detections.filter(d => d.eventId !== event.id), detection];
+        configureEventWindow(state, event, input, this.clock());
         if (state.active?.eventId !== event.id) event.status = 'watching';
         this.touch(event); return { status: 'registered', detection };
       });

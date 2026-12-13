@@ -3,6 +3,7 @@ import { returnedToolError } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 import type { ToolRegistry, ToolHandlerContext, ToolPermissionWaitObserver } from './toolRegistry.js';
 import type { RuntimeAsyncJobs } from './runtimeAsyncJobs.js';
+import type { ScriptReceiptObserver } from './toolResultProjection.js';
 import { ToolResourceScheduler } from './toolResourceScheduler.js';
 import { resolveToolReferenceName, unknownToolReferenceError } from './toolReferenceNames.js';
 import { toolScriptInputSchema as schema } from './toolScriptSchema.js';
@@ -18,13 +19,15 @@ export function registerToolScript(registry: ToolRegistry, jobs: RuntimeAsyncJob
     delegatesToolExecution: true, nestedCallable: false,
     decodeInput: value => schema.parse(value),
     execute: async context => {
-      return jobs.start(context, 'script', (signal, onHooks, onPermissionWait) => executeToolScript(context.input.code, context, registry, signal, onHooks, onPermissionWait));
+      return jobs.start(context, 'script', (signal, onHooks, onPermissionWait, onReceipt) =>
+        executeToolScript(context.input.code, context, registry, signal, onHooks, onPermissionWait, onReceipt));
     },
   });
 }
 
 /** QuickJS/WASM owns the guest heap. Never evaluate tool scripts in Node's realm. */
-export async function executeToolScript(code: string, context: ToolHandlerContext<unknown>, registry: ToolRegistry, signal: AbortSignal, onHooks?: (messages: string[], stop?: string) => void, onPermissionWait?: ToolPermissionWaitObserver) {
+export async function executeToolScript(code: string, context: ToolHandlerContext<unknown>, registry: ToolRegistry, signal: AbortSignal,
+  onHooks?: (messages: string[], stop?: string) => void, onPermissionWait?: ToolPermissionWaitObserver, onReceipt?: ScriptReceiptObserver) {
   const engine = await getQuickJS(); signal.throwIfAborted();
   const runtime = engine.newRuntime(); runtime.setMemoryLimit(32 * 1024 * 1024); runtime.setMaxStackSize(512 * 1024);
   const vm = runtime.newContext(), scheduler = new ToolResourceScheduler();
@@ -67,9 +70,14 @@ export async function executeToolScript(code: string, context: ToolHandlerContex
     const operation = (async () => {
       let envelope: unknown;
       try {
+        let observedError: ReturnType<typeof returnedToolError>;
         const result = await context.invokeTool(name, input, { signal: scopedSignal, record: true, onHooks, onPermissionWait: permissionWait,
+          onReceipt: (id, execution, error) => {
+            observedError = error;
+            onReceipt?.(target, id, execution, error);
+          },
           scheduling: { scheduler, resources } });
-        const error = returnedToolError(name, result);
+        const error = observedError ?? returnedToolError(name, result);
         if (error) {
           const failure = Object.assign(new Error(error.message), { code: error.code, details: error.details });
           const facts = toolFailureFacts(result);

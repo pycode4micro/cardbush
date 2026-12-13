@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { eventWindowSchema, eventTriggerTimeSchema, eventReceiptSchema, type EventTriggerTime, type EventReceipt } from '@cardbush/bush-protocol';
 import { eventPredicateSchema, eventPresentationSchema, eventRecurrenceSchema, friendEvidenceSchema, friendDeliveryRouteSchema, friendsWebhookReceiptSchema, type FriendsWebhookReceipt, assistantProfileSchema, type AssistantProfile, friendsProfileSchema, runtimeSessionTurnRequestSchema,
   type FriendsDetection, type FriendsProfile, type FriendsWorkEvent, type RuntimeSessionTurnRequest } from '@cardbush/bush-protocol';
 
@@ -15,7 +16,8 @@ const stateSchema = z.object({
     presentation: eventPresentationSchema.optional(),
     trigger: eventPredicateSchema.optional(), triggerMatched: z.boolean().optional(), currentInputId: id.optional(), reminderText: z.string().min(1).max(8000).optional(),
     triggerKey: z.string().max(256).optional(), collectorVersion: z.string().optional(), collectorFailures: z.int().nonnegative().optional(),
-    subscription: z.literal(true).optional(), recurrence: eventRecurrenceSchema.optional(), inputs: z.array(friendEvidenceSchema), deliveryRoute: friendDeliveryRouteSchema.optional(), status: z.enum(['queued', 'running', 'watching', 'waiting_user', 'completed', 'paused', 'failed']),
+    timeWindow: eventWindowSchema.optional(), receipts: z.array(eventReceiptSchema).optional(),
+    subscription: z.literal(true).optional(), recurrence: eventRecurrenceSchema.optional(), inputs: z.array(friendEvidenceSchema), deliveryRoute: friendDeliveryRouteSchema.optional(), status: z.enum(['queued', 'running', 'watching', 'waiting_user', 'completed', 'paused', 'failed', 'expired']),
     archived: z.boolean(), revision: z.number().int().positive(), createdAt: timestamp, updatedAt: timestamp,
     result: z.object({ text: z.string(), turnId: id, createdAt: timestamp }).optional(),
     decision: z.object({ disposition: z.enum(['completed', 'watching', 'waiting_user']), basis: z.string(),
@@ -23,9 +25,10 @@ const stateSchema = z.object({
     error: z.string().optional(), interruptedTurnId: id.optional(),
   })),
   detections: z.array(z.object({ id, eventId: id, at: timestamp })),
-  notifications: z.array(z.object({ eventId: id, turnId: id, text: z.string(), createdAt: timestamp })).optional(),
+  notifications: z.array(z.object({ eventId: id, turnId: id, text: z.string(), createdAt: timestamp, eventReceipt: eventReceiptSchema.optional() })).optional(),
   webhookReceipts: z.record(id, friendsWebhookReceiptSchema).optional(),
   signals: z.array(z.object({ id, eventId: id, kind: z.enum(['input', 'clock', 'predicate', 'startup', 'resume']), createdAt: timestamp,
+    timing: eventTriggerTimeSchema.optional(),
     observation: z.object({ nowMs: z.number(), kind: z.string(), toolName: z.string().optional(), status: z.string().optional(), evidence: z.string().max(4000).optional() }).optional() })),
   active: z.object({ eventId: id, turnId: id, signalIds: z.array(id) }).optional(),
 });
@@ -35,10 +38,11 @@ export interface FriendsState {
   discoveryStarted?: true;
   configuration?: { parent: RuntimeSessionTurnRequest; profile: FriendsProfile; assistant?: AssistantProfile; defaultRoute?: FriendsWorkEvent['deliveryRoute'] };
   events: FriendsWorkEvent[];
-  notifications?: Array<{ eventId: string; turnId: string; text: string; createdAt: string }>;
+  notifications?: Array<{ eventId: string; turnId: string; text: string; createdAt: string; eventReceipt?: EventReceipt }>;
   webhookReceipts?: Record<string, FriendsWebhookReceipt>;
   detections: FriendsDetection[];
   signals: Array<{ id: string; eventId: string; kind: 'input' | 'clock' | 'predicate' | 'startup' | 'resume'; createdAt: string;
+    timing?: EventTriggerTime;
     observation?: { nowMs: number; kind: string; toolName?: string; status?: string; evidence?: string } }>;
   active?: { eventId: string; turnId: string; signalIds: string[] };
 }

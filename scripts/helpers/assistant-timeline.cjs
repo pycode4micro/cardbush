@@ -98,5 +98,26 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
     assert.equal(ids.at(-1), 'text-report-late', 'new background reports follow journal order even when their timestamp goes backward');
     assert.equal(ids.at(-2), 'recent-19');
   }
-  console.log('Assistant timeline passed: timestamps, report append order, quick transcript grouping and narrow-window layout. Screenshots: '+directory);
+  await read(`{
+    const scheduledAt='2026-12-12T08:50:00.000Z', deliveredAt='2026-12-13T01:39:51.514Z';
+    const late={id:'late-clock',eventId:'match',role:'assistant',source:'page',visibility:'conversation',
+      content:'提醒：10 分钟后 17:00 开打 PGL Major 新加坡站半决赛 G2 vs NAVI。',createdAt:deliveredAt,
+      eventReceipt:{turnId:'late',scheduledAt,triggeredAt:deliveredAt,deliveredAt}};
+    const current=new Date().toISOString();
+    fixture.entries.push(late,{...late,id:'upcoming-clock',createdAt:current,content:'G2 vs NAVI',
+      eventReceipt:{turnId:'upcoming',scheduledAt:new Date(Date.now()-7*60000).toISOString(),
+        triggeredAt:current,deliveredAt:current,targetAt:new Date(Date.now()+165000).toISOString()}});
+  }void 0`);
+  for (const surface of ['.assistant-messages', '.quick-input-transcript']) {
+    const timing = surface + ' [data-message-id=late-clock] .assistant-event-timing[data-delayed=true]';
+    await until(`document.querySelector('${timing}')?.textContent.includes('补发于')`);
+    assert.deepEqual(await read(`Array.from(document.querySelectorAll('${timing} time'), n => n.dateTime)`),
+      ['2026-12-12T08:50:00.000Z', '2026-12-13T01:39:51.514Z']);
+    assert.ok(await read(`document.querySelector('${timing}').parentElement.textContent.includes('10 分钟后')`));
+    assert.ok(await read(`document.querySelector('${timing}').scrollWidth <= document.querySelector('${timing}').clientWidth`));
+    await until(`document.querySelector('${surface} [data-message-id=upcoming-clock] .assistant-event-timing span')?.textContent===new Intl.RelativeTimeFormat('zh').format(3,'minute')`);
+  }
+  await read("fixture.language('en');void 0");
+  await until("document.querySelector('.assistant-messages [data-message-id=late-clock] .assistant-event-timing')?.textContent.includes('Delivered late at')");
+  console.log('Assistant timeline passed: timestamps, reminder receipts, report append order, quick transcript grouping and narrow-window layout. Screenshots: '+directory);
 };

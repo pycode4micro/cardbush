@@ -78,6 +78,8 @@ async function run() {
         await until('document.querySelector("[data-profile-action=events]")');
         await read(`window.eventActions=[];window.testEvents=['first','second'].map(id=>({id,title:'Reminder '+id,status:'watching',subscription:id==='first',inputs:[]}));
           testEvents[0].recurrence={unit:'week',interval:1,startLocal:'2026-11-09T09:00',timeZone:'Asia/Shanghai'};
+          testEvents[0].receipts=[{turnId:'missed',scheduledAt:'2026-11-02T01:00:00Z',triggeredAt:'2026-11-02T01:14:00Z',
+            expiresAt:'2026-11-02T01:10:00Z',expiredAt:'2026-11-02T01:14:00Z'}];
           window.cardbushDesktop={...window.cardbushDesktop,runtime:{command:async request=>{
             const {kind,payload}=request.command;
             if(kind!=='runtime.friends')throw Error('No fixture for '+kind);
@@ -99,6 +101,10 @@ async function run() {
         const nextTrigger = await read('document.querySelector(".friends-event-details .friends-aside:nth-of-type(2)").textContent');
         assert.match(nextTrigger, /9:00/);
         assert.match(nextTrigger, /Asia\/Shanghai/);
+        const timing = '.friends-event-details .assistant-event-timing';
+        assert.match(await read(`document.querySelector('${timing}').textContent`), /已过期|Expired/);
+        assert.deepEqual(await read(`Array.from(document.querySelectorAll('${timing} time'), n=>n.dateTime)`),
+          ['2026-11-02T01:00:00Z','2026-11-02T01:14:00Z','2026-11-02T01:10:00Z','2026-11-02T01:14:00Z']);
         await read('document.querySelector(".event-actions [data-action=delete]").click();void 0');
         await until('document.querySelector(".confirm-action-dialog[open]")?.textContent.includes("Reminder first")');
         assert.deepEqual(await read('eventActions'), []);

@@ -5,6 +5,29 @@ const path = require('node:path');
 module.exports = async ({ read, until, fill, click, pause, win, directory }) => {
   await until('!!document.querySelector(".assistant-message-assistant h2")');
   const row = id => `.assistant-messages [data-message-id="${id}"]`;
+  const capture = async name => {
+    await read('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    fs.writeFileSync(path.join(directory, name), (await win.webContents.capturePage()).toPNG());
+  };
+  const menuActions = () => read('Array.from(document.querySelectorAll(".assistant-message-menu > button"), button => button.textContent)');
+  const checkDraft = async clipped => {
+    const bounds = await read(`(() => {
+      const quote = document.querySelector('.assistant-message-quote.is-draft');
+      const text = quote.querySelector('.assistant-quote-link > span > span');
+      const cancel = quote.querySelector('.assistant-quote-cancel');
+      const q = quote.getBoundingClientRect(), c = cancel.getBoundingClientRect();
+      const s = document.querySelector('.composer-surface').getBoundingClientRect();
+      return { height: q.height, width: q.width, left: q.left, start: s.left, fits: q.right <= s.right && q.bottom <= s.top,
+        textWidth: text.clientWidth, clipped: text.scrollWidth > text.clientWidth, ellipsis: getComputedStyle(text).textOverflow,
+        canCancel: cancel.contains(document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2)) };
+    })()`);
+    assert.ok(bounds.height <= 32 && bounds.width <= 360 && bounds.fits && bounds.canCancel, JSON.stringify(bounds));
+    assert.ok(Math.abs(bounds.left - bounds.start) < 1, JSON.stringify(bounds));
+    assert.ok(bounds.textWidth >= 36, 'keep the excerpt readable in narrow panes: ' + JSON.stringify(bounds));
+    assert.equal(bounds.clipped, clipped, JSON.stringify(bounds));
+    assert.equal(bounds.ellipsis, 'ellipsis');
+    return bounds.width;
+  };
   const open = async (id = 'p', selected = false) => {
     await read(`document.querySelector(${JSON.stringify(row(id))}).scrollIntoView({block:'center'});void 0`);
     await pause(180);
@@ -21,32 +44,47 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
     win.setSize(theme === 'dark' ? 1120 : 680, 800);
     await read(`fixture.theme(${JSON.stringify(theme)});void 0`); await pause(100);
     await open();
-    assert.equal(await read('document.activeElement.hasAttribute("data-menu-reply")'), true, 'keyboard focus starts on Reply after the menu is positioned');
+    assert.deepEqual(await menuActions(), ['引用', '复制']);
+    assert.equal(await read('document.activeElement.hasAttribute("data-menu-quote")'), true, 'keyboard focus starts on Quote after the menu is positioned');
     const box = await read(`(()=>{const r=document.querySelector('.assistant-message-menu').getBoundingClientRect();return {left:r.left,right:r.right,bottom:r.bottom,w:innerWidth,h:innerHeight}})()`);
     assert.ok(box.left>=0&&box.right<=box.w&&box.bottom<=box.h, JSON.stringify(box));
     assert.equal(await read('document.querySelectorAll(".assistant-menu-reactions [role=menuitemradio]").length'), 6);
-    fs.writeFileSync(path.join(directory, `message-menu-${theme}.png`), (await win.webContents.capturePage()).toPNG());
+    await capture(`message-menu-${theme}.png`);
     await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));void 0');
     await until('!document.querySelector(".assistant-message-menu")');
     assert.equal(await read('document.activeElement.matches(".assistant-message")'), true);
   }
   await open(); await action('messageBubble.copy');
   assert.equal(await read('fixture.copied'), await read('fixture.entries.find(entry=>entry.id==="p").content'));
+  await read('fixture.theme("dark");void 0');
   await fill('textarea', '保留我的草稿');
-  await open(); await action('assistantMessage.reply');
+  await open(); await action('assistantMessage.quote');
   await until('!!document.querySelector(".assistant-message-quote.is-draft")');
   assert.equal(await read('document.querySelector("textarea").value'), '保留我的草稿');
   assert.equal(await read('document.activeElement===document.querySelector("textarea")'), true);
+  const fullWidth = await checkDraft(true);
+  await capture('quote-multiline.png');
+  win.setSize(360, 800);
+  await until('innerWidth <= 360');
+  await checkDraft(true);
+  await capture('quote-narrow.png');
+  assert.equal(await read('document.querySelector(".is-draft .assistant-quote-link > span > span").textContent'), await read('fixture.entries.find(entry=>entry.id==="p").content'));
+  win.setSize(680, 800);
+  await until('innerWidth > 600');
+  await read('fixture.theme("bright");void 0');
   await click('.assistant-quote-cancel');
   assert.equal(await read('document.querySelector("textarea").value'), '保留我的草稿');
   await until('!document.querySelector(".assistant-message-quote.is-draft")');
   const selection = await read(`(()=>{const n=document.querySelector(${JSON.stringify(row('p') + ' .assistant-text-bubble p')}).firstChild,r=document.createRange();r.setStart(n,0);r.setEnd(n,4);window.getSelection().removeAllRanges();window.getSelection().addRange(r);return window.getSelection().toString()})()`);
   await open('p', true); await action('assistantMessage.copySelection');
   assert.equal(await read('fixture.copied'), selection);
-  await open('p', true); await action('assistantMessage.quoteSelection');
+  await open('p', true);
+  assert.deepEqual(await menuActions(), ['引用选中文字', '复制选中文字']);
+  await action('assistantMessage.quoteSelection');
   await until('!!document.querySelector(".assistant-message-quote.is-draft")');
+  assert.ok(await checkDraft(false) < fullWidth, 'short selections use only the space they need');
   assert.equal(await read('document.querySelector(".assistant-message-quote.is-draft .assistant-quote-link>span>span").textContent'), selection);
-  fs.writeFileSync(path.join(directory, 'quote-draft.png'), (await win.webContents.capturePage()).toPNG());
+  await capture('quote-draft.png');
   await click('.composer-tools .tool-chip');
   await read('Array.from(document.querySelectorAll(".composer-popover button")).find(button=>button.textContent.includes("文件和文件夹")).click();void 0');
   await until('!!document.querySelector(".composer-file-attachment")');
@@ -73,7 +111,7 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   assert.deepEqual(delivered.replyTo, { messageId: 'p', excerpt: selection });
   assert.equal(delivered.content, '保留我的草稿');
   await pause(450);
-  fs.writeFileSync(path.join(directory, 'quote-sent.png'), (await win.webContents.capturePage()).toPNG());
+  await capture('quote-sent.png');
   const quoteLink = row(delivered.id) + ' .assistant-quote-link';
   const locateRing = JSON.stringify(row('p') + ' .assistant-message-locator');
   const targetArticle = JSON.stringify(row('p') + ' article');
@@ -136,7 +174,7 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   await until('document.querySelector(".runtime-status-banner")?.textContent.includes("表情回应未保存")');
   assert.equal(await read('!!document.querySelector("[data-message-id=p] .assistant-message-reaction")'), false);
   await read('fixture.failReact=false;fixture.failSend=true;void 0');
-  await open('u'); await action('assistantMessage.reply');
+  await open('u'); await action('assistantMessage.quote');
   await fill('textarea', '需要重试的引用'); await click('.send-button[aria-label="发送"]');
   await until('!!document.querySelector(".assistant-message-retry")');
   assert.equal(await read('document.querySelector("textarea").value'), '需要重试的引用');
@@ -146,7 +184,7 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   await until('fixture.sent.length===2&&!document.querySelector(".assistant-message-retry")');
   assert.deepEqual(await read('fixture.entries.at(-1).replyTo'), { messageId: 'u' });
   assert.equal(await read('fixture.entries.filter(entry=>entry.content==="需要重试的引用").length'), 1);
-  await open('u'); await action('assistantMessage.reply');
+  await open('u'); await action('assistantMessage.quote');
   await fill('textarea', '失败后保留新草稿');
   await read('fixture.holdPrepare=true;fixture.failSend=true;fixture.releasePrepare=null;void 0');
   await click('.send-button[aria-label="发送"]'); await until('typeof fixture.releasePrepare==="function"');
@@ -156,7 +194,8 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   assert.equal(await read('!!document.querySelector(".assistant-message-quote.is-draft")'), false, 'a failed send does not attach its old quote to a later draft');
   await read('fixture.failSend=false;void 0');
   await open(); await read('fixture.language("en");void 0');
-  await until('document.querySelector(".assistant-message-menu")?.textContent.includes("Reply")');
+  await until('document.querySelector(".assistant-message-menu [data-menu-quote]")?.textContent==="Quote"');
+  assert.deepEqual(await menuActions(), ['Quote', 'Copy']);
   await read('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true,cancelable:true}));void 0');
   assert.equal(await read('document.activeElement.textContent'), 'Copy');
   await read('document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));void 0');
@@ -165,7 +204,7 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   await pause(180);
   await read(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}));void 0`);
   await until('!!document.querySelector(".assistant-message-menu")');
-  await click('.assistant-message-menu [data-menu-reply]'); await until('!!document.querySelector(".assistant-message-quote.is-draft")');
+  await click('.assistant-message-menu [data-menu-quote]'); await until('!!document.querySelector(".assistant-message-quote.is-draft")');
   await open();
   await read(`fixture.entries.push(...[
     {id:'assistant-exact',replyTo:{messageId:${JSON.stringify(delivered.id)},excerpt:'我的草稿'}},

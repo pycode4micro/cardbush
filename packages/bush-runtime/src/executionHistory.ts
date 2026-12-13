@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { projectCatalogPage } from './catalogPage.js';
+import { failureLocation, projectFailure } from './toolResultProjection.js';
 import { resolve, win32 } from 'node:path';
 import { agentToolActivity, toolExecutionError, type ToolExecutionRecord } from '@cardbush/bush-protocol';
 import type { ToolRegistry } from './toolRegistry.js';
@@ -9,7 +10,7 @@ import { executionHistoryResults, normalizeHistoryText, searchExecutionSummaries
 export { searchExecutionSummaries } from './executionHistorySearch.js';
 
 export const EXECUTION_HISTORY_TOOL = 'search_execution_history';
-export const EXECUTION_HISTORY_SUMMARY_VERSION = 6;
+export const EXECUTION_HISTORY_SUMMARY_VERSION = 7;
 export interface ExecutionHistoryEntry {
   summaryVersion?: number;
   id: string;
@@ -86,7 +87,15 @@ export function summarizeExecution(record: ToolExecutionRecord): ExecutionHistor
   const agent = agentToolActivity(record);
   if (agent?.action === 'run') add('agent', agent.name, 80);
   const error = toolExecutionError(record);
-  if (error) { add('error', error.code, 80); add('message', error.message, 180); }
+  if (error) {
+    const { code, details, message } = projectFailure(error, record.execution);
+    add('error', code, 80);
+    if (record.execution) {
+      for (const [key, value] of Object.entries(record.execution)) add(key, value);
+    }
+    for (const [key, value] of Object.entries(failureLocation(details))) add(key, value, 64);
+    add('message', message, 180);
+  }
   for (const fields of [result, plain(result?.structuredContent)]) {
     if (fields) for (const key of ['ok', 'success', 'isError', 'exitCode', 'exit_code', 'status']) add(key, fields[key], 60);
   }

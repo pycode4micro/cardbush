@@ -92,6 +92,51 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
   };
 }
 
+test('Assistant appends only changed search directories without extra model rounds or changing the prefix', async t => {
+  const original = [{ server: 'standby', description: 'Read documents' }];
+  const changed = [{ server: 'standby', description: 'Read revised documents' }];
+  let searches = 0;
+  const f = await fixture(t, { pluginSearch: () => ++searches === 3 ? changed : original });
+  const requests = await f.run(['*', 'secret', 'fixture', '*'].map((query, i) =>
+    [call(`search-${i}`, 'search_plugins', { mode: 'mcp', query })]),
+  { metadata: { ...f.parent().metadata, mcpCatalogUpdates: 'additions' }, permissionMode: 'all_free' });
+  assert.equal(searches, 4);
+  assert.equal(requests.length, 5, 'four searches and one final answer');
+  for (let i = 1; i < requests.length; i++) {
+    assert.deepEqual(requests[i].tools, requests[0].tools);
+    assert.deepEqual(requests[i].messages.slice(0, requests[i - 1].messages.length), requests[i - 1].messages);
+  }
+  const [first, next, revision, revert] = [0, 1, 2, 3].map(i => f.results.get(`search-${i}`));
+  assert.deepEqual(first.available_servers, original);
+  assert.ok(first.builtin_agents.length);
+  assert.equal(next.available_servers, undefined);
+  assert.equal(next.builtin_agents, undefined);
+  assert.deepEqual(next.unchanged_from, { available_servers: 'search-0', builtin_agents: 'search-0' });
+  assert.equal(next.query, 'secret');
+  assert.ok(next.matches.some(item => item.name === 'mcp__fixture__secret'));
+  assert.deepEqual(revision.available_servers, changed);
+  assert.deepEqual(revision.unchanged_from, { builtin_agents: 'search-0' });
+  assert.deepEqual(revert.available_servers, original);
+  assert.deepEqual(revert.unchanged_from, { builtin_agents: 'search-0' });
+});
+
+test('sibling searches observing different directories reference the original receipt, never each other', async t => {
+  const original = [{ server: 'docs', description: 'Document search' }];
+  const changed = [{ server: 'docs', description: 'Updated search' }];
+  let count = 0;
+  const f = await fixture(t, { pluginSearch: () => ++count === 2 ? changed : original });
+  const search = id => call(id, 'search_plugins', { mode: 'mcp', query: '*' });
+  const requests = await f.run([[search('base')], [search('changed'), search('same')], [search('later')]],
+    { metadata: { ...f.parent().metadata, mcpCatalogUpdates: 'additions' }, permissionMode: 'all_free' });
+  assert.equal(requests.length, 4);
+  assert.deepEqual(f.results.get('base').available_servers, original);
+  assert.deepEqual(f.results.get('changed').available_servers, changed);
+  for (const id of ['same', 'later']) {
+    assert.deepEqual(f.results.get(id).unchanged_from, { available_servers: 'base', builtin_agents: 'base' });
+    assert.equal(f.results.get(id).available_servers, undefined);
+  }
+});
+
 test('local Assistant uses unassigned assets and moves selected immutable versions into a new project', async t => {
   const cardBush = 'builtin.cardbush';
   let work = [];

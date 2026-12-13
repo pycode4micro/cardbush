@@ -4,7 +4,9 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { CacheChainTracker, FileSessionEventPersistence, InMemoryRuntimeHost, SessionStore, ToolRegistry, ToolExecutionCoordinator } from '../dist/index.js';
+import { CacheChainTracker, FileSessionEventPersistence, InMemoryRuntimeHost, SessionStore, ToolRegistry, ToolExecutionCoordinator,
+  InMemoryRuntimeEventLog, RuntimeToolLoop, ToolExecutionStore } from '../dist/index.js';
+import { configurePluginSearch, modelPluginSearchResult } from '../dist/pluginSearch.js';
 import { clearMcpDiscovery, modelToolDefinitions, registerMcpDiscovery, synchronizeMcpDiscovery as synchronize } from '../dist/mcpToolDiscovery.js';
 
 const synchronizeMcpDiscovery = (registry, request, messages) => {
@@ -125,6 +127,127 @@ test('a large archived schema becomes reusable only after all exact chunks are v
   changed.splice(2, 2); // Compaction removes one of the chunks; a background receipt is insufficient.
   synchronizeMcpDiscovery(registry, request, changed);
   assert.equal((await call(coordinator, request, 'call_tool', { name: toolName, arguments: {} })).kind, 'failed');
+});
+
+test('search directories use visible revisions, preserve native results and keep paging independent', async () => {
+  const registry = new ToolRegistry(), store = new ToolExecutionStore();
+  const servers = [{ server: 'docs', description: 'Docs' }], request = modelRequest(registry, { metadata: { desktopConversation: true } });
+  let standby = servers, loaded = false, catalogScope, unavailable, fail = false;
+  configurePluginSearch(registry, { mcp: async () => {
+    if (fail) throw Error('Discovery offline');
+    return { standby, catalogScope, unavailable, matches: ['first', 'second'].map(tool => ({ score: 1, card: {
+      name: 'mcp__docs__' + tool, kind: 'mcp', server: 'docs', tool, description: tool, loaded } })) };
+  } });
+  request.tools = [...registry.definitions(), { name: 'subagent' }];
+  const history = [];
+  let sequence = 0;
+  const search = async (args, contextMessages = history, scope = request) => {
+    const id = 'lookup-' + ++sequence;
+    const invocation = { protocol: 'bush.tool_call.v1', id, name: 'search_plugins', argumentsText: JSON.stringify(args) };
+    const { sessionId, turnId } = scope;
+    const loop = new RuntimeToolLoop({ registry, executionStore: store, eventLog: new InMemoryRuntimeEventLog(),
+      identity: { requestId: 'r', sessionId, turnId } });
+    const before = structuredClone(contextMessages);
+    const { messages } = await loop.execute([invocation], { round: sequence, assistantMessageId: 'a-' + id, request: scope, contextMessages });
+    assert.deepEqual(contextMessages, before);
+    const page = JSON.parse(messages[0].content);
+    assert.ok(Array.isArray(page.matches), JSON.stringify(page));
+    const raw = store.get(sessionId, turnId, id).result;
+    assert.equal(raw.directory_revisions, undefined);
+    assert.equal(raw.unchanged_from, undefined);
+    if (standby.length && !args.server && !fail) assert.deepEqual(raw.available_servers, standby);
+    contextMessages.push({ role: 'assistant', content: '', toolCalls: [invocation] }, ...messages);
+    return page;
+  };
+  const start = { mode: 'mcp', query: '*', limit: 1 };
+  const first = await search(start);
+  assert.deepEqual(first.available_servers, servers);
+  assert.ok(first.builtin_agents.length && first.next_cursor);
+  assert.equal(first.matches[0].loaded, false);
+  const raw = store.get(request.sessionId, request.turnId, 'lookup-1').result;
+  const priorPage = registry.projectModelPage('search_plugins', raw, 16000);
+  const atLimit = registry.projectModelPage('search_plugins', modelPluginSearchResult(raw, request, []), priorPage.length);
+  assert.equal(atLimit, priorPage, 'metadata cannot displace any result or cursor at the budget boundary');
+  const unstamped = [history[0], { ...history[1], content: atLimit }];
+  assert.deepEqual((await search(start, unstamped)).available_servers, servers);
+  loaded = true;
+  const next = await search({ cursor: first.next_cursor });
+  assert.deepEqual(next.unchanged_from, { available_servers: 'lookup-1', builtin_agents: 'lookup-1' });
+  assert.equal(next.available_servers, undefined);
+  assert.equal(next.builtin_agents, undefined);
+  assert.deepEqual(next.matches.map(item => [item.name, item.loaded]), [['mcp__docs__second', true]]);
+  assert.equal(next.more, false);
+  const prefix = structuredClone(history);
+  for (const missing of [prefix.slice(2), prefix.slice(1), [{ role: 'user', content: prefix[1].content }],
+    [{ ...prefix[0], toolCalls: [{ ...prefix[0].toolCalls[0], name: 'another_tool' }] }, prefix[1]]]) {
+    const refill = await search(start, missing);
+    assert.deepEqual(refill.available_servers, servers);
+    assert.deepEqual(refill.builtin_agents, first.builtin_agents);
+  }
+  const changed = structuredClone(prefix);
+  changed[1].content = JSON.stringify({ ...first, available_servers: [{ server: 'different' }] });
+  assert.deepEqual((await search(start, changed)).available_servers, servers);
+  assert.deepEqual((await search(start, structuredClone(prefix), { ...request, sessionId: 'fork' })).available_servers, servers);
+  assert.deepEqual((await search(start, structuredClone(prefix), { ...request, turnId: 'later' })).unchanged_from, next.unchanged_from);
+  assert.deepEqual((await search({ ...start, server: 'docs' })).matches, first.matches.map(item => ({ ...item, loaded: true })));
+  fail = true;
+  assert.deepEqual((await search({ query: '*', mode: 'all' })).unavailable_modes, ['mcp']);
+  fail = false;
+  unavailable = [{ server: 'other', code: 'offline' }];
+  const partial = await search(start);
+  assert.deepEqual(partial.unavailable_servers, unavailable);
+  assert.deepEqual(partial.unchanged_from, next.unchanged_from);
+  standby = [];
+  const removed = await search(start);
+  assert.deepEqual(removed.available_servers, []);
+  assert.deepEqual(removed.unchanged_from, { builtin_agents: 'lookup-1' });
+  standby = servers;
+  assert.deepEqual((await search(start)).available_servers, servers);
+  const restoredId = history.at(-1).toolCallId;
+  const reduced = await search(start, history, { ...request, tools: registry.definitions() });
+  assert.deepEqual(reduced.builtin_agents, []);
+  assert.deepEqual(reduced.unchanged_from, { available_servers: restoredId });
+  assert.deepEqual((await search(start)).builtin_agents, first.builtin_agents);
+  catalogScope = 'current_turn';
+  assert.deepEqual((await search(start)).available_servers, servers);
+  const scopedId = history.at(-1).toolCallId;
+  assert.deepEqual((await search(start)).unchanged_from, { available_servers: scopedId, builtin_agents: scopedId });
+  assert.deepEqual((await search(start, history, { ...request, turnId: 'later' })).available_servers, servers);
+});
+
+test('ordinary session reuses the directory across restart and sends exactly one request per planned step', async t => {
+  const root = await temp(t), requests = [], events = [];
+  const standby = [{ server: 'standby', description: 'Read a document' }];
+  for (const turn of ['first', 'next']) {
+    const persistence = new FileSessionEventPersistence({ root: join(root, 'sessions') });
+    const registry = new ToolRegistry(); registry.register(mcp());
+    let round = 0;
+    const host = new InMemoryRuntimeHost({ dataRoot: root, sessionStore: new SessionStore({ persistence }), toolRegistry: registry,
+      registerDefaultWorkspaceTools: false, preparePluginSearch: async () => standby, provider: { async *stream(request) {
+        requests.push(structuredClone(request));
+        const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
+        const search = ++round === 1;
+        if (search) yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: turn, nameDelta: 'search_plugins',
+          argumentsDelta: JSON.stringify({ mode: 'mcp', query: turn === 'first' ? 'docs' : 'lookup' }) };
+        else yield { ...base, sequence: 0, kind: 'text_delta', delta: 'done' };
+        yield { ...base, sequence: 1, kind: 'response_completed', finishReason: search ? 'tool_calls' : 'stop' };
+      } } });
+    try {
+      const req = sessionRequest(registry, turn, { mcpCatalogUpdates: 'additions', mcpToolDiscovery: true, environmentContext: true });
+      assert.equal((await host.runSessionTurn(req)).payload.status, 'completed');
+      assert.equal(round, 2);
+      events.push(...host.events('s', turn).filter(event => event.kind === 'cache_chain_observed'));
+    } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); persistence.close(); }
+  }
+  assert.equal(requests.length, 4);
+  assert.equal(events.length, 4);
+  assert.ok(events.every(event => !event.payload.frozenPrefixBreak && !event.payload.parametersChanged));
+  assert.ok(events[2].payload.prefixComparisonAvailable);
+  const pages = requests[3].messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
+  assert.deepEqual(pages[0].available_servers, standby);
+  assert.deepEqual(pages[1].unchanged_from, { available_servers: 'first' });
+  assert.equal(pages[1].available_servers, undefined);
+  assert.equal(pages[1].matches[0].name, toolName);
 });
 
 test('real host preserves cache chain and discovered tools across a durable session restart', async t => {

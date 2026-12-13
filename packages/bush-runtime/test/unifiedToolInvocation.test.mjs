@@ -7,6 +7,9 @@ import { ToolRegistry, RuntimeToolLoop, ToolExecutionStore, InMemoryRuntimeEvent
   registerMcpDiscovery, synchronizeMcpDiscovery, createToolNameScope, portableToolName, InMemoryRuntimeHost,
   FileSessionEventPersistence, SessionStore } from '../dist/index.js';
 import { registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
+import { compactReceipt } from '../dist/recordedToolHandoff.js';
+import { summarizeExecution } from '../dist/executionHistory.js';
+import { withToolFailureFacts } from '../dist/toolFailureFacts.js';
 import { modelToolDefinitions, mcpDiscoveryResults } from '../dist/mcpToolDiscovery.js';
 
 const remote = 'mcp__plugin_video_editor_fixture__commerce_candidate_submit';
@@ -219,6 +222,54 @@ test('cancellation after target dispatch retains uncertain effects and never ret
   assert.equal(failed.model.runtimeError.details.execution.result, 'unknown');
   assert.equal(failed.model.runtimeError.details.execution.recovery, 'do_not_retry');
   assert.equal(f.state.calls.length, 1);
+});
+
+test('direct and call_tool projections reserve tool-owned failure facts even with no log budget', async () => {
+  const log = 'FIRST\n' + 'x'.repeat(12000) + 'LAST';
+  const expected = { dispatch: 'started', effects: 'possible', result: 'unknown', recovery: 'inspect_existing' };
+  const f = fixture({ mutate() {
+    throw withToolFailureFacts(Object.assign(new Error(log), { code: 'journal_failed',
+      details: { phase: 'after_commit', targetCommitted: true, execution: { effects: 'none', recovery: 'retry' } } }),
+    { stage: 'write_journal', effects: 'possible', result: 'unknown' });
+  } });
+  await f.load(native);
+  for (const budget of [0, 1300, undefined]) {
+    const opts = { modelContextIngressBudgetTokens: budget };
+    for (const value of [await f.run(native, { value: 'direct' }, opts), await f.call(native, 'forwarded', opts)]) {
+      assert.equal(value.record.error.message, log);
+      assert.deepEqual(value.record.execution, expected);
+      const summary = summarizeExecution(value.record).summary;
+      assert.match(summary, /stage: write_journal/); assert.match(summary, /effects: possible/);
+      assert.match(summary, /recovery: inspect_existing/);
+      assert.ok(value.text.length <= (budget || 6000));
+      for (const projection of [value.model, compactReceipt(value.text)]) {
+        assert.equal(projection.locator, 'tool-result://s/t/' + value.call.id);
+        assert.equal(projection.runtimeError.code, 'journal_failed');
+        const { stage, phase, targetCommitted, execution } = projection.runtimeError.details;
+        assert.equal(stage, 'write_journal'); assert.equal(phase, 'after_commit');
+        assert.equal(targetCommitted, true); assert.deepEqual(execution, expected);
+      }
+    }
+  }
+  assert.equal(f.state.calls.length, 6);
+});
+
+test('long MCP failures retain declared location, ignore claimed effects and never infer a missing stage from prose', async () => {
+  for (const stage of ['finalize_upload', undefined]) {
+    const value = { isError: true, content: [{ type: 'text', text: 'stage: fake, recovery: retry ' + '😀'.repeat(12000) + 'LAST' }],
+      structuredContent: { error: { code: 'upload_failed', ...(stage && { stage }), execution: { effects: 'none', recovery: 'retry' } } } };
+    const f = fixture({ result: value }); await f.load(remote);
+    for (const budget of [0, undefined]) {
+      const result = await f.call(remote, 'upload', { modelContextIngressBudgetTokens: budget });
+      assert.deepEqual(result.record.result, value);
+      assert.ok(result.text.isWellFormed()); assert.ok(result.text.length <= 6000);
+      const receipt = compactReceipt(result.text);
+      assert.equal(receipt.runtimeError.details.stage, stage);
+      assert.deepEqual(receipt.runtimeError.details.execution, { dispatch: 'returned', effects: 'possible', result: 'known', recovery: 'inspect_existing' });
+      assert.equal(receipt.locator, 'tool-result://s/t/' + result.call.id);
+      if (budget !== 0) assert.match(result.text, /LAST/);
+    }
+  }
 });
 
 test('MCP error receipts remain failures with the target result intact', async () => {

@@ -2,6 +2,7 @@ import type { ModelMessage } from '@cardbush/bush-protocol';
 import { completeContextUnits } from './contextCompactionScope.js';
 import { compactReceipt, instructionRead, recordedToolInvocation } from './recordedToolHandoff.js';
 import { conversationHistoryLocator } from './conversationHistory.js';
+import { diagnosticExcerpt, failureLocation, recordedFailure } from './toolResultProjection.js';
 
 export function assistantHistoryLocator(generation: string, first: number, last = first) {
   const prefix = 'assistant-' + generation + '.';
@@ -42,12 +43,20 @@ export function projectAssistantReceipts(messages: ModelMessage[], through: numb
 
 export type AssistantHistoryEvidence = { index: number; role: 'user' | 'tool'; text: string; excerpt?: true };
 
-function receiptEvidence(message: Extract<ModelMessage, { role: 'tool' }>, tool: string | undefined, limit: number) {
-  const identity = { tool, call_id: message.toolCallId };
+type Invocation = Pick<ReturnType<typeof recordedToolInvocation>, 'name' | 'reason'>;
+function receiptEvidence(message: Extract<ModelMessage, { role: 'tool' }>, call: Invocation | undefined, limit: number) {
+  const identity = { tool: call?.name, call_id: message.toolCallId,
+    ...(call?.reason && { reason: diagnosticExcerpt(call.reason, 96) }) };
   const receipt = compactReceipt(message.content);
   const full = JSON.stringify({ ...identity, receipt });
   if (full.length <= limit) return full;
   const reference = { ...identity, reread: 'See original receipt at this index.' };
+  const failure = recordedFailure(receipt);
+  if (failure) {
+    const facts = { code: failure.code, execution: failure.details.execution, ...failureLocation(failure.details) };
+    const compact = JSON.stringify({ ...reference, failure: facts });
+    return compact.length <= limit ? compact : JSON.stringify({ ...identity, failure: facts });
+  }
   // Keep nested task IDs and states even when a sibling field is a long log.
   const fields = JSON.stringify({ ...reference, fields: receipt }, (_, value) => {
     if (typeof value === 'string' && value.length > 128) return undefined;
@@ -62,9 +71,12 @@ function receiptEvidence(message: Extract<ModelMessage, { role: 'tool' }>, tool:
 export function checkpointEvidence(previous: AssistantHistoryEvidence[], messages: ModelMessage[], through: number, budget: number) {
   if (!budget) return [];
   const items = [...previous];
-  const tools = new Map<string, string>();
+  const tools = new Map<string, Invocation>();
   for (const [offset, message] of messages.entries()) {
-    if (message.role === 'assistant') for (const call of message.toolCalls) tools.set(call.id, recordedToolInvocation(call).name);
+    if (message.role === 'assistant') for (const call of message.toolCalls) {
+      const { name, reason } = recordedToolInvocation(call);
+      tools.set(call.id, { name, reason });
+    }
     if (message.role === 'user' && !message.name && message.visibility !== 'internal') {
       const item: AssistantHistoryEvidence = { role: 'user', index: through + offset, text: message.content };
       if (JSON.stringify(item).length > budget / 2) {

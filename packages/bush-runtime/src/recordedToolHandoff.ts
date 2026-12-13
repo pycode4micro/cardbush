@@ -5,6 +5,7 @@ import { collectCheckpointSkillExcerpts } from './checkpointSkillEvidence.js';
 import { conversationHistoryLocator } from './conversationHistory.js';
 import { validatePreparedToolHandoff } from './preparedToolHandoff.js';
 import { isMemoryHistoryCall } from './memoryHistoryProjection.js';
+import { failurePreview, receiptExcerpt, recordedFailure } from './toolResultProjection.js';
 
 const maintenance = new Set(['summary_for_user', 'checkpoint_context']);
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -24,12 +25,6 @@ function failed(value: Record<string, unknown>): boolean {
 const payloadFields = new Set(['content', 'text', 'stdout', 'output', 'log', 'logs', 'routine_log',
   'body', 'code', 'diff', 'patch', 'html', 'markdown', 'preview']);
 const excerptChars = 1200;
-function excerpt(value: string) {
-  const head = value.slice(0, excerptChars / 2).replace(/[\uD800-\uDBFF]$/, '');
-  const tail = value.slice(-excerptChars / 2).replace(/^[\uDC00-\uDFFF]/, '');
-  return { excerpt: `${head}\n[… omitted; reread the original receipt …]\n${tail}`,
-    omitted_chars: value.length - head.length - tail.length, original_chars: value.length };
-}
 
 function compactValue(value: unknown, field = '', depth = 0, preserveText = false): unknown {
   if (depth > 20) return value; // Conservative, lossless fallback for deep metadata.
@@ -41,7 +36,7 @@ function compactValue(value: unknown, field = '', depth = 0, preserveText = fals
     if (nested !== undefined && nested !== null && typeof nested === 'object') {
       return { encoded_json: compactValue(nested, '', depth + 1) };
     }
-    return payloadFields.has(field) && value.length > excerptChars * 2 ? excerpt(value) : value;
+    return payloadFields.has(field) && value.length > excerptChars * 2 ? receiptExcerpt(value, excerptChars) : value;
   }
   if (Array.isArray(value)) return value.map(item => compactValue(item, field, depth + 1, preserveText));
   const object = record(value);
@@ -53,15 +48,28 @@ function compactValue(value: unknown, field = '', depth = 0, preserveText = fals
     compactValue(item, key, depth + 1, preserveText || failure)]));
 }
 
-/** Preserve structured terminal/file metadata and all diagnostic sections.
- * Unstructured text is not safe to classify as successful or to silently cut. */
+/** Peel only runtime envelopes. Native logs and legacy failures with no
+ * execution facts retain their existing conservative projection. */
 export function compactReceipt(content: string): unknown {
   const value = json(content);
-  if (value !== undefined) return compactValue(value);
   const boundary = content.indexOf('\n\n');
   const metadata = boundary >= 0 ? record(json(content.slice(0, boundary))) : undefined;
-  if (!metadata) return content;
   const body = content.slice(boundary + 2);
+  const header = record(value) ?? metadata;
+  const archived = header?.archived === true && typeof header.locator === 'string';
+  const wrappedText = archived && header.format === 'text' && boundary >= 0;
+  const failure = recordedFailure(wrappedText ? json(body.split('\n\n', 1)[0]!) : header);
+  if (failure) {
+    const envelope = { ...(archived && { archived: true, locator: header.locator, originalChars: header.originalChars }),
+      runtimeError: failure };
+    if (content.length > excerptChars * 2) {
+      const diagnostic = wrappedText ? body.slice(body.indexOf('\n\n') + 2) : metadata ? body : header?.preview;
+      return failurePreview({ ...envelope, truncated: true }, typeof diagnostic === 'string' ? diagnostic : content, 2000);
+    }
+    if (metadata) return { ...envelope, diagnostic: wrappedText ? body.slice(body.indexOf('\n\n') + 2) : body };
+  }
+  if (value !== undefined) return compactValue(value);
+  if (!metadata) return content;
   const sections = [...body.matchAll(/(?:^|\n\n)\[(stdout|stderr|content|text|output)\]\n/g)];
   if (!sections.length || sections[0]!.index !== 0) return content;
   return { metadata: compactValue(metadata), sections: sections.map((match, index) => ({
@@ -79,11 +87,19 @@ function sourceDigest(turn: CommittedTurn) {
   return createHash('sha256').update(JSON.stringify({ status: turn.status, checkpoint: turn.contextCheckpoint,
     messages: turn.messages.map(item => [item.messageId, visible(item.message)]) })).digest('hex');
 }
+function recordedReason(args?: Record<string, unknown>) {
+  if (typeof args?.reason === 'string') return args.reason;
+  if (typeof args?._display_title === 'string') return args._display_title;
+  const title = record(args?._display_title);
+  const label = title?.zh ?? title?.en;
+  return typeof label === 'string' ? label : undefined;
+}
+
 export function recordedToolInvocation(call: { name: string; argumentsText: string }) {
   const args = record(json(call.argumentsText));
   const name = call.name === 'call_tool' ? args?.name : call.name;
   const input = call.name === 'call_tool' ? record(args?.arguments) : args;
-  return { name: typeof name === 'string' ? name : call.name, input };
+  return { name: typeof name === 'string' ? name : call.name, input, reason: recordedReason(args) ?? recordedReason(input) };
 }
 export function instructionRead({ name, input }: ReturnType<typeof recordedToolInvocation>): boolean {
   return name === 'run_skill' || name === 'read_file' && typeof input?.path === 'string' &&
@@ -164,9 +180,7 @@ export function recordedToolHandoffMessages(turn: CommittedTurn, handoff: Record
     const entries = message.toolCalls.map(call => {
       const receipt = receipts.find(item => item.role === 'tool' && item.toolCallId === call.id)!;
       const args = record(json(call.argumentsText));
-      const title = record(args?._display_title);
-      const reason = typeof args?.reason === 'string' ? args.reason
-        : typeof args?._display_title === 'string' ? args._display_title : title?.zh ?? title?.en;
+      const reason = recordedReason(args) ?? (call.name === 'call_tool' ? recordedReason(record(args?.arguments)) : undefined);
       // This labels observations, never promotes a successful dispatch to task
       // success. Keep every receipt, including denied, failed and pending work.
       return { tool: call.name, call_id: call.id, ...(reason === undefined ? {} : { reason }),

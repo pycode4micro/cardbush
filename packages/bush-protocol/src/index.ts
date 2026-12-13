@@ -66,6 +66,7 @@ export * from './bridgePlugins.js';
 export * from './webhookTurnPolicy.js';
 export * from './childAgentAssignment.js';
 export * from './friends.js';
+export * from './eventTiming.js';
 
 export * from './fileTransfer.js';
 export * from './workerConnection.js';

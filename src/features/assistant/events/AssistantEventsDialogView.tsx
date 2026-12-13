@@ -21,7 +21,8 @@ export function AssistantEventsDialogView({ language, snapshot, event, draft, hi
   const createLabel = t('assistant.events.create');
   const submitLabel = event ? t('yourFriends.continue') : createLabel;
   const entries = snapshot?.events ?? [];
-  const eventActions: EventAction[] = event ? ['pause', 'resume', event.archived ? 'restore' : 'archive', 'delete'] : [];
+  const eventActions: EventAction[] = event ? [event.archived ? 'restore' : 'archive', 'delete'] : [];
+  if (event && event.status !== 'expired') eventActions.unshift('pause', 'resume');
   if (event?.conversationExecution) eventActions.unshift(['running', 'queued'].includes(event.status) ? 'stop' : 'run');
   const switchLabel = t('assistant.events.switch');
   const footer = <>

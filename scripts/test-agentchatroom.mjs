@@ -876,6 +876,12 @@ test('a real forked child joins, exchanges messages and stays finished after lat
         }
       } else if (request.turnId === 'dispatch' && round === 1) {
         name = 'subagent'; args = { prompt: 'Implement tests.', mode: 'fork' };
+      } else if (request.turnId === 'dispatch') {
+        // The fixture sends and reads as the parent during child rounds 3 and 5.
+        // Keep that participant active until the asynchronous exchange finishes.
+        const task = tasks.list('parent')[0];
+        assert.ok(task);
+        await tasks.waitForCompletion('parent', task.taskId, t.signal);
       }
       if (name) yield event(request, 0, 'tool_call_delta', { index: 0, toolCallId: `${request.turnId}-${round}`, nameDelta: name, argumentsDelta: JSON.stringify(args) });
       else yield event(request, 0, 'text_delta', { delta: 'Finished assigned work.' });

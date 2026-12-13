@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ToolRegistry, registerWorkspaceTools, RuntimeToolLoop, ToolExecutionStore, InMemoryRuntimeEventLog } from '../dist/index.js';
 import { TerminalCompletionNotifications } from '../dist/terminalCompletionNotifications.js';
+import { compactReceipt } from '../dist/recordedToolHandoff.js';
 
 test('terminal receipts distinguish nonzero exit and diagnostics without rewriting native results', () => {
   const registry = new ToolRegistry(); registerWorkspaceTools(registry);
@@ -38,6 +39,21 @@ async function projected(result, budget, count = 1) {
   const response = await loop.execute(calls, { round: 1, assistantMessageId: 'a', modelContextIngressBudgetTokens: budget });
   return { store, response, registry };
 }
+
+test('12k terminal failure projects through live and history budgets with no lost phases or effects', async () => {
+  const result = { state: 'exited', exitCode: 1, stdout: 'x'.repeat(12000), stderr: 'DIAGNOSTIC_END',
+    shellDiagnostic: { source: 'powershell', phase: 'command' } };
+  const { response, store } = await projected(result);
+  const live = response.messages[0].content;
+  const history = compactReceipt(live);
+  assert.ok(live.length <= 6000); assert.ok(JSON.stringify(history).length <= 2000);
+  assert.equal(history.locator, 'tool-result://s/t/call-0');
+  assert.equal(history.runtimeError.details.phase, 'command'); assert.equal(history.runtimeError.details.exitCode, 1);
+  assert.equal(history.runtimeError.details.execution.recovery, 'inspect_existing');
+  assert.deepEqual(history.runtimeError.details.execution, store.get('s', 't', 'call-0').execution);
+  assert.deepEqual(store.get('s', 't', 'call-0').result, result);
+  assert.match(history.preview, /DIAGNOSTIC_END/);
+});
 
 test('large terminal receipts keep exit status and diagnostic tails within single and shared budgets', async () => {
   const result = { terminalSessionId: 'fixture', state: 'exited', exitCode: 7, signal: null,
@@ -111,6 +127,9 @@ test('background completion uses the same diagnostic projection and archives ful
     risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false,
   } }, { terminalSessionId: 'fixture' });
   const notice = await delivery;
+  const header = JSON.parse(notice.content.split('\n')[1]);
+  assert.equal(header.runtimeError.details.execution.effects, 'possible');
+  assert.equal(header.runtimeError.details.execution.recovery, 'inspect_existing');
   assert.match(notice.content, /background failure details/);
   assert.match(notice.content, /"exitCode":1/); assert.ok(notice.content.length < 7000);
   assert.deepEqual(store.listByTool('s', 'terminal_completion')[0].result, result);

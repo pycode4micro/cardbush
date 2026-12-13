@@ -109,6 +109,23 @@ test('declared MCP failure ends renewal, reports failed and delivers its native 
   assert.match(delivered.content, /Page closed/);
 });
 
+test('background MCP completion reports tool-declared stage and locally observed execution ahead of long logs', async t => {
+  let attempts = 0;
+  const f = await fixture(() => {
+    attempts++;
+    return { isError: true, content: [{ type: 'text', text: 'x'.repeat(12000) + 'LAST' }],
+      structuredContent: { error: { code: 'cursor_closed', stage: 'read_page', execution: { effects: 'recorded' } } } };
+  });
+  t.after(() => f.jobs.endTurn('s', 't'));
+  await f.run('start_mcp_tool', { name: remoteName, arguments: {} });
+  const text = (await f.completions[0].promise).content;
+  const header = JSON.parse(text.split('\n')[1]);
+  assert.equal(header.runtimeError.details.stage, 'read_page');
+  assert.equal(header.runtimeError.details.execution.effects, 'none');
+  assert.equal(header.runtimeError.details.execution.dispatch, 'returned');
+  assert.equal(attempts, 1); assert.equal(f.completions.length, 1); assert.match(text, /LAST/);
+});
+
 test('a bounded wait yields to independent work without cancelling or duplicating the background call', async t => {
   let release, calls = 0, signal;
   const f = await fixture(context => { calls++; signal = context.signal; return new Promise(resolve => { release = resolve; }); });

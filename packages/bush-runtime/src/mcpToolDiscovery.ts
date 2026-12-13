@@ -1,7 +1,6 @@
 import { hasFixedChildCatalog } from './hostAgentContext.js';
 import { configurePluginSearch, type PluginPackageSource } from './pluginSearch.js';
 import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
-import { createHash } from 'node:crypto';
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { projectBuiltinDefinitions, synchronizeBuiltinSchemas } from './builtinToolDisclosure.js';
 import { searchLimitParameter, searchResultLimitSchema, toolDefinitionSchema, type McpDiscoveryIssue, type ModelMessage, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
@@ -12,7 +11,7 @@ import { withToolFailureFacts } from './toolFailureFacts.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
 import { presetAllows, presetToolRoute } from './registeredAgentPresets.js';
 import { DEFAULT_TOOL_RESULT_MAX_CHARS, fitToolResultPage } from './toolResultBudget.js';
-import { discoveryDescription } from './catalogPage.js';
+import { catalogRevision, discoveryDescription } from './catalogPage.js';
 import { resolveSearchResultLimit, type SearchResultLimitProvider } from './searchResultLimit.js';
 import { MCP_SEARCH_CURSOR_LIMIT, MCP_SEARCH_QUERY_LIMIT, mcpSearchFingerprint, rankMcpTools, readMcpSearchCursor, writeMcpSearchCursor, type McpSearchCursor } from './mcpToolSearch.js';
 
@@ -98,16 +97,10 @@ function selections(registry: ToolRegistry) {
   if (!value) { value = new Map(); selected.set(registry, value); }
   return value;
 }
-// Object key order is not a schema revision; array order remains significant.
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
-  if (value && typeof value === 'object') return '{' + Object.entries(value).filter(([, item]) => item !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, item]) => JSON.stringify(name) + ':' + canonical(item)).join(',') + '}';
-  return JSON.stringify(value) ?? 'null';
-}
 function revision(registry: ToolRegistry, definition: ToolDefinition): string {
   const registration = registry.resolve(definition.name)!;
-  return createHash('sha256').update(canonical({ definition, server: registration.mcpHook!.server,
-    tool: registration.mcpHook!.tool, scope: registration.sessionScope ?? null })).digest('hex');
+  return catalogRevision({ definition, server: registration.mcpHook!.server,
+    tool: registration.mcpHook!.tool, scope: registration.sessionScope ?? null });
 }
 function available(registry: ToolRegistry, request: ModelRequest, name: string, visible?: Set<string>): ToolDefinition | undefined {
   const registration = registry.resolve(name);
@@ -236,8 +229,7 @@ export function synchronizeMcpCatalog(registry: ToolRegistry, request: ModelRequ
     return registration.registrationOwner?.startsWith('extension:') || registration.registrationOwner === 'runtime_mcp' &&
       registration.mcpHook && registration.mcpHook.modelVisible !== false;
   });
-  const versions = (tools: ToolDefinition[]) => Object.fromEntries(tools.map(tool => [tool.name,
-    createHash('sha256').update(canonical(tool)).digest('hex')]));
+  const versions = (tools: ToolDefinition[]) => Object.fromEntries(tools.map(tool => [tool.name, catalogRevision(tool)]));
   const currentNames = new Set(current.map(tool => tool.name));
   const prior = catalogState(request.metadata.mcpLiveCatalogSnapshot, key(request)) ?? {
     identity: key(request), tools: versions(request.tools.filter(tool => currentNames.has(tool.name))), extensions: [],
