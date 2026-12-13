@@ -20,6 +20,71 @@ function fixture(nodes) {
 }
 const lines = result => result.text.split('\n').filter(line => line.startsWith('uid='));
 
+test('prose reads can collect split evidence past navigation and layout rows in one bounded snapshot', async () => {
+  const f = fixture([
+    ...Array.from({ length: 65 }, (_, i) => node(i + 1, 'link', 'Navigation ' + i)),
+    node(66, 'paragraph', '', [67, 68, 69]), node(67, 'StaticText', 'Reserved for documentation'),
+    node(68, 'StaticText', 'example.com'), node(69, 'StaticText', 'example.org'),
+    node(70, 'StaticText', 'Unavailable for registration or transfer'),
+  ]);
+  const page = await f.read(snapshotSchema.parse({ roles: ['StaticText'] }));
+  assert.equal(f.reads(), 1);
+  assert.equal(page.structured.hasMore, false);
+  assert.equal(page.structured.returned, 4);
+  assert.doesNotMatch(page.text, /Navigation/);
+  for (const evidence of ['documentation', 'example.com', 'example.org', 'registration or transfer']) {
+    assert.ok(page.text.includes(evidence));
+  }
+  const withLinks = await f.read({ roles: ['StaticText', 'link'] });
+  assert.match(withLinks.text, /Navigation/);
+  assert.equal(withLinks.structured.hasMore, true, 'link discovery keeps the normal page budget');
+  f.snapshots.clear('a');
+});
+
+test('prose stays in AX reading order across inline code, cursors and scoped full text', async () => {
+  const f = fixture([
+    node(1, 'RootWebArea', '', [2, 3]), node(2, 'paragraph', '', [4, 5, 6, 7, 8]), node(3, 'StaticText', 'Next paragraph'),
+    node(4, 'StaticText', 'Examples:'), node(5, 'code', '', [9]), node(6, 'StaticText', 'and'),
+    node(7, 'link', '', [10]), node(8, 'StaticText', 'cannot be registered or transferred'),
+    node(9, 'StaticText', 'example.com'), node(10, 'StaticText', 'example.org'),
+    node(11, 'StaticText', 'Detached', [11, 999]),
+  ]);
+  const ids = page => lines(page).map(line => Number(/^uid=cb_(\d+)/.exec(line)[1]));
+  const first = await f.read({ roles: ['StaticText'], limit: 5 });
+  assert.deepEqual(ids(first), [4, 9, 6, 10, 8]);
+  assert.equal(first.structured.returned, 5);
+  const tail = await f.read({ cursor: first.structured.nextCursor });
+  assert.deepEqual(ids(tail), [3, 11]);
+  assert.equal(f.reads(), 1);
+  const subtree = await f.read({ rootUid: 'cb_2', roles: ['statictext'], fullText: true });
+  assert.deepEqual(ids(subtree), ids(first));
+  assert.equal(subtree.structured.hasMore, false);
+  assert.deepEqual(ids(await f.read({ rootUid: 'cb_2' })), [2, 4, 5, 6, 7, 8, 9, 10], 'ordinary element lookup retains its order');
+  f.snapshots.clear('a');
+});
+
+test('link discovery, mixed roles and interactive paging keep the original first target', async () => {
+  const f = fixture([
+    node(1, 'RootWebArea', '', [2, 3]), node(2, 'paragraph', '', [4, 5, 6]),
+    node(3, 'link', 'footer', [7]), node(4, 'StaticText', 'first'), node(5, 'link', 'inline', [8]),
+    node(6, 'StaticText', 'last'), node(7, 'StaticText', 'footer text'), node(8, 'StaticText', 'inline text'),
+  ]);
+  const ids = page => lines(page).map(line => Number(/^uid=cb_(\d+)/.exec(line)[1]));
+  const roles = ['link', 'StaticText'];
+  assert.deepEqual(ids(await f.read({ roles })), [3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(ids(await f.read({ roles: ['link'] })), [3, 5]);
+  assert.deepEqual(ids(await f.read({ roles: ['StaticText'] })), [4, 8, 6, 7]);
+  assert.deepEqual(ids(await f.read({ rootUid: 'cb_1', fullText: true })), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(ids(await f.read({ rootUid: 'cb_1', fullText: true, roles })), [3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(ids(await f.read({ roles: ['StaticText'], inspectLimit: 1 })), [4, 6, 7, 8]);
+  for (const input of [{}, { rootUid: 'cb_1', fullText: true }]) {
+    const first = await f.read({ ...input, roles, interactiveOnly: true, limit: 1 });
+    assert.deepEqual(ids(first), [3]);
+    assert.deepEqual(ids(await f.read({ cursor: first.structured.nextCursor })), [5]);
+  }
+  f.snapshots.clear('a');
+});
+
 test('pagination is bounded, explicit reads repeat, and continuation does not fetch the whole tree again', async () => {
   const f = fixture(Array.from({ length: 250 }, (_, i) => node(i + 1, 'button', `Item ${i} ${'中'.repeat(80)}`)));
   const all = [];
@@ -233,7 +298,12 @@ test('MCP negotiation publishes the paging schema and transports text, cursor an
   try {
     await client.connect(clientTransport);
     const catalog = await client.listTools();
+    assert.deepEqual(catalog.tools.filter(t => t._meta?.['cardbush/entry_points'])
+      .map(t => [t.name, t._meta['cardbush/entry_points']]), [['new_page', ['new_page', 'take_snapshot']]]);
     const schema = catalog.tools.find(tool => tool.name === 'take_snapshot').inputSchema;
+    assert.match(schema.properties.roles.description, /StaticText/);
+    assert.match(schema.properties.roles.description, /link/);
+    assert.match(schema.properties.fullText.description, /rootUid/);
     assert.ok(schema.properties.cursor);
     assert.ok(schema.properties.fullText);
     assert.equal(schema.additionalProperties, false);

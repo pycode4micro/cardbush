@@ -48,6 +48,7 @@ import {
 } from "@cardbush/bush-protocol";
 import {
   localCommandExecutionChannel,
+  TOOL_SCHEMA_BATCH_LIMIT,
   type ToolHandlerContext,
   type ToolRegistration,
   ToolRegistry,
@@ -750,6 +751,7 @@ export class McpClientManager {
       return this.#useConnection(connection, operation);
     };
     const meta = tool.remote._meta ?? {};
+    const entryPoints = meta['cardbush/entry_points'];
     const desktopControl = this.#options.turnControlServers?.includes(connection.config.id) &&
       meta['cardbush/plugin_id'] === 'computer_use' && meta['cardbush/control_lifecycle'] === 'turn';
     const startControl = (context: Parameters<typeof mcpRequestMetadata>[0], input: Record<string, unknown>) => {
@@ -798,6 +800,10 @@ export class McpClientManager {
       mcpHook: {
         server: connection.config.id,
         tool: tool.remote.name,
+        ...(Array.isArray(entryPoints) && entryPoints.length <= TOOL_SCHEMA_BATCH_LIMIT && entryPoints.includes(tool.remote.name)
+          && entryPoints.every(name => typeof name === 'string') && {
+            entryPoints: entryPoints.map(name => ({ tool: name, runtimeName: runtimeToolName(connection.config.id, name) })),
+          }),
         readOnly: tool.remote.annotations?.readOnlyHint === true,
         modelVisible: !ui?.visibility || ui.visibility.includes('model'),
         appCallable: !fileOperation && !reader && (ui ? !ui.visibility || ui.visibility.includes('app') : meta['openai/outputTemplate'] ? meta['openai/widgetAccessible'] === true : true),

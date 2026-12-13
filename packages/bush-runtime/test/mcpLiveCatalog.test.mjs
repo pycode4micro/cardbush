@@ -1,12 +1,74 @@
 import { registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { InMemoryRuntimeHost, ToolRegistry, registerMcpDiscovery } from '../dist/index.js';
-import { synchronizeMcpCatalog, modelToolDefinitions, mcpToolWasDiscovered } from '../dist/mcpToolDiscovery.js';
+import { InMemoryRuntimeHost, RuntimeEnvironment, ToolRegistry, registerMcpDiscovery } from '../dist/index.js';
+import { synchronizeMcpCatalog, modelToolDefinitions, mcpToolWasDiscovered, projectMcpDiscoveryResult, synchronizeMcpDiscovery, mcpEntryPoints } from '../dist/mcpToolDiscovery.js';
 
 const manifest = { effect_kind: 'observation', operation: 'test', risk: 'low', owner: 'fixture', dispatch_scope: 'parent_session', mutating: false };
 const tool = (name, extra = {}) => ({ definition: { name, description: name, inputSchema: { type: 'object' } }, manifest,
   decodeInput: x => x, execute: () => ({ ok: true }), mcpHook: { server: 'added', tool: name, call: async () => ({}) }, ...extra });
+
+test('only declared MCP groups advertise names once, batch-load directly and reuse visible current schemas', async () => {
+  const env = new RuntimeEnvironment(), registry = new ToolRegistry();
+  assert.throws(() => env.register('mcpEntryPoints', () => ({})), /already owned/);
+  registerMcpDiscovery(registry, undefined, async () => assert.fail('entry points must not start plugins'));
+  registerBuiltinToolDisclosure(registry);
+  const entries = ['index', 'lookup'].map(name => tool('mcp__fixture__' + name,
+    { mcpHook: { server: 'fixture', tool: name, call: async () => ({}) } }));
+  registry.replaceOwned('runtime_mcp', entries);
+  const names = entries.map(entry => entry.definition.name);
+  const request = { sessionId: 's', turnId: 'cold', tools: registry.definitions(), metadata: { mcpToolDiscovery: true, mcpCatalogUpdates: 'additions' } };
+  const observe = (turn, history) => env.message(turn, history, undefined, mcpEntryPoints(registry, turn));
+  const without = await observe(request, []);
+  assert.doesNotMatch(without.content, /mcpEntryPoints|mcp__fixture__|browserPageTools/);
+  entries[0].mcpHook.entryPoints = entries.map(entry => ({ tool: entry.mcpHook.tool, runtimeName: entry.definition.name }));
+  registry.replaceOwned('runtime_mcp', entries);
+  const first = await observe(request, []);
+  const { observation, sections } = JSON.parse(first.content);
+  assert.deepEqual(sections.mcpEntryPoints.names, names);
+  assert.match(sections.mcpEntryPoints.guidance, /get_tool_schema/);
+  assert.equal(observation, JSON.parse(without.content).observation);
+  assert.deepEqual(JSON.parse((await observe(request, [without])).content).sections, { mcpEntryPoints: sections.mcpEntryPoints });
+  assert.doesNotMatch(first.content, /inputSchema/);
+  assert.equal(await observe(request, [first]), undefined);
+  const projected = modelToolDefinitions(registry, request);
+  assert.ok(!projected.some(t => names.includes(t.name)));
+  for (const missing of [...names, 'call_tool', 'get_tool_schema']) {
+    const limited = { ...request, tools: request.tools.filter(t => t.name !== missing) };
+    const removal = await observe(limited, [first]);
+    const update = JSON.parse(removal.content);
+    assert.equal(update.kind, 'update');
+    assert.equal(update.observation, undefined);
+    assert.deepEqual(update.sections, { mcpEntryPoints: null });
+    assert.equal(await observe(limited, [first, removal]), undefined);
+  }
+  for (const policy of [{ mcpToolDiscovery: false }, { toolExecutionPolicy: 'none' }, { toolExecutionPolicy: 'web_restricted' },
+    { mcpPluginDiscovery: false }, { pluginSearchModes: ['skill'] }, { agentRole: 'child', disabledTools: [names[1]] },
+    { pluginCommandDisallowedTools: [names[0]] }]) {
+    const limited = { ...request, metadata: { ...request.metadata, ...policy } };
+    assert.equal(JSON.parse((await observe(limited, [])).content).sections.mcpEntryPoints, undefined);
+  }
+  const load = registry.resolve('get_tool_schema');
+  const input = { names: sections.mcpEntryPoints.names };
+  const result = await load.execute({ sessionId: 's', input: load.decodeInput(input), turn: { request, contextMessages: [first] } });
+  assert.deepEqual(result.matches.map(m => m.name), names);
+  const messages = [first, { role: 'assistant', content: '', toolCalls: [{ id: 'load', name: 'get_tool_schema', argumentsText: JSON.stringify(input) }] },
+    { role: 'tool', toolCallId: 'load', content: projectMcpDiscoveryResult(JSON.stringify(result)) }];
+  const loaded = (turn, history) => {
+    synchronizeMcpDiscovery(registry, turn, history);
+    return names.filter(name => mcpToolWasDiscovered(registry, turn, name));
+  };
+  assert.deepEqual(loaded(request, [first]), [], 'a name alone cannot authorize execution');
+  assert.deepEqual(loaded(request, messages), names);
+  assert.deepEqual(modelToolDefinitions(registry, request), projected);
+  const warm = { ...request, turnId: 'warm', metadata: { mcpToolDiscovery: true } };
+  assert.deepEqual(loaded(warm, messages), names);
+  registry.replaceOwned('runtime_mcp', [entries[0], { ...entries[1], definition: { ...entries[1].definition, description: 'revised' } }]);
+  synchronizeMcpCatalog(registry, warm);
+  assert.deepEqual(loaded(warm, messages), [names[0]], 'only the changed definition needs reloading');
+  assert.deepEqual(loaded(warm, [first]), [], 'compaction can remove both schema receipts');
+  env.close();
+});
 
 test('discovery lists dormant plugins and loads only the selected server within the current scope', async () => {
   const registry = new ToolRegistry(), opened = [];

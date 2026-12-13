@@ -198,7 +198,7 @@ import { PluginTerminalHooks } from './pluginToolHooks.js';
 import { pluginCommandDeniesTool, registerPluginCommandTools, parsePluginCommandInvocation } from './pluginCommandTools.js';
 import { buildChildTurnRequest, resolveChildTurn } from './childTurn.js';
 import { pluginAgentTools, resolvePluginForkRole, PLUGIN_AGENT_DEFAULT_MAX_TURNS, PLUGIN_INVOCATION_MAX_DEPTH } from './pluginExtensions.js';
-import { registerMcpDiscovery, modelToolDefinitions, clearMcpDiscovery, synchronizeMcpDiscovery, synchronizeMcpCatalog } from './mcpToolDiscovery.js';
+import { registerMcpDiscovery, modelToolDefinitions, clearMcpDiscovery, synchronizeMcpDiscovery, synchronizeMcpCatalog, mcpEntryPoints } from './mcpToolDiscovery.js';
 import { createToolNameScope, type ToolNameScope } from './toolReferenceNames.js';
 import { registerBuiltinToolDisclosure } from './builtinToolDisclosure.js';
 import { toolDefinitionUsage } from './toolDefinitionUsage.js';
@@ -3113,7 +3113,7 @@ export class InMemoryRuntimeHost {
         const bufferApprovalText = approvalInputs.length > 0 && approvalInputs.every(id => id !== undefined);
 
         if (request.metadata.environmentContext === true && !compactionTransaction && !activeContextCompaction) {
-          const observation = await this.#environment.message(request, messages, input.signal);
+          const observation = await this.#environment.message(request, messages, input.signal, mcpEntryPoints(this.#toolRegistry, request));
           if (observation) {
             messages.push(observation);
             generatedMessages.push({ messageId: `environment_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message: observation });

@@ -19,11 +19,13 @@ export const snapshotSchema = z.object({
   ...pageTargetFields,
   rootUid: z.string().regex(/^cb_\d+$/).optional(),
   query: z.string().trim().min(1).max(200).optional(),
-  roles: z.array(z.string().trim().min(1).max(60)).min(1).max(10).optional(),
-  fullText: z.boolean().optional(),
+  roles: z.array(z.string().trim().min(1).max(60)).min(1).max(10).optional()
+    .describe('For prose or factual lookup, start with ["StaticText"] at the default limit. Include "link" for URLs or "heading" for section context. Omit roles for layout and controls.'),
+  fullText: z.boolean().optional().describe('Requires rootUid. Use for a truncated field in a specific subtree.'),
   interactiveOnly: z.boolean().optional(),
   inspectLimit: z.number().int().min(0).max(20).optional(),
-  limit: z.number().int().min(1).max(100).optional(),
+  limit: z.number().int().min(1).max(100).optional()
+    .describe('Omit for normal text reads (default 60 rows, also character-bounded). Small limits can split a paragraph across pages.'),
   cursor: z.string().max(200).optional(),
 }).strict().superRefine((input, ctx) => {
   validatePageTarget(input, ctx);
@@ -83,16 +85,16 @@ export class PageSnapshots {
       const result = object(await command('Accessibility.getFullAXTree'));
       const nodes = (Array.isArray(result.nodes) ? result.nodes : []).map(object);
       if (document !== await documentIdentity(command)) throw new BrowserConnectorError('snapshot_document_changed', 'The page navigated while reading its accessibility tree. Take a fresh snapshot.');
-      const selected = subtree(nodes, input.rootUid);
       const query = input.query?.toLocaleLowerCase(), roles = input.roles?.map(role => role.toLowerCase());
+      // fullText controls truncation only. An unfiltered subtree can still include controls.
+      const readingOrder = !input.interactiveOnly && !input.inspectLimit && roles?.every(role => role === 'statictext');
       const rows: Row[] = [];
       let bytes = 0, matchedNodes = 0, omittedNodes = 0, previewNodes = 0;
-      for (const node of nodes) {
-        if (selected && !selected.has(string(node.nodeId))) continue;
+      for (const node of snapshotNodes(nodes, input.rootUid, readingOrder)) {
         if (input.interactiveOnly && !interactiveCandidate(node)) continue;
+        if (roles && !roles.includes(field(node.role).toLowerCase())) continue;
         const preview = snapshotRows(node);
-        if (!preview.length || roles && !roles.includes(field(node.role).toLowerCase())
-          || query && ![field(node.name), field(node.value), field(node.description), field(node.role)].some(text => text.toLocaleLowerCase().includes(query))) continue;
+        if (!preview.length || query && ![field(node.name), field(node.value), field(node.description), field(node.role)].some(text => text.toLocaleLowerCase().includes(query))) continue;
         matchedNodes++;
         const nodeRows = input.fullText ? fullTextRows(node) : preview;
         let omitted = false;
@@ -196,21 +198,31 @@ async function documentIdentity(command: PageCommand) {
   return (await documentDetails(command)).identity;
 }
 
-function subtree(nodes: Record<string, unknown>[], uid?: string) {
-  if (!uid) return undefined;
-  const root = nodes.find(node => Number(node.backendDOMNodeId) === Number(uid.slice(3)));
-  if (!root) throw new BrowserConnectorError('snapshot_root_missing', `${uid} is not present in the accessibility tree. Take a fresh snapshot.`);
+// CDP can list siblings before descendants, separating inline links and code
+// from their surrounding sentence. Follow AX child order before paging prose.
+function snapshotNodes(nodes: Record<string, unknown>[], uid?: string, readingOrder = false) {
+  if (!uid && !readingOrder) return nodes;
+  const root = uid && nodes.find(node => Number(node.backendDOMNodeId) === Number(uid.slice(3)));
+  if (uid && !root) throw new BrowserConnectorError('snapshot_root_missing', `${uid} is not present in the accessibility tree. Take a fresh snapshot.`);
   const byId = new Map(nodes.map(node => [string(node.nodeId), node]));
-  const selected = new Set<string>();
-  const queue = [string(root.nodeId)];
-  for (let i = 0; i < queue.length; i++) {
-    const id = queue[i];
-    if (selected.has(id)) continue;
-    selected.add(id);
-    const childIds = byId.get(id)?.childIds;
-    if (Array.isArray(childIds)) queue.push(...childIds.map(string));
+  const visited = new Set<Record<string, unknown>>();
+  // Retain disconnected nodes in full captures, never outside a focused subtree.
+  for (const start of root ? [root] : nodes) {
+    if (visited.has(start)) continue;
+    const stack = [start];
+    while (stack.length) {
+      const node = stack.pop()!;
+      if (visited.has(node)) continue;
+      visited.add(node);
+      const children = node.childIds;
+      if (!Array.isArray(children)) continue;
+      for (let i = children.length - 1; i >= 0; i--) {
+        const child = byId.get(string(children[i]));
+        if (child) stack.push(child);
+      }
+    }
   }
-  return selected;
+  return readingOrder ? visited : nodes.filter(node => visited.has(node));
 }
 
 const interactiveRoles = new Set(['button','link','textbox','searchbox','combobox','checkbox','radio','switch','slider','spinbutton','tab','treeitem','menuitem','menuitemcheckbox','menuitemradio','option','listbox','scrollbar']);

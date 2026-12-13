@@ -1,0 +1,1 @@
+These are exact MCP tool names. Skip tool search for known names. Reuse current schemas in context. Batch only the missing or changed names you need in one get_tool_schema call, then follow the returned invocation instructions.

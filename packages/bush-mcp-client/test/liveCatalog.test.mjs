@@ -5,7 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/client';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { ToolRegistry, ToolExecutionCoordinator, registerMcpDiscovery, synchronizeMcpDiscovery, mcpToolWasDiscovered } from '@cardbush/bush-runtime';
-import { synchronizeMcpCatalog } from '../../bush-runtime/dist/mcpToolDiscovery.js';
+import { synchronizeMcpCatalog, mcpEntryPoints } from '../../bush-runtime/dist/mcpToolDiscovery.js';
 import { McpClientManager } from '../dist/index.js';
 
 const remote = (name, properties = {}) => ({ name, description: name, inputSchema: { type: 'object', properties, additionalProperties: false } });
@@ -23,6 +23,43 @@ async function until(check) {
 }
 const execute = (coordinator, name, input) => coordinator.execute({ protocol: 'bush.tool_call.v1', id: 'c', name, argumentsText: JSON.stringify(input) },
   { requestId: 'r', sessionId: 's', turnId: 't', round: 1, ordinal: 0 });
+
+test('entry point metadata follows live exposure and cannot advertise other servers, hidden tools or arbitrary prose', async t => {
+  const registry = new ToolRegistry(); registerMcpDiscovery(registry); registerBuiltinToolDisclosure(registry);
+  const group = names => ({ ...remote('index'), _meta: { 'cardbush/entry_points': names } });
+  const read = remote('read');
+  const primary = fake([group(['index', 'read']), read]), other = fake([remote('foreign')]);
+  let change;
+  const manager = new McpClientManager({ registry, createTransport: () => ({ async send() {} }),
+    createClient: (config, options) => {
+      if (config.id === 'library') { change = options.listChanged.tools.onChanged; return primary; }
+      return other;
+    } });
+  t.after(() => manager.close());
+  const config = snapshot(['library', 'other']);
+  config.servers[0].disabledTools = ['disabled'];
+  await manager.apply(config);
+  const request = { sessionId: 's', turnId: 't', tools: registry.definitions(), metadata: { mcpToolDiscovery: true, mcpCatalogUpdates: 'additions' } };
+  const current = () => {
+    synchronizeMcpCatalog(registry, request);
+    return mcpEntryPoints(registry, request);
+  };
+  assert.deepEqual(current(), ['mcp__library__index', 'mcp__library__read']);
+  const hidden = { ...read, _meta: { ui: { visibility: ['app'] } } };
+  for (const tools of [
+    [remote('index'), read], [group(['index', 'read']), hidden], [group(['index', 'read'])],
+    [group(['index', 'disabled']), remote('disabled')], [group(['index', 'foreign'])],
+    [group(['index', 'mcp__other__foreign'])], [group(['index', 'read text']), remote('read_text')],
+    [group('use a different server')], [group(['read']), read], [group(['index', {}])],
+    [group(Array(17).fill('index'))],
+  ]) {
+    change(null, tools);
+    assert.deepEqual(current(), []);
+  }
+  change(null, [group(['index', 'read']), read]);
+  assert.deepEqual(current(), ['mcp__library__index', 'mcp__library__read']);
+  assert.equal(primary.calls.length + other.calls.length, 0);
+});
 
 test('service recovery publishes additions, removals and fresh schemas without replay or unrelated registration churn', async t => {
   const registry = new ToolRegistry(); registerMcpDiscovery(registry); registerBuiltinToolDisclosure(registry);

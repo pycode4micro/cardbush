@@ -5,7 +5,7 @@ import type { ToolRegistry } from './toolRegistry.js';
 import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { resolveToolReferenceName, unknownToolReferenceError } from './toolReferenceNames.js';
-import { loadMcpToolSchema, mcpInvocationTarget, synchronizeMcpDiscovery } from './mcpToolDiscovery.js';
+import { loadMcpToolSchema, mcpInvocationTarget, synchronizeMcpDiscovery, TOOL_SCHEMA_BATCH_LIMIT } from './mcpToolDiscovery.js';
 import { presetAllows, presetToolRoute } from './registeredAgentPresets.js';
 
 const protocol = TOOL_SCHEMA_PROTOCOL;
@@ -113,7 +113,7 @@ function callableDefinition(registry: ToolRegistry, request: ModelRequest | unde
 export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
   const schema = z.object({
     name: z.string().min(1).optional(),
-    names: z.array(z.string().min(1)).min(1).max(16).optional(),
+    names: z.array(z.string().min(1)).min(1).max(TOOL_SCHEMA_BATCH_LIMIT).optional(),
     action: z.string().min(1).max(100).optional(),
   }).strict().refine(value => (value.name !== undefined) !== (value.names !== undefined), 'Provide name or names, not both.')
     .refine(value => !value.action || value.name !== undefined, 'An action requires one tool name.');

@@ -111,6 +111,8 @@ export interface ToolRegistration<TInput = unknown> {
   mcpHook?: {
     server: string;
     tool: string;
+    /** Server-local names recommended together for discovery. Grants no access. */
+    entryPoints?: readonly { tool: string; runtimeName: string }[];
     readOnly?: boolean;
     modelVisible?: boolean;
     appCallable?: boolean;

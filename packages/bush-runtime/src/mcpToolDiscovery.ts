@@ -9,6 +9,7 @@ import { MCP_HOST_CAPABILITIES } from './mcpHostCapabilities.js';
 import { resolveToolReferenceName, unknownToolReferenceError, wrongToolRouteError } from './toolReferenceNames.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
+import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 import { presetAllows, presetToolRoute } from './registeredAgentPresets.js';
 import { DEFAULT_TOOL_RESULT_MAX_CHARS, fitToolResultPage } from './toolResultBudget.js';
 import { catalogRevision, discoveryDescription } from './catalogPage.js';
@@ -16,6 +17,7 @@ import { resolveSearchResultLimit, type SearchResultLimitProvider } from './sear
 import { MCP_SEARCH_CURSOR_LIMIT, MCP_SEARCH_QUERY_LIMIT, mcpSearchFingerprint, rankMcpTools, readMcpSearchCursor, writeMcpSearchCursor, type McpSearchCursor } from './mcpToolSearch.js';
 
 export const MCP_DISCOVERY_PROTOCOL = 'bush.mcp_discovery.v1';
+export const TOOL_SCHEMA_BATCH_LIMIT = 16;
 export type PreparePluginSearch = (server?: string, signal?: AbortSignal) => Promise<Array<{ server: string; description: string; failure?: McpDiscoveryIssue }>>;
 function canOpenPluginServer(request: ModelRequest) {
   return request.metadata.mcpCatalogUpdates === 'additions' && request.metadata.mcpPluginDiscovery !== false &&
@@ -109,6 +111,34 @@ function available(registry: ToolRegistry, request: ModelRequest, name: string, 
     (registration.sessionScope && registration.sessionScope !== request.sessionId) ||
     !(visible ? visible.has(name) : request.tools.some(tool => tool.name === name))) return undefined;
   return registration.definition;
+}
+
+/** Resolve complete groups against this turn's live catalog. No server lookup,
+ * schema load or plugin-supplied prose enters the environment. */
+export function mcpEntryPoints(registry: ToolRegistry, request: ModelRequest): string[] {
+  const meta = request.metadata;
+  if (meta.mcpToolDiscovery !== true || meta.mcpPluginDiscovery === false ||
+      meta.toolExecutionPolicy === 'none' || meta.toolExecutionPolicy === 'web_restricted' ||
+      (Array.isArray(meta.pluginSearchModes) && !meta.pluginSearchModes.includes('mcp'))) return [];
+  const visible = new Set(request.tools.map(tool => tool.name));
+  const allowed = (name: string) => {
+    const tool = registry.resolve(name);
+    return tool && visible.has(name) && !childAgentToolDenial(request, tool) && !pluginCommandDeniesTool(request, name);
+  };
+  if (!allowed('get_tool_schema') || !allowed('call_tool')) return [];
+  const names = new Set<string>();
+  for (const name of visible) {
+    const hook = registry.resolve(name)?.mcpHook;
+    if (!hook?.entryPoints?.length || names.size + hook.entryPoints.length > TOOL_SCHEMA_BATCH_LIMIT) continue;
+    if (!hook.entryPoints.every(({ runtimeName, tool }) => {
+      const peer = registry.resolve(runtimeName)?.mcpHook;
+      return peer?.server === hook.server && peer.tool === tool && allowed(runtimeName) &&
+        available(registry, request, runtimeName, visible);
+    })) continue;
+    for (const entry of hook.entryPoints) names.add(entry.runtimeName);
+    if (names.size === TOOL_SCHEMA_BATCH_LIMIT) break;
+  }
+  return [...names];
 }
 
 /** MCP definitions use the same receipt as native definitions. */

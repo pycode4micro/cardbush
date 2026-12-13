@@ -323,6 +323,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     z.object({ url: z.string().url().optional(), background: z.boolean().default(true),
       reuseExisting: z.boolean().optional().describe('CardBush only. Set false when a separate page must be retained alongside existing pages.') }),
     false,
+    { entryPoints: ['new_page', 'take_snapshot'] },
   ), async (input, context) => withToolResult(async () => {
     const scope = scopeFromContext(context);
     const url = input.url ?? DEFAULT_BROWSER_START_PAGE;
@@ -346,7 +347,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     'Close the selected browser tab, or a tab specified by pageId.',
     z.object({ pageId: z.number().int().nonnegative().optional() }),
     false,
-    true,
+    { destructive: true },
   ), async (input, context) => withToolResult(async () => {
     const target = input.pageId ?? await pageId(context);
     const result = record(await request('tabs.close', { tabId: target }, context));
@@ -713,7 +714,7 @@ function toolDefinition<T extends z.ZodRawShape>(
   description: string,
   inputSchema: z.ZodObject<T>,
   readOnly: boolean,
-  destructive = false,
+  options: { destructive?: boolean; entryPoints?: string[] } = {},
 ) {
   return {
     title,
@@ -722,11 +723,11 @@ function toolDefinition<T extends z.ZodRawShape>(
     annotations: {
       title,
       readOnlyHint: readOnly,
-      destructiveHint: destructive,
+      destructiveHint: options.destructive ?? false,
       idempotentHint: readOnly,
       openWorldHint: true,
     },
-    _meta: { 'cardbush/plugin_id': 'chrome' },
+    _meta: { 'cardbush/plugin_id': 'chrome', ...(options.entryPoints && { 'cardbush/entry_points': options.entryPoints }) },
   };
 }
 
