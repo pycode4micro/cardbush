@@ -18,8 +18,24 @@ async function run() {
   const { BrowserUseRouter, startBrowserUseHost } = await import('../dist-electron/browserUseHost.mjs');
   const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
   let stalledRequests=0;
+  const imageResponses = new Map();
   fixture=http.createServer((req,res)=>{
     if (req.url==='/stalled') { stalledRequests++; return; }
+    if (req.url==='/redirect-to-article') {
+      res.writeHead(302,{Location:'/article/open'});res.end();return;
+    }
+    if (req.url.startsWith('/image/')) {
+      res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store'});
+      res.flushHeaders();
+      imageResponses.set(req.url,res);
+      return;
+    }
+    if (req.url==='/article/open'||req.url==='/article/navigate') {
+      const slug=req.url.slice('/article/'.length);
+      res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'});
+      res.end(`<title>Readable article</title><p>Document evidence ${slug}</p><img src="/image/${slug}">`);
+      return;
+    }
     const markers = {
       '/source-a': 'Unique evidence from Alpha',
       '/source-b': 'Unique evidence from Beta',
@@ -456,6 +472,44 @@ async function run() {
   success(await call('close_page',{pageId:otherPage.id},research));
   const slowScope='slow-navigation';
   await router.request('browser.select',{scopeId:slowScope,connectionId:'cardbush'});
+  // The server only releases the image AFTER the tool and snapshot have both
+  // returned. Waiting for the load event or stopping the guest cannot pass.
+  const article=success(await call('new_page',{url:url+'redirect-to-article'},slowScope));
+  assert.equal(article.requestedUrl,url+'redirect-to-article');
+  const guestId=article.id;
+  const articleGuest=webContents.fromId(guestId);
+  for (const slug of ['open','navigate']) {
+    const target=url+'article/'+slug;
+    const page=slug==='open'?article:success(await call('navigate_page',{
+      pageId:guestId,expectedUrl:article.currentUrl,url:target},slowScope));
+    assert.equal(page.id,guestId);
+    assert.equal(page.currentUrl,target);
+    assert.equal(page.phase,'dom_ready');
+    assert.equal(page.loading,true);
+    assert.equal(page.reusable,true);
+    const args={pageId:guestId,expectedUrl:target};
+    const snap=await call('take_snapshot',{...args,roles:['StaticText']},slowScope);
+    assert.equal(success(snap).url,target);
+    assert.ok(snap.content[0].text.includes('Document evidence '+slug));
+    failure(await call('take_snapshot',{...args,expectedUrl:article.requestedUrl},slowScope),'browser_target_changed');
+    assert.equal(success(await call('navigate_page',{...args,url:target},slowScope)).phase,'dom_ready');
+    assert.equal(articleGuest.isLoadingMainFrame(),true);
+    await until(()=>imageResponses.has('/image/'+slug),'The image was never requested');
+    const image=imageResponses.get('/image/'+slug);
+    assert.equal(image.destroyed,false,'early return must not cancel assets');
+    image.end('<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"/>');
+    await until(()=>!articleGuest.isLoadingMainFrame(),'The image did not finish in the background');
+    assert.equal(await articleGuest.executeJavaScript('document.images[0].naturalWidth'),3);
+  }
+  const anchor=url+'article/navigate#details';
+  assert.equal(success(await call('navigate_page',{pageId:guestId,url:anchor},slowScope)).currentUrl,anchor);
+  assert.equal(success(await call('navigate_page',{pageId:guestId,type:'back'},slowScope)).currentUrl,url+'article/navigate');
+  assert.equal(success(await call('navigate_page',{pageId:guestId,type:'back'},slowScope)).currentUrl,article.currentUrl);
+  assert.equal(success(await call('navigate_page',{pageId:guestId,type:'forward'},slowScope)).currentUrl,url+'article/navigate');
+  const reloaded=success(await call('navigate_page',{pageId:guestId,type:'reload',ignoreCache:true},slowScope));
+  assert.equal(reloaded.phase,'dom_ready');
+  assert.equal(reloaded.currentUrl,url+'article/navigate');
+  success(await call('close_page',{pageId:guestId},slowScope));
   let slowPage;
   await assert.rejects(router.request('tabs.create',{scopeId:slowScope,url:url+'stalled'},{timeoutMs:700}),error=>{
     const state=error.details;
@@ -471,8 +525,9 @@ async function run() {
   assert.deepEqual(recovered.pages.map(page=>[page.id,page.tabId,page.url]),[[slowPage.id,slowPage.tabId,slowPage.url]]);
   const navigated=success(await call('navigate_page',{url:url+'recovered'},slowScope));
   assert.equal(navigated.id,slowPage.id);
-  assert.equal(navigated.phase,'loaded');
+  assert.equal(navigated.phase,navigated.loading?'dom_ready':'loaded');
   assert.equal(navigated.currentUrl,url+'recovered');
+  await until(()=>!webContents.fromId(slowPage.id).isLoadingMainFrame(),'Recovery must finish without cancelling the document');
   assert.equal(success(await call('navigate_page',{url:url+'recovered'},slowScope)).phase,'already_at_url');
   await assert.rejects(router.request('tabs.navigate',{scopeId:slowScope,tabId:slowPage.id,action:'url',url:url+'stalled'},
     {timeoutMs:700}),error=>error.code==='cardbush_browser_timeout'&&error.details.pageId===slowPage.id

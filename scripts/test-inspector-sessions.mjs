@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import ts from 'typescript';
 import * as bushProtocol from '@cardbush/bush-protocol';
@@ -297,9 +298,12 @@ for (const parentSelected of [true, false]) test(`browser actions belong to the 
       ? { type: 'close', ids: new Set([action.tabId]) } : { type: 'activate', id: action.tabId });
     if (action.action === 'open') {
       let currentUrl = action.url;
-      const guest = { id: ++nextId, tabId: action.tabId, hostWebContents: owner, isDestroyed: () => false, getType: () => 'webview', getURL: () => currentUrl,
-        loadURL: async url => { currentUrl = url; },
-        getTitle: () => 'Background', once() {}, debugger: { isAttached: () => false } };
+      const guest = Object.assign(new EventEmitter(), { id: ++nextId, tabId: action.tabId, hostWebContents: owner, isDestroyed: () => false, getType: () => 'webview', getURL: () => currentUrl,
+        async loadURL(url) {
+          this.emit('did-start-navigation', { url, isMainFrame: true });
+          currentUrl = url; this.emit('did-navigate', {}, url); this.emit('dom-ready'); this.emit('did-finish-load');
+        },
+        getTitle: () => 'Background', isLoadingMainFrame: () => false, debugger: { isAttached: () => false } });
       guests.set(guest.id, guest); browser.register(owner, { tabId: action.tabId, guestWebContentsId: guest.id });
     }
     if (action.requestId) browser.acknowledge(owner.id, { requestId: action.requestId, pages: (action.tabIds ?? [action.tabId]).map(tabId => {

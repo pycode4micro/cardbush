@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
+import { browserNavigation } from './browserNavigation';
 
 type Reference = { tabId: string; pageId?: string; url?: string };
 type Entry = { tabId: string; ownerId: number; guestId: number; targetKey: string };
@@ -127,6 +128,7 @@ export class IntegratedBrowser {
     const guest = this.options.getContents(input.guestWebContentsId);
     if (!guest || guest.isDestroyed() || guest.hostWebContents?.id !== owner.id || owner.isDestroyed() || guest.getType() !== 'webview') unavailable('This page does not belong to the requesting CardBush window.');
     pageUrl(guest.getURL());
+    browserNavigation(guest);
     const key = this.key(owner.id, input.tabId);
     const previous = this.entries.get(key);
     if (previous?.guestId === guest.id) return;
@@ -252,19 +254,19 @@ export class IntegratedBrowser {
       loading: guest.isLoadingMainFrame?.() ?? false,
       selected: entry.tabId === scope.selected, browser: 'cardbush', targetKey: entry.targetKey };
   }
-  private async navigateTo(scopeId: string, scope: Scope, entry: Entry, requestedUrl: string, signal?: AbortSignal) {
+  private async navigateTo(scopeId: string, scope: Scope, entry: Entry, requestedUrl: string, signal?: AbortSignal, dispatch?: () => void) {
     const guest = this.guest(entry);
-    let phase = 'loading';
+    const navigation = browserNavigation(guest);
+    const targetKey = entry.targetKey;
+    let confirming = false;
     try {
-      signal?.throwIfAborted();
-      if (guest.getURL() === requestedUrl) {
-        phase = guest.isLoadingMainFrame?.() ? 'loading' : 'already_at_url';
-      } else {
-        await abortable(guest.loadURL(requestedUrl), signal, () => guest.stop());
-        phase = 'loaded';
-      }
+      const confirm = await navigation.open(requestedUrl, dispatch, signal);
+      confirming = true;
       const [presentation] = await this.inspect(scopeId, scope, [entry], signal);
       this.requirePresented(entry, presentation);
+      if (targetKey !== entry.targetKey || scope.entries.get(entry.tabId) !== entry || this.guest(entry) !== guest)
+        unavailable('The tab was replaced while confirming navigation.', 'browser_target_changed');
+      const phase = confirm();
       const page = this.page(entry, scope, presentation);
       return { ...page, currentUrl: page.url, requestedUrl, phase, reusable: true };
     } catch (error) {
@@ -272,9 +274,13 @@ export class IntegratedBrowser {
       const code = 'code' in error && typeof error.code === 'string' ? error.code : 'cardbush_navigation_failed';
       let page;
       try { page = this.page(entry, scope); } catch { /* The tab may have been closed during navigation. */ }
+      let phase = page?.loading ? 'loading' : 'navigation_interrupted';
+      if (!page) phase = 'tab_unavailable';
+      else if (code === 'browser_target_changed') phase = 'navigation_interrupted';
+      else if (confirming) phase = 'presentation_unconfirmed';
+      else if (navigation.committed) phase = 'committed';
       unavailable(error.message, code, {
-        tabId: entry.tabId, requestedUrl, phase: !page ? 'tab_unavailable' : phase === 'loading'
-          ? (page.loading ? 'loading' : 'navigation_interrupted') : 'presentation_unconfirmed',
+        tabId: entry.tabId, requestedUrl, phase,
         reusable: !!page, ...(page ? { pageId: page.id, currentUrl: page.url, page } : {}),
       });
     }
@@ -413,12 +419,17 @@ export class IntegratedBrowser {
     }
     if (method === 'tabs.navigate') {
       if (params.action === 'url') return this.navigateTo(scopeId, scope, entry, pageUrl(params.url), signal);
-      else if (params.action === 'back') { if (guest.navigationHistory.canGoBack()) guest.navigationHistory.goBack(); }
-      else if (params.action === 'forward') { if (guest.navigationHistory.canGoForward()) guest.navigationHistory.goForward(); }
-      else if (params.action === 'reload') { if (params.ignoreCache) guest.reloadIgnoringCache(); else guest.reload(); }
-      else throw new Error('Unsupported navigation action.');
-      const [presentation] = await this.inspect(scopeId, scope, [entry], signal);
-      return this.page(entry, scope, presentation);
+      if (params.action === 'reload') return this.navigateTo(scopeId, scope, entry, guest.getURL(), signal,
+        () => params.ignoreCache ? guest.reloadIgnoringCache() : guest.reload());
+      if (params.action !== 'back' && params.action !== 'forward') throw new Error('Unsupported navigation action.');
+      const history = guest.navigationHistory, back = params.action === 'back';
+      if (!(back ? history.canGoBack() : history.canGoForward())) {
+        const [presentation] = await this.inspect(scopeId, scope, [entry], signal);
+        return this.page(entry, scope, presentation);
+      }
+      const target = history.getEntryAtIndex(history.getActiveIndex() + (back ? -1 : 1));
+      if (!target) unavailable('The requested history entry changed. List pages before retrying.', 'browser_target_changed');
+      return this.navigateTo(scopeId, scope, entry, pageUrl(target.url), signal, () => back ? history.goBack() : history.goForward());
     }
     if (method === 'debugger.command') {
       const command = String(params.command ?? '');

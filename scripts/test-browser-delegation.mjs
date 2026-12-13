@@ -1,28 +1,36 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import ts from 'typescript';
 
-const exports = {};
-const code = ts.transpileModule(readFileSync('electron/integratedBrowser.ts', 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-new Function('exports', 'require', code)(exports, createRequire(import.meta.url));
-const { IntegratedBrowser } = exports;
+function load(file) {
+  const exports = {}, require = createRequire(import.meta.url);
+  const code = ts.transpileModule(readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  new Function('exports', 'require', code)(exports, name =>
+    name.startsWith('./') ? load('electron/' + name.slice(2) + '.ts') : require(name));
+  return exports;
+}
+const { IntegratedBrowser } = load('electron/integratedBrowser.ts');
 
 function fixture({ autoAck = true, actionTimeoutMs, ownerVisible, presentation = page => page } = {}) {
   const owners = [11, 22].map(id => ({ id, isDestroyed: () => false })), guests = new Map();
   const actions = [];
   let nextId = 100;
   function register(tabId, owner = owners[0], url = 'https://example.com/') {
-    const destroyed = [];
-    const guest = { id: ++nextId, tabId, hostWebContents: owner, closed: false,
+    const guest = Object.assign(new EventEmitter(), { id: ++nextId, tabId, hostWebContents: owner, closed: false,
       isDestroyed() { return this.closed; }, getType: () => 'webview', getURL: () => url, getTitle: () => 'Same URL',
-      async loadURL(next) { url = next; }, stop() {},
-      once(event, callback) { if (event === 'destroyed') destroyed.push(callback); },
+      loading: false, stops: 0, isLoadingMainFrame() { return this.loading; },
+      start(next) { this.loading = true; this.emit('did-start-navigation', { url: next, isMainFrame: true }); },
+      commit(next) { url = next; this.emit('did-navigate', {}, next); },
+      finish() { this.loading = false; this.emit('did-finish-load'); },
+      async loadURL(next) { this.start(next); this.commit(next); this.emit('dom-ready'); this.finish(); },
+      stop() { this.stops++; },
       debugger: { isAttached: () => false },
-      destroy() { this.closed = true; destroyed.forEach(callback => callback()); } };
+      destroy() { this.closed = true; this.emit('destroyed'); } });
     guests.set(guest.id, guest);
     browser.register(owner, { tabId, guestWebContentsId: guest.id });
     return { tabId, id: guest.id, guest };
@@ -64,6 +72,89 @@ test('missing UI acknowledgement fails without opening a replacement', async () 
   const f = fixture({ autoAck: false, actionTimeoutMs: 20 });
   await assert.rejects(f.bind('conversation', f.register('original')), { code: 'cardbush_presentation_timeout' });
   assert.deepEqual(f.actions.map(action => action.action), ['bind']);
+});
+
+test('a pending navigation ignores old DOM notifications, subframes and the commit alone', async () => {
+  const f = fixture(), page = await f.create('main'), guest = f.guests.get(page.id);
+  const next = 'https://example.com/next';
+  let lateFailure, settled = false;
+  guest.loadURL = url => {
+    guest.start(url);
+    return new Promise((_, reject) => { lateFailure = reject; });
+  };
+  const controller = new AbortController();
+  const pending = f.browser.request('tabs.navigate', { scopeId: 'main', tabId: page.id, action: 'url', url: next }, controller.signal)
+    .then(result => { settled = true; return result; });
+  guest.emit('dom-ready');
+  guest.emit('did-start-navigation', { url: next, isMainFrame: false });
+  guest.emit('did-frame-navigate', {}, next, 200, 'OK', false);
+  guest.emit('did-fail-load', {}, -2, 'failed', next, false);
+  guest.emit('did-navigate-in-page', {}, next, false);
+  guest.emit('did-finish-load');
+  guest.commit(next);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false);
+  guest.emit('dom-ready');
+  assert.equal((await pending).phase, 'dom_ready');
+  controller.abort();
+  assert.equal(guest.stops, 0, 'the completed call no longer owns the loading resources');
+  lateFailure(Error('interrupted after DOM ready'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await f.list('main'))[0].url, next);
+});
+
+test('same-URL replacement before DOM or during presentation never confirms the first document', async () => {
+  for (const duringPresentation of [false, true]) {
+    const f = fixture({ autoAck: false }), page = f.register('shared'), guest = page.guest;
+    const bound = f.bind('main', page);
+    f.browser.acknowledge(f.owners[0].id, f.response(f.actions.at(-1)));
+    await bound;
+    const url = 'https://example.com/article';
+    guest.loadURL = next => { guest.start(next); guest.commit(next); return new Promise(() => {}); };
+    const pending = f.call('main', 'tabs.navigate', { tabId: page.id, action: 'url', url });
+    if (duringPresentation) {
+      guest.emit('dom-ready');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.actions.at(-1).action, 'inspect');
+    }
+    guest.start(url); guest.commit(url); guest.emit('dom-ready');
+    if (duringPresentation) f.browser.acknowledge(f.owners[0].id, f.response(f.actions.at(-1)));
+    await assert.rejects(pending, { code: 'browser_target_changed' });
+    assert.equal(guest.stops, 0);
+  }
+});
+
+test('in-page history edits during parsing cannot turn a commit into DOM readiness', async () => {
+  const f = fixture(), page = await f.create('main'), guest = f.guests.get(page.id);
+  const requested = 'https://example.com/article', canonical = requested + '#canonical';
+  guest.loadURL = url => { guest.start(url); guest.commit(url); return new Promise(() => {}); };
+  const pending = f.call('main', 'tabs.navigate', { tabId: page.id, action: 'url', url: requested });
+  const actionsBefore = f.actions.length;
+  guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true, url: canonical });
+  guest.getURL = () => canonical;
+  guest.emit('did-navigate-in-page', {}, canonical, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.actions.length, actionsBefore, 'no presentation request until the main DOM is ready');
+  guest.emit('dom-ready');
+  const result = await pending;
+  assert.equal(result.phase, 'dom_ready');
+  assert.equal(result.currentUrl, canonical);
+  assert.equal(result.requestedUrl, requested);
+});
+
+test('main-frame failure, close and cancellation before DOM never advertise a readable page', async () => {
+  for (const cause of ['failed', 'destroyed', 'abort']) {
+    const f = fixture(), page = await f.create('main'), guest = f.guests.get(page.id);
+    const controller = new AbortController(), url = 'https://example.com/pending';
+    guest.loadURL = next => { guest.start(next); guest.commit(next); return new Promise(() => {}); };
+    const pending = f.browser.request('tabs.navigate', { scopeId: 'main', tabId: page.id, action: 'url', url }, controller.signal);
+    if (cause === 'failed') guest.emit('did-fail-load', {}, -2, 'failed', url, true);
+    else if (cause === 'destroyed') guest.destroy();
+    else controller.abort();
+    guest.emit('dom-ready');
+    await assert.rejects(pending, cause === 'abort' ? { name: 'AbortError' } : { code: 'cardbush_navigation_failed' });
+    assert.equal(guest.stops, cause === 'abort' ? 1 : 0);
+  }
 });
 
 test('binding rejects a replacement guest or an unattached page', async () => {
