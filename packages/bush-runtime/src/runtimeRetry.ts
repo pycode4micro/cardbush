@@ -5,9 +5,13 @@ export interface RuntimeRetryContext {
   retryAfterMs?: number;
 }
 
+/** Zero-based retry index. Jitter delays shared probes without extending Retry-After. */
+export function modelRetryDelayMs(index: number, retryAfterMs?: number, jitter = 0): number {
+  const backoff = Math.min(30_000, 1000 * 2 ** Math.min(5, Math.max(0, index)));
+  const retryAfter = Number.isFinite(retryAfterMs) ? Math.max(0, retryAfterMs!) : 0;
+  return Math.round(Math.max(backoff + Math.floor(jitter * backoff / 4), Math.min(retryAfter, 300_000)));
+}
+
 export function defaultRuntimeRetryDelayMs(context: RuntimeRetryContext): number {
-  // 1, 2, 4, 8, 16, then 30 seconds. Retry the same request; never replay tools.
-  const backoff = Math.min(30_000, 1000 * 2 ** Math.min(5, Math.max(0, context.nextAttempt - 2)));
-  const retryAfter = Number.isFinite(context.retryAfterMs) ? Math.max(0, context.retryAfterMs!) : 0;
-  return Math.round(Math.max(backoff, Math.min(retryAfter, 300_000)));
+  return modelRetryDelayMs(context.nextAttempt - 2, context.retryAfterMs);
 }

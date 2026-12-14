@@ -31,6 +31,7 @@ if (!runtimeOnly && process.platform === 'win32') {
 for (const { concurrency, tests } of runtimeTestBatches(root))
   run(['--test', '--test-concurrency=' + concurrency, '--test-timeout=300000', ...tests]);
 if (runtimeOnly) process.exit(0);
+run(['--test', 'scripts/test-model-runtime-boundaries.mjs', 'scripts/test-model-network.mjs', 'scripts/test-usage-ledger.mjs']);
 run(['--test', 'scripts/test-windows-app-identity.mjs', 'scripts/test-windows-release-signatures.mjs', 'scripts/test-windows-compatibility.mjs']);
 run(['--test', 'scripts/test-release-privacy.mjs', 'scripts/test-repository-privacy.mjs']);
 run(['--test', 'scripts/test-process-host-build.mjs']);

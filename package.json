@@ -248,7 +248,7 @@
     "test:project-lifecycle": "tsc -p tsconfig.node.json && node scripts/test-project-directory-lifecycle.mjs",
     "test:tool-visibility": "node scripts/test-tool-visibility.mjs",
     "test:cardbush-app-host": "node scripts/test-cardbush-app-host-contract.mjs",
-    "test:architecture": "node --test scripts/test-runtime-workspaces.mjs scripts/test-process-host-build.mjs scripts/test-agent-package.mjs scripts/test-renderer-boundaries.mjs scripts/test-release-cleanup-contract.mjs scripts/test-desktop-discovery.mjs",
+    "test:architecture": "node --test scripts/test-model-runtime-boundaries.mjs scripts/test-runtime-workspaces.mjs scripts/test-process-host-build.mjs scripts/test-agent-package.mjs scripts/test-renderer-boundaries.mjs scripts/test-release-cleanup-contract.mjs scripts/test-desktop-discovery.mjs",
     "test:runtime": "npm run build:runtime && node scripts/run-release-tests.mjs --runtime-only",
     "test:runtime-utility": "npm run build:runtime && tsc -p tsconfig.node.json && electron scripts/test-runtime-utility-host.cjs",
     "test:runtime-product-tools": "npm run build:runtime && tsc -p tsconfig.node.json && node scripts/test-runtime-product-tools-contract.mjs",

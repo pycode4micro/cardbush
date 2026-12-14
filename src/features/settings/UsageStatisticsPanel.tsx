@@ -2,6 +2,7 @@ import { uiText } from '../../i18n';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 import type { AppLanguage } from '../../types';
+import { UsageCosts } from './UsageCosts';
 import { SettingsCard } from './SettingsControls';
 import { loadCumulativeUsageStatistics, type CumulativeUsageStatistics } from './usageActivity';
 
@@ -94,6 +95,7 @@ export function UsageStatisticsPanel({ language, active = true }: { language: Ap
       <span>{uiText(language)('usageStatisticsPanel.dayLongestStreak', { value1: statistics.longestStreak })}</span>
     </div>}
     </SettingsCard>
+    {statistics?.costs && <UsageCosts language={language} costs={statistics.costs} />}
     {error && <p className="usage-load-error" role="alert">{uiText(language)('usageStatisticsPanel.unableToReadUsageRecords')}
       <button className="secondary-button" type="button" onClick={() => setRetry(value => value + 1)}><RefreshCw size={13} />{uiText(language)('common.retry')}</button>
     </p>}

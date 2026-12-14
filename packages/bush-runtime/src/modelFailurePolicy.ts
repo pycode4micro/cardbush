@@ -8,10 +8,13 @@ const NON_RETRYABLE_CODES = new Set([
   'invalid_api_key', 'authentication_error', 'permission_error', 'invalid_request_error', 'invalid_prompt',
 ]);
 const STOP_CODES = new Set(['request_aborted', 'chatgpt_account_changed']);
-const TRANSIENT_CODES = new Set([
-  'server_error', 'internal_server_error', 'api_error', 'overloaded_error', 'service_unavailable',
-  'rate_limit_exceeded', 'rate_limit_error', 'request_timeout', 'timeout',
-  'provider_timeout', 'provider_connection_error', 'provider_stream_incomplete', 'provider_terminal_event_missing',
+export type ModelRetryScope = 'route' | 'service' | 'quota';
+const TRANSIENT_CODES = new Map<string, ModelRetryScope>([
+  ['server_error', 'service'], ['internal_server_error', 'service'], ['api_error', 'service'],
+  ['overloaded_error', 'service'], ['service_unavailable', 'service'],
+  ['rate_limit_exceeded', 'quota'], ['rate_limit_error', 'quota'],
+  ['request_timeout', 'route'], ['timeout', 'route'], ['provider_timeout', 'route'],
+  ['provider_connection_error', 'route'], ['provider_stream_incomplete', 'route'], ['provider_terminal_event_missing', 'route'],
 ]);
 
 export function isToolCallValidationFailure(error: { code: string }): boolean {
@@ -38,4 +41,16 @@ export function modelFailureAction(error: ModelFailureFacts): ModelFailureAction
   }
   if (NON_RETRYABLE_CODES.has(error.code)) return 'stop';
   return (error.retryable ?? TRANSIENT_CODES.has(error.code)) ? 'retry' : 'stop';
+}
+
+/** Only share failures with an established scope. Other recoveries stay local to the round. */
+export function modelRetryScope(error: ModelFailureFacts & { diagnostics?: { causeCodes?: readonly string[] } }): ModelRetryScope | undefined {
+  if (modelFailureAction(error) !== 'retry') return;
+  if (error.status !== undefined) {
+    if (error.status === 429) return 'quota';
+    if (error.status >= 500) return 'service';
+    if (error.status === 408) return 'route';
+    return;
+  }
+  return TRANSIENT_CODES.get(error.code) ?? (error.diagnostics?.causeCodes?.includes(error.code) ? 'route' : undefined);
 }

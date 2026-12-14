@@ -1,12 +1,12 @@
 import { approvalMode, type ModelMessage, type ModelRequest, type RuntimeAgentFact, type RuntimeEnvironmentSnapshot } from '@cardbush/bush-protocol';
 import type { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
+import { canonical } from './environmentEncoding.js';
+import { projectProcesses, type ProcessFact } from './processObservation.js';
 
 export type EnvironmentRequest = Pick<ModelRequest, 'sessionId' | 'turnId' | 'metadata'> & Partial<Pick<ModelRequest, 'permissionMode' | 'requestCapabilities' | 'tools'>>;
 export interface EnvironmentReadContext { request: EnvironmentRequest; signal?: AbortSignal }
 export type EnvironmentSource = (context: EnvironmentReadContext) => unknown | Promise<unknown>;
-const canonical = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-  ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 
 /** One model-facing observation boundary. Sources retain ownership of resources. */
 export class RuntimeEnvironment {
@@ -104,6 +104,7 @@ export class RuntimeEnvironment {
     if (entryPoints?.length) snapshot.sections.mcpEntryPoints = { names: entryPoints, guidance: renderPromptTemplate('mcp-entry-points') };
     const previous: Record<string, unknown> = Object.create(null);
     const observation = renderPromptTemplate('runtime-environment-observation');
+    const sessionFacts: ProcessFact[] = [];
     let hasSnapshot = false;
     let hasObservation = false;
     for (let index = history.length - 1; index >= 0; index--) {
@@ -115,6 +116,7 @@ export class RuntimeEnvironment {
         // Forks can retain the shared instructions, but only this session's facts form its baseline.
         if (fact.observation === observation) hasObservation = true;
         if (!hasSnapshot && fact.sessionId === request.sessionId) {
+          sessionFacts.push(fact);
           for (const [name, value] of Object.entries(fact.sections)) if (!Object.hasOwn(previous, name)) previous[name] = value;
           hasSnapshot = fact.kind === 'snapshot';
         }
@@ -123,9 +125,15 @@ export class RuntimeEnvironment {
     }
     const changes = Object.fromEntries(Object.entries(snapshot.sections).filter(([name, value]) => !hasSnapshot || canonical(value) !== canonical(previous[name])));
     if (hasSnapshot) for (const name of Object.keys(previous)) if (!(name in snapshot.sections) && previous[name] !== null) changes[name] = null;
-    if (hasObservation && !Object.keys(changes).length) return;
+    const processes = Object.hasOwn(snapshot.sections, 'processes')
+      ? projectProcesses(request, sessionFacts, hasSnapshot, snapshot.sections.processes, renderPromptTemplate('runtime-process-observation'))
+      : undefined;
+    if (processes?.kind === 'full') changes.processes = snapshot.sections.processes;
+    if (processes?.kind === 'delta' || processes?.kind === 'unchanged') delete changes.processes;
+    if (hasObservation && processes?.kind !== 'delta' && !Object.keys(changes).length) return;
+    const processFields = processes?.kind === 'unchanged' ? undefined : processes?.fields;
     return { role: 'user', name: 'runtime_environment', visibility: 'internal', content: canonical({
-      ...snapshot, kind: hasSnapshot ? 'update' : 'snapshot', sections: changes,
+      ...snapshot, kind: hasSnapshot ? 'update' : 'snapshot', sections: changes, ...processFields,
       ...(!hasObservation && { observation }),
     }) };
   }

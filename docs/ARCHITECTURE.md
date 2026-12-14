@@ -91,6 +91,24 @@ flowchart TD
 
 这两条路径原先分别内嵌在模型循环和 Runtime 宿主中。命令入口、取消信号和持久化格式保持不变。旧的工作区计数器及重复的范围扫描已由同一处准入检查取代。`assistantRoundContext.test.mjs`、`workspaceSwitch.test.mjs` 和 `cacheMaintenance.test.mjs` 覆盖重试隔离、取消、延迟回执、临时影子会话和并发操作。
 
+### 模型用量与断网恢复
+
+桌面端在 `modelProviderBinding.mts` 组装 SDK、用量观察器和 `ModelNetwork`。`modelRoute.mts` 解析有效出口并生成隔离标识，`ModelNetwork` 将每条流绑定到对应出口。更换代理后，等待者重新解析路由，已发出的请求保留原出口。路由解析失败时继续交给 SDK 返回结构化错误，禁止静默直连。
+
+`modelFailurePolicy.ts` 统一决定故障是否可重试及其影响范围。`runtimeRetry.ts` 同时为单次请求和共享探测计算退避时间。同一 Runtime 内，连接故障按目的站和网络出口共享退避，服务故障按端点隔离，限流按账户和模型隔离。`ModelBackoff` 只协调下一次发送时间。运行时原有请求循环仍决定是否重试。恢复时放行一个等待中的真实请求，收到有效内容或完成事件后，其余请求错开发出。预检不会占用恢复机会，等待不会触发额外生成或工具重放。
+
+`usageRecordingProvider` 给每次生成流分配独立标识。`UsageLedger.record` 在写事务内读取同一条流的上一份记录，合并部分回执后统一计价并提交。未提供的字段保持原值，显式零值会覆盖原计数。身份冲突时整笔回滚。原账本 `requests` 保留收到的用量，`usage_details` 保存任务、来源、尝试次数、结局和估价，旧版本记录缺少来源时保留未计价状态。设置页的费用估算只覆盖明确支持的 API 费率。价格、缓存写入与网页搜索分别参照 [模型费率](https://developers.openai.com/api/docs/models/gpt-6.3-astra)、[缓存说明](https://developers.openai.com/api/docs/guides/prompt-caching) 和 [工具价格](https://developers.openai.com/api/docs/pricing)。更新费率时保留历史估值及版本，避免追溯覆盖。统计失败不得引发重发。
+
+- 同一种计价规则下新增模型或调整价格，只需在 `electron/usageTariffs.ts` 登记费率。每次调价追加新版本，指定唯一的 `id` 和 UTC 生效时间 `startsAt`，保留先前的条目。每档价格从 `minInput` 起生效，单价以纳美元计。
+- `usageCosts.ts` 只计算单条用量的价格范围，优先采用账本已经记录的版本。新增服务的认证来源由绑定层识别，供应商返回的计数由对应适配器提取，不能把自定义网关归入官方费率。
+- `usageStatistics.ts` 只读取已保存的结果。桌面主进程、预加载和设置页共用 `usageTypes.ts` 的数据契约。设置页和传输模块都不直接依赖 SQLite。
+
+### 进程状态与历史前缀
+
+`RuntimeEnvironment` 对外提供完整快照。模型历史中的 `processBaseV1` 标识当前会话和回合的完整进程列表，`processDeltaV1` 只表示相对于这份列表的累计增删改。最后一份变化覆盖之前的变化，空变化表示回到基线。`processObservation.ts` 的纯函数依据当前观察和保留的同会话历史，返回沿用常规分区、保持不变、刷新基线或发送变化四种结果之一。`runtimeEnvironment.ts` 负责追加消息。稳定序列化由 `environmentEncoding.ts` 统一处理。每连续四份变化后在下次变更时刷新完整列表。历史不完整、顺序或身份异常、变化更长时也刷新全量。未声明该格式的旧快照继续整段更新。该机制不改变上下文压缩策略和已有消息。
+
+`npm run test:architecture` 和完整发布回归都会运行 `test-model-runtime-boundaries.mjs`，检查计费、传输和进程投影的依赖边界。`npm run test:release` 在运行时测试后还会运行网络和账本单测，包括关闭 UI 回归时。`processObservation.test.mjs` 校验逐轮请求前缀与可还原性，`test-model-network.mjs` 使用隔离时钟和本地传输测试故障恢复，`test-usage-ledger.mjs` 覆盖账本兼容性、估价区间、部分回执和取消。
+
 ## 工作区构建与回归
 
 根清单的 `runtimeWorkspaces` 列出随应用构建的包。`scripts/lib/runtime-workspaces.mjs` 根据各包声明的依赖排序，构建、桌面启动检查、Agent 与 npm 打包、日常回归和发布回归共用这份清单。新增包时登记目录、声明直接依赖、提供公开入口和测试。独立发布的插件仍由其自身构建流程管理。

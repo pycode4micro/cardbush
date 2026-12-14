@@ -213,11 +213,15 @@ function appendResponseUsage(
   append: (event: ModelEventPayload) => void,
 ): void {
   if (!response.usage) return;
+  const details = response.usage.input_tokens_details as { cache_write_tokens?: unknown } | undefined;
+  const write = details?.cache_write_tokens;
   append({
     kind: "usage",
     inputTokens: response.usage.input_tokens,
     outputTokens: response.usage.output_tokens,
     cachedInputTokens: response.usage.input_tokens_details?.cached_tokens,
+    ...(typeof write === 'number' && Number.isSafeInteger(write) && write >= 0 && { cacheWriteTokens: write }),
+    ...(typeof response.service_tier === 'string' && response.service_tier.length <= 64 && { serviceTier: response.service_tier }),
   });
 }
 

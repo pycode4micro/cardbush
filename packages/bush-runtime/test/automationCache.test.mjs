@@ -83,14 +83,27 @@ test('queued guidance appends the changed observation after existing tool histor
   f.handler = undefined; await f.run('next'); assertExtension(f.requests[2], f.requests[3]);
 });
 
-test('automatic inputs keep prior observations without adding reminders', async t => {
-  const f = await fixture(t); f.total = 1;
-  // Use tools shared by all three modes. Automation runs cannot manage events.
+test('automation withdraws hosted search without rewriting the existing input or unrelated tools', async t => {
+  const f = await fixture(t);
   const tools = f.tools.filter(tool => tool.name !== 'assistant_event');
   await f.run('human', { tools });
+  await f.run('automation', { tools, metadata: { automationRunId: 'run' },
+    inputMessages: [{ messageId: 'auto', message: { role: 'user', name: 'automation_prompt', content: 'Continue' } }] });
+  const [before, after] = f.requests.map(x => x.params);
+  assert.ok(before.tools.some(tool => tool.type === 'web_search'));
+  assert.deepEqual(after.tools, before.tools.filter(tool => tool.type !== 'web_search'));
+  assert.deepEqual(after.input.slice(0, before.input.length), before.input);
+});
+
+test('automatic inputs keep prior observations without adding reminders', async t => {
+  const f = await fixture(t); f.total = 1;
+  // Freeze both the local catalog and the hosted catalog to their shared scope.
+  const tools = f.tools.filter(tool => tool.name !== 'assistant_event');
+  const requestCapabilities = { vision: false, interactiveRequests: false, webSearch: false };
+  await f.run('human', { tools, requestCapabilities });
   const before = reminders(f.requests[0].request); f.total = 0;
   for (const [name, metadata] of [['goal_continuation', {}], ['automation_prompt', { automationRunId: 'run' }]]) {
-    await f.run(name, { tools, metadata, inputMessages: [{ messageId: name, message: { role: 'user', name, content: 'Continue' } }] });
+    await f.run(name, { tools, requestCapabilities, metadata, inputMessages: [{ messageId: name, message: { role: 'user', name, content: 'Continue' } }] });
     assert.deepEqual(reminders(f.requests.at(-1).request), before);
     assertExtension(f.requests.at(-2), f.requests.at(-1));
   }

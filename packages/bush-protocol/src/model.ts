@@ -265,6 +265,8 @@ export const modelEventSchema = z.discriminatedUnion("kind", [
     inputTokens: z.number().int().nonnegative().optional(),
     outputTokens: z.number().int().nonnegative().optional(),
     cachedInputTokens: z.number().int().nonnegative().optional(),
+    cacheWriteTokens: z.number().int().nonnegative().optional(),
+    serviceTier: z.string().max(64).optional(),
   }),
   eventBaseSchema.extend({
     kind: z.literal("response_completed"),

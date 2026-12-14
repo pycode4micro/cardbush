@@ -1,0 +1,1 @@
+For processes, use the latest full sections.processes in this session and only the latest processDeltaV1 for that processBaseV1. Each delta supersedes all previous deltas against its base. Upsert replaces or adds whole records by terminalSessionId for terminals and id for background. Remove drops listed IDs. A new full section resets all changes.

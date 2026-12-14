@@ -78,7 +78,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { configureProcessResourceClient, type ProcessResourceGrant } from '@cardbush/bush-runtime/processes';
 import { UsageLedger } from './usageLedger.js';
-import { usageRecordingProvider } from './usageRecordingProvider.mjs';
+import { ModelNetwork } from './modelNetwork.mjs';
+import { bindDesktopModelProvider } from './modelProviderBinding.mjs';
 
 // Both hosts run the exact same Runtime. Only the private message envelope differs.
 const parentPort = process.parentPort ?? (nodeParentPort ? {
@@ -119,11 +120,12 @@ if (process.env.CARDBUSH_RESOURCE_COORDINATION === 'desktop') {
 }
 const pluginFetches = new ProxyFetchPool();
 const hostNetworkAvailable = process.env.CARDBUSH_MCP_DESKTOP_BRIDGE === '1' || Boolean(process.env.CARDBUSH_SERVICE_ID);
-const hostModelFetch: typeof fetch = async (input, init) => {
-  const config = await mcpHost.request<NetworkProxySettings>('network.configuration', { model: true }, init?.signal ?? undefined);
-  const endpoint = await mcpHost.request<string>('network.route', config, init?.signal ?? undefined);
-  return pluginFetches.forEndpoint(endpoint)(input, init);
-};
+const modelNetwork = new ModelNetwork(async signal => {
+  if (!hostNetworkAvailable) return { key: 'direct', fetch: globalThis.fetch };
+  const config = await mcpHost.request<NetworkProxySettings>('network.configuration', { model: true }, signal);
+  const endpoint = await mcpHost.request<string>('network.route', config, signal);
+  return { key: JSON.stringify([config, endpoint]), fetch: pluginFetches.forEndpoint(endpoint) };
+});
 async function pluginNetwork(server: Pick<McpServerSnapshot, 'networkProxy' | 'pluginId'> & { id?: string }, signal?: AbortSignal) {
   let config = server.networkProxy;
   if (!config) {
@@ -360,14 +362,15 @@ function providers(): Promise<ModelProviderRegistry> {
     const apiKey = process.env.CARDBUSH_RUNTIME_PROVIDER_API_KEY?.trim();
     const fallback = apiKey && { apiKey, baseURL: process.env.CARDBUSH_RUNTIME_PROVIDER_BASE_URL?.trim() || undefined,
       timeoutMs: positiveInteger(process.env.CARDBUSH_RUNTIME_PROVIDER_TIMEOUT_MS, undefined) };
-    const network = hostNetworkAvailable ? { fetch: hostModelFetch } : {};
+    const bind = (config: import('@cardbush/bush-provider-openai').ModelProviderConfig) =>
+      bindDesktopModelProvider(modelNetwork, config, sdk.createModelProvider, usageLedger?.record.bind(usageLedger));
     return new sdk.ModelProviderRegistry({
       ...((process.env.CARDBUSH_MCP_DESKTOP_BRIDGE === '1' && !process.env.CARDBUSH_SERVICE_ID) || process.env.CARDBUSH_LOCAL_ACCOUNT_ACCESS === '1' ? {
         chatGptAccess: (accountId, input) => mcpHost.request<string>('siwc.access-token', { accountId, rejectedToken: input.rejectedToken }, input.signal),
       } : {}),
-      fallbackProvider: fallback ? sdk.createModelProvider({ ...fallback, ...network, capabilityStore,
+      fallbackProvider: fallback ? bind({ ...fallback, capabilityStore,
         capabilityScope: sdk.modelProviderCapabilityScope(fallback) }) : undefined,
-      createProvider: config => sdk.createModelProvider({ ...config, ...network }),
+      createProvider: bind,
       capabilityStore,
     });
   }).catch(error => {
@@ -382,6 +385,7 @@ async function executeRuntimeCommand(
 ) {
   if (command.kind === SHUTDOWN_RUNTIME_COMMAND) {
     if (!shutdown.started) {
+      modelNetwork.close();
       for (const controller of operations.values()) if (controller.signal !== signal) controller.abort();
       for (const controller of subscriptions.values()) controller.abort();
     }
@@ -1035,7 +1039,7 @@ host = new InMemoryRuntimeHost({
   loadSearchResultLimit,
   ...(hostNetworkAvailable ? { pluginNetwork: (pluginId: string) => pluginNetwork({ pluginId }) } : {}),
   automation,
-  provider: usageLedger ? usageRecordingProvider(modelProvider, usage => usageLedger.record(usage)) : modelProvider,
+  provider: modelProvider,
   toolRegistry,
   dataRoot: runtimeStateRoot,
   legacyCaptureCacheRoot: join(tmpdir(), 'cardbush-apps', 'captures'),

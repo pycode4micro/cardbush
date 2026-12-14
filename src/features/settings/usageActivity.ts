@@ -1,5 +1,5 @@
 import { uiText } from '../../i18n';
-export type { UsageStatistics as CumulativeUsageStatistics } from '../../../electron/usageLedger';
+export type { UsageStatistics as CumulativeUsageStatistics } from '../../../electron/usageTypes';
 
 export async function loadCumulativeUsageStatistics() {
   if (!window.cardbushDesktop?.usageStatistics) throw new Error(uiText()('usageActivity.usage_recording_requires_the_desktop_host'));

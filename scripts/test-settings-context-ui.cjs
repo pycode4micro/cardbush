@@ -532,7 +532,15 @@ app.whenReady().then(async () => {
     await run("document.activeElement.blur()");
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
     win.webContents.debugger.detach();
-    await run("settingsTheme = 'bright'; renderSettings()"); await pause(150);
+    await run(`usageFixture.costs = { priced:2, unpriced:204, missing:3, partial:1, writes:170, low:1, high:2, tools:0.01,
+      recent:[{ id:'task-' + 'x'.repeat(90), model:'fixture', source:'openai_api', latest:new Date().toISOString(),
+      tokens:1200, priced:2, receipts:2, missing:3, low:1.01, high:2.01 }] }; dispatchEvent(new Event('focus'))`);
+    await until("!!document.querySelector('.usage-costs details')");
+    assert.match(await run("document.querySelector('.usage-costs-total').innerText"), /1\.01.*2\.01/);
+    await run("document.querySelector('.usage-costs summary').click(); settingsProps.language='en'; renderSettings()");
+    await until("document.body.innerText.includes(views.uiText('en')('usageCosts.title'))");
+    assert.match(await run("document.querySelector('.usage-costs-row').innerText"), /fixture/);
+    await run("settingsProps.language='zh'; settingsTheme = 'bright'; renderSettings()"); await pause(150);
     fs.writeFileSync(path.join(root, 'tmp/settings-usage-light.png'), (await win.webContents.capturePage()).toPNG());
     win.setContentSize(760, 720); await pause(150);
     assert.equal(await run("document.querySelector('.usage-settings').scrollWidth <= document.querySelector('.usage-settings').clientWidth + 1"), true, 'usage fits a narrow settings column');

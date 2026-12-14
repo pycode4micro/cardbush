@@ -1,0 +1,22 @@
+.usage-costs {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding-block: 12px;
+  color: var(--text-mid);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  overflow-wrap: anywhere;
+}
+.usage-costs-total, .usage-costs-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px 18px;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+.usage-costs strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.usage-costs-total strong { font-size: calc(18px * var(--ui-font-scale, 1)); }
+.usage-costs summary { cursor: pointer; color: var(--text); padding-block: 6px; }
+.usage-costs-row { padding-block: 10px; border-top: 1px solid var(--border); }
+.usage-costs-row > div { display: grid; gap: 4px; min-width: 0; }
+.usage-costs-row > div:last-child { text-align: end; }

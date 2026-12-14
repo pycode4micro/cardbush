@@ -340,11 +340,14 @@ export class AnthropicMessagesProvider implements ModelProvider {
 }
 
 function usageFrom(value: Extract<RawMessageStreamEvent, { type: 'message_delta' }>['usage'] | Anthropic.Messages.Usage,
-  previous: { inputTokens: number; outputTokens: number; cachedInputTokens: number }) {
+  previous: { inputTokens: number; outputTokens: number; cachedInputTokens: number; cacheWriteTokens?: number }) {
   const full = value as Partial<Anthropic.Messages.Usage>;
   const inputKnown = typeof full.input_tokens === 'number';
   return {
-    inputTokens: inputKnown ? full.input_tokens! + (full.cache_creation_input_tokens ?? 0) + (full.cache_read_input_tokens ?? 0) : previous.inputTokens,
+    inputTokens: inputKnown ? full.input_tokens! + (full.cache_creation_input_tokens ?? previous.cacheWriteTokens ?? 0)
+      + (full.cache_read_input_tokens ?? previous.cachedInputTokens) : previous.inputTokens,
+    ...((full.cache_creation_input_tokens ?? previous.cacheWriteTokens) !== undefined &&
+      { cacheWriteTokens: full.cache_creation_input_tokens ?? previous.cacheWriteTokens }),
     outputTokens: full.output_tokens ?? previous.outputTokens,
     cachedInputTokens: full.cache_read_input_tokens ?? previous.cachedInputTokens,
   };
