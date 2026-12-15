@@ -50,6 +50,4 @@
 @keyframes cardbush-spin { to { transform: rotate(360deg); } }
 @media(max-width:760px) {
   .native-transcript .assistant-bubble { font-size: 13px; }
-  .image-preview-backdrop { padding: 12px; }
-  .image-preview-dialog { width: calc(100vw - 24px); height: calc(100dvh - 32px); }
 }

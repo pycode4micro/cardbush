@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import './hover-preview.css';
 
 /** Delayed previews share one interaction policy; they never fetch or steal focus. */
-export function useHoverPreview(disabled = false, { interactive = false }: {
-  interactive?: boolean;
+export function useHoverPreview(disabled = false, { interactive = false, immediateSwitch = false }: {
+  interactive?: boolean; immediateSwitch?: boolean;
 } = {}) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -12,18 +12,40 @@ export function useHoverPreview(disabled = false, { interactive = false }: {
   const dismissed = useRef<HTMLElement | null>(null);
   const heldOpen = useRef(0);
   const openTimer = useRef(0), closeTimer = useRef(0);
-  const close = useCallback(() => {
+  const stopWatching = useRef<(() => void) | undefined>(undefined);
+  const reset = useCallback(() => {
     window.clearTimeout(openTimer.current);
     window.clearTimeout(closeTimer.current);
     pending.current = null;
-    setAnchor(null);
+    stopWatching.current?.();
+    stopWatching.current = undefined;
   }, []);
+  const close = useCallback(() => { reset(); setAnchor(null); }, [reset]);
+  // A focused webview receives its own clicks without another host blur or
+  // pointerleave. Watch from the start of the delay, never for idle rows.
+  const watch = useCallback((element: HTMLElement) => {
+    stopWatching.current?.();
+    const interrupt = () => {
+      if (heldOpen.current) return;
+      dismissed.current = element;
+      close();
+    };
+    const offGuest = window.cardbushDesktop?.onInspectorGuestActivated?.(interrupt);
+    window.addEventListener('blur', interrupt);
+    document.addEventListener('visibilitychange', interrupt);
+    stopWatching.current = () => {
+      offGuest?.();
+      window.removeEventListener('blur', interrupt);
+      document.removeEventListener('visibilitychange', interrupt);
+    };
+  }, [close]);
   const keepOpen = useCallback(() => window.clearTimeout(closeTimer.current), []);
   const open = useCallback((element: HTMLElement) => {
     if (disabled || !element.isConnected || element.closest('[inert]')) return;
     window.clearTimeout(openTimer.current); window.clearTimeout(closeTimer.current);
+    watch(element);
     pending.current = null; dismissed.current = null; setAnchor(element);
-  }, [disabled]);
+  }, [disabled, watch]);
   const dismiss = useCallback(() => {
     if (heldOpen.current) return;
     dismissed.current = anchor ?? pending.current; close();
@@ -34,8 +56,9 @@ export function useHoverPreview(disabled = false, { interactive = false }: {
     pending.current = null;
     window.clearTimeout(closeTimer.current);
     if (heldOpen.current) return;
+    if (!anchor) { close(); return; }
     closeTimer.current = window.setTimeout(close, 120);
-  }, [close]);
+  }, [anchor, close]);
   const keepOpenUntil = useCallback((completion: Promise<unknown>) => {
     // Native menus temporarily own pointer/focus events. Keep their parent card
     // mounted and avoid recording that handoff as an explicit hover dismissal.
@@ -57,13 +80,24 @@ export function useHoverPreview(disabled = false, { interactive = false }: {
   const requestOpen = useCallback((element: HTMLElement) => {
     keepOpen();
     if (disabled || dismissed.current === element || anchor === element || pending.current === element) return;
+    watch(element);
     pending.current = element;
     window.clearTimeout(openTimer.current);
+    // Dense navigation keeps the initial hover delay, then follows the next
+    // trigger without leaving the previous selection highlighted behind it.
+    if (immediateSwitch && anchor) {
+      pending.current = null;
+      // Replace a stale adjacent excerpt before the next paint. Its body
+      // still resolves in idle time, independently of this pointer event.
+      flushSync(() => setAnchor(element));
+      return;
+    }
     openTimer.current = window.setTimeout(() => {
       pending.current = null;
       if (element.isConnected && !element.closest('[inert]')) setAnchor(element);
+      else close();
     }, 280);
-  }, [anchor, disabled, keepOpen]);
+  }, [anchor, close, disabled, immediateSwitch, keepOpen, watch]);
   const pointer = useCallback((event: PointerEvent<HTMLElement>) => {
     if (event.pointerType === 'touch' || event.buttons) return;
     const action = event.target instanceof Element
@@ -82,10 +116,7 @@ export function useHoverPreview(disabled = false, { interactive = false }: {
     else if (!heldOpen.current) close();
   }, [close, requestOpen]);
   useEffect(() => { if (disabled) close(); }, [close, disabled]);
-  useEffect(() => () => {
-    window.clearTimeout(openTimer.current);
-    window.clearTimeout(closeTimer.current);
-  }, []);
+  useEffect(() => reset, [reset]);
   return { id, anchor, open, close, dismiss, keepOpen, keepOpenUntil, leave, triggerProps: {
     onPointerEnter: pointer, onPointerMove: pointer, onPointerLeave: leave,
     onFocus: focus, onBlur: leave, onPointerDown: dismiss,
@@ -156,6 +187,7 @@ export function HoverPreview({ preview, className = '', boundarySelector, alignS
     position();
     const observer = new ResizeObserver(position);
     observer.observe(anchor);
+    observer.observe(element);
     if (boundary) observer.observe(boundary);
     return () => observer.disconnect();
   }, [anchor, alignSelector, boundarySelector, children, close, placement]);
@@ -185,15 +217,11 @@ export function HoverPreview({ preview, className = '', boundarySelector, alignS
     };
     document.addEventListener('pointerdown', pointerDown, true);
     document.addEventListener('keydown', key, true);
-    document.addEventListener('visibilitychange', close);
-    window.addEventListener('blur', close);
     window.addEventListener('resize', close);
     window.addEventListener('scroll', scroll, true);
     return () => {
       document.removeEventListener('pointerdown', pointerDown, true);
       document.removeEventListener('keydown', key, true);
-      document.removeEventListener('visibilitychange', close);
-      window.removeEventListener('blur', close);
       window.removeEventListener('resize', close);
       window.removeEventListener('scroll', scroll, true);
     };

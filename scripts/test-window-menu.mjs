@@ -40,7 +40,7 @@ window.cardbushDesktop={isMaximized:async()=>false, windowMenuContext:()=>ipc.in
   onWindowMenuKeyDown:fn=>{window.nativeKey=fn;return()=>{};},minimize:async()=>{},toggleMaximize:async()=>{},closeToTray:async()=>{}};
 function Fixture(){
   const [active,setActive]=React.useState('a'),[conversations,setConversations]=React.useState(['a','b','c'].map(id=>({id}))),
-    [theme,setTheme]=React.useState('dark'),[language,setLanguage]=React.useState('zh'),[sidebar,setSidebar]=React.useState(true),
+    [theme,setTheme]=React.useState('dark'),[language,setLanguage]=React.useState('zh'),[sidebar,setSidebar]=React.useState(true),[locked,setLocked]=React.useState(false),
     [preview,setPreview]=React.useState(false),[modal,setModal]=React.useState(false);
   const prepared=React.useMemo(()=>[],[]);
   window.fixture={setTheme,setLanguage,setActive,setConversations,setPreview,setModal};
@@ -50,11 +50,11 @@ function Fixture(){
   const menus=applicationMenus(language,{newConversation:action('new'),openProject:action('folder'),openFiles:action('files'),
     openSettings:action('settings'),showShortcuts:action('shortcuts'),openDiagnostics:action('diagnostics'),
     openPlugins:action('plugins'),openAutomations:action('automations'),
-    toggleSidebar,toggleInspector:()=>setPreview(value=>!value),search:action('search'),openBrowser:action('browser'),
+    toggleSidebar,toggleSidebarLock:()=>setLocked(value=>!value),toggleInspector:()=>setPreview(value=>!value),search:action('search'),openBrowser:action('browser'),
     focusBrowserAddress:preview?action('address'):undefined,reloadBrowser:preview?action('reload'):undefined,
     openReview:action('review'),openHistory:action('history'),previousConversation:nav.canGoPrevious?nav.previous:undefined,
     forward:nav.canGoForward?nav.goForward:undefined},
-    {sidebarVisible:sidebar,inspectorVisible:preview,native:true,externalLinks:true});
+    {sidebarVisible:sidebar,sidebarLocked:locked,inspectorVisible:preview,native:true,externalLinks:true});
   return <div className={'app theme-'+theme} style={{height:'100vh'}}><WindowFrame language={language} sidebarCollapsed={!sidebar}
     menus={menus} onBack={nav.canGoBack?nav.goBack:undefined} onForward={nav.canGoForward?nav.goForward:undefined}
     onError={error=>window.errors.push(String(error))}/>

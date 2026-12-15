@@ -636,6 +636,7 @@ async function run() {
       assert.ok((await selectedTabs()).includes(chatTab));
       assert.ok(!(await selectedTabs()).some(id => expectedTabs.includes(id) || id === assistantTab));
       assert.equal((await guest(chatTab, origin + '/chat')).id, chatGuest.id);
+      await require('./helpers/sidebar-guest-preview.cjs')({ win, read, chatGuest, pause, wait });
       await click(tabs);
       await visible('[data-page=tabs] ' + activePane);
       agentAction('close', assistantTab, PERSONAL_ASSISTANT_SESSION);

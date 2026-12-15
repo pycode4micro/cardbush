@@ -22,6 +22,15 @@ function taskFixture(parentSessionId, createdAt, finished) {
 }
 
 async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary, panel, root, finish }) {
+  // Exercise both layouts. The Assistant keeps its sidebar docked while a
+  // child fills the workspace. Ordinary chats use the automatic layout.
+  const lockSidebar = panel === '.assistant-view';
+  const toggleLock = async () => {
+    await click('.desktop-menu-toggle');
+    await click('[data-menu-item=view]');
+    await click('[data-menu-item=toggleSidebarLock]');
+  };
+  if (lockSidebar) await toggleLock();
   const selector = panel === '.assistant-view' ? '.assistant-messages' : panel + ' .message-list';
   await visible(selector);
   await read(`window.taskParent = document.querySelector('${selector}');
@@ -67,6 +76,21 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
   }
   await visible('.right-inspector-tab-page.active .subagent-conversation');
   await visible('.conversation-return-tab');
+  if (lockSidebar) {
+    await wait(() => read(`(() => {
+      const side = document.querySelector('.desktop-shell[data-sidebar-locked] > .sidebar');
+      const back = document.querySelector('.conversation-return-tab button').getBoundingClientRect();
+      return side && side.getBoundingClientRect().right <= back.left &&
+        document.elementFromPoint(back.x+back.width/2, back.y+back.height/2)?.closest('.conversation-return-tab') != null;
+    })()`), 'locked sidebar leaves the child workspace restore control accessible');
+  }
+  assert.ok(await read(`(() => {
+    const button=document.querySelector('.conversation-return-tab button');
+    const rect=button.getBoundingClientRect();
+    return !button.textContent.trim() && button.querySelector('svg.lucide-minimize') &&
+      !!button.getAttribute('aria-label') && (button.getAttribute('data-global-tooltip-title')||button.getAttribute('data-tooltip')||button.title)===button.getAttribute('aria-label') &&
+      rect.width >= 30 && rect.width <= 36 && !button.closest('[role=tablist]');
+  })()`), 'icon-only restore button stays compact, labeled and independent of the tab list');
   assert.equal(await read('!!document.querySelector(".inspector-cover-capsule")'), false, 'no parent overlay on child input');
   await pause(350);
   fs.writeFileSync(path.join(root, 'task-workspace.png'), (await win.webContents.capturePage()).toPNG());
@@ -131,6 +155,7 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
   await pause(450);
   assert.equal(await read(`document.querySelector('${panel} .composer-surface textarea').value`), '未发出的草稿');
   assert.ok(await read(`taskParent===document.querySelector('${selector}') && Math.abs(taskParent.scrollTop-${before})<3`));
+  if (lockSidebar) await toggleLock();
   console.log('Task workspace passed:', panel, 'draft, reading position, live update, task reuse, Team selection and return.');
 }
 

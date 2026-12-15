@@ -1,5 +1,5 @@
 import { uiText } from '../../i18n';
-import { ChevronLeft, ChevronRight, Maximize, Minus, Plus, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Image as ImageIcon, Minus, Plus, Scan, X } from 'lucide-react';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import {
   type PointerEvent as ReactPointerEvent,
@@ -24,9 +24,26 @@ export type { ImagePreviewSource } from './imageGallery';
 const minimumZoom = 0.25;
 const maximumZoom = 5;
 const zoomStep = 0.25;
+const controlsIdleMs = 2000;
+
+function usePreviewControls(imageKey: string) {
+  const [idle, setIdle] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  const reveal = useCallback(() => {
+    window.clearTimeout(timer.current);
+    setIdle(false);
+    timer.current = window.setTimeout(() => setIdle(true), controlsIdleMs);
+  }, []);
+  useEffect(() => {
+    reveal();
+    return () => window.clearTimeout(timer.current);
+  }, [imageKey, reveal]);
+  return { idle, reveal };
+}
 
 type ImageDragState = {
   pointerId: number;
+  backdropClick: boolean;
   startX: number;
   startY: number;
   x: number;
@@ -78,6 +95,9 @@ export function ImagePreviewDialog({
   const host = useContext(ConversationHostContext);
   const remoteSource = useConversationFileSource(host ? image.path || image.src : image.src, true, { snapshotId: image.snapshotId });
   const imageKey = galleryImageKey(image);
+  const { idle, reveal } = usePreviewControls(imageKey);
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false);
+  const showPosition = gallery.images.length > 1 || gallery.loading || gallery.more;
   const dialogRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const keyboardShortcuts = useKeyboardShortcuts();
@@ -150,6 +170,7 @@ export function ImagePreviewDialog({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      reveal();
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -157,6 +178,8 @@ export function ImagePreviewDialog({
         return;
       }
       if (event.key === 'Tab') {
+        // Electron can move focus in the trap without setting :focus-visible.
+        setKeyboardNavigation(true);
         const controls = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), select') ?? [])];
         const current = controls.indexOf(document.activeElement as HTMLElement);
         if (current < 0 || (event.shiftKey && current === 0) || (!event.shiftKey && current === controls.length - 1)) {
@@ -184,12 +207,13 @@ export function ImagePreviewDialog({
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [applyZoom, fitToWindow, keyboardShortcuts, onClose, gallery.move]);
+  }, [applyZoom, fitToWindow, keyboardShortcuts, onClose, gallery.move, reveal]);
 
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
     const handleWheel = (event: WheelEvent) => {
+      reveal();
       event.preventDefault();
       event.stopPropagation();
       if (event.deltaY && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
@@ -207,7 +231,7 @@ export function ImagePreviewDialog({
     // Consume the wheel here so image zoom cannot scroll the conversation or zoom the app.
     stage.addEventListener('wheel', handleWheel, { passive: false });
     return () => stage.removeEventListener('wheel', handleWheel);
-  }, [applyZoom, updateView]);
+  }, [applyZoom, updateView, reveal]);
 
   const finishDrag = useCallback((stage: HTMLDivElement, pointerId: number) => {
     if (dragRef.current?.pointerId !== pointerId) return;
@@ -219,10 +243,11 @@ export function ImagePreviewDialog({
   }, []);
 
   const handlePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary) return;
     const stage = event.currentTarget;
     dragRef.current = {
       pointerId: event.pointerId,
+      backdropClick: event.target === stage,
       startX: event.clientX,
       startY: event.clientY,
       x: viewRef.current.x,
@@ -236,6 +261,7 @@ export function ImagePreviewDialog({
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
+    if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 4) drag.backdropClick = false;
     updateView({ ...viewRef.current, x: drag.x + event.clientX - drag.startX, y: drag.y + event.clientY - drag.startY });
     event.preventDefault();
   }, [updateView]);
@@ -248,6 +274,11 @@ export function ImagePreviewDialog({
   const fitScale = fitZoom({ width: canvasWidth, height: canvasHeight, viewportWidth: stageSize.width, viewportHeight: stageSize.height });
   const zoom = view.fitted ? fitScale : view.zoom;
   const percentage = Math.round(zoom * 100);
+  // An odd viewport can otherwise put an actual-size image halfway between pixels.
+  const place = (position: number) => zoom === 1
+    ? Math.round(position * window.devicePixelRatio) / window.devicePixelRatio : position;
+  const left = place((stageSize.width - canvasWidth * zoom) / 2 + view.x);
+  const top = place((stageSize.height - canvasHeight * zoom) / 2 + view.y);
 
   useLayoutEffect(() => {
     geometryRef.current = { width: canvasWidth, height: canvasHeight, viewportWidth: stageSize.width, viewportHeight: stageSize.height };
@@ -260,20 +291,35 @@ export function ImagePreviewDialog({
         ref={dialogRef}
         tabIndex={-1}
         className="image-preview-dialog"
+        data-controls-idle={idle}
+        data-keyboard-navigation={keyboardNavigation}
         role="dialog"
         aria-modal="true"
         aria-label={t('image.preview', { name: image.name })}
+        onPointerMove={reveal}
+        onPointerDownCapture={() => { setKeyboardNavigation(false); reveal(); }}
+        onFocusCapture={reveal}
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <header>
-          <strong title={image.path ?? image.name}>{image.name}</strong>
-          {gallery.scopes.length > 0 && <select className="image-preview-scope" value={gallery.scope}
-            aria-label={t('image.scope')}
-            onChange={event => gallery.changeScope(event.target.value as ImageGalleryScope)}>
-            {gallery.scopes.map(scope => <option key={scope} value={scope}>{t(`image.scope.${scope}`)}</option>)}
-          </select>}
-          <span className="image-preview-position" aria-live="polite">{gallery.index + 1} / {gallery.images.length}{gallery.loading || gallery.more ? '+' : ''}</span>
-          <div className="image-preview-zoom-controls" aria-label={t('image.zoom')}>
+        <header className="image-preview-toolbar">
+          <div className="image-preview-name">
+            <ImageIcon aria-hidden="true" />
+            <strong title={image.path ?? image.name}>{image.name}</strong>
+          </div>
+          {(gallery.scopes.length > 1 || showPosition) && <div className="image-preview-gallery">
+            {gallery.scopes.length > 1 ? (
+              <select className="image-preview-scope" value={gallery.scope} aria-label={t('image.scope')}
+                onChange={event => gallery.changeScope(event.target.value as ImageGalleryScope)}>
+                {gallery.scopes.map(scope => <option key={scope} value={scope}>{t(`image.scope.${scope}`)}</option>)}
+              </select>
+            ) : gallery.scopes.length === 1 && (
+              <span className="image-preview-scope" role="group" aria-label={t('image.scope')}>{t(`image.scope.${gallery.scope}`)}</span>
+            )}
+            {showPosition && <span className="image-preview-position" aria-live="polite">
+              {gallery.index + 1} / {gallery.images.length}{gallery.loading || gallery.more ? '+' : ''}
+            </span>}
+          </div>}
+          <div className="image-preview-zoom-controls" role="group" aria-label={t('image.zoom')}>
             <button
               type="button"
               onClick={() => applyZoom(viewRef.current.zoom - zoomStep)}
@@ -282,7 +328,7 @@ export function ImagePreviewDialog({
               title={[t('image.zoomOutHint'), keyboardShortcuts.label('imageZoomOut')].filter(Boolean).join(' · ')}
               aria-keyshortcuts={keyboardShortcuts.aria('imageZoomOut')}
             >
-              <Minus size={15} />
+              <Minus />
             </button>
             <button
               className="image-preview-zoom-value"
@@ -290,6 +336,7 @@ export function ImagePreviewDialog({
               onClick={() => applyZoom(1)}
               disabled={!ready}
               aria-label={t('image.actualSize')}
+              title={t('image.actualSize')}
             >
               {percentage}%
             </button>
@@ -301,7 +348,7 @@ export function ImagePreviewDialog({
               title={[t('image.zoomInHint'), keyboardShortcuts.label('imageZoomIn')].filter(Boolean).join(' · ')}
               aria-keyshortcuts={keyboardShortcuts.aria('imageZoomIn')}
             >
-              <Plus size={15} />
+              <Plus />
             </button>
             <button
               type="button"
@@ -312,7 +359,7 @@ export function ImagePreviewDialog({
               title={[t('image.resetHint'), keyboardShortcuts.label('imageReset')].filter(Boolean).join(' · ')}
               aria-keyshortcuts={keyboardShortcuts.aria('imageReset')}
             >
-              <Maximize size={15} />
+              <Scan />
             </button>
           </div>
           <button
@@ -320,9 +367,10 @@ export function ImagePreviewDialog({
             type="button"
             onClick={onClose}
             aria-label={t('image.close')}
+            title={t('image.close')}
             aria-keyshortcuts="Escape"
           >
-            <X size={16} />
+            <X />
           </button>
         </header>
         {(gallery.loading || gallery.error || gallery.skipped > 0 || gallery.more) && <div className="image-preview-gallery-status" role="status">
@@ -339,7 +387,11 @@ export function ImagePreviewDialog({
           aria-busy={!ready && !unavailable}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerUp={(event) => finishDrag(event.currentTarget, event.pointerId)}
+          onPointerUp={(event) => {
+            const drag = dragRef.current;
+            finishDrag(event.currentTarget, event.pointerId);
+            if (drag?.pointerId === event.pointerId && drag.backdropClick) onClose();
+          }}
           onPointerCancel={(event) => finishDrag(event.currentTarget, event.pointerId)}
           onLostPointerCapture={(event) => {
             if (dragRef.current?.pointerId === event.pointerId) {
@@ -357,9 +409,9 @@ export function ImagePreviewDialog({
           {gallery.images.length > 1 && <div className="image-preview-navigation"
             onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
             <button type="button" disabled={gallery.index === 0} onClick={() => gallery.move(-1)}
-              aria-label={t('image.previous')} aria-keyshortcuts="ArrowLeft"><ChevronLeft size={22} /></button>
+              aria-label={t('image.previous')} aria-keyshortcuts="ArrowLeft"><ChevronLeft /></button>
             <button type="button" disabled={gallery.index === gallery.images.length - 1} onClick={() => gallery.move(1)}
-              aria-label={t('image.next')} aria-keyshortcuts="ArrowRight"><ChevronRight size={22} /></button>
+              aria-label={t('image.next')} aria-keyshortcuts="ArrowRight"><ChevronRight /></button>
           </div>}
           {!ready && <p className="image-preview-status" role="status">{unavailable
             ? t('image.previewUnavailable')
@@ -368,7 +420,7 @@ export function ImagePreviewDialog({
             className="image-preview-canvas"
             data-ready={ready}
             style={{ width: canvasWidth, height: canvasHeight,
-              transform: `translate3d(${(stageSize.width - canvasWidth * zoom) / 2 + view.x}px, ${(stageSize.height - canvasHeight * zoom) / 2 + view.y}px, 0) scale(${zoom})` }}
+              transform: `translate3d(${left}px, ${top}px, 0) scale(${zoom})` }}
           >
             {source && <img
               ref={imageRef}

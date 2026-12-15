@@ -16,7 +16,8 @@ type Actions = {
   newConversation: () => void; openProject?: () => void; openFiles?: () => void;
   openSettings: () => void; showShortcuts: () => void; openDiagnostics: () => void;
   openPlugins?: () => void; openAutomations?: () => void;
-  toggleSidebar: () => void; toggleInspector: () => void; search: () => void;
+  toggleSidebar: () => void; toggleSidebarLock?: () => void;
+  toggleInspector: () => void; search: () => void;
   openBrowser: () => void; focusBrowserAddress?: () => void; reloadBrowser?: () => void;
   openReview?: () => void; openHistory?: () => void; openShadow?: () => void;
   previousConversation?: () => void; forward?: () => void;
@@ -24,7 +25,7 @@ type Actions = {
 
 /** Menu items route to existing application actions; no parallel command backend. */
 export function applicationMenus(language: AppLanguage, actions: Actions, state: {
-  sidebarVisible: boolean; inspectorVisible: boolean; native: boolean; externalLinks: boolean;
+  sidebarVisible: boolean; sidebarLocked?: boolean; inspectorVisible: boolean; native: boolean; externalLinks: boolean;
 }): WindowMenuItem[] {
   const separator = { separator: true } as const;
   const item = (id: string, message: MessageKey, onSelect?: WindowMenuItem['onSelect'], shortcut?: ShortcutId,
@@ -58,6 +59,8 @@ export function applicationMenus(language: AppLanguage, actions: Actions, state:
     ] },
     { id: 'view', label: uiText(language)('applicationMenus.view'), children: [
       item('toggleSidebar', 'keyboardShortcuts.toggleSidebar', actions.toggleSidebar, 'toggleSidebar', { checked: state.sidebarVisible }),
+      ...(actions.toggleSidebarLock ? [item('toggleSidebarLock', 'applicationMenus.lockSidebar', actions.toggleSidebarLock,
+        undefined, { checked: !!state.sidebarLocked })] : []),
       item('toggleInspector', 'keyboardShortcuts.toggleRightSidebar', actions.toggleInspector, 'toggleInspector', { checked: state.inspectorVisible }),
       item('openReview', 'keyboardShortcuts.openReview', actions.openReview, 'openReview'),
       item('openHistory', 'applicationMenus.view_conversation_history', actions.openHistory),

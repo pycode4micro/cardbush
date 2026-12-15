@@ -15,6 +15,7 @@ type InspectorWorkspaceOptions = {
   windowMaximized: boolean;
   compactLayout: boolean;
   sidebarCollapsed: boolean;
+  sidebarLocked?: boolean;
   sidebarWidth: number;
   setSidebarCollapsed: (collapsed: boolean) => void;
   section: AppSection;
@@ -40,9 +41,12 @@ function sidebarSpace(shell: HTMLElement | null | undefined, collapsed: boolean,
 /** Owns workspace geometry and its restore lifecycle; the app supplies navigation and tabs. */
 export function useInspectorWorkspace({
   workspaceId = 'shared', splitPage, language, windowMaximized, compactLayout,
-  sidebarCollapsed, sidebarWidth, setSidebarCollapsed, section, setSection,
+  sidebarCollapsed, sidebarWidth, sidebarLocked = false, setSidebarCollapsed: changeSidebar, section, setSection,
   inspectorOpen, setInspectorOpen, inspectorTabs, activeInspectorTab, openInspectorTab, exitPage, interactive = true,
 }: InspectorWorkspaceOptions) {
+  const setSidebarCollapsed = useCallback((collapsed: boolean) => {
+    if (!sidebarLocked) changeSidebar(collapsed);
+  }, [sidebarLocked, changeSidebar]);
   const [inspectorWidth, setInspectorWidthState] = useState(() => {
     const stored = Number.parseFloat(window.localStorage.getItem('cardbush.inspector_width') ?? '');
     return Number.isFinite(stored) ? Math.max(minimumInspectorWidth, stored) : 620;
@@ -142,7 +146,7 @@ export function useInspectorWorkspace({
     setInspectorCover(false); setQuickInputOpen(false);
     const previous = coverRestore.current; coverRestore.current = null;
     if (previous) { setSidebarCollapsed(previous.sidebar); setSection(previous.section); }
-    const collapsed = previous?.sidebar ?? sidebarCollapsed;
+    const collapsed = !sidebarLocked && (previous?.sidebar ?? sidebarCollapsed);
     const shell = mainStageRef.current?.parentElement;
     const available = (shell?.clientWidth ?? window.innerWidth) - sidebarSpace(shell, collapsed, sidebarWidth);
     const maximum = available - minimumConversationWidth;
@@ -151,7 +155,7 @@ export function useInspectorWorkspace({
     } else {
       setInspectorWidth(Math.min(previous?.width ?? splitWidthRef.current ?? 620, maximum), true);
     }
-  }, [setSidebarCollapsed, setSection, sidebarCollapsed, sidebarWidth, compactLayout, setInspectorOpen, setInspectorWidth, mainStageRef, splitWidthRef, coverRestore, setInspectorCover, setQuickInputOpen]);
+  }, [setSidebarCollapsed, setSection, sidebarLocked, sidebarCollapsed, sidebarWidth, compactLayout, setInspectorOpen, setInspectorWidth, mainStageRef, splitWidthRef, coverRestore, setInspectorCover, setQuickInputOpen]);
   const returnFromInspector = exitPage ?? leaveInspectorCover;
   const revealConversation = useCallback(() => {
     if (standalone) { setSection(section); return; }
@@ -216,12 +220,12 @@ export function useInspectorWorkspace({
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || hasOpenModal()) return;
       event.preventDefault();
-      if (inspectorCover && !sidebarCollapsed) { setSidebarCollapsed(true); return; }
+      if (inspectorCover && !sidebarLocked && !sidebarCollapsed) { setSidebarCollapsed(true); return; }
       if (quickInputOpen) setQuickInputOpen(false); else returnFromInspector();
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [inspectorControlsVisible, canOpenQuickInput, quickInputRequested, quickInputOpen, returnFromInspector, interactive, inspectorCover, sidebarCollapsed, setSidebarCollapsed, setQuickInputOpen]);
+  }, [inspectorControlsVisible, canOpenQuickInput, quickInputRequested, quickInputOpen, returnFromInspector, interactive, inspectorCover, sidebarLocked, sidebarCollapsed, setSidebarCollapsed, setQuickInputOpen]);
 
   const dismissQuickInput = useCallback(() => setQuickInputOpen(false), [setQuickInputOpen]);
   useQuickInputDismiss(inspectorControlsVisible && quickInputOpen, dismissQuickInput);
@@ -254,7 +258,7 @@ export function useInspectorWorkspace({
     observer.observe(shell);
     window.addEventListener('resize', fit);
     return () => { observer.disconnect(); window.removeEventListener('resize', fit); };
-  }, [inspectorOpen, inspectorCover, standalone, inspectorWidth, sidebarCollapsed, sidebarWidth, compactLayout, mainStageRef, conversationCoverRequested]);
+  }, [inspectorOpen, inspectorCover, standalone, inspectorWidth, sidebarCollapsed, sidebarWidth, sidebarLocked, compactLayout, mainStageRef, conversationCoverRequested]);
   return {
     inspectorWidth, setInspectorWidth, inspectorLayout, setInspectorLayout,
     inspectorCover, enterInspectorCover, returnFromInspector, revealConversation,

@@ -20,6 +20,10 @@ test('turn navigation indexes only local question rows, excluding guidance and l
   assert.equal(index.positions.get('u2'), 2, 'navigate with the id rendered on the transcript');
   assert.equal(index.positions.has('server-u2'), false, 'server aliases do not create extra stops');
   assert.equal(index.positions.has('missing'), false);
+  assert.equal(index.replyFor(messages[0]), 'final', 'a delayed final belongs to its original turn');
+  assert.equal(index.replyFor(messages[3]), '', 'a later prompt never inherits the earlier answer');
+  assert.equal(index.replyFor(messages[5]), 'a2', 'legacy replies stay between prompts, ignoring guidance');
+  assert.equal(index.replyFor(messages[8]), '');
   const prepended = indexContextTurns([message('older','user'),...messages]);
   assert.equal(prepended.positions.get('u0'), 1);
   assert.equal(prepended.turns[prepended.positions.get('u2')], messages[5]);
@@ -37,6 +41,11 @@ test('10,000-turn indexing and repeated navigation do not read unrelated message
   for(let i=0;i<1000;i++) assert.equal(index.positions.get('user-'+i),i);
   assert.equal(contentReads,0);
   assert.equal(metadataReads,0,'navigation never reads turn groups or scans replies');
+  assert.ok(index.replyFor(index.turns[700]).startsWith('Long markdown'));
+  const indexedReads = metadataReads;
+  assert.ok(index.replyFor(index.turns[701]).length <= 4000);
+  assert.equal(contentReads,2,'a preview only reads the requested answers');
+  assert.ok(metadataReads <= indexedReads+2,'neighboring ticks reuse the same lazy reply index');
 });
 
 test('dense rails render a contiguous viewport and bounded overscan at every scroll position', () => {

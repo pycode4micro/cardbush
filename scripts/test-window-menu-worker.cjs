@@ -117,6 +117,14 @@ app.whenReady().then(async () => {
     await menu('view');
     assert.equal(await run(`document.querySelector('[data-menu-item="toggleSidebar"] kbd').textContent`),'Ctrl + Shift + B');
     assert.equal(await run(`document.querySelector('[data-menu-item="toggleSidebar"]').getAttribute('aria-checked')`),'true');
+    const lockState = () => run(`(() => {
+      const item = document.querySelector('[data-menu-item="toggleSidebarLock"]');
+      return [item.textContent.trim(),item.getAttribute('role'),item.getAttribute('aria-checked')];
+    })()`);
+    assert.deepEqual(await lockState(), ['锁定左侧栏','menuitemcheckbox','false']);
+    await item('toggleSidebarLock');
+    await menu('view');
+    assert.deepEqual(await lockState(), ['锁定左侧栏','menuitemcheckbox','true']);
     await run(`document.querySelector('[data-menu-item="browser"]').focus()`); await key('ArrowRight');
     await until(`document.querySelectorAll('[role="menu"]').length===3`);
     assert.equal(await run(`document.querySelector('[data-menu-item="reloadBrowser"]').disabled`),true);
@@ -149,6 +157,9 @@ app.whenReady().then(async () => {
     await key('n',{ctrlKey:true}); await key('+',{ctrlKey:true});
     assert.equal(await run('calls.length'),previousCalls); assert.equal(win.webContents.getZoomLevel(),0);
     await run(`fixture.setModal(false);fixture.setLanguage('en')`); await pause();
+    await menu('view');
+    assert.deepEqual(await lockState(), ['Lock Left Sidebar','menuitemcheckbox','true']);
+    await item('toggleSidebarLock');
     await menu('help'); assert.equal(await run(`document.querySelector('[data-menu-item="diagnostics"]').textContent.trim()`),'Diagnostics and about');
     await item('diagnostics'); await until(`calls.includes('diagnostics')`);
 

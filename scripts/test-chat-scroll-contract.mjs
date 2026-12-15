@@ -215,8 +215,8 @@ assert.match(quickContextSource, /scrollToTurnMessage\(scroller, message.id, onB
 assert.match(navigationSource, /data-message-id[\s\S]*beforeJump\?\.\('turn-navigation'\)[\s\S]*scroller\.scrollTo\([\s\S]*behavior: 'instant'/);
 assert.match(appSource, /onBeforeJump=\{markUserDetachedFromBottom\}/, 'reading another turn cancels pending auto-follow');
 assertUiMessage(quickContextSource, 'quickContextRail.navigationHelp', {
-  zh: '滚轮浏览轮次。按上下方向键选择，Home 和 End 到达首尾，点击或按回车直接跳转。',
-  en: 'Scroll to browse turns. Choose with Up or Down, use Home or End to reach either end, then click or press Enter to jump.',
+  zh: '悬停预览，滚轮浏览轮次。按上下方向键选择，Home 和 End 到达首尾，点击或按回车直接跳转。',
+  en: 'Hover for a preview. Scroll to browse turns. Choose with Up or Down, use Home or End to reach either end, then click or press Enter to jump.',
 });
 const contextRailStyles = styles.slice(
   styles.indexOf('.quick-context-rail {'),
@@ -224,7 +224,7 @@ const contextRailStyles = styles.slice(
 );
 assert.doesNotMatch(contextRailStyles, /quick-context-(?:panel|popovers|message)|100vw|58vh/, 'rail stays in the conversation with no overlay');
 assert.match(contextRailStyles, /@container quick-context \(width < 600px\)[\s\S]*?display: none/, 'hide when the reading pane is too narrow');
-assert.doesNotMatch(quickContextSource, /HoverPreview|role="dialog"|aria-haspopup|aria-expanded|fetchSession(?:TurnMessages|MessageWindow)|backend\/api/,
+assert.doesNotMatch(quickContextSource, /role="dialog"|aria-haspopup|aria-expanded|fetchSession(?:TurnMessages|MessageWindow)|backend\/api/,
   'a tick is a local navigation button without a second conversation or history request');
 assert.match(navigationSource, /message.role !== 'user' \|\| isTurnGuidanceMessage\(message\)/, 'only source prompts are targets');
 assert.doesNotMatch(
@@ -248,7 +248,8 @@ assert.match(
   'Rail scrolling uses native wheel motion without blocking the browser default',
 );
 assert.match(quickContextSource,/event.stopPropagation\(\)/,'Rail browsing cannot scroll the conversation underneath');
-assert.doesNotMatch(quickContextSource, /requestIdleCallback|turnHoverText/, 'hover does not schedule excerpt work');
+assert.match(quickContextSource, /<HoverPreview [^>]*boundarySelector="\.chat-body"/, 'hover stays inside the current conversation');
+assert.match(quickContextSource, /requestIdleCallback\(read[\s\S]*cancelIdleCallback\(id\)/, 'preview work is deferred and cancelled on unmount');
 const contextTickTrackRule = styles.match(
   /\.quick-context-ticks\s*\{([^}]*)\}/,
 )?.[1] ?? '';

@@ -140,6 +140,8 @@ module.exports = async function testSidebarTitleLayout({ run, until, pause, wind
   await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   await run("sidebarRow(1).focus()");
   await until("sidebarRow(1).matches(':focus-visible')", 'keyboard focus');
+  await until("document.querySelector('.conversation-hover-preview:popover-open strong')?.textContent === sidebarTitles[1]",
+    'keyboard focus still previews the selected conversation');
   assert.equal(await run('sidebarGeometry(1).retiredActions'), 0);
   assert.equal(await run("getComputedStyle(sidebarRow(1).querySelector('.conversation-running-indicator')).opacity"), '1',
     'status stays visible on keyboard focus');

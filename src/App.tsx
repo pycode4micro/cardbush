@@ -302,7 +302,7 @@ function CardbushApp() {
   const section = workspacePage ? 'home' : destination;
   const [homePage, setHomePage] = useState<HomePage>({ kind: 'projects' });
   const homeShowsProjects = homePage.kind === 'projects' || homePage.kind === 'project';
-  const { compactLayout, drawerLayout, sidebarCollapsed, setSidebarCollapsed } = useCompactSidebar();
+  const { compactLayout, drawerLayout, sidebarCollapsed, setSidebarCollapsed, sidebarLocked, toggleSidebarLock, dismissDrawer } = useCompactSidebar();
   const [sidebarWidth, setSidebarWidthState] = useState(() =>
     readInitialSidebarWidth(),
   );
@@ -616,7 +616,7 @@ function CardbushApp() {
     splitPage: inspectorSplitPage,
     exitPage: workspacePage ? leaveWorkspacePage : undefined, interactive: !settingsOpen,
     language, windowMaximized, compactLayout,
-    sidebarCollapsed, sidebarWidth, setSidebarCollapsed, section, setSection,
+    sidebarCollapsed, sidebarWidth, sidebarLocked, setSidebarCollapsed, section, setSection,
     inspectorOpen, setInspectorOpen, inspectorTabs, activeInspectorTab, openInspectorTab,
   });
   const saveCurrentInspectorLayout = () => {
@@ -1099,9 +1099,7 @@ function CardbushApp() {
   }, []);
 
   const collapseSidebar = useCallback(() => setSidebarCollapsed(true), [setSidebarCollapsed]);
-  useEffect(() => {
-    if (drawerLayout) collapseSidebar();
-  }, [drawerLayout, collapseSidebar, chat.activeConversationId, section, settingsOpen, inspectorOpen]);
+  useEffect(dismissDrawer, [dismissDrawer, chat.activeConversationId, section, settingsOpen, inspectorOpen]);
 
   const updateAppSettings = useCallback(
     (updater: (current: AppSettingsState) => AppSettingsState) => {
@@ -1949,7 +1947,8 @@ function CardbushApp() {
     if (section !== 'assistant' && section !== 'md-presentation' && section !== 'team' && section !== 'chat') setSection('chat');
     setQuickInputOpen(true);
   }, [section, setSection, setQuickInputOpen]);
-  const coverInput = canOpenQuickInput && !settingsVisible && !((drawerLayout || inspectorCover) && !sidebarCollapsed) ? openCoverInput : undefined;
+  const sidebarOverlay = !sidebarCollapsed && (drawerLayout || (!settingsOpen && inspectorCover && !sidebarLocked));
+  const coverInput = canOpenQuickInput && !settingsVisible && !sidebarOverlay ? openCoverInput : undefined;
   const coverMenu = useInspectorCoverMenu({
     language, scope: JSON.stringify([inspectorWorkspaceId, activeInspectorTabIdentity]),
     onBack: returnFromInspector, onInput: coverInput,
@@ -2046,6 +2045,7 @@ function CardbushApp() {
     showShortcuts: () => openSettings('shortcuts'),
     openDiagnostics: () => openSettings('diagnostics'),
     toggleSidebar,
+    toggleSidebarLock: compactLayout ? undefined : toggleSidebarLock,
     toggleInspector: () => {
 
       if (settingsOpen) { setSettingsOpen(false); setInspectorOpen(true); }
@@ -2070,7 +2070,7 @@ function CardbushApp() {
     openShadow: inspectorShadowAvailable ? () => { setSettingsOpen(false); openShadowInspectorTab(); } : undefined,
     previousConversation: conversationNavigation.canGoPrevious ? conversationNavigation.previous : undefined,
     forward: pageNavigation.canGoForward ? pageNavigation.forward : undefined,
-  }, { sidebarVisible: !sidebarCollapsed, inspectorVisible: inspectorOpen && !settingsOpen,
+  }, { sidebarVisible: !sidebarCollapsed, sidebarLocked, inspectorVisible: inspectorOpen && !settingsOpen,
     native: Boolean(window.cardbushDesktop?.executeWindowMenuAction), externalLinks: Boolean(window.cardbushDesktop?.openExternal) });
 
   return (
@@ -2147,10 +2147,11 @@ function CardbushApp() {
         className={`desktop-shell${sidebarCollapsed ? ' sidebar-is-collapsed' : ''}${windowMaximized ? ' window-maximized' : ' window-restored'}${inspectorLayout ? ' inspector-multi-page' : ''}${splitCoverClass}`}
         data-page={navigationSection}
         data-sidebar-layout={drawerLayout ? 'drawer' : 'docked'}
+        data-sidebar-locked={sidebarLocked || undefined}
         data-settings-visible={settingsVisible || undefined}
       >
           <WindowSidebarToggle language={language} collapsed={sidebarCollapsed} onToggle={toggleSidebar}/>
-          <CompactSidebarBackdrop visible={(drawerLayout || (!settingsOpen && inspectorCover)) && !sidebarCollapsed} language={language} onClose={collapseSidebar} />
+          <CompactSidebarBackdrop visible={sidebarOverlay} language={language} onClose={collapseSidebar} />
           {(showChatRail || projectsHost) && <ChatSidebar showRail={showChatRail}
             showSessionGroups={!sidebarCollapsed} onOpenSidebarConversation={openRecentConversation}
             language={language}
@@ -2406,7 +2407,7 @@ function CardbushApp() {
               role={workspacePage ? 'region' : undefined}
               aria-label={uiText(language)(workspacePage ? 'desktop.tabWorkspace' : 'app.inspector')}
               aria-hidden={settingsVisible || !inspectorPresence.visible}
-              inert={settingsVisible || !inspectorPresence.visible || ((drawerLayout || inspectorCover) && !sidebarCollapsed) ? true : undefined}
+              inert={settingsVisible || !inspectorPresence.visible || sidebarOverlay ? true : undefined}
               style={{ '--right-inspector-width': `${inspectorWidth}px` } as CSSProperties}
             >
               {!workspacePage && <RightInspectorResizer

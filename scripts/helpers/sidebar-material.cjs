@@ -218,6 +218,47 @@ exports.inspect = async ({ win, read, click, wait, pause, project }) => {
     } finally { await pageColor(previous); }
   } else assert.equal(drawer.page, docked.page, 'the fallback reading surface stays opaque');
 
+  const toggleLock = async checked => {
+    assert.ok(await read("!document.querySelector('.window-sidebar-lock,[data-menu-item=toggleSidebarLock]')"), 'no standalone lock control');
+    await click('.desktop-menu-toggle');
+    await click('[data-menu-item=view]');
+    const item = '[data-menu-item=toggleSidebarLock]';
+    await wait(() => read(`!!document.querySelector('${item}[role=menuitemcheckbox][aria-checked=${checked}]')`), 'sidebar lock state in View');
+    assert.ok(await read(`!!document.querySelector('${item} .window-menu-label').textContent.trim()`));
+    await click(item);
+    await wait(() => read(`!document.querySelector('${item}')`), 'menu closes after changing the sidebar lock');
+  };
+  await toggleLock(false);
+  await wait(() => read(`!!document.querySelector('.desktop-shell[data-sidebar-layout=docked][data-sidebar-locked]')`), 'pin the sidebar at a medium width');
+  await pause(350);
+  await click('.sidebar-assistant');
+  await wait(() => read(`!!document.querySelector('.sidebar-assistant[aria-current=page]')`), 'assistant selected');
+  await pause(350);
+  assert.ok(await read(`(() => {
+    const stage=document.querySelector('.main-stage'), item=document.querySelector('.sidebar-assistant');
+    const rect=document.querySelector('.sidebar').getBoundingClientRect();
+    const color=getComputedStyle(item).backgroundColor;
+    const probe=document.createElement('span'); probe.style.color='var(--accent)'; item.append(probe);
+    const accent=getComputedStyle(probe).color; probe.remove();
+    return !stage.inert && !document.querySelector('.compact-sidebar-backdrop[data-visible=true]') &&
+      Math.abs(stage.getBoundingClientRect().left-rect.right)<2 &&
+      /(?:\\/|rgba)/.test(color) && getComputedStyle(item,'::before').backgroundColor===accent;
+  })()`), 'locked navigation is non-modal and uses a translucent selection with the theme accent');
+  fs.writeFileSync(path.join(project, 'tmp', 'sidebar-locked.png'), (await win.webContents.capturePage()).toPNG());
+  win.setContentSize(710,680);
+  await wait(() => read("!!document.querySelector('.desktop-shell[data-sidebar-layout=drawer].sidebar-is-collapsed')"), 'suspend docking on compact windows');
+  win.setContentSize(1160,740);
+  await wait(() => read("!!document.querySelector('.desktop-shell[data-sidebar-locked]:not(.sidebar-is-collapsed)')"), 'restore docking on widening');
+  const reloaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+  win.webContents.reload();
+  await reloaded;
+  await wait(() => read("!!document.querySelector('.desktop-shell[data-sidebar-layout=docked][data-sidebar-locked]:not(.sidebar-is-collapsed)')"), 'the choice survives reload');
+  await toggleLock(true);
+  await wait(() => read("!!document.querySelector('.desktop-shell[data-sidebar-layout=drawer]:not(.sidebar-is-collapsed)')"), 'releasing the lock keeps the temporary drawer open');
+  await click('.sidebar-assistant');
+  await wait(() => read("!!document.querySelector('.desktop-shell.sidebar-is-collapsed')"), 'navigation dismisses an unlocked drawer');
+  await click('.window-sidebar-toggle');
+  await pause(350);
   win.webContents.debugger.attach('1.3');
   try {
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {

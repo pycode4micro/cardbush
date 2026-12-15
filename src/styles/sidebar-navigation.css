@@ -69,6 +69,8 @@
   inset-inline-start: var(--sidebar-rail-width); width: auto;
 }
 .desktop-shell[data-sidebar-layout].inspector-covered > .right-inspector .right-inspector-content { width: 100%; }
+.desktop-shell[data-sidebar-locked].inspector-covered > .right-inspector { inset-inline-start: var(--sidebar-width); }
+.desktop-shell[data-sidebar-locked].inspector-covered > .sidebar { box-shadow: none; }
 /* Same mounted tab host (including live webviews), in the main page slot.
    Only the side panel uses absolute positioning, a divider or a saved width. */
 .desktop-shell[data-page="tabs"] > .main-stage { display: none; }

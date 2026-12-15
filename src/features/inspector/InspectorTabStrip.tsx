@@ -1,5 +1,5 @@
 import { uiText } from '../../i18n';
-import { ArrowLeft, Plus } from 'lucide-react';
+import { Minimize, Plus } from 'lucide-react';
 import { Children, type CSSProperties, type ReactNode, type Ref } from 'react';
 import type { AppLanguage } from '../../types';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
@@ -11,7 +11,7 @@ export function InspectorReturn({ language, returnTo }: { language: AppLanguage;
   const label = returnTo.title ? t('conversationWorkSummary.return', { name: returnTo.title }) : t('windowFrame.back');
   return <div className="right-inspector-tab conversation-return-tab">
     <button type="button" className="right-inspector-tab-select" onClick={returnTo.onClick} aria-label={label} title={label}>
-      <ArrowLeft aria-hidden="true"/><span className="right-inspector-tab-title">{returnTo.title || label}</span>
+      <Minimize aria-hidden="true"/>
     </button>
   </div>;
 }

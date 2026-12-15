@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AssetCategory, AssetDetail, AssetMediaType, AssetPage, AssetRef, AssetSearchHit, AssetSelection, AssetSummary, DesktopAssetApi } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
+import { basename, samePath } from '../../shared/localPaths';
 import type { AppLanguage, ProjectItem } from '../../types';
 import { copyText } from '../messageFeedback';
 import { AssetDirectoryView, AssetDetailView, AssetImportView } from './AssetLibraryViews';
@@ -81,7 +82,10 @@ export function AssetLibraryPage({language,projects}: {language:AppLanguage;proj
     if (files) { setSelected(undefined); setSelection(files); }
   });
   const select = (item:AssetRef) => { setSelection(undefined); setSelected({asset_id:item.asset_id,version:item.version}); setNotice(''); setError(''); };
-  const projectName = (path:string) => projects.find(item => item.rootPath === path)?.title || path || t('assets.unassigned');
+  const projectName = (path:string) => {
+    if (!path) return t('assets.unassigned');
+    return projects.find(item => samePath(item.rootPath, path))?.title || basename(path);
+  };
   const label = (value:string) => value === 'user' ? t('assets.user') : value || t('assets.unknown');
   const more = () => perform(async command => {
     const current = generation.current;

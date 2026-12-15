@@ -59,15 +59,23 @@ module.exports = async function testContextStress({run,until,pause,window,root})
   assert.ok(await run('Number(stressVisible()[0].dataset.turnIndex)>0'));await checkContiguous();
   const rolled=await run('stressTrack.scrollTop');await wheel(90);await until(`stressTrack.scrollTop<${rolled}-30`,'wheel rolls back upward');
   assert.equal(await run('stressScroller.scrollTop'),bodyTop);
-  const oldHeight=await run('stressTrack.clientHeight');window.setSize(1200,500);await pause(250);
+  const oldHeight=await run('stressTrack.clientHeight');window.setSize(1200,500);
+  await until(`stressTrack.clientHeight<${oldHeight}`, 'the smaller window finishes measuring');
   assert.ok(await run(`stressTrack.clientHeight<${oldHeight}`),'capacity adapts to shorter windows');await checkContiguous();
-  window.setSize(1200,800);await pause(250);
+  const shortHeight=await run('stressTrack.clientHeight');
+  window.setSize(1200,800);
+  await until(`stressTrack.clientHeight>${shortHeight}`, 'the resized tick window finishes measuring before pointer targeting');
 
-  const hoverPoint=await run(`(()=>{const r=stressVisible()[3].getBoundingClientRect();stressReads=0;return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`);
+  window.webContents.sendInputEvent({type:'mouseMove',x:10,y:10});
+  await until('noTurnOverlay()','clear scroll hover before measuring');
+  const hoverPoint=await run(`(()=>{window.stressTarget=stressVisible()[3];const r=stressTarget.getBoundingClientRect();stressReads=0;return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`);
   window.webContents.sendInputEvent({type:'mouseMove',...hoverPoint});
   await pause(480);
-  assert.equal(await run('stressReads'),0,'hover does not read past prompts or replies');
-  assert.ok(await run('noTurnOverlay()'));
+  await until('!!stressHost.querySelector(".turn-hover-preview-reply")', 'matching hover answer in a 2,000-turn history');
+  assert.deepEqual(await run(`[stressHost.querySelector('.turn-hover-preview-reply').textContent, document.elementFromPoint(${hoverPoint.x},${hoverPoint.y})===stressTarget,stressTarget.getAttribute('aria-describedby')===stressHost.querySelector('.turn-hover-preview').id]`),
+    ['Final answer '+await run('stressTarget.dataset.turnIndex'),true,true]);
+  assert.equal(await run('stressReads'),2,'hover only reads the pointed prompt and its reply');
+  assert.equal(await run('!!document.querySelector(".quick-context-panel")'),false);
   window.webContents.sendInputEvent({type:'mouseMove',x:10,y:10});await pause(150);
 
   await run(`stressTrack.querySelector('.quick-context-tick').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}));void 0`);

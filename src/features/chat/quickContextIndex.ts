@@ -10,7 +10,39 @@ export function indexContextTurns(messages: ChatMessage[]) {
     positions.set(message.id, turns.length);
     turns.push(message);
   }
-  return { turns, positions };
+  // Navigation only needs the prompts. Build the reply index on the first
+  // idle preview, so scrolling and clicking never need to group the history.
+  let byTurn: Map<string, ChatMessage[]> | undefined;
+  function replyFor(prompt: ChatMessage) {
+    if (!byTurn) {
+      byTurn = new Map();
+      let legacyPrompt: string | undefined;
+      for (const message of messages) {
+        if (message.role === 'user' && positions.has(message.id)) {
+          legacyPrompt = message.turnId ? undefined : message.id;
+        } else if (message.role === 'assistant') {
+          const key = message.turnId ? 'turn:' + message.turnId : legacyPrompt && 'row:' + legacyPrompt;
+          if (!key) continue;
+          const group = byTurn.get(key);
+          if (group) group.push(message); else byTurn.set(key, [message]);
+        }
+      }
+    }
+    const group = byTurn.get(prompt.turnId ? 'turn:' + prompt.turnId : 'row:' + prompt.id);
+    if (!group) return '';
+    let fallback = '';
+    for (let i = group.length - 1; i >= 0; i--) {
+      const reply = group[i];
+      const final = reply.metadata?.transcript_kind === 'assistant_final';
+      if (fallback && !final) continue;
+      const text = reply.content.slice(0, 4000).trim();
+      if (!text) continue;
+      if (final) return text;
+      fallback = text;
+    }
+    return fallback;
+  }
+  return { turns, positions, replyFor };
 }
 
 // Both the turn rail and search navigate to the rendered row in their own pane.

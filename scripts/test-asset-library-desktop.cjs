@@ -275,10 +275,29 @@ function exerciseApp() {
     assert.ok(await evaluate("document.querySelector('.asset-tree').getBoundingClientRect().right<=document.querySelector('.asset-browser-main').getBoundingClientRect().left"));
     await click(filter);
     await click(menu+' [role=option][value=""]');
-    await waitFor('.asset-row .asset-name strong');
-    await evaluate("localStorage.setItem('cardbush_theme_mode','light'); localStorage.setItem('cardbush_language_mode','en')");
+    const propRow = 'button.asset-row[aria-label*="prop.gd"]';
+    const checkProjectName = async (view, expected) => {
+      const cell = `.asset-table[data-view=${view}] ${propRow} > span:nth-child(2)`;
+      await waitFor(cell);
+      assert.deepEqual(await evaluate(`(() => {
+        const cell = document.querySelector('${cell}');
+        return [cell.textContent, cell.getAttribute('data-global-tooltip-title') || cell.getAttribute('data-tooltip') || cell.title];
+      })()`), [expected, expected], 'project column and tooltip display only the project name');
+    };
+    await checkProjectName('list', projects[1].title);
+    // Keep the assets but remove their project from the desktop's saved list.
+    await evaluate(`localStorage.setItem('cardbush_projects',${JSON.stringify(JSON.stringify(projects.slice(0,1)))});
+      localStorage.setItem('cardbush_theme_mode','light'); localStorage.setItem('cardbush_language_mode','en')`);
     await reload();
     await openAssetsFromAssistant();
+    const folder = path.basename(projects[1].rootPath);
+    await checkProjectName('list', folder);
+    await click('.asset-view-switch [aria-label="'+require('../src/i18n/locales/en.json').messages['assets.gridView']+'"]');
+    await checkProjectName('grid', folder);
+    await click(propRow);
+    await waitFor('aside.asset-inspector dl dd');
+    assert.equal(await evaluate("document.querySelector('aside.asset-inspector dl dd').textContent"),folder);
+    await click('aside.asset-inspector header button');
     await click(filter);
     await waitFor(menu);
     assert.notEqual(await menuColor(),darkMenu,'the project menu follows the theme');

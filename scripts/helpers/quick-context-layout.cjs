@@ -119,7 +119,15 @@ module.exports = async function testQuickContextLayout({ run, until, pause, wind
     })()`);
     window.webContents.sendInputEvent({ type: 'mouseMove', ...point });
     await pause(450);
-    assert.ok(await run("noTurnOverlay() && !document.querySelector('.global-tooltip')"), 'hover leaves the transcript unobstructed');
+    await until("document.querySelector('.turn-hover-preview-reply')?.textContent.includes('全面盘点项目现状')", 'hover reads the matching local answer');
+    assert.ok(await run(`(() => {
+      const trigger = document.querySelector('[data-turn-message-id=context-user-3]');
+      const card = document.getElementById(trigger.getAttribute('aria-describedby'));
+      const chat = trigger.closest('.chat-body').getBoundingClientRect(), rect = card.getBoundingClientRect();
+      return card.querySelector('strong').textContent.includes('第 4 轮') && card.getAttribute('role') === 'tooltip' &&
+        rect.left >= chat.left && rect.right <= chat.right && rect.bottom <= chat.bottom &&
+        !document.querySelector('.quick-context-panel,.global-tooltip,.turn-hover-preview button');
+    })()`), 'one bounded excerpt follows the new tick and does not open the retired click panel');
     for (const type of ['mouseDown', 'mouseUp']) window.webContents.sendInputEvent({ type, ...point, button:'left', clickCount:1 });
     await until("Math.abs(turnJumpOffset('context-user-3') - 16) < 2", 'one click moves to the exact prompt');
     await until("document.querySelector('.quick-context-tick.current')?.dataset.turnMessageId === 'context-user-3'", 'reading indicator follows the jump');
@@ -152,5 +160,5 @@ module.exports = async function testQuickContextLayout({ run, until, pause, wind
     document.querySelector('.context-layout-inspector').remove(); delete document.body.dataset.contextLayoutTest;
     void 0;`);
   await require('./quick-context-visual.cjs')({run, until, pause, window, root});
-  console.log('Quick context layout passed: direct click and Enter, draft retention, session isolation, split-pane widths, live resize, short window, expanded composer, themes, scroll isolation and quiet hover.');
+  console.log('Quick context layout passed: direct click and Enter, draft retention, session isolation, split-pane widths, live resize, short window, expanded composer, themes, scroll isolation and async hover.');
 };

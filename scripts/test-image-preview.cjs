@@ -100,6 +100,53 @@ app.whenReady().then(async () => {
         left:r.left,top:r.top,width:r.width,height:r.height,x,y,u:(x-r.left)/r.width,v:(y-r.top)/r.height};
     })()`);
     const fitted = await geometry();
+    const toolbar = () => run(`(()=>{
+      const dialog=document.querySelector('.image-preview-dialog'), bar=dialog.querySelector('.image-preview-toolbar');
+      const rect=bar.getBoundingClientRect(), close=bar.querySelector('.image-preview-close').getBoundingClientRect();
+      const hit=document.elementFromPoint(close.x+close.width/2,close.y+close.height/2);
+      return {idle:dialog.dataset.controlsIdle==='true',opacity:getComputedStyle(bar).opacity,
+        hit:bar.contains(hit),focus:bar.contains(document.activeElement),fits:bar.scrollWidth<=bar.clientWidth,
+        bottom:innerHeight-rect.bottom,center:rect.x+rect.width/2,viewport:[innerWidth,innerHeight],
+        border:getComputedStyle(dialog).borderTopWidth,radius:getComputedStyle(dialog).borderRadius};
+    })()`);
+    const waitForToolbar = async (condition,label) => {
+      const deadline=Date.now()+4000;
+      let state;
+      do {
+        state=await toolbar();
+        if(condition(state)) return;
+        await pause(30);
+      } while(Date.now()<deadline);
+      assert.fail(label+': '+JSON.stringify(state));
+    };
+    const dock=await toolbar();
+    assert.equal(dock.border,'0px');
+    assert.equal(dock.radius,'0px');
+    assert.equal(fitted.stageWidth,dock.viewport[0],'no outer frame or maximum width');
+    assert.equal(fitted.stageHeight,dock.viewport[1]-32,'the toolbar takes no space below the desktop title bar');
+    assert.ok(dock.bottom>=0&&dock.bottom<=20&&Math.abs(dock.center-fitted.stageWidth/2)<1,'floating toolbar is centered at the bottom');
+    assert.ok(dock.fits&&dock.hit&&dock.opacity==='1','long names leave the toolbar usable');
+    assert.equal(await run('document.querySelector(".image-preview-position,.image-preview-scope")'),null,'no redundant single-image controls');
+    const moveOverImage=()=>window.webContents.sendInputEvent({type:'mouseMove',x:Math.round(fitted.x),y:Math.round(fitted.y)});
+    moveOverImage();
+    await waitForToolbar(state=>state.idle&&state.opacity==='0'&&!state.hit,'idle controls fade out and release pointer hits');
+    assert.deepEqual(await geometry(),fitted,'hiding controls never moves the image');
+    window.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
+    window.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
+    await waitForToolbar(state=>state.focus&&state.hit&&state.opacity==='1','Tab restores controls from the hidden state');
+    await waitForToolbar(state=>state.idle&&state.focus&&state.opacity==='1','keyboard focus keeps controls visible');
+    assert.deepEqual(await geometry(),fitted,'showing controls never moves the image');
+    const mouse = (type,x,y) => window.webContents.sendInputEvent({type,x,y,button:'left',clickCount:1});
+    mouse('mouseDown',5,38); mouse('mouseMove',75,98); mouse('mouseUp',75,98);
+    await pause();
+    assert.deepEqual(await geometry(),fitted,'dragging from the empty margin does not dismiss the image');
+    mouse('mouseDown',300,300); mouse('mouseUp',300,300);
+    await pause();
+    assert.deepEqual(await geometry(),fitted,'clicking the image keeps it open');
+    mouse('mouseDown',5,38); mouse('mouseUp',5,38);
+    await pause();
+    assert.equal(await run('Boolean(document.querySelector(".image-preview-dialog"))'),false,'clicking the empty margin closes the frameless viewer');
+    await sampleOpening('image',1600,900);
     for(let step=0;step<7;step++) {
       await run('flushSync(()=>document.querySelector("[aria-label=放大图片]").click())');
       const current = await geometry();
@@ -167,6 +214,11 @@ app.whenReady().then(async () => {
     assert.equal((await geometry()).height,900);
     window.setContentSize(900,650); await pause();
     assert.equal((await geometry()).width,1600,'actual-size mode stays at source resolution when the window shrinks');
+    window.setContentSize(901,651); await pause();
+    const actualSize=await geometry(), pixelRatio=await run('devicePixelRatio');
+    for(const offset of [actualSize.left,actualSize.top]){
+      assert.ok(Math.abs(offset*pixelRatio-Math.round(offset*pixelRatio))<.01,'100% lands on device pixels at odd window sizes');
+    }
     window.setContentSize(1200,800); await pause();
     await run('flushSync(()=>document.querySelector(".image-preview-stage").dispatchEvent(new MouseEvent("dblclick",{bubbles:true})))');
     // ResizeObserver and the native client area can settle after setContentSize.
@@ -207,9 +259,10 @@ app.whenReady().then(async () => {
     })()`);
     for (const theme of ['theme-dark', 'theme-bright', '']) {
       await run(`controls.setTheme(${JSON.stringify(theme)});controls.setOpen(true)`); await pause();
-      for (const [width,height] of [[1200,800],[420,340]]) {
+      for (const [width,height] of [[1200,800],[420,340],[320,340]]) {
         window.setContentSize(width,height); await pause();
         const state=await inspect();
+        assert.equal((await toolbar()).fits,true,'zoom and close controls fit at '+width);
         assert.equal(state.inApp,true); assert.equal(state.outsideMessage,true);
         assert.equal(state.inViewport,true,JSON.stringify(state));
         assert.equal(state.reachable,true,'close button is not clipped/covered: '+theme);

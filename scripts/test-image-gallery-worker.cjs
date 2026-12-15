@@ -31,6 +31,17 @@ app.whenReady().then(async()=>{
     await run('document.querySelector(".tool-image-artifact-button").click()'); await ready();
     assert.equal(await run('document.querySelector(".image-preview-scope").value'),'session');
     assert.equal(await run('document.querySelector(".image-preview-position").textContent'),'2 / 4','cross-turn and loop images share a gallery');
+    const toolbarPoint=await run('(()=>{const r=document.querySelector(".image-preview-toolbar").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');
+    window.webContents.sendInputEvent({type:'mouseMove',...toolbarPoint});
+    await until('document.querySelector(".image-preview-toolbar").matches(":hover")','hovering the floating toolbar');
+    await until('document.querySelector(".image-preview-dialog").dataset.controlsIdle==="true"','pointer idle over controls');
+    await pause(240);
+    assert.equal(await run('getComputedStyle(document.querySelector(".image-preview-toolbar")).opacity'),'1','hover keeps the gallery scope and zoom controls available');
+    window.webContents.sendInputEvent({type:'mouseMove',x:300,y:300});
+    await until('getComputedStyle(document.querySelector(".image-preview-toolbar")).opacity==="0"','hide gallery controls away from the toolbar');
+    assert.equal(await run('Array.from(document.querySelectorAll(".image-preview-navigation button")).every(button=>getComputedStyle(button).opacity==="0"&&getComputedStyle(button).pointerEvents==="none")'),true,'arrows hide with the toolbar and do not intercept drags');
+    window.webContents.sendInputEvent({type:'mouseMove',x:340,y:320});
+    await until('getComputedStyle(document.querySelector(".image-preview-toolbar")).opacity==="1"&&getComputedStyle(document.querySelector(".image-preview-navigation button")).opacity==="1"','mouse movement restores toolbar and arrows');
     await key('Left'); await ready();
     assert.equal(await run('document.querySelector(".image-preview-dialog header strong").textContent'),'图片 #1.svg');
     await key('Right'); await key('Right'); await ready();
@@ -79,6 +90,14 @@ app.whenReady().then(async()=>{
     await run('galleryControls.setTheme("theme-bright")'); window.setContentSize(500,700);await pause(120);
     assert.equal(await run('(()=>{const e=document.querySelector(".image-preview-dialog header");return e.scrollWidth<=e.clientWidth})()'),true,'narrow toolbar does not overflow');
     await writeFile(resolve('tmp/image-gallery-light-narrow.png'),(await window.webContents.capturePage()).toPNG());
+    window.setContentSize(320,450); await pause(120);
+    assert.equal(await run(`(()=>{
+      const bar=document.querySelector('.image-preview-toolbar');
+      const controls=Array.from(bar.querySelectorAll('select,button')).map(e=>e.getBoundingClientRect());
+      return controls.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=32&&r.bottom<=innerHeight)
+        &&bar.scrollWidth<=bar.clientWidth&&controls[0].bottom<=controls[1].top;
+    })()`),true,'at 320px the scope moves above zoom and close, all controls remain reachable');
+    window.setContentSize(500,700); await pause(120);
     await close();
     await run('galleryControls.setMode("chat")');await until('Boolean(document.querySelector(".markdown-content img"))','markdown image');
     await run('document.querySelector(".markdown-content img").click()');await ready();
@@ -133,7 +152,9 @@ app.whenReady().then(async()=>{
     await run(`galleryControls.setInlineContent('![单图](<'+files.second.replaceAll('\\\\','/')+'>)')`);
     await until('document.querySelectorAll(".message-image-gallery-thumbnail").length===0 && inlineImage()?.naturalHeight===1800','single image');
     assert.ok(await run('inlineImage().getBoundingClientRect().height<=280'),'single long image is capped too');
-    await run('galleryControls.setMode("document")');await until('!document.querySelector(".message-image-gallery") && Boolean(document.querySelector(".markdown-content img"))','document preview retains its layout');
+    await run('galleryControls.setMode("document")');
+    // The document remounts the image. Measure only after this element has its own intrinsic dimensions.
+    await until('!document.querySelector(".message-image-gallery") && document.querySelector(".markdown-content img")?.naturalHeight===1800','document preview has loaded the same long image');
     assert.ok(await run('document.querySelector(".markdown-content img").getBoundingClientRect().height>280'),'document images are independent of chat sizing');
     if (await run('reproImages.length>1')) {
       window.setContentSize(1100,760);

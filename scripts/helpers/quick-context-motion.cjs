@@ -18,7 +18,8 @@ module.exports = async ({ run, until, window }) => {
       const start = performance.now();
       const sample = now => {
         contextTickFrames.push({ time: now - start, width: parseFloat(getComputedStyle(first, '::before').width),
-          preview: !!document.querySelector('.turn-hover-preview,.quick-context-panel,.global-tooltip') });
+          preview: !!document.querySelector('.turn-hover-preview'),
+          unwanted: !!document.querySelector('.quick-context-panel,.global-tooltip') });
         if (now - start < 480) requestAnimationFrame(sample); else contextTickMotionDone = true;
       };
       requestAnimationFrame(sample);
@@ -28,7 +29,9 @@ module.exports = async ({ run, until, window }) => {
   await until('contextTickMotionDone', 'single tick expansion');
   const frames = await run('contextTickFrames');
   const settled = frames.filter(frame => frame.time >= 160);
-  assert.ok(frames.every(frame => !frame.preview), 'no frame paints a preview or tooltip on hover');
+  assert.ok(frames.every(frame => !frame.unwanted), 'no frame paints a click panel or duplicate tooltip');
+  assert.ok(frames.filter(frame => frame.time < 180).every(frame=>!frame.preview), 'quick pass does not flash a card');
+  assert.ok(frames.at(-1).preview, 'sustained hover opens the preview');
   const finalWidth = settled.at(-1).width;
   assert.ok(settled.every(frame => Math.abs(frame.width - finalWidth) < .1),
     'the hover settles without a second expansion: ' + JSON.stringify(settled));
@@ -40,7 +43,8 @@ module.exports = async ({ run, until, window }) => {
         const start = performance.now();
         requestAnimationFrame(() => requestAnimationFrame(() => {
           contextSwitchFrame = { id: document.querySelector('.quick-context-tick:hover')?.dataset.turnMessageId,
-            clear: !document.querySelector('.turn-hover-preview, .quick-context-panel'), elapsed: performance.now() - start };
+            current: document.querySelector('.quick-context-tick[aria-describedby]')?.dataset.turnMessageId,
+            clear: !document.querySelector('.quick-context-panel, .global-tooltip'), elapsed: performance.now() - start };
         }));
       }, { once: true });
     })()`);
@@ -48,9 +52,10 @@ module.exports = async ({ run, until, window }) => {
     await until('contextSwitchFrame !== null', 'adjacent tick follows pointer');
     const next = await run('contextSwitchFrame');
     assert.equal(next.id, point.id, 'hover follows the new tick on the next frames: ' + JSON.stringify(next));
-    assert.equal(next.clear, true, 'moving over adjacent ticks never opens a card');
+    assert.equal(next.current, point.id, 'the preview follows adjacent ticks immediately');
+    assert.equal(next.clear, true, 'moving over adjacent ticks never opens a second panel');
   }
   window.webContents.sendInputEvent({ type: 'mouseMove', x: 10, y: 10 });
   await until('!document.querySelector(".turn-hover-preview")', 'leave motion fixture');
-  console.log('Context tick motion passed: single expansion and quiet switching between adjacent ticks.');
+  console.log('Context tick motion passed: single expansion, initial delay and immediate preview switching between adjacent ticks.');
 };
