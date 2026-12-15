@@ -20,7 +20,7 @@ function fixture(options = {}, count = 580) {
     assert.equal(result.kind, 'returned', JSON.stringify(result));
     return result.result;
   };
-  return { registry, call };
+  return { registry, request, call };
 }
 const role = { id: 'fixture:review', name: 'review', description: 'Review changes for correctness.', prompt: 'PRIVATE ROLE INSTRUCTIONS',
   tools: ['read_file'], disallowedTools: ['write_file'], mcpServers: [{ inventory: { headers: { Authorization: 'PRIVATE-CREDENTIAL' } } }] };
@@ -80,6 +80,102 @@ test('discovery only offers an invocation for available saved configurations and
   assert.equal(result.remote_agents[1].invocation, undefined);
 });
 
+test('equal IDs across sources page independently and exact reads do not enumerate other sources', async () => {
+  const agents = new RegisteredAgentStore(), id = 'reviewer';
+  await agents.put({ id, name: 'Saved', system_prompt: 'Local instructions' }, 0);
+  let plugins = 0, workers = 0;
+  const f = fixture({ agents,
+    loadPluginAgents: async () => { plugins++; return [{ ...role, id }]; },
+    remoteAgents: { list: async () => { workers++; return [{ id, name: 'Remote', agentId: 'verified' }]; } },
+  }, 0);
+  assert.equal((await f.call({ agent_id: id })).definition.system_prompt, 'Local instructions');
+  assert.deepEqual([plugins, workers], [0, 0]);
+  assert.equal((await f.call({ agent_type: id })).prompt, role.prompt);
+  assert.deepEqual([plugins, workers], [1, 0]);
+  const expected = [['agent_roles', 'agent_type'], ['registered_agents', 'agent_id'], ['remote_agents', 'target_agent']];
+  for (const [offset, [group, selector]] of expected.entries()) {
+    const page = await f.call({ query: id, limit: 1, offset });
+    assert.equal(page.total, 3);
+    assert.equal(page.next_offset, offset < 2 ? offset + 1 : null);
+    assert.deepEqual(page[group][0].invocation.arguments, { [selector]: id });
+    assert.doesNotMatch(JSON.stringify(page), /PRIVATE|Local instructions/);
+  }
+  assert.deepEqual([plugins, workers], [4, 3]);
+});
+
+test('a remote directory outage preserves local discovery without advertising remote execution', async () => {
+  const agents = new RegisteredAgentStore();
+  await agents.put({ id: 'local', name: 'Local', system_prompt: 'Local role' }, 0);
+  await agents.put({ id: 'saved', name: 'Remote', system_prompt: 'Remote role',
+    remote: { connection_id: 'host', agent_id: 'original' } }, 0);
+  let offline = true;
+  const f = fixture({ agents, loadPluginAgents: async () => [role], remoteAgents: { list: async () => {
+    if (offline) throw Error('PRIVATE network failure');
+    return [{ id: 'host', name: 'Worker', agentId: 'original' }];
+  } } }, 0);
+  const partial = await f.call({});
+  assert.deepEqual(partial.unavailable_sources, ['remote_agents']);
+  assert.doesNotMatch(JSON.stringify(partial), /PRIVATE/);
+  assert.deepEqual(partial.remote_agents, []);
+  assert.equal(partial.agent_roles[0].id, role.id);
+  assert.equal(partial.registered_agents[0].invocation.arguments.agent_id, 'local');
+  assert.equal(partial.registered_agents[1].invocation, undefined);
+  offline = false;
+  const recovered = await f.call({});
+  assert.equal(recovered.unavailable_sources, undefined);
+  assert.equal(recovered.registered_agents[1].invocation.arguments.agent_id, 'saved');
+});
+
+test('revoked or unavailable hooks suppress only dependent invocations and use one live plugin snapshot', async () => {
+  const agents = new RegisteredAgentStore();
+  await agents.put({ id: 'plain', name: 'Plain', system_prompt: 'Plain' }, 0);
+  await agents.put({ id: 'review', name: 'Review', system_prompt: 'Review', hooks: ['audit'] }, 0);
+  let reads = 0, trusted = true;
+  const desktop = fixture({ agents, loadPluginAgents: async () => {
+    reads++;
+    return { agents: [role], hooks: [{ id: 'audit', trusted }] };
+  }, loadHooks: async () => assert.fail('Do not load plugins twice') }, 0);
+  assert.equal((await desktop.call({})).registered_agents[1].invocation.arguments.agent_id, 'review');
+  trusted = false;
+  const revoked = await desktop.call({});
+  assert.equal(reads, 2);
+  assert.equal(revoked.registered_agents[1].enabled, true);
+  assert.equal(revoked.registered_agents[1].invocation, undefined);
+  assert.equal(revoked.registered_agents[0].invocation.arguments.agent_id, 'plain');
+  const separate = fixture({ agents, loadHooks: async () => { throw Error('unavailable'); } }, 0);
+  const partial = await separate.call({});
+  assert.deepEqual(partial.unavailable_sources, ['hooks']);
+  assert.equal(partial.registered_agents[1].invocation, undefined);
+  assert.equal(partial.registered_agents[0].invocation.arguments.agent_id, 'plain');
+});
+
+test('duplicate connection rows cannot advertise a different worker than dispatch selects', async () => {
+  const agents = new RegisteredAgentStore();
+  await agents.put({ id: 'saved', name: 'Saved', system_prompt: 'Remote role',
+    remote: { connection_id: 'host', agent_id: 'second' } }, 0);
+  const f = fixture({ agents, remoteAgents: { list: async () => [
+    { id: 'host', name: 'First', agentId: 'first' }, { id: 'host', name: 'Second', agentId: 'second' },
+  ] } }, 0);
+  const page = await f.call({});
+  assert.deepEqual(page.remote_agents.map(item => item.agentId), ['first']);
+  assert.equal(page.registered_agents[0].invocation, undefined);
+});
+
+test('restricted discovery exposes only remote choices and never loads desktop sources', async () => {
+  const unavailable = async () => assert.fail('Restricted discovery cannot inspect local sources');
+  const f = fixture({ agents: { list: unavailable, get: unavailable }, loadPluginAgents: unavailable, loadHooks: unavailable,
+    remoteAgents: { list: async () => [
+      { id: 'verified', name: 'Remote', agentId: 'instance', token: 'PRIVATE' }, { id: 'unknown', name: 'Pending' },
+    ] } }, 0);
+  f.request.metadata.toolExecutionPolicy = 'web_restricted';
+  const page = await f.call({});
+  assert.deepEqual(Object.keys(page).sort(), ['default_mode', 'instructions', 'remote_agents']);
+  assert.equal(page.default_mode, 'remote');
+  assert.deepEqual(page.remote_agents[0].invocation.arguments, { target_agent: 'verified' });
+  assert.equal(page.remote_agents[1].invocation, undefined);
+  assert.doesNotMatch(JSON.stringify(page), /PRIVATE/);
+});
+
 test('saved remote configuration discovery withholds its invocation when the verified identity changes', async () => {
   const agents = new RegisteredAgentStore();
   await agents.put({ id: 'reviewer', name: 'Reviewer', system_prompt: 'Fixture',
@@ -105,13 +201,17 @@ test('saved remote configuration discovery withholds its invocation when the ver
 });
 
 test('plugin role detail is opt-in and does not expose inline MCP credentials', async () => {
-  const f = fixture({ loadPluginAgents: async () => [role], remoteAgents: { list: async () => assert.fail('A role read must not enumerate remote hosts') } }, 0);
+  const plugin = { ...role, trusted: false, background: false, skills: [{ name: 'review', path: 'PRIVATE-PATH', prompt: 'PRIVATE-SKILL' }] };
+  const f = fixture({ loadPluginAgents: async () => [plugin], remoteAgents: { list: async () => assert.fail('A role read must not enumerate remote hosts') } }, 0);
   const detail = await f.call({ agent_type: role.id });
   assert.equal(detail.prompt, role.prompt);
   assert.deepEqual(detail.tools, role.tools);
   assert.deepEqual(detail.mcpServers, ['inventory']);
   assert.equal(detail.model, 'inherit');
-  assert.doesNotMatch(JSON.stringify(detail), /PRIVATE-CREDENTIAL/);
+  assert.equal(detail.trusted, false);
+  assert.equal(detail.background, false);
+  assert.deepEqual(detail.skills, ['review']);
+  assert.doesNotMatch(JSON.stringify(detail), /PRIVATE-CREDENTIAL|PRIVATE-PATH|PRIVATE-SKILL/);
 });
 
 test('tool discovery searches and pages without loading agents, hooks or providers', async () => {

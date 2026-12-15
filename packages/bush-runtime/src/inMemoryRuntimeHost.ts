@@ -7,8 +7,9 @@ import { remoteAgentFacts, registerSandboxEnvironment, registerTerminalEnvironme
 import { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import { ASSISTANT_CONVERSATION_COMMAND, assistantConversationRequestSchema } from '@cardbush/bush-protocol';
 import { readUserPrompt, promptContextMetadata, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
-import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, registeredAgentSchema, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
-import { RegisteredAgentStore, registeredAgentProfile, validateRegisteredHooks } from './registeredAgents.js';
+import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
+import { findPluginAgent, type AgentSources } from './agentCatalog.js';
+import { RegisteredAgentStore, activeRegistration, registeredAgentProfile, validateRegisteredHooks } from './registeredAgents.js';
 import { TeamWorkflowManager } from './teamWorkflow.js';
 import { teamCompletionNotice, teamResultReference } from './teamResults.js';
 import { AssistantConversation } from './assistantConversation.js';
@@ -440,11 +441,10 @@ export class InMemoryRuntimeHost {
   readonly #assistant: AssistantConversation;
   readonly #assistantEvents: AssistantEvents;
   readonly #assistantManagement: AssistantManagement;
-  readonly #remoteAgents?: InMemoryRuntimeHostOptions['remoteAgents'];
   #voiceMaintenance = new Map<string, AbortController>();
   readonly #subagentResume: SubagentResumeStore;
   readonly #forkContexts = new ForkContextPool();
-  readonly #registeredAgents: RegisteredAgentStore;
+  readonly #agentSources: AgentSources & { agents: RegisteredAgentStore; remoteAgents?: InMemoryRuntimeHostOptions['remoteAgents'] };
   readonly #teams: TeamWorkflowManager;
   readonly #backgroundTools: BackgroundToolCalls;
   readonly #turnSignals: RuntimeTurnSignals;
@@ -476,6 +476,7 @@ export class InMemoryRuntimeHost {
   readonly #conversations: RuntimeConversations;
   readonly #agentExecutions = new AgentExecutionRegistry();
   readonly #environment = new RuntimeEnvironment({
+    presentPeers: (session, turn, peers, limit) => this.#conversations.mailbox.present(session, turn, peers, limit),
     get: (session, execution) => { const fact = this.#agentExecutions.get(session, execution);
       return fact && { ...fact, hostId: this.#capabilities.hostId, transport: 'local' as const }; },
     related: session => {
@@ -515,7 +516,6 @@ export class InMemoryRuntimeHost {
       canCoordinate: request => this.#canUseAgentChatroom(request),
     }, this.#agentExecutions);
     this.#remoteWorkspace = options.remoteWorkspace;
-    this.#remoteAgents = options.remoteAgents;
     this.#trash = new SessionTrash(options.dataRoot);
     this.#onSessionExpired = options.onSessionExpired;
     this.#workspaceRedo = new WorkspaceRedoStore(options.dataRoot ? join(options.dataRoot, 'workspace-redo') : undefined);
@@ -794,7 +794,12 @@ export class InMemoryRuntimeHost {
       }
     }
     this.#subagentResume = new SubagentResumeStore(options.dataRoot ? join(runtimeDataRoot, 'subagent-context') : undefined, this.#forkContexts);
-    this.#registeredAgents = new RegisteredAgentStore(options.dataRoot ? join(runtimeDataRoot, 'registered-agents') : undefined);
+    this.#agentSources = {
+      agents: new RegisteredAgentStore(options.dataRoot ? join(runtimeDataRoot, 'registered-agents') : undefined),
+      remoteAgents: options.remoteAgents,
+      loadHooks: async () => (await this.#loadPluginExtensions?.())?.hooks ?? [],
+      loadPluginAgents: options.loadPluginExtensions,
+    };
     this.#backgroundTools = new BackgroundToolCalls(this.#toolRegistry, (session, turn, id, result) =>
       this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result),
       (session, turn) => this.#terminalNotifications.list(session, turn),
@@ -809,21 +814,21 @@ export class InMemoryRuntimeHost {
       hasPermission: (session, turn, id) => [...this.#toolLoops].some(loop => loop.matches(session, turn) && loop.hasPendingPermission(id)),
       stop: (sessionId, turnId) => this.sendCommand({ kind: STOP_RUNTIME_TURN_COMMAND, payload: { sessionId, turnId } }),
     });
+    this.#conversations.mailbox.register(this.#toolRegistry);
     const subagents = registerSubagentTool(
       this.#toolRegistry,
       this.#subagentTasks,
       async (request, signal, parentWorkspaceAuthority) => {
-        const terminal = await this.#runPluginChild(request, signal, parentWorkspaceAuthority);
-        return {
-          terminal,
-          session: this.#sessions.snapshot(request.sessionId),
-        };
+        const mailbox = this.#conversations.mailbox;
+        mailbox.open(request, this.#subagentTasks, this.#toolRegistry, signal);
+        try {
+          const terminal = await this.#runPluginChild(request, signal, parentWorkspaceAuthority);
+          return { terminal, session: this.#sessions.snapshot(request.sessionId) };
+        } finally { mailbox.end(request.sessionId, request.turnId); }
       },
       {
         asyncDispatch: true,
-        agents: this.#registeredAgents,
-        loadHooks: async () => (await options.loadPluginExtensions?.())?.hooks ?? [],
-        remoteAgents: options.remoteAgents,
+        ...this.#agentSources,
         inheritBrowserScope: options.inheritBrowserScope,
         guideChild: payload => this.sendCommand({ kind: ENQUEUE_RUNTIME_GUIDANCE_COMMAND, payload }),
         localControl: (task, control, signal) => localChildren.control(task, control, signal),
@@ -859,7 +864,6 @@ export class InMemoryRuntimeHost {
         },
         permissionPolicy: subagentPermissionPolicy,
         models: options.subagentModels,
-        ...(options.loadPluginExtensions ? { loadPluginAgents: async () => (await options.loadPluginExtensions!()).agents } : {}),
       },
     );
     this.#queries = executionQueries({
@@ -888,7 +892,7 @@ export class InMemoryRuntimeHost {
     if (subagents) this.#agentThreads.registerTool(this.#toolRegistry);
     this.#refreshChildResults = subagents?.refreshResults;
     this.#closeChildObservations = subagents?.closeObservations;
-    this.#teams = new TeamWorkflowManager(this.#registeredAgents, (context, input) => {
+    this.#teams = new TeamWorkflowManager(this.#agentSources.agents, (context, input) => {
       if (!subagents) throw new Error('The native subagent dispatcher is unavailable.');
       return subagents.dispatch(context, input);
     }, { directory: options.dataRoot ? join(runtimeDataRoot, 'teams') : undefined,
@@ -918,7 +922,7 @@ export class InMemoryRuntimeHost {
         }).finally(() => this.#automation?.admissionSettled(run.parentSessionId))
           .catch(error => options.onRecoveryError?.(error instanceof Error ? error : new Error(String(error))));
       } });
-    this.#registeredAgents.beforeRemove = async id => {
+    this.#agentSources.agents.beforeRemove = async id => {
       if (await this.#teams.usesAgent(id)) throw new RuntimeUiError('storage.agentInUse');
     };
     this.#teams.register(this.#toolRegistry);
@@ -1403,22 +1407,16 @@ export class InMemoryRuntimeHost {
     switch (command.kind) {
       case AGENT_REGISTRY_COMMAND: {
         const input = command.payload as { action?: string; definition?: unknown; agent_id?: string; expected_revision?: number };
-        if (input?.action === 'list') return this.#registeredAgents.list();
+        if (input?.action === 'list') return this.#agentSources.agents.list();
         if (input?.action === 'get' && typeof input.agent_id === 'string') {
-          const agent = await this.#registeredAgents.get(input.agent_id);
+          const agent = await this.#agentSources.agents.get(input.agent_id);
           if (!agent) throw new Error('Agent definition is unavailable.');
           return agent;
         }
         if (input?.action === 'save') {
-          const agent = registeredAgentSchema.parse(input.definition);
-          validateRegisteredHooks(agent, (await this.#loadPluginExtensions?.())?.hooks ?? []);
-          if (agent.remote) {
-            const target = (await this.#remoteAgents?.list(signal) ?? []).find(item => item.id === agent.remote!.connection_id);
-            if (!target?.agentId || target.agentId !== agent.remote.agent_id) throw new Error('Verify the saved worker connection and its service identity before registering this remote subagent.');
-          }
-          return this.#registeredAgents.put(agent, input.expected_revision!);
+          return this.#agentSources.agents.save(input.definition, input.expected_revision!, this.#agentSources, signal);
         }
-        if (input?.action === 'delete' && typeof input.agent_id === 'string') { await this.#registeredAgents.remove(input.agent_id, input.expected_revision!); return { deleted: true }; }
+        if (input?.action === 'delete' && typeof input.agent_id === 'string') { await this.#agentSources.agents.remove(input.agent_id, input.expected_revision!, signal); return { deleted: true }; }
         throw new Error('Invalid Agent registry command.');
       }
       case TEAM_WORKFLOW_COMMAND:
@@ -1781,7 +1779,7 @@ export class InMemoryRuntimeHost {
       case REALTIME_AGENT_TOOL_COMMAND: {
         if (this.#shuttingDown) throw new Error('Runtime is shutting down.');
         const input = realtimeAgentToolRequestSchema.parse(command.payload);
-        this.#realtimeAgents ??= new RealtimeAgentDispatcher({ sessions: this.#sessions, tasks: this.#subagentTasks, registry: this.#toolRegistry, remote: this.#remoteAgents,
+        this.#realtimeAgents ??= new RealtimeAgentDispatcher({ sessions: this.#sessions, tasks: this.#subagentTasks, registry: this.#toolRegistry, remote: this.#agentSources.remoteAgents,
           read: id => this.#childConversation(id), hooks: request => this.#managementToolHooks(request) });
         return this.#withTurnAdmission(input.sessionId, () => this.#realtimeAgents!.execute(input, signal, onToolOutcome));
       }
@@ -2952,6 +2950,7 @@ export class InMemoryRuntimeHost {
     };
     const finalize = async (payload: TurnTerminalPayload): Promise<RuntimeEvent> => {
       this.#finalizingTurns.add(turnKey);
+      this.#conversations.mailbox.end(request.sessionId, request.turnId);
       const { sessionId, turnId, metadata } = request;
       const child = metadata.agentRole === 'child';
       const finalizeWorkspace = input.finalizeWorkspace;
@@ -4319,6 +4318,8 @@ export class InMemoryRuntimeHost {
           // Guidance can arrive while validating files or running the Stop hook.
           const late = this.#appendQueuedTurnGuidance({ request, turnKey, identity, round, messages, generatedMessages });
           if (late.count) { messages = late.messages; continue; }
+          // A sibling can send during asynchronous reference checks or a Stop hook.
+          if (this.#conversations.mailbox.hasPending(request.sessionId, request.turnId)) continue;
           // Completion ends this response, not the plan. Only explicit updates change plan states.
           const activePlan = request.metadata.planEnabled === true
             ? this.#coordination.getPlan(request.sessionId)
@@ -4736,9 +4737,8 @@ export class InMemoryRuntimeHost {
     if (request.metadata.agentThreadServiceTurn === true) return run();
     const employee = request.metadata.registeredAgent as DefinitionReceipt<RegisteredAgent> | undefined;
     if (employee) {
-      const current = await this.#registeredAgents.get(employee.definition.id);
-      if (!current?.definition.enabled) throw new Error('The registered Agent is unavailable or disabled.');
-      if (employee.definition.hooks.length) validateRegisteredHooks(employee.definition, (await this.#loadPluginExtensions?.())?.hooks ?? []);
+      await activeRegistration(this.#agentSources.agents, employee.definition.id, employee.revision);
+      if (employee.definition.hooks.length) validateRegisteredHooks(employee.definition, await this.#agentSources.loadHooks?.() ?? []);
     }
     const fixedCatalog = !!boundPreset(request);
     // Bind once, including resumed children. This flag can only narrow the catalog.
@@ -4752,7 +4752,9 @@ export class InMemoryRuntimeHost {
         return tool && presetAllows(request, tool) ? [structuredClone(tool.definition)] : [];
       });
     }
-    const profile = fixedCatalog ? undefined : employee ? registeredAgentProfile(employee) : request.metadata.pluginAgentId ? (await this.#loadPluginExtensions?.())?.agents.find(agent => agent.id === request.metadata.pluginAgentId) : undefined;
+    const pluginId = request.metadata.pluginAgentId;
+    const profile = fixedCatalog ? undefined : employee ? registeredAgentProfile(employee)
+      : typeof pluginId === 'string' && pluginId ? await findPluginAgent(this.#agentSources, pluginId) : undefined;
     if (request.metadata.pluginAgentId && !profile) throw new Error('The requested plugin Agent is no longer enabled.');
     const lease = profile ? await this.#pluginAgentEnvironment.acquire(request, profile, signal) : undefined;
     try { return await run(); }
@@ -5072,8 +5074,8 @@ export class InMemoryRuntimeHost {
       const owned = this.#subagentTasks.list(readerSessionId).find(task => task.diagnostics?.receipt?.toolReceipts.some(item => item.reference === locator) &&
         (task.remote || task.childSessionId === sessionId && task.childTurnId === turnId));
       if (owned?.remote) {
-        if (!this.#remoteAgents?.readReceipt) throw new Error('Remote child tool result lookup is unavailable.');
-        const result = await this.#remoteAgents.readReceipt({ ...owned.remote, parentSessionId: readerSessionId, sessionId: owned.childSessionId, locator }, signal);
+        if (!this.#agentSources.remoteAgents?.readReceipt) throw new Error('Remote child tool result lookup is unavailable.');
+        const result = await this.#agentSources.remoteAgents.readReceipt({ ...owned.remote, parentSessionId: readerSessionId, sessionId: owned.childSessionId, locator }, signal);
         return omitToolImageDataFromText(result.text);
       }
       if (!owned) {
@@ -5259,7 +5261,7 @@ export class InMemoryRuntimeHost {
       this.#recovery.cacheEntries(), this.#automation?.cacheEntries() ?? [],
       this.#subagentTasks.cacheEntries(), this.#mcpApps.cacheEntries(), this.#modelImages.cacheEntries(),
       this.#workspaceRedo.cacheEntries(), this.#pluginHookScopes.cacheEntries(), this.#pluginBackground.cacheEntries(),
-      this.#teams.cacheEntries(), this.#registeredAgents.temporaryEntries(), this.#subagentResume.cacheEntries(),
+      this.#teams.cacheEntries(), this.#agentSources.agents.temporaryEntries(), this.#subagentResume.cacheEntries(),
       this.#assistant.journal.cacheEntries(), this.#attachments.cacheEntries(),
       this.#pythonWheelCacheRoot ? blobCacheEntries(this.#pythonWheelCacheRoot, 'python_wheels', name => pythonWheelCacheFilename.test(name), 24 * 60 * 60_000) : [],
       // Only the built-in capture directory is owned by CardBush. Custom output paths are user files.

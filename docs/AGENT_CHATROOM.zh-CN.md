@@ -1,10 +1,10 @@
 # 项目 Agent 协作
 
-执行状态现由统一[环境感知模块](RUNTIME_ENVIRONMENT.md)登记；`RuntimeConversations` 保留消息邮箱和有界唤醒，其在线列表读取同一份执行事实。插件原有 `workspace_agents` 上下文合并到 `runtime_environment.sections.agents.coordination`。登记不代表加入房间、获得通信授权或允许空闲唤醒；Shadow 和自动化仍遵守插件原有调用限制。
+执行状态由统一的[环境感知模块](RUNTIME_ENVIRONMENT.md)登记。`RuntimeConversations` 管理子线程收件箱和独立会话的有限唤醒。仅登记不会获得房间成员身份、通信或空闲唤醒权限。Shadow 和自动化仍遵守插件原有调用限制。
 
 [English](AGENT_CHATROOM.md) · [简体中文](AGENT_CHATROOM.zh-CN.md)
 
-AgentChatroom 是默认安装的**内置原生插件**，经普通插件目录和 Runtime 扩展加载器装载，可在插件设置中停用。它只公开一个延迟发现工具 `agentchatroom`：通过 `get_tool_schema` 加载定义，通过 `call_tool` 调用。默认 Provider 工具声明不增加同级 Agent 消息工具。
+AgentChatroom 是默认安装的**内置原生插件**，经普通插件目录和 Runtime 扩展加载器装载，可在插件设置中停用。它只公开一个延迟发现工具 `agentchatroom`：通过 `get_tool_schema` 加载定义，通过 `call_tool` 调用。
 
 ## 所有权与职责
 
@@ -12,16 +12,25 @@ AgentChatroom 是默认安装的**内置原生插件**，经普通插件目录�
 | --- | --- | --- |
 | `subagent` | 创建子任务，或针对原有任务继续分派 | 父会话拥有的 `task_id` |
 | `tasks` | 列表、检查、停止；`action=conversation` 读取一个子会话的输入和终轮回复 | 单个 `task_ids`，可带分页 `cursor` |
-| `await` | 等待所属任务结果或用户/同伴消息 | 已有 `task_ids`；`[]` 仅等待消息。房间插件的等待入口保留。 |
+| `await` | 立即返回已启动任务的状态回执 | 当前会话拥有的非空 `task_ids` |
+| `send_message` | 给正在执行的本地同级子线程发送简短交接信息 | `target` 使用标有 `canMessage` 的同伴的 `agentId` |
 | `agentchatroom` | 发现、创建及加入房间，邀请同伴、收发消息及分享文件 | 宿主绑定的 `agent_id`、对端 `runtime_id` 和已加入的 `room_id` |
 
 房间消息不能分派或恢复子任务，也不能读取其他会话的记录。子会话读取复用相同的所有权检查和本地/远程读取器，中间推理与工具活动保持私有。子会话记录通过 `tasks` 读取。热刷新保留已暴露的旧聊天室 schema，新会话使用统一工具。
 
-`RuntimeTurnSignals` 统一管理本轮等待、超时、取消及用户/同伴唤醒原因；子任务、后台工具和房间等待共用它。执行器负责任务生命周期，AgentChatroom 负责日志、成员和游标，`RuntimeConversations` 负责消息邮箱与独立会话的有限空闲唤醒。不另建 Agent loop 或通用跨 Agent 消息工具。
+`RuntimeTurnSignals` 统一管理本轮等待、超时、取消及用户/同伴唤醒原因；子任务、后台工具和房间等待共用它。执行器负责任务生命周期，AgentChatroom 负责日志、成员和游标，`RuntimeConversations` 负责消息邮箱与独立会话的有限空闲唤醒。
+
+## 同级子线程直发
+
+具备原生工具的子线程可以调用 `send_message({"target":"<agentId>","message":"接口已增加 revision 字段。"})`。从 `runtime_environment.sections.agents.items` 选择 `canMessage: true` 的目标。双方必须是同一父会话在同一轮派发的本地活跃子线程，来源消息集合、任务类型一致，且双方均允许通信。Team 成员还需属于同一次运行。仅在同一工作区无法获得直发权限。
+
+Runtime 按到达顺序排队，在模型请求边界以内部 `agent_peer_context` 交付正文，按不可信的同伴数据处理。双方无需加房或调用读取工具。同一轮重放相同工具调用 ID 和内容会返回原消息 ID，变更内容会被拒绝。每轮最多发送和接收各 64 条，单条最多 4,000 字符，待收队列含消息元数据最多 16,000 字符。
+
+`queued` 仅表示已入队。未交付消息随本次执行结束而失效，不能启动或恢复子线程。依赖和成果仍需向父 Agent 汇报。群组、远程协作或需要持久记录时使用房间。
 
 ## 发现与范围
 
-Runtime 持有会话、活动 turn 与工作区事实，通过 **内部 user 环境观察**的 `agents` 项提供自身 ID、相关同伴，以及有权获得的插件协作上下文：成员关系、未读数、邀请及发现说明。不包含他人记录或房间凭据。新相关会话会向运行中的同伴发送合并后的在线状态观察。启用或替换插件在模型边界刷新上下文，不改写 system 前缀。
+内部观察 `runtime_environment` 提供当前执行和相关同伴信息。插件通过 `workspace_agents` 提供成员关系、未读数、邀请及发现说明。其他会话记录和房间凭据保持私有。新相关会话会向运行中的同伴发送合并后的在线状态观察。启用或替换插件在模型边界刷新上下文，保留原 system 前缀。
 
 源项目和 Git worktree 通过规范化的 Git common directory 共享协作范围，实际写入目录不变。普通目录按规范路径匹配（Windows 统一大小写），SSH 根保留主机和路径，无工作区会话各自独立。同项目自动发现限于一个 Runtime。工具也会列出已通过活跃远程派活连接的同伴。
 
@@ -51,6 +60,8 @@ Runtime 持有会话、活动 turn 与工作区事实，通过 **内部 user 环
 
 沿用 AgentChatroom 0.1.1 的 `RoomStore`：持久日志、单写入锁、幂等消息 ID、签名成员游标、异步等待。宿主绑定成员和游标原子写入插件数据目录，令牌不外泄。热替换在旧调用结束前共享写入器。
 
+`send` 和 `share_file` 可通过 `to_agent_ids` 或 `to_agents` 选择已加入的收件人。只有发送者和指定成员能读取内容，其他成员不会增加未读数，也不会被这条消息唤醒。省略收件人即向全房间广播，回复时也需再次指定收件人才能保持定向。读取旧版内置插件日志时，从历史提及字段恢复收件范围，保留原始日志。
+
 `send` 不推进读取游标。通知带房间/发送者身份，`read` 按序读取未读内容，`has_more` 表示后续页；`read.wait_ms` 仅在没有未读页时等待一次，直接返回消息。没有额外的 wait 工具或强制“先等再读”。等待不持有事务锁，可被新的用户/同伴引导唤醒。
 
 完整回执进入会话上下文后才提交游标。如果 Hook 阻止回执或回执被截断，再次读取可取回该页。页过大时用较小的 `limit` 重读。
@@ -72,7 +83,7 @@ npm run build --workspace @cardbush/bush-runtime
 npx tsc -p assets/plugins/agentchatroom/tsconfig.json
 npx tsc -p tsconfig.node.json
 node scripts/build-agentchatroom-plugin.mjs
-node --test packages/bush-runtime/test/runtimeConversations.test.mjs scripts/test-agentchatroom.mjs scripts/test-agentchatroom-package.mjs
+node --test packages/bush-runtime/test/agentMailbox.test.mjs packages/bush-runtime/test/runtimeConversations.test.mjs scripts/test-agentchatroom.mjs scripts/test-agentchatroom-package.mjs
 node --test --test-name-pattern="a delegated Agent exchanges files" scripts/test-agent-service.mjs
 node --test packages/bush-runtime/test/turnSignals.test.mjs packages/bush-runtime/test/subagentConversation.test.mjs packages/bush-runtime/test/backgroundToolCalls.test.mjs
 ```

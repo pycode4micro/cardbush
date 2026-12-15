@@ -10,6 +10,7 @@ export const GET_RUNTIME_ENVIRONMENT_COMMAND = 'runtime.get_environment' as cons
 export const runtimeEnvironmentReadSchema = z.object({ sessionId: z.string().min(1) });
 export const runtimeAgentFactSchema = z.object({
   agentId: z.string().min(1), executionId: z.string().min(1),
+  canMessage: z.literal(true).optional(), agentName: z.string().optional(),
   parentAgentId: z.string().optional(), projectDir: z.string().optional(), workspaceDir: z.string().optional(),
   hostId: z.string().optional(), transport: z.enum(['local', 'remote']).optional(),
   observationStatus: z.enum(['current', 'last_known', 'unavailable']).optional(),

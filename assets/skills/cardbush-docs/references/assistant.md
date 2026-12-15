@@ -20,6 +20,7 @@ Assistant 持续使用同一个主会话，负责和用户对话、派发及管�
 - 本地第一层子 Agent 可通过 `request_subagent` 申请第二层协助，支持 `fork` 和 `clean`。派发前由直接父 Agent 审批，这次批准只覆盖指定子任务。第二层不能再次派发，同一根轮次最多同时运行两个第二层任务、累计启动四个。Team 节点的依赖和交付仍由 Team 管理。
 - `fork` 在内存中共享不可变的消息截点，只为本分支新增的消息分配副本。模型请求按截点和增量还原上下文，子会话的后续消息独立保存。
 - 同一轮有多条可归属的用户消息时，新建 `subagent` 或运行 Team 用宿主给出的 `origin_message_id` 填写 `origin_message_ids`，选择实际属于该任务的消息。
+- 本地同级子线程间传递简短信息时，若有 `send_message`，从 `runtime_environment.sections.agents.items` 选择 `canMessage: true` 的目标，传入 `target`（对方的 `agentId`）和 `message`。正文自动进入目标当前执行，`queued` 仅表示已入队。群组协作、跨 Runtime 通信、文件和持久记录使用 AgentChatroom。房间内定向发送及回复都要指定收件人，省略时全房间可见。
 - 用原来的 `task_id` 补充同一任务。默认对运行中的任务立即引导，对已结束的任务沿用原子会话继续。正在运行的工具可先完成再接收引导。仅在希望另排一轮时使用 `queue`。这里的 `queue` 是子任务的投递方式，与普通会话输入的引导设置是两件事。
 
 ## 回执与汇报

@@ -6,9 +6,9 @@ const agentId = z.string().trim().min(1).max(160);
 const roomId = id.describe('Use the exact room_id supplied by Runtime. Room names are not IDs.');
 const room = { room_id: roomId };
 export const recipients = {
-  to_agent_ids: z.array(agentId).min(1).max(32).optional().describe('Use only when each Agent ID identifies one joined participant.'),
+  to_agent_ids: z.array(agentId).min(1).max(32).optional().describe('Restrict text or file visibility to the sender and these uniquely identified joined Agents. Omit both recipient fields to broadcast.'),
   to_agents: z.array(peerIdentity.extend({ runtime_id: peerIdentity.shape.runtime_id.optional() })).min(1).max(32).optional()
-    .describe('Use the exact Agent and Runtime IDs from the room when names can collide. Supply one recipient field.'),
+    .describe('Restrict text or file visibility to the sender and these joined Agents. Use exact Agent and Runtime IDs when names can collide. Supply one recipient field.'),
 };
 const schemas = {
   agentchatroom_discover: z.object({}).strict(),

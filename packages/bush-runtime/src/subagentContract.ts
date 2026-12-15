@@ -1,6 +1,11 @@
 import type { ToolDefinition } from '@cardbush/bush-protocol';
 import { presentTool } from './toolPresentation.js';
 
+/** A saved remote role still uses agent_id, never the raw connection selector. */
+export function agentInvocation(field: 'agent_id' | 'agent_type' | 'target_agent', id: string) {
+  return { tool: 'subagent', arguments: { [field]: id }, required: ['prompt'] };
+}
+
 /** Action-specific fields shared by discovery and execution checks.
  * Keep a portable object schema: providers do not consistently accept root
  * unions/conditionals. Cross-field rules are explicit in the field descriptions

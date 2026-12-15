@@ -62,6 +62,51 @@ test('same-project discovery is minimal and does not reveal unrelated or unjoine
   await f.plugin.conversationChanged(a); assert.deepEqual(f.notifications.map(item => item.id), ['b']);
 });
 
+for (const temporary of [false, true]) test(`directed text is private to sender and recipients in ${temporary ? 'temporary' : 'regular'} rooms`, async t => {
+  const f = await fixture(t), a = f.add('a'); f.add('b'); f.add('c');
+  if (temporary) await f.plugin.conversationChanged(a);
+  const { room_id } = temporary ? (await f.call('a', 'discover')).coordination : await f.call('a', 'create');
+  if (temporary) await f.call('a', 'join', { room_id });
+  for (const agent_id of ['b', 'c']) {
+    if (!temporary) await f.call('a', 'invite', { room_id, agent_id, reason: 'Review' });
+    await f.call(agent_id, 'join', { room_id });
+  }
+  f.notifications.length = 0;
+  const send = { room_id, client_message_id: 'only-b', text: 'For B', to_agent_ids: ['b'] };
+  const sent = await f.call('a', 'send', send);
+  assert.equal((await f.call('a', 'send', send)).duplicate, true);
+  await assert.rejects(f.call('a', 'send', { ...send, to_agent_ids: ['c'] }), { code: 'id_conflict' });
+  assert.deepEqual(f.notifications.map(item => item.id), ['b']);
+  const unread = async id => (await f.call(id, 'discover')).rooms.find(room => room.room_id === room_id).unread;
+  assert.equal(await unread('b'), 1);
+  assert.equal(await unread('c'), 0);
+  for (const id of ['a', 'b']) assert.deepEqual((await f.call(id, 'read', { room_id })).messages.map(m => m.text), ['For B']);
+  await assert.rejects(f.call('c', 'send', { room_id, text: 'guess', reply_to: sent.message.seq,
+    client_message_id: 'blind-reply' }), { code: 'invalid_reply' });
+  // Neither a hidden backlog nor a new directed message may satisfy a waiting reader.
+  const waiting = Promise.withResolvers(), wait = f.api.conversations.wait;
+  f.api.conversations.wait = (...args) => { waiting.resolve(); return wait(...args); };
+  const pending = f.call('c', 'read', { room_id, wait_ms: 3000 });
+  await Promise.race([waiting.promise, pending.then(() => assert.fail('hidden backlog ended read'))]);
+  await f.call('a', 'send', { ...send, client_message_id: 'only-b-2' });
+  await f.call('a', 'send', { room_id, text: 'All', client_message_id: 'broadcast' });
+  assert.deepEqual((await pending).messages.map(m => m.text), ['All']);
+  assert.deepEqual((await f.call('c', 'read', { room_id })).messages, []);
+  if (!temporary) {
+    await f.plugin.dispose();
+    const journal = join(f.directory, 'rooms/events.jsonl');
+    const events = (await readFile(journal, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const old = events.find(event => event.message?.client_message_id === 'only-b').message;
+    assert.deepEqual(old.visible_to, old.mentions);
+    delete old.visible_to; // Prior bundled versions recorded only mentions.
+    await writeFile(journal, events.map(event => JSON.stringify(event)).join('\n') + '\n');
+    await f.reopen();
+    assert.equal((await f.call('a', 'send', send)).duplicate, true);
+    await assert.rejects(f.call('c', 'send', { room_id, text: 'guess', reply_to: sent.message.seq,
+      client_message_id: 'blind-reply' }), { code: 'invalid_reply' });
+  }
+});
+
 test('a withheld room receipt leaves the handoff unread until a complete delivery commits', async t => {
   const f = await fixture(t), a = f.add('a'); f.add('b');
   await f.plugin.conversationChanged(a);
@@ -644,6 +689,14 @@ test('two remote Agents with the same session ID join a creator room as distinct
     await host.call('owner', 'invite', { room_id, agent_id: 'worker', runtime_id: secondId, reason: 'Match my room.' });
     assert.equal((await second.call('worker', 'join', { room_id })).joined, true);
     for (const fixture of [first, second]) assert.deepEqual((await fixture.call('worker', 'read', { room_id })).messages.map(item => item.text), [intro.text]);
+    const hostId = (await host.plugin.commands['plugin.agentchatroom.relay']({ action: 'identity' })).runtime_id;
+    const direct = { room_id, text: 'Only the owner', client_message_id: 'directed-remote',
+      to_agents: [{ agent_id: 'owner', runtime_id: hostId }] };
+    await first.call('worker', 'send', direct);
+    assert.equal((await first.call('worker', 'send', direct)).duplicate, true);
+    assert.deepEqual((await second.call('worker', 'read', { room_id })).messages, []);
+    assert.deepEqual((await host.call('owner', 'read', { room_id })).messages.map(m => m.text), [intro.text, direct.text]);
+    assert.deepEqual((await first.call('worker', 'read', { room_id })).messages.map(m => m.text), [direct.text]);
     const sent = await host.call('owner', 'share_file', { room_id, path: 'origin.bin', client_message_id: 'one-owner',
       to_agents: [{ agent_id: 'worker', runtime_id: firstId }] });
     assert.deepEqual((await second.call('worker', 'read', { room_id })).messages, []);
@@ -669,8 +722,10 @@ test('two remote Agents with the same session ID join a creator room as distinct
     let waiting = Promise.withResolvers();
     first.api.conversations.wait = async (_agent, _turn, event) => { waiting.resolve(); await event; return 'task_completed'; };
     await first.call('worker', 'read', { room_id });
+    await host.call('owner', 'send', { room_id, text: 'For the other worker only.', client_message_id: 'other-worker',
+      to_agents: [{ agent_id: 'worker', runtime_id: secondId }] });
     const readWait = first.call('worker', 'read', { room_id, wait_ms: 30000 });
-    await waiting.promise;
+    await Promise.race([waiting.promise, readWait.then(() => assert.fail('hidden backlog must not finish a waiting read'))]);
     await host.call('owner', 'send', { room_id, text: 'Wake the explicit reader.', client_message_id: 'explicit-wait' });
     const awoken = await readWait;
     assert.equal(awoken.wake, 'messages');

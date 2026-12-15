@@ -40,13 +40,13 @@ import {
 } from "./childTurn.js";
 import type { SubagentTaskStore } from "./subagentTaskStore.js";
 import type { ParentWorkspaceAuthority, ToolRegistry, ToolHandlerContext, ToolAdmissionContext } from "./toolRegistry.js";
-import { RegisteredAgentStore, REGISTERED_AGENT_SCHEMA, validateRegisteredHooks } from './registeredAgents.js';
-import type { PluginHook } from './pluginExtensions.js';
+import { REGISTERED_AGENT_SCHEMA, activeRegistration, validateRegisteredHooks } from './registeredAgents.js';
+import { findPluginAgent, remoteTargets, type AgentSources, type RemoteAgentDirectory } from './agentCatalog.js';
 import { assertParentAgent, CHILD_DELEGATION_ACTION } from './childAgentPolicy.js';
 import { ForkContextPool } from './forkContext.js';
 import { registerSubagentOptions } from './subagentOptions.js';
 import { CLEAN_AGENT_SETTINGS_SCHEMA, decodeCleanAgentSettings, decodeToolOrSkillNames, prepareResumedChildModel, type CleanAgentSettings, type SubagentModelCatalog } from './cleanAgentSettings.js';
-import { pluginAgentTools, validateAgentSkills, type PluginAgent } from './pluginExtensions.js';
+import { pluginAgentTools, validateAgentSkills } from './pluginExtensions.js';
 import { childConversationPage, childConversationReadHint, continuedChildTools, type ChildConversationSource } from './subagentConversation.js';
 import { presentTool } from './toolPresentation.js';
 import { onlySubagentArguments, subagentDisclosureActions, subagentInputSchema } from './subagentContract.js';
@@ -65,9 +65,8 @@ function fallbackSubagentName(sessionId: string, language: unknown) {
   return uiText(resolveUiLanguage(language))('runtime.subagentName', { id: sessionId.slice(-8) });
 }
 
-export interface RemoteSubagentBridge {
+export interface RemoteSubagentBridge extends RemoteAgentDirectory {
   connection?(input: { action: import('@cardbush/bush-protocol').WorkerConnectionAction; connectionId: string }, signal?: AbortSignal): Promise<import('@cardbush/bush-protocol').WorkerConnectionSnapshot>;
-  list(signal?: AbortSignal): Promise<Array<{ id: string; name: string; agentId?: string; interactionCapabilities?: SubagentInteractionCapabilities }>>;
   /** Acknowledge only after the remote service durably accepts this task. */
   run(input: RemoteSubagentRequest, signal?: AbortSignal, onAccepted?: RemoteSubagentAccepted): Promise<RemoteSubagentResult>;
   read?(input: { connectionId: string; agentId?: string; parentSessionId: string; sessionId: string }, signal?: AbortSignal): Promise<SessionSnapshot | undefined>;
@@ -127,7 +126,7 @@ export function registerSubagentTool(
   registry: ToolRegistry,
   tasks: SubagentTaskStore,
   runChild: SubagentChildRunner,
-  options: {
+  options: AgentSources & {
     createTaskId?: () => string;
     createRequestId?: () => string;
     createSessionId?: () => string;
@@ -149,15 +148,12 @@ export function registerSubagentTool(
     guideChild?: (input: RuntimeGuidanceRequest) => Promise<unknown>;
     localControl?: (task: SubagentTask, control: RemoteControl, signal?: AbortSignal) => Promise<unknown>;
     reconcileChild?: (task: SubagentTask) => void;
-    loadPluginAgents?: () => Promise<PluginAgent[]>;
     eventWorkSignal?: (request?: ModelRequest) => AbortSignal | undefined;
     runBackground?: <T>(session: string, turn: string, taskId: string, run: (signal: AbortSignal) => Promise<T>) => Promise<T>;
     saveChildRequest?: (request: Parameters<SubagentChildRunner>[0]) => Promise<void>;
     forkContexts?: ForkContextPool;
     loadChildRequest?: (sessionId: string) => Promise<Parameters<SubagentChildRunner>[0] | undefined>;
     readChildConversation?: (sessionId: string) => ChildConversationSource | undefined;
-    agents?: RegisteredAgentStore;
-    loadHooks?: () => Promise<PluginHook[]>;
   } = {},
 ): SubagentDispatcher | undefined {
   // Task conversation reads retain the same ownership check,
@@ -200,6 +196,11 @@ export function registerSubagentTool(
   const interactions: SubagentInteractions = new SubagentInteractions(tasks, task => task.remote ? {
     capabilities: { operations: options.remoteAgents?.control ? ['observe', 'queue', 'insert', 'respond', 'cancel'] : options.remoteAgents?.guide ? ['insert'] : [] },
     control: async (task, control, context) => {
+      const binding = task.remote?.worker ?? task.agentConfiguration;
+      if (binding && (control.operation === 'message' || control.operation === 'respond')) {
+        await activeRegistration(options.agents, binding.id, binding.revision);
+        context.signal?.throwIfAborted();
+      }
       if (options.remoteAgents?.control) return options.remoteAgents.control({ ...task.remote!, parentSessionId: context.sessionId, control }, context.signal);
       if (control.operation === 'message' && control.delivery === 'insert' && options.remoteAgents?.guide)
         return options.remoteAgents.guide({ ...task.remote!, parentSessionId: context.sessionId, sessionId: task.childSessionId,
@@ -211,7 +212,13 @@ export function registerSubagentTool(
     control: async (task, control, context) => {
       if (control.operation === 'message') {
         if (task.status !== 'running' || queuedChild(task)) throw new Error('stale_target');
-        await options.inheritBrowserScope?.(context.sessionId, task.childSessionId, context.signal);
+        const binding = task.agentConfiguration;
+        if (binding) await activeRegistration(options.agents, binding.id, binding.revision);
+        if (options.inheritBrowserScope) {
+          await options.inheritBrowserScope(context.sessionId, task.childSessionId, context.signal);
+          if (binding) await activeRegistration(options.agents, binding.id, binding.revision);
+        }
+        context.signal?.throwIfAborted();
         return options.guideChild!({ protocol: 'bush.runtime_guidance.v1', sessionId: task.childSessionId, turnId: task.childTurnId,
           messageId: control.messageId, content: control.text, createdAt: new Date().toISOString(), mode: 'interrupt_and_continue',
           metadata: { subagentAuthor: 'parent', realtimeParent: true, realtimeParentSessionId: context.sessionId, realtimeTaskId: task.taskId } });
@@ -432,23 +439,8 @@ export function registerSubagentTool(
       if (context.input.registration) {
         if (!options.agents) throw new Error('Registered Agents are unavailable in this host.');
         const input = context.input.registration;
-        if (input.action === 'delete') { await options.agents.remove(input.id!, input.revision); return { deleted: true, agent_id: input.id }; }
-        // Validate hook references before publishing a new revision.
-        let agent: RegisteredAgent;
-        try {
-          agent = registeredAgentSchema.parse(input.agent);
-          validateRegisteredHooks(agent, await options.loadHooks?.() ?? []);
-          if (agent.remote) {
-            const target = (await options.remoteAgents?.list(context.signal) ?? []).find(item => item.id === agent.remote!.connection_id);
-            if (!target?.agentId || target.agentId !== agent.remote.agent_id) throw new Error('Verify the saved worker connection and its service identity before registering this remote subagent.');
-          }
-        } catch (error) {
-          // Registration has not reached the store. Do not describe a rejected
-          // definition as a possibly running child or a partially written role.
-          throw withToolFailureFacts(error instanceof Error ? error : new Error(String(error)),
-            { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'correct_input' });
-        }
-        const saved = await options.agents.put(agent, input.revision);
+        if (input.action === 'delete') { await options.agents.remove(input.id!, input.revision, context.signal); return { deleted: true, agent_id: input.id }; }
+        const saved = await options.agents.save(input.agent, input.revision, options, context.signal);
         return { agent_id: saved.definition.id, name: saved.definition.name, revision: saved.revision, updatedAt: saved.updatedAt, enabled: saved.definition.enabled };
       }
       const previous = context.input.taskId ? tasks.get(context.sessionId, context.input.taskId) : undefined;
@@ -467,11 +459,9 @@ export function registerSubagentTool(
         { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'correct_input' });
       }
       if (context.input.agentId && !employee) throw new Error('The registered Agent does not exist. Use agent_id from list_subagent_options.registered_agents[].id to start a new child, or task_id from a subagent result to continue an existing child.');
-      const remoteEmployeeId = previous?.remote?.worker?.id ?? (employee?.definition.remote ? employee.definition.id : undefined);
       if (nested && (context.input.targetAgent || previous?.remote || employee?.definition.remote)) {
         throw new Error('Nested delegation is limited to local children.');
       }
-      if (remoteEmployeeId && !(await options.agents?.get(remoteEmployeeId))?.definition.enabled) throw new Error('The registered remote subagent is unavailable or disabled.');
       if (context.turn.request.metadata.toolExecutionPolicy === 'web_restricted' &&
           (!context.input.targetAgent && !previous?.remote || previous && !previous.remote))
         throw new Error('Local subagent execution is forbidden in this deployment.');
@@ -508,15 +498,19 @@ export function registerSubagentTool(
       const taskId = execution.taskId ?? createTaskId();
       if (context.input.targetAgent || previous?.remote || employee?.definition.remote) {
         if (!options.remoteAgents) throw new Error('Remote Agent delegation is unavailable in this host.');
+        const worker = previous?.remote?.worker ?? (employee ? { id: employee.definition.id, revision: employee.revision,
+          name: employee.definition.name, instructions: employee.definition.system_prompt } : undefined);
+        if (employee && !employee.definition.enabled) throw new Error('The registered remote subagent is unavailable or disabled.');
+        if (previous && worker) await activeRegistration(options.agents, worker.id, worker.revision);
         const targetId = previous?.remote?.connectionId ?? employee?.definition.remote?.connection_id ?? context.input.targetAgent!;
-        const target = (await options.remoteAgents.list(context.signal)).find(item => item.id === targetId);
+        const target = (await remoteTargets(options, context.signal)).get(targetId);
         if (!target) throw new Error('The selected Agent connection is unavailable.');
         if (previous?.remote?.agentId && target.agentId !== previous.remote.agentId) throw new Error('The remote Agent identity changed. Start a new task after verifying the connection.');
+        if (worker) await activeRegistration(options.agents, worker.id, worker.revision);
+        context.signal?.throwIfAborted();
         if (previous && context.input.delivery !== 'queue' && tasks.runningForChild(context.sessionId, previous.childSessionId).length) throw new Error('This child session is still running.');
         const agentId = previous?.remote?.agentId ?? employee?.definition.remote?.agent_id ?? target.agentId;
         if (!agentId || target.agentId !== agentId) throw new Error('The remote worker identity is not verified or has changed. Revalidate the connection before dispatch.');
-        const worker = previous?.remote?.worker ?? (employee ? { id: employee.definition.id, revision: employee.revision,
-          name: employee.definition.name, instructions: employee.definition.system_prompt } : undefined);
         const remote = { connectionId: targetId, agentId, ...(worker ? { worker } : {}) };
         const parent = context.turn.request;
         const { permissionRouting, permissionCeiling } = resolveSubagentPermissions(parent, options.permissionPolicy);
@@ -539,7 +533,10 @@ export function registerSubagentTool(
         const completion = (async () => {
           // Persist the owning Team node identity before a remote worker can start.
           // Callback failures use the same terminal settlement as transport failures.
-          await execution.onStarted?.({ taskId, sessionId: childSessionId });
+          if (execution.onStarted) {
+            await execution.onStarted({ taskId, sessionId: childSessionId });
+            if (worker) await activeRegistration(options.agents, worker.id, worker.revision);
+          }
           context.signal?.throwIfAborted();
           return options.remoteAgents!.run({ ...remote, taskId, parentSessionId: context.sessionId, parentTurnId: context.turnId,
             sessionId: childSessionId, turnId: childTurnId, prompt: execution.serviceThread ? context.input.prompt : `${REPORT_DELIVERY_INSTRUCTIONS}\n\n${context.input.prompt}`,
@@ -585,8 +582,8 @@ export function registerSubagentTool(
       if (saved) assertPresetDispatch(context.turn!.request, hostRole);
       if (context.input.agentId && !registered) throw new Error('The registered Agent does not exist. Use agent_id from list_subagent_options.registered_agents[].id to start a new child, or task_id from a subagent result to continue an existing child.');
       if (registered) {
-        const current = await options.agents?.get(registered.definition.id);
-        if (!registered.definition.enabled || !current?.definition.enabled) throw new Error('The registered Agent is unavailable or disabled.');
+        const current = await activeRegistration(options.agents, registered.definition.id, registered.revision);
+        if (!registered.definition.enabled) throw new Error('The registered Agent is unavailable or disabled.');
         if (!execution.serviceThread && registered.definition.hooks.length) validateRegisteredHooks(registered.definition, await options.loadHooks?.() ?? []);
         const allowedTools = registered.definition.allowed_tools;
         const availableTools = hostRole && allowedTools
@@ -604,7 +601,7 @@ export function registerSubagentTool(
       const inheritContext = previous?.inheritContext ?? context.input.mode === 'fork';
       const inherited = previous ? [] : inheritedChildMessages(context, inheritContext, forks);
       const agentType = registered ? undefined : previous?.agentProfileId ?? context.input.agentType;
-      const profile = agentType ? (await options.loadPluginAgents?.())?.find(agent => agent.id === agentType) : undefined;
+      const profile = agentType ? await findPluginAgent(options, agentType) : undefined;
       const agentName = previous?.agentName ?? registered?.definition.name ?? resolveSubagentName({
         name: context.input.name ?? profile?.name, systemPrompt: context.input.systemPrompt,
       }) ?? fallbackSubagentName(childSessionId, context.turn?.request.metadata.uiLanguage);
@@ -696,6 +693,8 @@ export function registerSubagentTool(
       // Copy host-authorized grants before execution, keeping the child's scope
       // independent. Model-supplied URLs or page IDs never grant browser access.
       if (!hostRole && !execution.serviceThread) await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
+      if (registered) await activeRegistration(options.agents, registered.definition.id, registered.revision);
+      context.signal?.throwIfAborted();
       const preceding = previous && tasks.runningForChild(context.sessionId, previous.childSessionId).at(-1);
       if (preceding && !queued) throw new Error('This child session is still running.');
       if (nested) checkNestedCapacity(context);
@@ -726,6 +725,7 @@ export function registerSubagentTool(
             await tasks.waitForCompletion(context.sessionId, dependency.taskId, childSignal!);
             dependency = dependency.queuedAfterTaskId ? tasks.get(context.sessionId, dependency.queuedAfterTaskId) : undefined;
           }
+          if (registered && (preceding || background)) await activeRegistration(options.agents, registered.definition.id, registered.revision);
           childSignal?.throwIfAborted();
           tasks.beginExecution(context.sessionId, taskId);
           if (execution.serviceThread || saved?.metadata.subagentMode === 'clean') {

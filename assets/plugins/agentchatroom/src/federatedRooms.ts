@@ -211,7 +211,7 @@ export class FederatedRooms {
       }
       const targets = roomRecipients(room, input, state.runtimeId);
       const result = await store.execute('chatroom_send', { ...auth(roomId, member), text: input.text, client_message_id: input.client_message_id,
-        ...(targets ? { mentions: targets.participants } : {}), ...(input.reply_to ? { reply_to: input.reply_to } : {}) });
+        ...targets?.textAudience, ...(input.reply_to ? { reply_to: input.reply_to } : {}) });
       return { notify: !result.duplicate, targets: targets?.ids, value: result };
     });
     if ('notify' in outcome) {
@@ -253,7 +253,7 @@ export class FederatedRooms {
     const waitSignal = AbortSignal.any([signal, timer.signal]);
     try {
       const page = await read();
-      if (page.next_seq > page.read_after_seq) return { result: page };
+      if (page.messages.length) return { result: page };
       const pending = Promise.race([message, delay(wait_ms, undefined, { signal: waitSignal })]);
       void pending.catch(() => {});
       const wake = await this.api.conversations.wait(fact.agentId, fact.turnId, pending, waitSignal);

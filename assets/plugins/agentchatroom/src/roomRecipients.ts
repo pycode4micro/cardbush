@@ -19,5 +19,6 @@ export function roomRecipients(room: Room, input: RoomRecipients, hostRuntimeId?
     if (candidates.length !== 1) throw new Error(candidates.length ? 'Specify the recipient Runtime as well as agent_id.' : 'A recipient has not joined this room.');
     return candidates[0]!;
   });
-  return { ids: matches.map(([key]) => key), participants: matches.map(([, member]) => member.participant) };
+  const participants = matches.map(([, member]) => member.participant);
+  return { ids: matches.map(([key]) => key), participants, textAudience: { mentions: participants, visible_to: participants } };
 }

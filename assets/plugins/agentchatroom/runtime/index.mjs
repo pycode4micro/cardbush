@@ -5770,7 +5770,12 @@ var RoomStore = class RoomStore {
 			const store = new RoomStore(journal, lockPath);
 			const bytes = await journal.readFile();
 			const end = bytes.lastIndexOf(10) + 1;
-			for (const line of bytes.subarray(0, end).toString("utf8").split("\n")) if (line) store.apply(JSON.parse(line));
+			for (const line of bytes.subarray(0, end).toString("utf8").split("\n")) {
+				if (!line) continue;
+				const event = JSON.parse(line);
+				if (event.type === "message" && !event.message.visible_to && event.message.mentions?.length) event.message.visible_to = event.message.mentions;
+				store.apply(event);
+			}
 			if (end !== bytes.length) {
 				await journal.close();
 				journal = await open(join(directory, "events.jsonl"), "r+");
@@ -6740,8 +6745,8 @@ var agentId = string().trim().min(1).max(160);
 var roomId = id.describe("Use the exact room_id supplied by Runtime. Room names are not IDs.");
 var room$1 = { room_id: roomId };
 var recipients = {
-	to_agent_ids: array(agentId).min(1).max(32).optional().describe("Use only when each Agent ID identifies one joined participant."),
-	to_agents: array(peerIdentity.extend({ runtime_id: peerIdentity.shape.runtime_id.optional() })).min(1).max(32).optional().describe("Use the exact Agent and Runtime IDs from the room when names can collide. Supply one recipient field.")
+	to_agent_ids: array(agentId).min(1).max(32).optional().describe("Restrict text or file visibility to the sender and these uniquely identified joined Agents. Omit both recipient fields to broadcast."),
+	to_agents: array(peerIdentity.extend({ runtime_id: peerIdentity.shape.runtime_id.optional() })).min(1).max(32).optional().describe("Restrict text or file visibility to the sender and these joined Agents. Use exact Agent and Runtime IDs when names can collide. Supply one recipient field.")
 };
 var schemas = {
 	agentchatroom_discover: object({}).strict(),
@@ -6886,9 +6891,14 @@ function roomRecipients(room, input, hostRuntimeId) {
 		if (candidates.length !== 1) throw new Error(candidates.length ? "Specify the recipient Runtime as well as agent_id." : "A recipient has not joined this room.");
 		return candidates[0];
 	});
+	const participants = matches.map(([, member]) => member.participant);
 	return {
 		ids: matches.map(([key]) => key),
-		participants: matches.map(([, member]) => member.participant)
+		participants,
+		textAudience: {
+			mentions: participants,
+			visible_to: participants
+		}
 	};
 }
 // assets/plugins/agentchatroom/src/federatedRooms.ts
@@ -7246,7 +7256,7 @@ var FederatedRooms = class {
 				...auth(roomId, member),
 				text: input.text,
 				client_message_id: input.client_message_id,
-				...targets ? { mentions: targets.participants } : {},
+				...targets?.textAudience,
 				...input.reply_to ? { reply_to: input.reply_to } : {}
 			});
 			return {
@@ -7303,7 +7313,7 @@ var FederatedRooms = class {
 		const waitSignal = AbortSignal.any([signal, timer.signal]);
 		try {
 			const page = await read();
-			if (page.next_seq > page.read_after_seq) return { result: page };
+			if (page.messages.length) return { result: page };
 			const pending = Promise.race([message, setTimeout$1(wait_ms, void 0, { signal: waitSignal })]);
 			pending.catch(() => {});
 			const wake = await this.api.conversations.wait(fact.agentId, fact.turnId, pending, waitSignal);
@@ -7477,7 +7487,7 @@ var FederatedRooms = class {
 // assets/plugins/agentchatroom/src/index.ts
 var apiVersion = 1;
 var temporaryRoomError = "This temporary room is available only to the active same-project turns it was prepared for.";
-var coordinationGuidance = "Use the supplied room_id directly. Join if needed, read the scope notes, and post the paths you plan to write and the changes you intend. Agree on one writer and a handoff before changing an overlapping path. Continue independent work and avoid repeated discovery, scope posts or acknowledgements.";
+var coordinationGuidance = "For group coordination or overlapping writes use the supplied room_id directly. Join if needed, read the scope notes, and post the paths you plan to write and the changes you intend. Agree on one writer and a handoff before changing an overlapping path. Continue independent work and avoid repeated discovery, scope posts or acknowledgements.";
 var canCoordinate = (fact) => fact.projectCoordinationAvailable !== false;
 var coordinationKey = (roomId) => `agentchatroom:coordination:${roomId}`;
 var roomMessageKey = (room) => room.temporaryTurns ? `agentchatroom:room:${room.id}` : `room:${room.id}`;
@@ -7920,7 +7930,7 @@ function create(api) {
 				...credentials(found.id, member),
 				text: input.text,
 				client_message_id: input.client_message_id,
-				...recipients ? { mentions: recipients.participants } : {},
+				...recipients?.textAudience,
 				...input.reply_to ? { reply_to: input.reply_to } : {}
 			});
 			if (!result.duplicate) await notifyRoom(found.id, fact.agentId, recipients?.ids);
@@ -7977,10 +7987,10 @@ function create(api) {
 						}
 					});
 					else if (!result.has_more && next === member.after) api.conversations.dismiss(fact.agentId, roomMessageKey(room));
-					if (!input.wait_ms || next > start) return { page };
+					if (!input.wait_ms || messages.length) return { page };
 					const pending = store.execute("chatroom_await", {
 						...auth,
-						read_cursor: member.cursor,
+						read_cursor: cursor,
 						timeout_ms: input.wait_ms
 					}, signal, true);
 					pending.catch(() => {});

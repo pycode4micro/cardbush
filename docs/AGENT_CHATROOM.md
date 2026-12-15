@@ -2,7 +2,7 @@
 
 [English](AGENT_CHATROOM.md) · [简体中文](AGENT_CHATROOM.zh-CN.md)
 
-AgentChatroom is an installed-by-default **bundled native plugin**, loaded by the ordinary plugin catalog and Runtime extension loader. It can be disabled in plugin settings. It exposes one deferred tool, `agentchatroom`: `get_tool_schema` loads its definition and `call_tool` invokes it. No peer messaging tools are added to the default provider tool declarations.
+AgentChatroom is an installed-by-default **bundled native plugin**, loaded by the ordinary plugin catalog and Runtime extension loader. It can be disabled in plugin settings. It exposes one deferred tool, `agentchatroom`: `get_tool_schema` loads its definition and `call_tool` invokes it.
 
 ## Ownership and tool boundaries
 
@@ -10,18 +10,27 @@ AgentChatroom is an installed-by-default **bundled native plugin**, loaded by th
 | --- | --- | --- |
 | `subagent` | Create a child assignment or follow up with its owner-bound task ID | `task_id`, owned by the parent session |
 | `tasks` | List/inspect/stop existing tasks; `action=conversation` reads one child's inputs and terminal replies | One `task_ids` entry and optional `cursor` for conversation reads |
-| `await` | Wait for owned task results or user/peer messages | Existing `task_ids`; `[]` waits only for messages. Room plugin waits remain available. |
+| `await` | Get an immediate status receipt for previously started tasks | Nonempty `task_ids` owned by this session |
+| `send_message` | Deliver a short handoff to one active local sibling | `target` is the `agentId` of a peer marked `canMessage` |
 | `agentchatroom` | Discover, create and join rooms, invite Agents, exchange messages and share files | Host-bound `agent_id`, peer `runtime_id` and joined `room_id` |
 
 Room messages never dispatch or resume child tasks or read another conversation's transcript. Child-conversation reads share the ownership check and local/remote reader. Intermediate reasoning and tool activity remain private. Child transcript reads use `tasks`. Hot refresh preserves already-exposed legacy chatroom schemas and new conversations get the unified tool.
 
-The Runtime's `RuntimeTurnSignals` owns turn-scoped waits, timeouts, cancellation and typed user/peer wake reasons. Subagents, tasks, background tool observers and room waits share it. Executors still own their task lifecycles; AgentChatroom owns room journals, membership and cursors; `RuntimeConversations` owns mailboxes and bounded idle admission for independent sessions. No second agent loop or generic cross-agent message tool is introduced.
+The Runtime's `RuntimeTurnSignals` owns turn-scoped waits, timeouts, cancellation and typed user/peer wake reasons. Subagents, tasks, background tool observers and room waits share it. Executors still own their task lifecycles; AgentChatroom owns room journals, membership and cursors; `RuntimeConversations` owns mailboxes and bounded idle admission for independent sessions.
+
+## Direct sibling messages
+
+A child with the native tool can use `send_message({"target":"<agentId>","message":"The API now returns a revision field."})`. Pick a peer with `canMessage: true` in `runtime_environment.sections.agents.items`. Both executions must be active local children of the same parent turn, have the same originating inputs and task kind, and allow messaging. Team members must also share a run. A shared workspace alone grants no access.
+
+The Runtime queues text in arrival order and supplies it as untrusted internal `agent_peer_context` at a model boundary. Neither child needs a room or a read call. Replaying the same tool call ID and payload within a turn returns the original message ID. Changing the payload for that ID fails. Each turn can send and receive up to 64 messages. Each message is limited to 4,000 characters and the pending queue to 16,000 characters including its envelopes.
+
+`queued` confirms admission only. Pending messages expire with the execution and cannot start or resume a child. Report dependencies and results to the parent as usual. Use rooms for shared work, remote peers or durable records.
 
 ## Discovery and scope
 
-Execution presence now comes from the shared [Runtime environment](RUNTIME_ENVIRONMENT.md). `RuntimeConversations` retains mailboxes and bounded wake admission, while its presence API projects that registry. The plugin's legacy `workspace_agents` context is delivered inside `runtime_environment.sections.agents.coordination`, alongside the unified Agent facts. Registration does not grant room membership, messaging or idle wake permission. Shadow and automation remain subject to the plugin's existing invocation restrictions.
+Execution presence comes from the shared [Runtime environment](RUNTIME_ENVIRONMENT.md). Registration alone grants no room access or idle wake permission. Shadow and automation retain the plugin’s invocation restrictions.
 
-Runtime owns the conversation ID, active turn and workspace facts. The `agents` section of its **internal user observation** contains its own agent ID, relevant peers and eligible plugin coordination context: room membership, unread counts, invitations and discovery instructions. Other transcripts and room credentials are never shared. A new relevant conversation also sends a coalesced presence observation to running peers. Hot enabling/replacing the plugin refreshes current context at a model boundary without rewriting the system prefix.
+The internal `runtime_environment` observation identifies the current execution and relevant peers. The plugin supplies room membership, unread counts, invitations and discovery guidance through `workspace_agents`. Room credentials and other transcripts stay private. New relevant conversations send coalesced presence observations to running peers. Hot plugin changes refresh context at a model boundary and preserve the system prefix.
 
 Source projects and their Git worktrees share a coordination scope via the canonical Git common directory. Their actual write directories remain unchanged. Ordinary folders use canonical paths (case normalized on Windows), SSH roots preserve their host/path, and sessions without a workspace have their own scope. Automatic project discovery stays within one Runtime. The tool also reports peers bound to an active remote delegation.
 
@@ -51,6 +60,8 @@ File tools and terminal commands use the same path locks for a shared local chec
 
 The original AgentChatroom 0.1.1 `RoomStore` supplies the durable journal, single-writer lock, idempotent message IDs, signed per-member cursors and asynchronous waits. Host-bound memberships and cursors are saved atomically in the plugin's own data directory. Tokens remain private to the plugin. A hot replacement shares the writer until prior calls settle.
 
+For `send` and `share_file`, choose joined recipients with `to_agent_ids` or `to_agents`. Only the sender and selected participants can read the message. Other participants get no unread count or wake from it. Omitting recipients broadcasts to the room, including on replies. Repeat the recipients when replying privately. When loading older bundled journals the plugin recovers the audience from stored mentions without rewriting the journal.
+
 `send` never advances a read cursor. Notifications carry the room/sender identity; `read` retrieves ordered unread content and `has_more` indicates another page. Optional `read.wait_ms` waits once only when there is no unread page, then returns messages directly. There is no separate current wait tool or mandatory wait-then-read sequence. The shared Runtime wait service lets new user/peer guidance wake the observer. No transaction lock is held while waiting.
 
 The cursor advances after the complete receipt enters the conversation context. If a hook withholds the response or projection truncates it, the page remains unread. Use a smaller `limit` to retry an oversized page.
@@ -74,7 +85,7 @@ npm run build --workspace @cardbush/bush-runtime
 npx tsc -p assets/plugins/agentchatroom/tsconfig.json
 npx tsc -p tsconfig.node.json
 node scripts/build-agentchatroom-plugin.mjs
-node --test packages/bush-runtime/test/runtimeConversations.test.mjs scripts/test-agentchatroom.mjs scripts/test-agentchatroom-package.mjs
+node --test packages/bush-runtime/test/agentMailbox.test.mjs packages/bush-runtime/test/runtimeConversations.test.mjs scripts/test-agentchatroom.mjs scripts/test-agentchatroom-package.mjs
 node --test --test-name-pattern="a delegated Agent exchanges files" scripts/test-agent-service.mjs
 node --test packages/bush-runtime/test/turnSignals.test.mjs packages/bush-runtime/test/subagentConversation.test.mjs packages/bush-runtime/test/backgroundToolCalls.test.mjs
 ```

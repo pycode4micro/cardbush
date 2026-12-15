@@ -66,7 +66,13 @@ export class RoomStore {
       const end = bytes.lastIndexOf(10) + 1;
       // A crash can leave an incomplete final record. Never skip corruption in a committed line.
       for (const line of bytes.subarray(0, end).toString('utf8').split('\n')) {
-        if (line) store.apply(JSON.parse(line) as Event);
+        if (!line) continue;
+        const event = JSON.parse(line) as Event;
+        // The bundled plugin previously stored to_agent_ids/to_agents only as
+        // mentions. Recover the same audience for reads and idempotent retries.
+        if (event.type === 'message' && !event.message.visible_to && event.message.mentions?.length)
+          event.message.visible_to = event.message.mentions;
+        store.apply(event);
       }
       if (end !== bytes.length) {
         // Windows append handles cannot be truncated; use a separate writable handle for recovery.

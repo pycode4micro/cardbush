@@ -2,11 +2,9 @@ import { approvalMode, DEFAULT_CHILD_AGENT_DISABLED_TOOLS, type SubagentInteract
 import { resolveSubagentPermissions, type SubagentPermissionPolicy } from './childTurn.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
 import type { SubagentModelCatalog } from './cleanAgentSettings.js';
-import type { RegisteredAgentStore } from './registeredAgents.js';
+import { agentCollections, discoverAgents, type AgentSources } from './agentCatalog.js';
 import { localServiceScope } from './hostAgentContext.js';
-import { registeredAgentPreset, presetOptions, presetAllows } from './registeredAgentPresets.js';
-import type { PluginAgent, PluginHook } from './pluginExtensions.js';
-import type { RemoteSubagentBridge } from './subagentTool.js';
+import { presetAllows } from './registeredAgentPresets.js';
 import type { ToolRegistry } from './toolRegistry.js';
 import { briefText, catalogPage, catalogPageProperties, decodeCatalogQuery, projectCatalogPage, type CatalogQuery } from './catalogPage.js';
 
@@ -16,14 +14,10 @@ interface OptionsInput extends CatalogQuery {
   agentType?: string;
 }
 
-interface OptionsSources {
+interface OptionsSources extends AgentSources {
   localInteractions?: SubagentInteractionCapabilities;
-  agents?: RegisteredAgentStore;
   models?: SubagentModelCatalog;
   permissionPolicy?: SubagentPermissionPolicy;
-  loadPluginAgents?: () => Promise<PluginAgent[]>;
-  loadHooks?: () => Promise<PluginHook[]>;
-  remoteAgents?: Pick<RemoteSubagentBridge, 'list'>;
 }
 
 const fields = new Set(['section', 'agent_id', 'agent_type', 'query', 'offset', 'limit']);
@@ -56,69 +50,15 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
     },
     manifest: { effect_kind: 'observation', operation: 'agent.options', risk: 'low', owner: 'runtime_subagent', dispatch_scope: 'parent_session', mutating: false },
     parallelSafe: true,
-    // Native pagination sorts these kinds alphabetically, independently of the
-    // object's display order. Preserve that order when shortening the page.
-    projectModelPage: (value, budget) => projectCatalogPage(value, budget, ['agent_roles', 'registered_agents', 'remote_agents', 'tools']),
+    projectModelPage: (value, budget) => projectCatalogPage(value, budget, [...agentCollections, 'tools']),
     decodeInput: decodeOptions,
     execute: async context => {
       if (!context.turn) throw new Error('Subagent options require the current Turn context.');
-      if (context.turn.request.metadata.toolExecutionPolicy === 'web_restricted') {
-        const remote = await options.remoteAgents?.list(context.signal) ?? [];
-        return { remote_agents: remote.map(({ agentId, ...item }) => ({ ...item,
-          ...(agentId ? { agentId, invocation: dispatchChoice({ target_agent: item.id }) } : {}) })), default_mode: 'remote',
-          instructions: 'Use prompt and target_agent for a new remote task, or prompt and task_id for an owned remote follow-up. Local agents, plugin roles and automatic assembly are disabled.' };
-      }
-      if (context.input.agentId) {
-        const spec = registeredAgentPreset(context.input.agentId);
-        if (spec && !presetOptions(context.turn.request, false).some(agent => agent.id === context.input.agentId)) throw new Error('Registered Agent is unavailable.');
-        const agent = await options.agents?.get(context.input.agentId);
-        if (!agent) throw new Error('Registered Agent is unavailable.');
-        const builtin = spec && presetOptions(context.turn.request).find(option => option.id === spec.registration.id);
-        return builtin ? { ...agent, invocation: builtin.invocation } : agent;
-      }
-      if (context.input.agentType) {
-        const role = (await options.loadPluginAgents?.())?.find(agent => agent.id === context.input.agentType);
-        if (!role) throw new Error('Plugin Agent role is unavailable.');
-        return JSON.parse(JSON.stringify({ id: role.id, description: role.description, prompt: role.prompt, model: 'inherit',
-          tools: role.tools, disallowedTools: role.disallowedTools, permissionMode: role.permissionMode,
-          maxTurns: role.maxTurns, background: role.background, isolation: role.isolation, trusted: role.trusted,
-          skills: role.skills?.map(skill => skill.name), mcpServers: role.mcpServers?.flatMap(server => typeof server === 'string' ? [server] : Object.keys(server)),
-        }));
-      }
-      if (context.input.section === 'agents') {
-        const [registered, roles, remote] = await Promise.all([
-          options.agents?.list() ?? [], options.loadPluginAgents?.() ?? [], options.remoteAgents?.list(context.signal) ?? [],
-        ]);
-        const builtins = options.agents ? presetOptions(context.turn.request) : [];
-        const needle = context.input.query?.toLowerCase();
-        const remoteIdentities = new Map(remote.map(target => [target.id, target.agentId]));
-        const entries = [
-          ...registered.map(({ definition: { id, name, description, enabled, remote } }) => {
-            const available = enabled && (!remote || remoteIdentities.get(remote.connection_id) === remote.agent_id);
-            return { kind: 'registered_agents' as const, id, name, description: briefText(description), enabled,
-              ...(available ? { invocation: dispatchChoice({ agent_id: id }) } : {}),
-              ...(remote ? { execution: 'remote', worker: remote } : {}), search: `${id} ${name} ${description}` };
-          }),
-          ...roles.map(({ id, description }) => ({ kind: 'agent_roles' as const, id, description: briefText(description), invocation: dispatchChoice({ agent_type: id }), search: `${id} ${description}` })),
-          ...remote.map(({ id, name, agentId, interactionCapabilities }) => ({ kind: 'remote_agents' as const, id, name: briefText(name, 160),
-            ...(agentId ? { agentId, invocation: dispatchChoice({ target_agent: id }) } : {}), ...(interactionCapabilities ? { interactionCapabilities } : {}), search: `${id} ${name}` })),
-        ].filter(item => !needle || item.search.toLowerCase().includes(needle))
-          .sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id))
-          .map(({ search: _search, ...item }) => item);
-        const { items, ...page } = catalogPage(entries, { ...context.input, query: undefined });
-        return {
-          ...(builtins.length ? { builtin_agents: builtins } : {}),
-          registered_agents: items.filter(item => item.kind === 'registered_agents').map(({ kind: _kind, ...item }) => item),
-          agent_roles: items.filter(item => item.kind === 'agent_roles').map(({ kind: _kind, ...item }) => item),
-          remote_agents: items.filter(item => item.kind === 'remote_agents').map(({ kind: _kind, ...item }) => item),
-          ...page,
-          default_mode: 'fork',
-          ...(options.localInteractions ? { interaction_capabilities: options.localInteractions } : {}),
-          clean_usage: 'Select an available invocation and supply prompt to subagent, or use mode=clean with system_prompt for an ad-hoc independent thread. Team nodes reference saved configurations by agent_id. Use task_id to continue an existing thread.',
-        };
+      const request = context.turn.request;
+      if (context.input.section === 'agents' || request.metadata.toolExecutionPolicy === 'web_restricted') {
+        return discoverAgents(options, request, context.input, context.signal);
       }
 
-      const request = context.turn.request;
       const policy = request.metadata.childAgentPolicy as Record<string, unknown> | undefined;
       const configured = options.permissionPolicy;
       const disabledTools = policy?.disabledTools ?? configured?.disabledTools ?? [...DEFAULT_CHILD_AGENT_DISABLED_TOOLS];
@@ -160,8 +100,4 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
       }));
     },
   });
-}
-
-function dispatchChoice(arguments_: Record<string, string>) {
-  return { tool: 'subagent', arguments: arguments_, required: ['prompt'] };
 }

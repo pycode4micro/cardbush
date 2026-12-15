@@ -302,6 +302,8 @@ export function modelToolDefinitions(registry: ToolRegistry, request: ModelReque
         ? eventTool?.definition : undefined;
       const tools = parsed.data.filter(tool => {
         const registration = registry.resolve(tool.name);
+        // A saved child contract outlives the particular execution that owned its mailbox.
+        if (tool.name === 'send_message' && !registration?.modelAvailable?.(request)) return false;
         if (fixedCatalog && (!registration || !request.tools.some(bound => bound.name === tool.name) ||
             registration.mcpHook?.modelVisible === false || childAgentToolDenial(request, registration))) return false;
         return !retiredTools.has(tool.name) && (!canRecall || !recalledDiagnostics.has(tool.name)) &&

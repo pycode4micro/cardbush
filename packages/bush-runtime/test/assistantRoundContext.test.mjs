@@ -3,6 +3,7 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runtimeSessionTurnRequestSchema } from '@cardbush/bush-protocol';
 import { AssistantModelHistory } from '../dist/assistantModelHistory.js';
 import { assistantRoundRequest } from '../dist/assistantRoundContext.js';
 
@@ -11,10 +12,13 @@ async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'cardbush-assistant-round-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const history = new AssistantModelHistory(join(dir, 'history.jsonl'));
-  history.append([{ role: 'user', content: 'main interaction' }], ['input']);
+  const message = { role: 'user', content: 'main interaction' };
+  history.append([message], ['input']);
   const controller = new AbortController();
   const tools = [{ name: 'fixture', description: 'test', inputSchema: { type: 'object' } }];
-  const round = { history, parent: { requestId: 'request', model: 'fixture', sessionId: 'assistant', turnId: 'turn', metadata: {} },
+  const parent = runtimeSessionTurnRequestSchema.parse({ protocol: 'bush.session_turn_request.v1',
+    requestId: 'request', model: 'fixture', sessionId: 'assistant', turnId: 'turn', tools, inputMessages: [{ messageId: 'input', message }] });
+  const round = { history, parent,
     modelTools: tools, roundTools: tools, roundFacts: [], signal: controller.signal,
     sourceRefs: () => new Set(['one', 'two']), changedPreferences: () => [] };
   return { controller, round, history };

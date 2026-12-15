@@ -10,7 +10,9 @@ export type EnvironmentSource = (context: EnvironmentReadContext) => unknown | P
 
 /** One model-facing observation boundary. Sources retain ownership of resources. */
 export class RuntimeEnvironment {
-  constructor(private readonly agents: Pick<AgentExecutionRegistry, 'get' | 'related'> = { get: () => undefined, related: () => [] }, private sourceTimeoutMs = 1000) {}
+  constructor(private readonly agents: Pick<AgentExecutionRegistry, 'get' | 'related'> & {
+    presentPeers?: (session: string, turn: string, peers: RuntimeAgentFact[], limit: number) => RuntimeAgentFact[];
+  } = { get: () => undefined, related: () => [] }, private sourceTimeoutMs = 1000) {}
   private sources = new Map<string, EnvironmentSource>();
   private owners = new Map<string, { sources: Map<string, EnvironmentSource>; enabled: boolean; revision: number }>();
   register(section: string, source: EnvironmentSource): () => void {
@@ -35,7 +37,8 @@ export class RuntimeEnvironment {
       Number(b.agentId === request.sessionId) - Number(a.agentId === request.sessionId) ||
       Number(isActive(b.status)) - Number(isActive(a.status)) ||
       (!isActive(a.status) && !isActive(b.status) ? b.updatedAt.localeCompare(a.updatedAt) : 0));
-    const executionId = typeof request.metadata.environmentExecutionId === 'string' ? request.metadata.environmentExecutionId : request.turnId;
+    const executionId = request.metadata.agentRole !== 'child' && typeof request.metadata.environmentExecutionId === 'string'
+      ? request.metadata.environmentExecutionId : request.turnId;
     const self = this.agents.get(request.sessionId, executionId) ?? this.agents.get(request.sessionId);
     // Inspectors retain complete observations. Model context separates current
     // work from unverified remote observations and omits terminal history.
@@ -53,7 +56,8 @@ export class RuntimeEnvironment {
     const sections: Record<string, unknown> = {
       host: { platform: process.platform, architecture: process.arch },
       workspace: { projectDir, workspaceDir },
-      agents: modelView ? { self: self && modelFact(self), items: live.slice(0, 64).map(modelFact), total: live.length,
+      agents: modelView ? { self: self && modelFact(self),
+        items: (this.agents.presentPeers?.(request.sessionId, request.turnId, live, 64) ?? live.slice(0, 64)).map(modelFact), total: live.length,
         ...(lastKnown.length ? { lastKnown: lastKnown.slice(0, 64).map(modelFact), lastKnownTotal: lastKnown.length } : {}),
         ...(related.length > current.length ? { historicalCount: related.length - current.length } : {}),
       } : { self, items: related.slice(0, 64), total: related.length },

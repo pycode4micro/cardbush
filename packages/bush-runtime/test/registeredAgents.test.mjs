@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND } from '@cardbush/bush-protocol';
@@ -12,6 +12,62 @@ async function temporary(t) {
   return root;
 }
 const role = (id = 'warehouse') => ({ id, name: 'Warehouse', system_prompt: 'Work from verified inventory data. Report evidence.', allowed_tools: [] });
+
+test('desktop and tool edits share revisions and recheck only the referenced live providers', async t => {
+  const root = await temporary(t), registry = new ToolRegistry(), tasks = new SubagentTaskStore();
+  let trusted = false, identity = 'changed', hookReads = 0, workerReads = 0;
+  const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, subagentTaskStore: tasks,
+    provider: { id: 'fixture', async *stream() { assert.fail('Registration must not call a model'); } },
+    loadPluginExtensions: async () => {
+      hookReads++;
+      return { agents: [], hooks: [{ id: 'audit', trusted }] };
+    },
+    remoteAgents: {
+      list: async () => { workerReads++; return [{ id: 'worker', name: 'Worker', agentId: identity }]; },
+      run: async () => assert.fail('Registration must not dispatch'),
+    },
+  });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const desktop = payload => host.sendCommand({ kind: AGENT_REGISTRY_COMMAND, payload });
+  const save = (definition, expected_revision) => desktop({ action: 'save', definition, expected_revision });
+  const request = { requestId: 'r', sessionId: 'parent', turnId: 'turn', model: 'fixture', permissionMode: 'all_free',
+    tools: registry.definitions(), messages: [], metadata: {} };
+  const coordinator = new ToolExecutionCoordinator({ registry, permissions: { request: () => assert.fail('Unexpected approval') } });
+  const edit = (agent, expected_revision) => coordinator.execute({
+    protocol: 'bush.tool_call.v1', id: crypto.randomUUID(), name: 'subagent', argumentsText: JSON.stringify({ action: 'save', agent, expected_revision }),
+  }, { requestId: 'r', sessionId: 'parent', turnId: 'turn', round: 1, ordinal: 0 }, undefined, { request, contextMessages: [] });
+  const rejectBoth = async (agent, message) => {
+    const before = await desktop({ action: 'list' });
+    await assert.rejects(save(agent, 2), message);
+    const result = await edit(agent, 2);
+    assert.equal(result.kind, 'failed');
+    assert.match(result.error.message, message);
+    assert.deepEqual(result.execution, { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'correct_input' });
+    assert.deepEqual(await desktop({ action: 'list' }), before);
+  };
+
+  const first = await save(role(), 0);
+  assert.equal(first.revision, 1);
+  const updated = await edit({ ...role(), settings: { model_id: '  example  ' } }, 1);
+  assert.equal(updated.result.revision, 2);
+  assert.equal((await desktop({ action: 'get', agent_id: 'warehouse' })).definition.settings.model_id, 'example');
+  await assert.rejects(save(role(), 1), /changed/);
+  await rejectBoth({ ...role(), settings: { max_turns: 0 } }, /max_turns/);
+  await rejectBoth(role('builtin.cardbush'), /managed by the host/);
+  assert.deepEqual([hookReads, workerReads], [0, 0]);
+
+  const local = { ...role(), hooks: ['audit'] };
+  await rejectBoth(local, /unavailable or untrusted/);
+  const worker = { id: 'warehouse', name: 'Worker', system_prompt: 'Check stock.', remote: { connection_id: 'worker', agent_id: 'original' } };
+  await rejectBoth(worker, /service identity/);
+  assert.deepEqual([hookReads, workerReads], [2, 2]);
+  trusted = true;
+  assert.equal((await edit(local, 2)).result.revision, 3);
+  identity = 'original';
+  assert.equal((await save(worker, 3)).revision, 4);
+  assert.deepEqual([hookReads, workerReads], [3, 3]);
+  assert.deepEqual(tasks.list('parent'), []);
+});
 
 test('registered remote roles pin identity and revision without copying local tools or parent history', async t => {
   const root = await temporary(t), agents = new RegisteredAgentStore(join(root, 'roles')), tasks = new SubagentTaskStore(), registry = new ToolRegistry();
@@ -61,10 +117,11 @@ test('registration store failures after mutation are not labeled as preflight re
 });
 const result = request => ({ terminal: { kind: 'turn_terminal', payload: { status: 'completed', finalMessageId: 'answer' } }, session: { turns: [{ turnId: request.turnId, usage: {}, messages: [{ messageId: 'answer', message: { role: 'assistant', content: 'Verified result' } }] }] } });
 let serial = 0;
-function fixture(agents, root, run = result) {
+function fixture(agents, root, run = result, options = {}) {
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), requests = [], saved = new Map();
   registerSubagentTool(registry, tasks, async request => { requests.push(structuredClone(request)); return run(request); }, {
     agents, saveChildRequest: async request => { saved.set(request.sessionId, structuredClone(request)); }, loadChildRequest: async id => saved.get(id),
+    ...options,
   });
   const parent = { protocol: 'bush.model_request.v1', requestId: 'r', sessionId: 'parent', turnId: 'turn', model: 'model', tools: registry.definitions(), permissionMode: 'all_free',
     messages: [{ role: 'system', content: 'Parent-only instructions' }, { role: 'user', content: 'Private parent history' }], metadata: {} };
@@ -73,6 +130,128 @@ function fixture(agents, root, run = result) {
     { requestId: request.requestId, sessionId: request.sessionId, turnId: request.turnId, round: 1, ordinal: serial }, undefined, { request, contextMessages: request.messages });
   return { registry, tasks, requests, saved, parent, call };
 }
+
+const remoteRole = { id: 'warehouse', name: 'Remote', system_prompt: 'Review stock.', remote: { connection_id: 'worker', agent_id: 'instance' } };
+const worker = { id: 'worker', agentId: 'instance', name: 'Worker' };
+
+test('re-creation survives restarts without retaining deleted instructions or reviving stale edits and threads', async t => {
+  const root = await temporary(t), directory = join(root, 'agents');
+  const store = new RegisteredAgentStore(directory), f = fixture(store, root);
+  const first = await store.put(role(), 0);
+  const task = await f.call('subagent', { agent_id: 'warehouse', prompt: 'Check stock' });
+  assert.equal(task.kind, 'returned');
+  const edited = await store.put({ ...role(), name: 'Edited' }, first.revision);
+  await store.remove('warehouse', edited.revision);
+  const restarted = new RegisteredAgentStore(directory);
+  assert.deepEqual(await restarted.list(), []);
+  assert.equal(await restarted.get('warehouse'), undefined);
+  for (const file of await readdir(directory)) {
+    assert.doesNotMatch(await readFile(join(directory, file), 'utf8'), /warehouse|verified inventory|Edited/);
+  }
+  const fresh = await restarted.put({ ...role(), name: 'Replacement', guards: ['read_only'] }, 0);
+  assert.ok(fresh.revision > edited.revision);
+  const updated = await restarted.put({ ...fresh.definition, name: 'Replacement v2' }, fresh.revision);
+  for (const action of ['save', 'delete']) {
+    const stale = await f.call('subagent', { action, expected_revision: edited.revision,
+      ...(action === 'save' ? { agent: role() } : { agent_id: 'warehouse' }) });
+    assert.equal(stale.kind, 'failed');
+  }
+  assert.deepEqual(await new RegisteredAgentStore(directory).get('warehouse'), updated);
+  for (const delivery of [undefined, 'queue']) {
+    assert.equal((await f.call('subagent', { task_id: task.result.taskId, prompt: 'Continue', delivery })).kind, 'failed');
+  }
+  assert.equal(f.requests.length, 1);
+  assert.equal((await f.call('subagent', { agent_id: 'warehouse', prompt: 'New task' })).kind, 'returned');
+  assert.equal(f.requests[1].metadata.registeredAgentReadOnly, true);
+  assert.notEqual(f.requests[0].sessionId, f.requests[1].sessionId);
+});
+
+test('a former remote thread cannot deliver to its old Worker after local re-registration', async t => {
+  const root = await temporary(t), agents = new RegisteredAgentStore(), sent = [];
+  const f = fixture(agents, root, result, { remoteAgents: { list: async () => [worker], run: async request => {
+    sent.push(request);
+    return { status: 'completed', finalResponse: 'done', errorMessage: '', usage: {} };
+  } } });
+  await agents.put(remoteRole, 0);
+  const first = await f.call('subagent', { agent_id: 'warehouse', prompt: 'First' });
+  assert.equal(first.kind, 'returned');
+  await agents.remove('warehouse', 1);
+  await agents.put({ ...role(), guards: ['read_only'] }, 0);
+  const next = await f.call('subagent', { task_id: first.result.taskId, prompt: 'Should stay private' });
+  assert.equal(next.kind, 'failed');
+  assert.equal(sent.length, 1);
+  assert.equal(f.tasks.list('parent').length, 1);
+});
+
+test('desktop cancellation during hook or Worker lookup prevents commit even when the provider ignores abort', { timeout: 10000 }, async t => {
+  const dataRoot = await temporary(t);
+  const provider = { id: 'fixture', async *stream() { assert.fail('Registration must not call a model'); } };
+  for (const remote of [true, false]) {
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+    const hold = async () => { entered.resolve(); await resume.promise; };
+    const host = new InMemoryRuntimeHost({ dataRoot, provider,
+      loadPluginExtensions: async () => { await hold(); return { agents: [], hooks: [{ id: 'audit', trusted: true }] }; },
+      remoteAgents: { list: async () => { await hold(); return [worker]; }, run: async () => assert.fail() } });
+    try {
+      const controller = new AbortController();
+      const pending = host.sendCommand({ kind: AGENT_REGISTRY_COMMAND, payload: { action: 'save', expected_revision: 0,
+        definition: remote ? remoteRole : { ...role(), hooks: ['audit'] } } }, controller.signal);
+      await entered.promise;
+      controller.abort();
+      resume.resolve();
+      await assert.rejects(pending, { name: 'AbortError' });
+      assert.deepEqual(await host.sendCommand({ kind: AGENT_REGISTRY_COMMAND, payload: { action: 'list' } }), []);
+    } finally { resume.resolve(); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
+  }
+  const reopened = new InMemoryRuntimeHost({ dataRoot, provider });
+  try { assert.deepEqual(await reopened.sendCommand({ kind: AGENT_REGISTRY_COMMAND, payload: { action: 'list' } }), []); }
+  finally { await reopened.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
+});
+
+test('disable during Worker selection prevents admission and delivery', { timeout: 8000 }, async t => {
+  const root = await temporary(t), agents = new RegisteredAgentStore();
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  let sent = 0;
+  const f = fixture(agents, root, result, { remoteAgents: {
+    list: async () => { entered.resolve(); await resume.promise; return [worker]; },
+    run: async () => { sent++; throw Error('Disabled'); },
+  } });
+  await agents.put(remoteRole, 0);
+  const pending = f.call('subagent', { agent_id: 'warehouse', prompt: 'Review' });
+  await entered.promise;
+  await agents.put({ ...remoteRole, enabled: false }, 1);
+  resume.resolve();
+  assert.equal((await pending).kind, 'failed');
+  assert.equal(sent, 0);
+  assert.deepEqual(f.tasks.list('parent'), []);
+});
+
+test('disable blocks new guidance and queued execution while the original child finishes', { timeout: 8000 }, async t => {
+  const root = await temporary(t), agents = new RegisteredAgentStore();
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  let guided = 0, inherited = 0;
+  const f = fixture(agents, root, async request => { entered.resolve(); await resume.promise; return result(request); },
+    { asyncDispatch: true, inheritBrowserScope: async () => { inherited++; },
+      guideChild: async () => { guided++; return { accepted: true }; } });
+  await agents.put(role(), 0);
+  const first = await f.call('subagent', { agent_id: 'warehouse', prompt: 'Check' });
+  await entered.promise;
+  const follow = delivery => f.call('subagent', { task_id: first.result.taskId, delivery, prompt: 'More work' });
+  const queued = await follow('queue');
+  assert.equal(queued.kind, 'returned');
+  const priorGrants = inherited;
+  await agents.put({ ...role(), enabled: false }, 1);
+  try {
+    assert.equal((await follow('insert')).kind, 'failed');
+    assert.equal((await follow('queue')).kind, 'failed');
+    assert.equal(guided, 0);
+    assert.equal(inherited, priorGrants);
+  } finally { resume.resolve(); }
+  for (const receipt of [first, queued]) await f.tasks.waitForCompletion('parent', receipt.result.taskId, AbortSignal.timeout(3000));
+  assert.equal(f.tasks.get('parent', first.result.taskId).status, 'completed');
+  assert.equal(f.tasks.get('parent', queued.result.taskId).status, 'failed');
+  assert.equal(f.requests.length, 1);
+});
 
 test('registered clean identities persist, reject stale edits and stay separate from fork snapshots', async t => {
   const root = await temporary(t), agents = new RegisteredAgentStore(join(root, 'roles')), f = fixture(agents, root);

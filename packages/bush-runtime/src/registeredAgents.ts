@@ -3,6 +3,8 @@ import { DefinitionStore } from './definitionStore.js';
 import { CLEAN_AGENT_SETTINGS_SCHEMA, decodeCleanAgentSettings } from './cleanAgentSettings.js';
 import type { PluginAgent, PluginHook } from './pluginExtensions.js';
 import { registeredAgentPreset } from './registeredAgentPresets.js';
+import { matchesWorker, remoteTargets, unavailableHook, type AgentSources } from './agentCatalog.js';
+import { commandNotStarted, withToolFailureFacts } from './toolFailureFacts.js';
 
 export const REGISTERED_AGENT_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['id', 'name', 'system_prompt'], properties: {
@@ -20,13 +22,23 @@ export const REGISTERED_AGENT_SCHEMA = {
   },
 };
 
+function decodeDefinition(value: unknown) {
+  const agent = registeredAgentSchema.parse(value);
+  if (agent.settings) agent.settings = { ...decodeCleanAgentSettings(agent.settings) };
+  return agent;
+}
+
+function assertEditable(id: string) {
+  if (registeredAgentPreset(id)) throw new Error('This built-in Agent is managed by the host.');
+}
+
 export class RegisteredAgentStore extends DefinitionStore<RegisteredAgent> {
   private mutations: Promise<unknown> = Promise.resolve();
   beforeRemove?: (id: string) => Promise<void>;
 
-  override get(id: string) {
+  override get(id: string, pinnedRevision?: number) {
     const agent = registeredAgentPreset(id);
-    if (!agent) return super.get(id);
+    if (!agent) return super.get(id, pinnedRevision);
     return Promise.resolve({ definition: structuredClone(agent.registration), revision: agent.revision, updatedAt: new Date(0).toISOString() });
   }
 
@@ -34,10 +46,29 @@ export class RegisteredAgentStore extends DefinitionStore<RegisteredAgent> {
     return (await super.list()).filter(record => !registeredAgentPreset(record.definition.id));
   }
 
-  override put(value: unknown, expectedRevision: number) {
+  override put(value: unknown, expectedRevision: number, signal?: AbortSignal) {
     const agent = registeredAgentSchema.parse(value);
-    if (registeredAgentPreset(agent.id)) throw new Error('This built-in Agent is managed by the host.');
-    return super.put(agent, expectedRevision);
+    assertEditable(agent.id);
+    return super.put(agent, expectedRevision, signal);
+  }
+
+  /** Both desktop and tool edits validate live references before entering the versioned store. */
+  async save(value: unknown, expectedRevision: number, sources: Pick<AgentSources, 'loadHooks' | 'remoteAgents'>, signal?: AbortSignal) {
+    let agent: RegisteredAgent;
+    try {
+      signal?.throwIfAborted();
+      agent = decodeDefinition(value);
+      assertEditable(agent.id);
+      if (agent.hooks.length) validateRegisteredHooks(agent, await sources.loadHooks?.() ?? []);
+      if (agent.remote && !matchesWorker(await remoteTargets(sources, signal), agent.remote)) {
+        throw new Error('Verify the saved worker connection and its service identity before registering this remote subagent.');
+      }
+      signal?.throwIfAborted();
+    } catch (error) {
+      throw withToolFailureFacts(error instanceof Error ? error : new Error(String(error)), commandNotStarted);
+    }
+    // The write may have succeeded even if its receipt is lost.
+    return this.put(agent, expectedRevision, signal);
   }
 
   withDefinitionMutation<T>(operation: () => Promise<T>): Promise<T> {
@@ -46,21 +77,24 @@ export class RegisteredAgentStore extends DefinitionStore<RegisteredAgent> {
     return next;
   }
 
-  override remove(id: string, expectedRevision: number) {
-    if (registeredAgentPreset(id)) throw new Error('This built-in Agent is managed by the host.');
+  override remove(id: string, expectedRevision: number, signal?: AbortSignal) {
+    assertEditable(id);
     return this.withDefinitionMutation(async () => {
       await this.beforeRemove?.(id);
-      await super.remove(id, expectedRevision);
+      await super.remove(id, expectedRevision, signal);
     });
   }
 
   constructor(directory?: string) {
-    super(value => {
-      const agent = registeredAgentSchema.parse(value);
-      if (agent.settings) agent.settings = { ...decodeCleanAgentSettings(agent.settings) };
-      return agent;
-    }, directory);
+    super(decodeDefinition, directory, { retainDeletedRevision: true });
   }
+}
+
+/** A pinned thread may survive edits, but must never attach to a replacement registration. */
+export async function activeRegistration(store: RegisteredAgentStore | undefined, id: string, revision: number) {
+  const current = await store?.get(id, revision);
+  if (!current?.definition.enabled) throw new Error('The registered Agent is unavailable or disabled.');
+  return current;
 }
 
 /** Adapt registered roles to the existing scoped tool environment; no second execution engine. */
@@ -73,5 +107,6 @@ export function registeredAgentProfile(receipt: DefinitionReceipt<RegisteredAgen
 }
 
 export function validateRegisteredHooks(agent: RegisteredAgent, hooks: PluginHook[]) {
-  for (const id of agent.hooks) if (!hooks.some(hook => hook.id === id && hook.trusted === true)) throw new Error(`Registered Agent hook ${id} is unavailable or untrusted.`);
+  const id = unavailableHook(agent.hooks, hooks);
+  if (id !== undefined) throw new Error(`Registered Agent hook ${id} is unavailable or untrusted.`);
 }

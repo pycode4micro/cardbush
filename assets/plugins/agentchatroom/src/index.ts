@@ -10,7 +10,7 @@ import { address, roomRecipients } from './roomRecipients.js';
 
 export const apiVersion = 1;
 const temporaryRoomError = 'This temporary room is available only to the active same-project turns it was prepared for.';
-const coordinationGuidance = 'Use the supplied room_id directly. Join if needed, read the scope notes, and post the paths you plan to write and the changes you intend. Agree on one writer and a handoff before changing an overlapping path. Continue independent work and avoid repeated discovery, scope posts or acknowledgements.';
+const coordinationGuidance = 'For group coordination or overlapping writes use the supplied room_id directly. Join if needed, read the scope notes, and post the paths you plan to write and the changes you intend. Agree on one writer and a handoff before changing an overlapping path. Continue independent work and avoid repeated discovery, scope posts or acknowledgements.';
 const canCoordinate = (fact: RuntimeConversation) => fact.projectCoordinationAvailable !== false;
 const coordinationKey = (roomId: string) => `agentchatroom:coordination:${roomId}`;
 const roomMessageKey = (room: Room) => room.temporaryTurns ? `agentchatroom:room:${room.id}` : `room:${room.id}`;
@@ -325,7 +325,7 @@ export default function create(api: RuntimeExtensionApi) {
       const { room: found, member } = membership(state, rooms, input.room_id, fact, project);
       const recipients = roomRecipients(found, input, state.runtimeId);
       const result = await store.execute('chatroom_send', { ...credentials(found.id, member), text: input.text,
-        client_message_id: input.client_message_id, ...(recipients ? { mentions: recipients.participants } : {}), ...(input.reply_to ? { reply_to: input.reply_to } : {}) });
+        client_message_id: input.client_message_id, ...recipients?.textAudience, ...(input.reply_to ? { reply_to: input.reply_to } : {}) });
       if (!result.duplicate) await notifyRoom(found.id, fact.agentId, recipients?.ids);
       return result;
     }, temporary);
@@ -366,9 +366,10 @@ export default function create(api: RuntimeExtensionApi) {
             },
           });
           else if (!result.has_more && next === member.after) api.conversations.dismiss(fact.agentId, roomMessageKey(room));
-          if (!input.wait_ms || next > start) return { page };
+          // The scan cursor can advance over other members' private messages.
+          if (!input.wait_ms || messages.length) return { page };
           // Register while holding the room transaction, then await outside it.
-          const pending = store.execute('chatroom_await', { ...auth, read_cursor: member.cursor, timeout_ms: input.wait_ms }, signal, true);
+          const pending = store.execute('chatroom_await', { ...auth, read_cursor: cursor, timeout_ms: input.wait_ms }, signal, true);
           void pending.catch(() => {});
           return { page, pending };
         }, temporary);

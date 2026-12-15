@@ -1,5 +1,6 @@
 import { PERSONAL_ASSISTANT_SESSION, type RegisteredAgent } from '@cardbush/bush-protocol';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
+import { agentInvocation } from './subagentContract.js';
 import type { ToolRegistration } from './toolRegistry.js';
 import { canDelegateLocalService, isLocalRequest, localServiceScope, type AgentRequest } from './hostAgentContext.js';
 
@@ -44,7 +45,7 @@ export function boundPreset(request?: AgentRequest) {
 export function presetOptions(request: AgentRequest, requireDispatchTool = true) {
   if (!canDelegateLocalService(request) || requireDispatchTool && !request.tools.some(tool => tool.name === 'subagent')) return [];
   return presets.map(({ registration: { id, name, description }, server }) => ({
-    id, name, description, server, mode: 'clean' as const, invocation: { tool: 'subagent', arguments: { agent_id: id }, required: ['prompt'] },
+    id, name, description, server, mode: 'clean' as const, invocation: agentInvocation('agent_id', id),
   }));
 }
 
