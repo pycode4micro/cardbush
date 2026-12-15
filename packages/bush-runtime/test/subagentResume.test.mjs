@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { InMemoryRuntimeHost, SessionStore, SubagentTaskStore, ToolRegistry, ToolExecutionCoordinator, registerSubagentTool } from '../dist/index.js';
+import { FileSessionEventPersistence, FileSubagentTaskPersistence, InMemoryRuntimeHost, SessionStore, SubagentTaskStore, ToolRegistry, ToolExecutionCoordinator, registerSubagentTool } from '../dist/index.js';
 
 test('one subagent entry guides the current child and rejects stale names and foreign IDs', async () => {
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), guidance = [], browserScopes = [];
@@ -135,6 +135,57 @@ test('resumes original fork history after host recreation with the current paren
   assert.equal(requests[1].messages.filter(m => m.content === 'original prefix').length, 1);
   assert.equal(tasks.list('parent')[1].resumedFromTaskId, resumeId);
   assert.equal(sessions.snapshot(requests[0].sessionId).turns.length, 2);
+});
+
+test('a clean child reopens its disk session on a cold host and prepares its own provider once', async t => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'subagent-cold-resume-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const childRequests = [], selections = [];
+  let taskId;
+  for (const revision of ['1', '2']) {
+    const tasks = new SubagentTaskStore({ persistence: new FileSubagentTaskPersistence({ root: join(dataRoot, 'subagents') }) });
+    const sessions = new SessionStore({ persistence: new FileSessionEventPersistence({ root: join(dataRoot, 'sessions') }) });
+    let round = 0, prepared = false;
+    const host = new InMemoryRuntimeHost({
+      dataRoot, subagentTaskStore: tasks, sessionStore: sessions,
+      subagentModels: {
+        list: async () => [],
+        isPrepared: async binding => prepared && binding.revision === revision,
+        resolve: async id => {
+          selections.push(id);
+          prepared = true;
+          return { id, model: 'child-model', providerBinding: { bindingId: id, revision } };
+        },
+      },
+      provider: { async *stream(request) {
+        if (request.metadata.agentRole === 'child') {
+          if (!prepared || request.providerBinding?.revision !== revision) throw Error('runtime_provider_binding_not_found');
+          childRequests.push(request);
+          yield* respond(request, undefined, undefined, 'child reply ' + revision);
+        } else if (++round === 1) yield* respond(request, 'subagent', taskId
+          ? { task_id: taskId, prompt: 'continue' }
+          : { mode: 'clean', system_prompt: 'private system', prompt: 'first', settings: { model_id: 'reviewer' } });
+        else if (round === 2) yield* respond(request, 'await', { yield_time_ms: 3000 });
+        else yield* respond(request);
+      } },
+    });
+    try {
+      await host.runModelTurn({ protocol: 'bush.model_request.v1', requestId: 'parent-' + revision, sessionId: 'parent',
+        turnId: 'turn-' + revision, model: 'parent-model', providerBinding: { bindingId: 'parent', revision },
+        tools: await host.sendCommand({ kind: 'runtime.get_tool_catalog', payload: {} }),
+        messages: [{ role: 'user', content: 'parent private' }], metadata: {} });
+      const latest = tasks.list('parent').at(-1);
+      assert.equal(latest.status, 'completed', latest.errorMessage);
+      if (taskId) assert.equal(latest.resumedFromTaskId, taskId);
+      taskId = latest.taskId;
+    } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
+  }
+  assert.deepEqual(selections, ['reviewer', 'reviewer']);
+  assert.equal(childRequests.length, 2);
+  assert.equal(childRequests[0].sessionId, childRequests[1].sessionId);
+  assert.equal(childRequests[1].model, 'child-model');
+  assert.equal(childRequests[1].messages.filter(m => m.content === 'child reply 1').length, 1);
+  assert.ok(!childRequests[1].messages.some(m => m.content.includes('parent private')));
 });
 
 test('resume refuses other owners and running children, and concurrent requests cannot reuse one identity', async () => {

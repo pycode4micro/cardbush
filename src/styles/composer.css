@@ -1,7 +1,7 @@
 
 
 .chat-panel .composer-dock {
-  right: calc(var(--work-summary-content-inset) + var(--message-list-scrollbar-inset, 0px));
+  right: var(--message-list-scrollbar-inset, 0px);
 }
 
 .chat-panel .message-list-content,
@@ -492,67 +492,39 @@
 .composer-plugin-token button { padding: 0 2px; border: 0; background: transparent; color: var(--text-soft); font: inherit; line-height: 1; cursor: pointer; }
 .composer-plugin-token button:hover { color: var(--text); }
 
-.assistant-timeout-notice {
+.assistant-plan-notice {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);
   align-items: start;
   gap: 8px;
   margin-top: 10px;
   padding: 9px 10px;
-  color: color-mix(in srgb, #c38b36 76%, var(--text));
-  background: color-mix(in srgb, #c38b36 7%, var(--surface));
-  border: 1px solid color-mix(in srgb, #c38b36 20%, var(--border));
+  color: var(--text-soft);
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 10px;
 }
 
-.assistant-timeout-notice > svg {
+.assistant-plan-notice > svg {
   margin-top: 1px;
 }
 
-.assistant-plan-notice {
-  color: var(--text-soft);
-  background: var(--surface);
-  border-color: var(--border);
-}
-
-.assistant-timeout-notice > span,
 .assistant-failure-content {
   min-width: 0;
   display: grid;
   gap: 2px;
 }
 
-.assistant-timeout-notice strong {
+.assistant-plan-notice strong {
   color: var(--text);
   font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 700;
 }
 
-.assistant-timeout-notice small {
+.assistant-plan-notice small {
   color: var(--text-soft);
   font-size: calc(11px * var(--ui-font-scale, 1));
   line-height: 1.45;
-}
-
-.assistant-failure-details {
-  min-width: 0;
-  margin-top: 4px;
-  color: var(--text-soft);
-  font-size: calc(11px * var(--ui-font-scale, 1));
-}
-
-.assistant-failure-details summary {
-  width: fit-content;
-  cursor: pointer;
-}
-
-.assistant-failure-details pre {
-  max-height: 180px;
-  margin: 6px 0 0;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: inherit;
 }
 
 .composer-command-mode {

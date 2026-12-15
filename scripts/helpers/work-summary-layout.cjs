@@ -55,7 +55,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   `);
   const open = async () => {
     await run(`if (document.querySelector('[data-work-summary-toggle]').getAttribute('aria-expanded') !== 'true') document.querySelector('[data-work-summary-toggle]').click()`);
-    await until("!!document.querySelector('.conversation-work-summary.soft-panel-visible')", 'summary visible');
+    await until("!!document.querySelector('.conversation-summary-popup .conversation-work-summary')", 'summary visible');
     await pause(300);
   };
   const assertCentered = bounds => {
@@ -66,19 +66,16 @@ module.exports = async ({ run, until, pause, window, root }) => {
         `${name} has equal outer margins, including the native scrollbar: ${JSON.stringify({ left, right, bounds })}`);
     }
   };
-  const assertLayout = async docked => {
+  const assertLayout = async () => {
+    await open();
     await until("document.querySelector('.chat-body')?.clientWidth === summaryPaneWidth", 'pane resize committed');
-    await until(`document.querySelector('.chat-panel').classList.contains('work-summary-docked') === ${docked}`, 'resize observer updates the layout mode');
     await until("[...document.querySelectorAll('.chat-content-frame, .conversation-work-summary')].every(element => element.getAnimations().every(animation => animation.playState !== 'running'))", 'layout transitions settled');
     const b = await run('summaryBounds()');
     assertCentered(b);
-    if (docked) {
-      assert.ok(Math.abs(b.body.right - b.summary.right - 16) <= 1, `docked summary follows the pane edge: ${JSON.stringify(b)}`);
-    } else {
-      assert.ok(Math.abs(b.summary.right - b.toggle.right) <= 1, `overlay aligns with its button: ${JSON.stringify(b)}`);
-    }
-    assert.ok(Math.abs(b.summary.top - b.toolbar.bottom - 8) <= 1, 'consistent space below the toolbar');
-    assert.ok(b.summary.left >= b.body.left && b.summary.bottom <= b.body.bottom, 'summary stays inside its pane');
+    const anchor = await run("document.querySelector('.window-conversation-identity').getBoundingClientRect().toJSON()");
+    assert.ok(Math.abs(b.summary.left - anchor.left) <= 2, 'popover aligns with title');
+    assert.ok(Math.abs(b.summary.top - anchor.bottom - 8) <= 2, 'popover clears the title');
+    assert.ok(b.summary.left >= 0 && b.summary.bottom <= b.body.bottom, 'summary stays inside the window');
     assert.ok(Math.abs(b.list.right - b.body.right) <= 1 && Math.abs(b.list.left - b.body.left) <= 1,
       'native scroll viewport spans the pane, keeping its scrollbar at the outer right edge');
     assert.ok(Math.abs(b.message.left - b.composer.left) <= 1 && Math.abs(b.message.right - b.composer.right) <= 1,
@@ -88,14 +85,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       const rect = panel.getBoundingClientRect();
       return panel.contains(document.elementFromPoint(rect.right - 20, rect.top + 30));
     })()`), true, 'summary is visible and interactive, not clipped by an ancestor');
-    if (docked) {
-      assert.ok(b.content.right <= b.summary.left - 11, 'wide pane reserves a separate summary column: ' + JSON.stringify(b));
-      assert.ok(b.composer.right < b.summary.left, 'composer shrinks with the conversation');
-      assert.ok(b.content.width + b.scrollbar >= 680, 'remaining conversation stays readable at the breakpoint');
-    } else {
-      assert.ok(Math.abs(b.content.width + b.scrollbar - b.body.width) <= 1, 'overlay preserves conversation width');
-      assert.ok(b.summary.left < b.frame.right, 'narrow summary overlays the content');
-    }
+    assert.ok(Math.abs(b.content.width + b.scrollbar - b.body.width) <= 1, 'summary never changes conversation width');
     assert.equal(await run("document.querySelector('.composer-surface textarea').value"), '保留尚未发送的内容');
   };
   try {
@@ -113,7 +103,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       scrollHeight: document.querySelector('.message-list').scrollHeight })`);
     await run(`document.querySelector('[data-work-summary-toggle]').dispatchEvent(
       new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))`);
-    await until("!!document.querySelector('.conversation-work-summary.soft-panel-visible .runtime-plan-detail')", 'hover opens plan without clicking');
+    await until("!!document.querySelector('.conversation-summary-popup .conversation-work-summary .runtime-plan-detail')", 'hover opens plan without clicking');
     await pause(250);
     const hovered = await run(`({ ...summaryBounds(), scrollTop: document.querySelector('.message-list').scrollTop,
       scrollHeight: document.querySelector('.message-list').scrollHeight })`);
@@ -125,12 +115,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
     window.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(hovered.toggle.left + 12),
       y: Math.round(hovered.toggle.bottom + 3) });
     await pause(300);
-    assert.equal(await run("!!document.querySelector('.conversation-work-summary.soft-panel-visible')"), true,
+    assert.equal(await run("!!document.querySelector('.conversation-summary-popup .conversation-work-summary')"), true,
       'slow travel through the toolbar gap retains the hover preview');
     window.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(hovered.toggle.left + 12),
       y: Math.round(hovered.summary.top + 20) });
     await pause(350);
-    assert.equal(await run("!!document.querySelector('.conversation-work-summary.soft-panel-visible')"), true,
+    assert.equal(await run("!!document.querySelector('.conversation-summary-popup .conversation-work-summary')"), true,
       'the summary stays open when moving from its button into the panel');
     await run(`renderSummaryLayout({ messages: chatProps.messages.map(message => message.role === 'assistant'
       ? { ...message, taskPlan: { ...summaryPlan, nodes: summaryPlan.nodes.map(node => ({ ...node, status: 'completed' })) } } : message) });`);
@@ -150,7 +140,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
       dispatchEvent(new Event('blur'));`);
     await pause(300);
-    assert.equal(await run("!!document.querySelector('.conversation-work-summary.soft-panel-visible')"), true,
+    assert.equal(await run("!!document.querySelector('.conversation-summary-popup .conversation-work-summary')"), true,
       'a native file menu retains its parent summary');
     await run(`finishSummaryMenu(''); cardbushDesktop.showFileContextMenu = summaryMenuOriginal;
       renderSummaryLayout({ changeReports: summaryReportsOriginal });`);
@@ -171,20 +161,23 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await run("document.querySelector('.work-summary-file-list button').click()");
     await until("summaryPreviews[0] === 'C:/fixture/src/features/chat/ChatPanel.tsx'", 'output opens the existing file preview');
     assert.deepEqual(await run('summaryReviews'), []);
+    await until("!document.querySelector('.conversation-work-summary')", 'file preview dismisses summary');
+    await open();
     await run("document.querySelector('.work-summary-change-details button').click()");
     await until('summaryReviews.length === 1 && summaryReviews[0] === null', 'changes opens the existing review');
+    await until("!document.querySelector('.conversation-work-summary')", 'review opens without a stale floating summary');
     await run("window.summaryComposer = document.querySelector('.composer-surface textarea'); window.summaryScroller = document.querySelector('.message-list'); void 0;");
     for (const theme of ['theme-bright', 'theme-dark']) {
       for (const maximized of [false, true]) {
         await run(`window.viewTheme = ${JSON.stringify(theme)}; summaryPaneWidth = 1224; renderSummaryLayout({ windowMaximized: ${maximized}, inspectorOpen: false });`);
-        await assertLayout(true);
+        await assertLayout();
         // No window resize: opening/dragging another pane must still switch modes.
         await run('summaryPaneWidth = 860; renderSummaryLayout({ inspectorOpen: true });');
-        await assertLayout(false);
+        await assertLayout();
         await run('summaryPaneWidth = 1100; renderSummaryLayout({ inspectorOpen: false });');
-        await assertLayout(true);
+        await assertLayout();
         await run('summaryPaneWidth = 1099; renderSummaryLayout({});');
-        await assertLayout(false);
+        await assertLayout();
       }
     }
     assert.equal(await run("document.querySelector('.composer-surface textarea') === summaryComposer"), true, 'layout changes never remount the composer');
@@ -195,35 +188,17 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
     await until("!document.querySelector('.conversation-work-summary')", 'Escape dismisses overlay');
     await run('summaryPaneWidth = 1162; renderSummaryLayout({});');
-    await until("!!document.querySelector('.conversation-work-summary.soft-panel-visible')", 'narrow overlay dismissal still allows automatic docking');
-    await run("document.querySelector('.chat-content-frame').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))");
-    await pause(300);
-    await assertLayout(true);
-    const fullyDocked = await run('summaryBounds()');
-    const duringExit = await run(`new Promise(resolve => {
-      let frames = 0;
-      function sample() {
-        const bounds = summaryBounds();
-        const hiding = document.querySelector('.conversation-work-summary.soft-panel-hidden');
-        if (!bounds.summary || ++frames >= 30 || (hiding && bounds.inset > 0 && bounds.inset < ${fullyDocked.inset})) resolve(bounds);
-        else requestAnimationFrame(sample);
-      }
-      document.querySelector('[data-work-summary-toggle]').click();
-      requestAnimationFrame(sample);
-    })`);
-    assert.ok(duringExit.summary && duringExit.inset > 0 && duringExit.inset < fullyDocked.inset,
-      'chat expands while the closing summary is still mounted: ' + JSON.stringify(duringExit));
-    assert.equal(duringExit.list.right, duringExit.body.right, 'scrollbar stays at the outer edge throughout the exit');
-    await until("!document.querySelector('.conversation-work-summary')", 'exit unmounts the summary');
+    await until("!document.querySelector('.conversation-work-summary')", "wide pane respects dismissal");
     await pause(80);
     assert.equal(await run("parseFloat(getComputedStyle(document.querySelector('.message-list-content')).marginRight)"), 0);
 
     await run(`renderSummaryLayout({ windowMaximized: false, messages: [
       ...Array.from({ length: 12 }, (_, i) => ({ id: 'summary-history-' + i,
         role: i % 2 ? 'assistant' : 'user', turnId: 'summary-history-turn-' + Math.floor(i / 2),
-        content: i % 2 ? '正文在左侧保留独立的阅读空间，工作摘要在右侧固定显示。\\n\\n滚动聊天记录时，摘要和输入框保持原位。' : '查看第 ' + (Math.floor(i / 2) + 1) + ' 条执行记录',
+        content: i % 2 ? '正文宽度不受摘要影响。\\n\\n滚动聊天记录时，摘要和输入框保持原位。' : '查看第 ' + (Math.floor(i / 2) + 1) + ' 条执行记录',
       })), ...chatProps.messages,
     ] });`);
+    await until("document.querySelector('.message-list').scrollHeight > 1520", 'transcript height committed');
     await open();
     await window.webContents.debugger.attach('1.3');
     try {
@@ -231,7 +206,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       const layout = await run('summaryBounds()');
       const before = await run('summaryScroller.scrollTop');
       await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
-        type: 'mouseWheel', x: Math.round(layout.composer.left + 60), y: Math.round(layout.list.top + 180), deltaX: 0, deltaY: -240,
+        type: 'mouseWheel', x: Math.round(layout.composer.right - 50), y: Math.round(layout.list.top + 180), deltaX: 0, deltaY: -240,
       });
       await until(`summaryScroller.scrollTop < ${before - 50}`, 'native wheel scrolls the conversation');
       await run('summaryScroller.scrollTop = 0');
@@ -250,7 +225,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
         { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, y: bar.endY },
       ]) await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { x: bar.x, ...event });
       await until('summaryScroller.scrollTop > 200', 'dragging the outer native scrollbar scrolls the conversation');
-      await assertLayout(true);
+      await assertLayout();
       const after = await run('summaryBounds()');
       assert.deepEqual(after.composer, layout.composer, 'composer stays fixed while the transcript scrolls');
       assert.deepEqual(after.summary, layout.summary, 'summary stays fixed while the transcript scrolls');
@@ -286,7 +261,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     }
     window.setContentSize(1456, 400);
     await run('summaryPaneWidth = 500; renderSummaryLayout({});');
-    await assertLayout(false);
+    await assertLayout();
     fs.writeFileSync(path.join(root, 'tmp', 'work-summary-layout-overlay.png'), (await window.webContents.capturePage()).toPNG());
     await run(`renderSummaryLayout({ changeReports: summaryReportsOriginal.map(report => ({
       ...report, files: Array.from({ length: 20 }, (_, index) => ({ ...report.files[0], path: 'src/file-' + index + '.ts' })),
@@ -306,7 +281,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.ok(summaryScroll.scrollTop > 0 && summaryScroll.samePanel && summaryScroll.sameTranscript,
       'long summaries scroll inside the compact card');
     await run('summaryPaneWidth = 320; renderSummaryLayout({ changeReports: summaryReportsOriginal });');
-    await assertLayout(false);
+    await assertLayout();
     await window.webContents.debugger.attach('1.3');
     try {
       await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
@@ -322,37 +297,19 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await run("summaryPaneWidth = 1099; renderSummaryLayout({ activeConversationId: 'summary-auto' });");
     await until("!document.querySelector('.conversation-work-summary')", 'a new conversation just below the automatic breakpoint has no overlay');
     await run("summaryPaneWidth = 1100; renderSummaryLayout({});");
-    await until("!!document.querySelector('.conversation-work-summary.soft-panel-visible')", 'wide chat opens automatically');
-    assert.equal(await run("document.querySelector('[data-work-summary-toggle]').getAttribute('aria-expanded')"), 'true');
-    await assertLayout(true);
-    window.setContentSize(1417, 760);
-    await run(`window.summaryTitlebarActions = document.createElement('div');
-      Object.assign(summaryTitlebarActions.style, { position: 'fixed', right: '158px', top: '0', display: 'flex' });
-      document.body.append(summaryTitlebarActions);
-      summaryPaneWidth = 1185;
-      renderSummaryLayout({ headerActionsTarget: summaryTitlebarActions });`);
-    await until("!!summaryTitlebarActions.querySelector('[data-work-summary-toggle]') && summaryBounds().body.width === 1185",
-      'the desktop titlebar renders the button inboard of the pane edge');
-    const portaled = await run('summaryBounds()');
-    assert.ok(portaled.body.right - portaled.toggle.right > 120, 'titlebar controls leave room for window controls');
-    assert.ok(Math.abs(portaled.body.right - portaled.summary.right - 16) <= 1, 'the dock does not reserve the titlebar gap');
-    await run('renderSummaryLayout({ headerActionsTarget: undefined }); summaryTitlebarActions.remove();');
-    window.setContentSize(1600, 760);
-    await run("summaryPaneWidth = 900; renderSummaryLayout({ inspectorOpen: true });");
-    await until("!document.querySelector('.conversation-work-summary')", 'a split that removes space closes the automatic dock');
-    await run("summaryPaneWidth = 1100; renderSummaryLayout({ inspectorOpen: false });");
-    await until("!!document.querySelector('.conversation-work-summary.soft-panel-visible')", 'restoring the available width restores the automatic dock');
-    await run("document.querySelector('[data-work-summary-toggle]').click()");
-    await until("!document.querySelector('.conversation-work-summary')", 'explicit dismissal overrides the automatic dock');
-    await run("summaryPaneWidth = 900; renderSummaryLayout({});");
-    await until("document.querySelector('.chat-body')?.clientWidth === 900", 'narrow pane committed');
-    await run("summaryPaneWidth = 1100; renderSummaryLayout({});");
-    await until("document.querySelector('.chat-body')?.clientWidth === 1100", 'wide pane committed');
     await pause(300);
-    assert.equal(await run("!!document.querySelector('.conversation-work-summary')"), false, 'resizing respects explicit dismissal');
-    console.log('Work summary: compact height, internal scrolling, automatic dock, output actions, native transcript scrolling, themes and motion passed.');
+    assert.equal(await run("!!document.querySelector('.conversation-work-summary')"), false, 'wide chat never auto-docks');
+    await run("document.querySelector('[data-work-summary-toggle]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))");
+    await until("document.activeElement.matches('.work-summary-overview')", 'keyboard focus enters the summary');
+    await run("renderSummaryLayout({ activeConversationId: 'next-session', language:'en', changeReports: [] })");
+    await until("!document.querySelector('.conversation-work-summary')", 'session switches dismiss the previous summary');
+    await open();
+    assert.equal(await run("document.querySelectorAll('.work-summary-section .work-summary-empty').length"), 4);
+    await run("renderSummaryLayout({ headerActionsTarget: document.createElement('div') })");
+    await until("!document.querySelector('[data-work-summary-toggle]')", 'no duplicate summary in the title action portal');
+    console.log('Work summary: title hover, plan, native menus, review, themes, internal scroll and stable transcript passed.');
   } finally {
-    await run('removeEventListener("cardbush:open-inspector", trackSummaryPreview); window.summaryTitlebarActions?.remove(); window.viewTheme = summaryOriginal.theme; Object.assign(chatProps, summaryOriginal.props); updateChat({ headerActionsTarget: summaryOriginal.props.headerActionsTarget });');
+    await run('removeEventListener("cardbush:open-inspector", trackSummaryPreview); window.viewTheme = summaryOriginal.theme; Object.assign(chatProps, summaryOriginal.props); updateChat({ headerActionsTarget: summaryOriginal.props.headerActionsTarget });');
     window.setContentSize(...originalSize);
     await window.webContents.removeInsertedCSS(fixtureCss);
   }

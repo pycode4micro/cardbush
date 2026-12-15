@@ -1,3 +1,4 @@
+import { ConversationTitle, type TitleSummary } from '../chat/ConversationTitle';
 import { useSyncExternalStore } from 'react';
 import { PhoneCall } from 'lucide-react';
 import { PERSONAL_ASSISTANT_SESSION, type AssistantWorkActivity } from '@cardbush/bush-protocol';
@@ -11,37 +12,29 @@ type ToolbarConversation = { id: string; title: string; status?: string; activit
 
 type Props = {
   language: string; conversation: ToolbarConversation; viewingConversation: boolean; assistantName: string;
+  summary?: TitleSummary;
   activeView?: 'assistant' | 'chat'; open(id: string, returnToCall?: boolean): void;
 };
 
 export function WindowConversationBar(props: Props) {
   return <div className="window-conversation-context">
     {props.activeView === 'assistant'
-      ? <AssistantWindowTitle language={props.language} assistantName={props.assistantName}/>
+      ? <AssistantWindowTitle language={props.language} assistantName={props.assistantName} summary={props.summary}/>
       : props.activeView === 'chat'
-        ? <ConversationWindowTitle title={props.conversation.title} status={props.conversation.status} activity={props.conversation.activity}/>
+        ? <ConversationTitle key={props.conversation.id} language={props.language} summary={props.summary} title={props.conversation.title} status={props.conversation.status} activity={props.conversation.activity}/>
         : <ConversationStatusButton {...props}/>}
     <WindowCallControls language={props.language} open={props.open}/>
   </div>;
 }
 
-function AssistantWindowTitle({ language, assistantName }: Pick<Props, 'language' | 'assistantName'>) {
+function AssistantWindowTitle({ language, assistantName, summary }: Pick<Props, 'language' | 'assistantName' | 'summary'>) {
   const t = uiText(language);
   const activity = useAssistantWorkActivity();
   const event = useAssistantEventExecution();
   const workingLabel = event?.status === 'running' ? 'assistantTitlebar.eventRunning' : 'assistantTitlebar.working';
   const status = activity === 'idle' ? undefined : t(activity === 'working' ? workingLabel
     : activity === 'waiting' ? 'sessionAttention.confirmationPending' : `assistantActivity.${activity}`);
-  return <ConversationWindowTitle title={assistantName} status={status} activity={activity}/>;
-}
-
-function ConversationWindowTitle({ title, status, activity = 'idle' }: Pick<ToolbarConversation, 'title' | 'status' | 'activity'>) {
-  return <div className="window-conversation-identity">
-    <h1 className="window-conversation-name" title={title}>{title}</h1>
-    <span className="window-conversation-status" role="status" data-activity={activity}>
-      {status && <span>{status}</span>}
-    </span>
-  </div>;
+  return <ConversationTitle language={language} summary={summary} title={assistantName} status={status} activity={activity}/>;
 }
 
 function ConversationStatusButton({ language, conversation, viewingConversation, assistantName, open }: Props) {

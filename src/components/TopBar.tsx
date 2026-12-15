@@ -1,18 +1,16 @@
+import { ConversationTitle, type TitleSummary } from '../features/chat/ConversationTitle';
 import { createPortal } from 'react-dom';
 import { uiText } from '../i18n';
-import { AlignLeft, PanelRight } from 'lucide-react';
+import { PanelRight } from 'lucide-react';
 import type { AppLanguage } from '../types';
-import type { ComponentProps, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { conversationDisplayTitle } from '../shared/conversationTitle';
 
 export function TopBar({
   title,
   language,
-  conversationContentAvailable = false,
-  workSummaryVisible,
+  summary,
   inspectorOpen,
-  onToggleWorkSummary,
-  workSummaryHoverProps,
   onToggleInspector,
   workspaceControl,
   actionsTarget,
@@ -20,36 +18,18 @@ export function TopBar({
 }: {
   title?: string;
   language: AppLanguage;
-  conversationContentAvailable?: boolean;
-  workSummaryVisible?: boolean;
+  summary?: TitleSummary;
   inspectorOpen: boolean;
-  onToggleWorkSummary?: (anchor: HTMLElement) => void;
-  workSummaryHoverProps?: ComponentProps<'button'>;
   onToggleInspector?: () => void;
   workspaceControl?: ReactNode;
   actionsTarget?: HTMLElement | null;
   showActionTooltips?: boolean;
 }) {
   const t = uiText(language);
-  const summaryLabel = t('topBar.showOrHideWorkSummary');
   const inspectorLabel = t(inspectorOpen ? 'app.closeInspector' : 'topBar.expandSidebar');
   const actions = (
     <>
       {workspaceControl}
-      {conversationContentAvailable && onToggleWorkSummary && (
-        <button
-          {...workSummaryHoverProps}
-          className={`topbar-inspector-action icon-only ${workSummaryVisible ? 'active' : ''}`}
-          type="button"
-          data-work-summary-toggle
-          aria-expanded={Boolean(workSummaryVisible)}
-          onClick={(event) => onToggleWorkSummary(event.currentTarget)}
-          aria-label={summaryLabel}
-          data-tooltip={showActionTooltips ? summaryLabel : undefined}
-        >
-          <AlignLeft size={15} aria-hidden="true" />
-        </button>
-      )}
       {onToggleInspector && <button
         className={`topbar-inspector-action icon-only${inspectorOpen ? ' active' : ''}`}
         type="button"
@@ -68,7 +48,7 @@ export function TopBar({
   if (actionsTarget !== undefined) return actionsTarget ? createPortal(actions, actionsTarget) : null;
   const displayTitle = title === undefined ? undefined : conversationDisplayTitle(title);
   return <div className="topbar" data-titleless={displayTitle === undefined || undefined}>
-    {displayTitle !== undefined && <h1 title={displayTitle}>{displayTitle}</h1>}
+    {displayTitle !== undefined && (summary ? <ConversationTitle key={summary.sessionId} language={language} title={displayTitle} summary={summary}/> : <h1 title={displayTitle}>{displayTitle}</h1>)}
     {actions}
   </div>;
 }

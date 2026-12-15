@@ -10,8 +10,8 @@ import '../mdPresentation/md-presentation.css';
 export function TeamFlowDiagram({ workflow, run, agents, selectedId, onSelect, language, readOnly, saving = false, onPositions, onConnect }: {
   workflow: TeamWorkflow; run?: TeamRun; agents: RegisteredAgent[]; selectedId: string;
   onSelect: (id: string) => void; language: string; readOnly: boolean; saving?: boolean;
-  onPositions: (positions: Map<string, MdPosition>) => Promise<void>;
-  onConnect: (source: string, target: string) => void;
+  onPositions?: (positions: Map<string, MdPosition>) => Promise<void>;
+  onConnect?: (source: string, target: string) => void;
 }) {
   const document = useMemo(() => teamGraphDocument(workflow, agents), [workflow, agents]);
   const status = (id: string) => run?.nodes.find(node => node.id === id)?.status ?? 'idle';
@@ -29,6 +29,6 @@ export function TeamFlowDiagram({ workflow, run, agents, selectedId, onSelect, l
         const Icon = value === 'running' ? LoaderCircle : value === 'failed' || delivery === 'blocked' ? OctagonAlert : value === 'completed' && delivery === 'submitted' ? Check : value === 'stopped' ? Square : Circle;
         return <><Icon size={11}/>{run ? uiText(language)('teamDelivery.states', { execution: teamStatusLabel(value, language), delivery: teamDeliveryLabel(delivery, language) }) : teamStatusLabel(value, language)}</>;
       }}
-      onMove={(id, position) => void onPositions(new Map([[id, position]]))} onLayout={onPositions} onConnect={onConnect}/>
+      onMove={(id, position) => void onPositions?.(new Map([[id, position]]))} onLayout={onPositions ?? (() => {})} onConnect={onConnect ?? (() => {})}/>
   </div>;
 }

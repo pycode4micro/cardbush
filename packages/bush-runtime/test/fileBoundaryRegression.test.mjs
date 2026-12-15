@@ -38,28 +38,44 @@ function runner(f, registry, onRunning, permissions) {
 function linkDirectory(target, path) { symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir'); }
 async function png(path) { const bytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#a047d1' } }).png().toBuffer(); writeFileSync(path, bytes); return bytes; }
 
+test('image input binds relative paths to the active workspace and never falls back to process.cwd', async t => {
+  const f = fixture(t), registry = new ToolRegistry(); registerExtendedBuiltins(registry, { dataRoot: f.state });
+  const file = join(f.safe, '场景 1.png'); await png(file);
+  const r = runner(f, registry);
+  const image = await r.run('inject_image_input', { url: '  safe/场景 1.png  ', detail: 'high' });
+  assert.equal(image.outcome.kind, 'returned', JSON.stringify(image.outcome));
+  assert.equal(image.outcome.result.artifacts[0].path, file);
+  assert.equal(r.prompts, 0);
+  const noRoot = runner({ ...f, work: undefined }, registry);
+  const missing = await noRoot.run('inject_image_input', { url: 'safe/场景 1.png' });
+  assert.equal(missing.outcome.error.code, 'workspace_relative_path_without_root');
+  const remote = await noRoot.run('inject_image_input', { url: 'https://example.com/test.png' });
+  assert.equal(remote.outcome.result.artifacts[0].uri, 'https://example.com/test.png');
+  assert.equal((await r.run('inject_image_input', { url: 'file:///invalid.png' })).outcome.kind, 'failed');
+});
+
 test('image injection authorizes the canonical image behind an existing directory link', async t => {
   const f = fixture(t), registry = new ToolRegistry(); registerExtendedBuiltins(registry, { dataRoot: f.state });
   await png(join(f.outside, 'image.png'));
   const link = join(f.work, 'link'); linkDirectory(f.outside, link);
   const r = runner(f, registry);
-  for (const url of [join(f.outside, 'image.png'), join(link, 'image.png')]) {
+  for (const url of [join(f.outside, 'image.png'), join(link, 'image.png'), '../outside/image.png', 'link/image.png']) {
     const { outcome } = await r.run('inject_image_input', { url, original: true });
     assert.equal(outcome.error.code, 'permission_rejected');
   }
-  assert.equal(r.prompts, 2); assert.equal(existsSync(join(f.state, 'model-images')), false);
+  assert.equal(r.prompts, 4); assert.equal(existsSync(join(f.state, 'model-images')), false);
 });
 
-for (const kind of ['image', 'file']) test(`${kind} retains the authorized identity across queuing`, async t => {
+for (const kind of ['image', 'relative image', 'file']) test(`${kind} retains the authorized identity across queuing`, async t => {
   const f = fixture(t), registry = new ToolRegistry();
   registerExtendedBuiltins(registry, { dataRoot: f.state }); registerWorkspaceTools(registry);
   const name = kind === 'image' ? 'image.png' : 'evidence.txt';
-  if (kind === 'image') { await png(join(f.safe, name)); await png(join(f.outside, name)); }
+  if (kind !== 'file') { await png(join(f.safe, name)); await png(join(f.outside, name)); }
   else { writeFileSync(join(f.safe, name), 'authorized'); writeFileSync(join(f.outside, name), 'outside'); }
   const link = join(f.work, 'link'); linkDirectory(f.safe, link);
   const r = runner(f, registry, () => { renameSync(link, join(f.work, 'old-link')); linkDirectory(f.outside, link); });
-  const { outcome } = await r.run(kind === 'image' ? 'inject_image_input' : 'read_file', kind === 'image'
-    ? { url: join(link, name) } : { path: join(link, name) });
+  const { outcome } = await r.run(kind !== 'file' ? 'inject_image_input' : 'read_file', kind !== 'file'
+    ? { url: kind === 'relative image' ? join('link', name) : join(link, name) } : { path: join(link, name) });
   assert.equal(outcome.error.code, 'workspace_authorization_changed'); assert.equal(outcome.result, undefined); assert.equal(r.prompts, 0);
 });
 

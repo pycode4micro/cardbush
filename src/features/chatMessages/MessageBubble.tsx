@@ -8,7 +8,6 @@ import { WorkspaceRevertAvailability } from '../tools/workspaceRevertAvailabilit
 import {
   ArrowUp,
   CheckCircle2,
-  CircleAlert,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -89,6 +88,7 @@ import { LiveReply, LiveReplyContext, rehypeRichBlockTails, useRichBlockReveal }
 import { remarkStreamingLinks } from './streamingLinks';
 import { remarkTableBreaks } from './remarkTableBreaks';
 import { captureMarkdownTableDiagnostic } from '../chat/windowScrollDiagnostics';
+import { connectionSummary, ConversationRetryButton, ConversationStatusText } from '../chat/ConversationStatusText';
 import { modelFailurePresentation } from './modelFailurePresentation';
 import { McpAppReferencesContext } from '../tools/McpAppReferenceLink';
 import { LoopExecutionPreviews, isLoopPreviewExecution } from '../tools/LoopExecutionPreviews';
@@ -303,9 +303,11 @@ function assistantFailurePresentation(
     return { reason, title: uiText(language)('messageBubble.modelOutputReachedItsPerResponseLimit'),
       detail: uiText(language)('messageBubble.existingTextAndToolProgressArePreserved', { value1: limit, value2: (attempts ? uiText(language)('messageBubble.automaticContinuationWasAttemptedTimesWithoutCompletion', { value1: attempts }) : uiText(language)('messageBubble.thisResponseCouldNotFinishWithinThe')) }) };
   }
+  const presentation = modelFailurePresentation(reason, providerMessage, language, stopDetails.status);
   return {
     reason,
-    ...modelFailurePresentation(reason, providerMessage, language, stopDetails.status),
+    ...presentation,
+    title: connectionSummary(language, String(stopDetails.code ?? reason), providerMessage) ?? presentation.title,
   };
 }
 
@@ -1221,6 +1223,10 @@ function MessageBubbleView({
     : []);
   const timeoutPresentation = assistantTimeoutPresentation(message, language);
   const failurePresentation = assistantFailurePresentation(message, language);
+  const retryInStatus = showAssistantActions && activeMessageTurn && !readOnlyActions &&
+    (timeoutPresentation || (failurePresentation && failurePresentation.tone !== 'neutral'))
+    ? <ConversationRetryButton language={language} label={uiText(language)('messageBubble.retry')}
+        disabled={sending} onRetry={() => onRegenerate(message)} /> : null;
   const hookSummary = agentHookSummaryFromMessage(message);
   const hasAssistantBody = Boolean(
     text.trim() ||
@@ -1391,35 +1397,27 @@ function MessageBubbleView({
             </AssistantCompletedDisclosure>
           )}
           {showFinalAnswer && finalAnswerBody}
-          {timeoutPresentation && (
-            <div
-              className="assistant-timeout-notice"
-              data-timeout-reason={timeoutPresentation.reason}
-              role="status"
-            >
-              <Clock3 size={15} />
-              <span>
-                <strong>{timeoutPresentation.title}</strong>
-                <small>{timeoutPresentation.detail}</small>
-              </span>
+          {timeoutPresentation ? (
+            <div className="conversation-status assistant-timeout-notice" data-timeout-reason={timeoutPresentation.reason}
+              role={failurePresentation ? 'alert' : 'status'}>
+              <ConversationStatusText language={language} label={uiText(language)('chatStatusViews.responseTimeout')}
+                detail={<>{timeoutPresentation.title}<br/>{timeoutPresentation.detail}</>} technicalDetails={failurePresentation?.technicalDetails}>{retryInStatus}</ConversationStatusText>
             </div>
-          )}
-          {failurePresentation && (
+          ) : failurePresentation && (
             <div
-              className={`assistant-timeout-notice ${failurePresentation.tone === 'neutral' ? 'assistant-plan-notice' : 'assistant-failure-notice'}`}
+              className={failurePresentation.tone === 'neutral' ? 'assistant-plan-notice' : 'conversation-status failed assistant-failure-notice'}
               data-failure-reason={failurePresentation.tone === 'neutral' ? undefined : failurePresentation.reason}
               data-plan-reason={failurePresentation.tone === 'neutral' ? failurePresentation.reason : undefined}
               role={failurePresentation.tone === 'neutral' ? 'status' : 'alert'}
             >
-              {failurePresentation.tone === 'neutral' ? <Clock3 size={15} /> : <CircleAlert size={15} />}
-              <div className="assistant-failure-content">
-                <strong>{failurePresentation.title}</strong>
-                <small>{failurePresentation.detail}</small>
-                {failurePresentation.technicalDetails && <details className="assistant-failure-details">
-                  <summary>{uiText(language)('messageBubble.errorDetails')}</summary>
-                  <pre>{failurePresentation.technicalDetails}</pre>
-                </details>}
-              </div>
+              {failurePresentation.tone === 'neutral' ? <>
+                <Clock3 size={15} />
+                <div className="assistant-failure-content">
+                  <strong>{failurePresentation.title}</strong>
+                  <small>{failurePresentation.detail}</small>
+                </div>
+              </> : <ConversationStatusText language={language} label={failurePresentation.title}
+                detail={failurePresentation.detail} technicalDetails={failurePresentation.technicalDetails}>{retryInStatus}</ConversationStatusText>}
             </div>
           )}
         </PacedAssistantBubble>
@@ -1458,7 +1456,7 @@ function MessageBubbleView({
             >
               <ThumbsDown size={14} />
             </button>
-            {activeMessageTurn && (
+            {activeMessageTurn && !retryInStatus && (
               <button
                 type="button"
                 title={uiText(language)('messageBubble.retry')}

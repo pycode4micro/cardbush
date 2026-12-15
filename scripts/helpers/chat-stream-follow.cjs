@@ -127,7 +127,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   console.log('Repeated stream/capsule/zoom updates: maximum native bottom gap ' + maxGap + 'px.');
   await run(`document.querySelector('[data-work-summary-toggle]').dispatchEvent(
     new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));`);
-  await until("!!document.querySelector('.conversation-work-summary.soft-panel-visible')", 'summary hover during streaming');
+  await until("!!document.querySelector('.conversation-summary-popup .conversation-work-summary')", 'summary hover during streaming');
   await run(`document.querySelector('.work-summary-overview').dispatchEvent(
     new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }));`);
   const beforeSummaryRead = await run('followList.scrollTop');

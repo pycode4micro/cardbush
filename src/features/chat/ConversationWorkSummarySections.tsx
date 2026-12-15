@@ -1,17 +1,36 @@
-import type { MouseEvent, ReactNode } from 'react';
+import type { TeamRunOverview } from '@cardbush/bush-protocol';
+import type { SubagentTaskSnapshot } from '../../types';
+import type { WorkSummaryInspectorDetail } from '../subagents/subagentObservabilityEvents';
+import { SummaryTeamRun, SummaryThreads, type SummaryStatus } from './WorkSummaryExecution';
+import { useState, type MouseEvent, type ReactNode } from 'react';
 import { resolveUiLanguage, uiText, type MessageKey } from '../../i18n';
 import type { AppLanguage } from '../../types';
 import type { ConversationChangeSummary } from '../tools/toolChangeReports';
 import type { WorkSummaryOutput } from './workSummaryOutputs';
 
-type SummaryStatus = { status: string; label: string };
+function SummaryItems<T>({ items, limit, language, children }: {
+  items: T[]; limit: number; language: AppLanguage; children(items: T[]): ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const t = uiText(language);
+  return <>
+    {children(expanded ? items : items.slice(0, limit))}
+    {items.length > limit && <div className="work-summary-output-actions">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        {expanded ? t('conversationWorkSummary.showLess') : t('conversationWorkSummary.showMore', {
+          value1: new Intl.NumberFormat(resolveUiLanguage(language)).format(items.length - limit),
+        })}
+      </button>
+    </div>}
+  </>;
+}
 
-function SummarySection({ className, title, count, children }: {
-  className: string; title: string; count: string; children: ReactNode;
+function SummarySection({ className, title, count, stats, children }: {
+  className: string; title: string; count: string; stats?: ReactNode; children: ReactNode;
 }) {
   return <section className={`work-summary-section ${className}`} aria-label={title}>
     <div className="work-summary-section-title">
-      <h3>{title}</h3><span>{count}</span>
+      <h3>{title}</h3><span>{count}</span>{stats}
     </div>
     {children}
   </section>;
@@ -37,19 +56,20 @@ function SummaryStatuses({ states, empty, language }: {
 }
 
 export function ConversationWorkSummarySections({
-  language, outputs, outputCount, extraOutputCount, outputsExpanded, onToggleOutputs, onOpenOutput, onOutputContextMenu,
-  changes, onOpenChangeReview, threadStates, teamStates, teamLoadFailed,
+  language, outputs, onOpenOutput, onOutputContextMenu,
+  changes, onOpenChangeReview, threadStates, teamStates, teamLoadFailed, threads, runs, tasks, sessionId, onOpenTask,
 }: {
   language: AppLanguage;
   outputs: WorkSummaryOutput[];
-  outputCount: number;
-  extraOutputCount: number;
-  outputsExpanded: boolean;
-  onToggleOutputs(): void;
   onOpenOutput(output: WorkSummaryOutput): void;
   onOutputContextMenu?(event: MouseEvent<HTMLButtonElement>, output: WorkSummaryOutput): void;
   changes: ConversationChangeSummary | null;
   onOpenChangeReview?(): void;
+  threads: SubagentTaskSnapshot[];
+  tasks: SubagentTaskSnapshot[];
+  runs: TeamRunOverview[];
+  sessionId: string;
+  onOpenTask(detail: WorkSummaryInspectorDetail): void;
   threadStates: SummaryStatus[];
   teamStates: SummaryStatus[];
   teamLoadFailed: boolean;
@@ -59,22 +79,29 @@ export function ConversationWorkSummarySections({
   const number = new Intl.NumberFormat(locale);
   const signed = new Intl.NumberFormat(locale, { signDisplay: 'always' });
   return <>
-    <SummarySection className="outputs" title={t('conversationWorkSummary.outputs')} count={number.format(outputCount)}>
-      {outputs.length ? <div className="work-summary-file-list">
-        {outputs.map(output => <button type="button" key={output.key}
+    <SummarySection className="work-summary-subagents" title={t('conversationWorkSummary.threads')} count={number.format(threads.length)}
+      stats={<SummaryStatuses states={threadStates} empty="conversationWorkSummary.noThreads" language={language} />}>
+      {!!threads.length && <SummaryItems items={threads} limit={5} language={language}>
+        {visible => <SummaryThreads threads={visible} states={threadStates} language={language} sessionId={sessionId} onOpenTask={onOpenTask}/>}
+      </SummaryItems>}
+    </SummarySection>
+    <SummarySection className="work-summary-team-runs" title={t('conversationWorkSummary.team')} count={number.format(runs.length)}
+      stats={<SummaryStatuses states={teamStates} empty={teamLoadFailed ? undefined : 'conversationWorkSummary.noTeamRuns'} language={language} />}>
+      {teamLoadFailed && <p className="work-summary-empty" role="status">{t('teamWorkSummary.loadFailed')}</p>}
+      <SummaryItems items={runs} limit={2} language={language}>
+        {visible => visible.map(run => <SummaryTeamRun key={run.id} run={run} tasks={tasks} language={language} sessionId={sessionId} onOpenTask={onOpenTask}/>)}
+      </SummaryItems>
+    </SummarySection>
+    <SummarySection className="outputs" title={t('conversationWorkSummary.outputs')} count={number.format(outputs.length)}>
+      {outputs.length ? <SummaryItems items={outputs} limit={5} language={language}>
+        {visible => <div className="work-summary-file-list">{visible.map(output => <button type="button" key={output.key}
           title={output.path.startsWith('data:') ? output.name : output.path}
           onClick={() => onOpenOutput(output)}
           onContextMenu={onOutputContextMenu && (event => onOutputContextMenu(event, output))}>
           <span className="work-summary-file-name">{output.name}</span>
           <small>{t(`output.type.${output.type}`)}</small>
-        </button>)}
-      </div> : <p className="work-summary-empty">{t('conversationWorkSummary.noOutputs')}</p>}
-      {extraOutputCount > 0 && <div className="work-summary-output-actions">
-        <button type="button" aria-expanded={outputsExpanded} onClick={onToggleOutputs}>
-          {outputsExpanded ? t('conversationWorkSummary.showLess')
-            : t('conversationWorkSummary.showMore', { value1: number.format(extraOutputCount) })}
-        </button>
-      </div>}
+        </button>)}</div>}
+      </SummaryItems> : <p className="work-summary-empty">{t('conversationWorkSummary.noOutputs')}</p>}
     </SummarySection>
     <SummarySection className="changes" title={t('conversationWorkSummary.changes')} count={number.format(changes?.fileCount ?? 0)}>
       {changes?.fileCount ? <div className="work-summary-change-details">
@@ -87,13 +114,6 @@ export function ConversationWorkSummarySections({
           {t('conversationWorkSummary.reviewAllChanges')}
         </button>}
       </div> : <p className="work-summary-empty">{t('conversationWorkSummary.noChanges')}</p>}
-    </SummarySection>
-    <SummarySection className="work-summary-subagents" title={t('conversationWorkSummary.threads')} count={number.format(threadStates.length)}>
-      <SummaryStatuses states={threadStates} empty="conversationWorkSummary.noThreads" language={language} />
-    </SummarySection>
-    <SummarySection className="work-summary-team-runs" title={t('conversationWorkSummary.team')} count={number.format(teamStates.length)}>
-      <SummaryStatuses states={teamStates} empty={teamLoadFailed ? undefined : 'conversationWorkSummary.noTeamRuns'} language={language} />
-      {teamLoadFailed && <p className="work-summary-empty" role="status">{t('teamWorkSummary.loadFailed')}</p>}
     </SummarySection>
   </>;
 }

@@ -11,7 +11,7 @@ import { protectedTerminalDeletion } from './terminalCommandSafety.js';
 import type { TerminalSessionManager, TerminalShell } from './terminalSessionManager.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import type { ToolAdmissionContext, ToolHandlerContext, ToolRegistration, ToolRegistry } from './toolRegistry.js';
-import { renderTerminalResult, projectTerminalResult } from './toolResultText.js';
+import { renderTerminalResult, renderTerminalPoll, projectTerminalResult } from './toolResultText.js';
 import { toolTurnResources } from './toolTurnResources.js';
 import { isWithin, normalizeIdentity, protectedProjectRoots, resolveToolPath, usesAssistantWorkspaceApproval, workspaceRoot } from './workspaceAccessPolicy.js';
 import { assertObservedIfExisting, digest, optionalBytes, type WorkspaceObservationStore } from './workspaceFileRevisions.js';
@@ -43,6 +43,7 @@ const terminalOutputResources = ({ sessionId, input }: ToolAdmissionContext<Term
 
 export interface WorkspaceTerminalToolOptions {
   terminals: TerminalSessionManager;
+  terminalObservation?: (session: string, turn: string, terminalId: string) => string | undefined;
   onTerminalStarted?: (context: ToolHandlerContext<TerminalInput>, result: Record<string, unknown>) => string | undefined;
   remote?: RemoteWorkspaceBridge;
   commandSandbox: CommandSandboxConfiguration;
@@ -104,6 +105,11 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
     const plan = await commandSandboxPlan(configuration, context, cwd, { root: workspace.root, files: files.map(file => file.path) });
     return { plan, workspace, files };
   };
+
+  function delivery(result: Record<string, unknown>, taskId?: string) {
+    return { ...result, task_id: result.terminalSessionId, completion_notification: Boolean(taskId),
+      result_delivery: taskId ? 'active_turn' : 'manual', ...(taskId ? { completion_task_id: taskId } : {}) };
+  }
 
   function registerTerminal<T>(registration: ToolRegistration<T>,
     decorateReceipt?: (context: ToolHandlerContext<T>, result: Record<string, unknown>) => Record<string, unknown>) {
@@ -240,8 +246,7 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
     },
   }, onTerminalStarted && ((context, result) => {
     if (result.state !== 'running' || !context.input.notifyOnExit || !context.turn) return result;
-    const taskId = onTerminalStarted(context, result);
-    return { ...result, task_id: result.terminalSessionId, completion_notification: Boolean(taskId), ...(taskId ? { completion_task_id: taskId } : {}) };
+    return delivery(result, onTerminalStarted(context, result));
   }));
 
   registerTerminal({
@@ -263,10 +268,13 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
     parallelSafe: true,
     resources: terminalOutputResources,
     decodeInput: decodeTerminalPoll,
-    renderModelResult: renderTerminalResult,
+    renderModelResult: renderTerminalPoll,
     projectModelResult: projectTerminalResult,
     execute: (context: ToolHandlerContext<TerminalPollInput>) =>
       terminals.poll(context.sessionId, context.input, context.signal),
+  }, (context, result) => {
+    if (result.state !== 'running' || !context.turn || !options.terminalObservation) return result;
+    return delivery(result, options.terminalObservation(context.sessionId, context.turnId, context.input.sessionId));
   });
 
   registerTerminal({

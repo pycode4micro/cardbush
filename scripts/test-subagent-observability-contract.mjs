@@ -40,16 +40,17 @@ assert.match(protocol, /BUSH_SUBAGENT_TASK_PROTOCOL = "bush\.subagent_task\.v1"/
 assert.match(hook, /emitSubagentDispatch/);
 assert.match(events, /cardbush:subagent-dispatch/);
 
-assert.match(summary, /fetchSubagentTasks/);
-assert.doesNotMatch(summary, /fetchSubagentCompletions/);
-assert.match(summary, /hasActiveTasks/);
-assert.match(summary, /window\.setInterval\(refreshTaskFeed, hasActiveTasks \? 2500 : 10000\)/);
-assert.match(summary, /subagentTaskIsNewer/);
-assert.match(summary, /task\.status === 'running'/);
+const feed = read('src', 'features', 'subagents', 'useLoopSubagentTasks.ts');
+assert.match(summary, /useLoopSubagentTasks\(parent/);
+assert.doesNotMatch(summary, /fetchSubagentCompletions|fetchSubagentTasks/);
+assert.match(feed, /fetchSubagentTasks/);
+assert.match(feed, /SUBAGENT_DISPATCH_UI_EVENT/);
+assert.match(feed, /if \(pending\) invalidated = true/);
+assert.match(feed, /!task.terminal/);
 assert.match(summary, /subagentTaskPresentation\(task, language\)/);
-assert.doesNotMatch(summary, /result_ready|in_progress|cancelled|canceled/);
-assert.match(summary, /left\.toolCallId && right\.toolCallId/);
-assert.match(summary, /left\.taskId && right\.taskId/);
+assert.match(summary, /childConversationSummaries\(taskFeed\)/);
+assert.match(sections, /<SummaryThreads/);
+assert.match(sections, /<SummaryTeamRun/);
 assert.match(sections, /work-summary-subagents/);
 assert.doesNotMatch(sections, /popoverTarget|openWorkSummaryInspector|Chevron/);
 assert.match(events, /kind: 'turn-history'/);

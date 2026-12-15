@@ -112,7 +112,7 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: assistant prese
   const eventLog = new InMemoryRuntimeEventLog({ persistence: { load: () => [], append: event => diagnostics.push(event) } });
   let observations = 0;
   eventLog.observe(() => observations++);
-  const usage = { inputTokens: 3000, outputTokens: 40, cachedInputTokens: 2300 };
+  const usage = { inputTokens: 3000, outputTokens: 40, cachedInputTokens: 2300, cacheWriteTokens: 500 };
   const f = fixture(t, { async *stream(request, options) {
     requests.push(structuredClone(request));
     options.onInputProjection({ format: protocol, transport: 'full', parameterDigests: {},
@@ -146,6 +146,7 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: assistant prese
     assert.equal(observation.turnId, projections[i].turnId);
     assert.equal(observation.payload.providerInputSequence, projections[i].sequence);
     assert.equal(observation.payload.cachedInputTokens, usage.cachedInputTokens);
+    assert.equal(observation.payload.cacheWriteTokens, usage.cacheWriteTokens);
   }
   const second = wire(requests[2]);
   assert.deepEqual(wire(requests[3]).slice(0, second.length), second);

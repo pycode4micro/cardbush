@@ -5,6 +5,13 @@ export const OPEN_WORK_SUMMARY_INSPECTOR_EVENT = 'cardbush:open-work-summary-ins
 
 export type WorkSummaryInspectorDetail =
   | {
+      kind: 'team-run';
+      sessionId: string;
+      runId: string;
+      nodeId?: string;
+      title: string;
+    }
+  | {
       kind: 'agent-definition';
       sessionId: string;
       entity: 'employee' | 'team';

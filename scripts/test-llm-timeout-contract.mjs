@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { uiText } from '@cardbush/platform/i18n';
 import ts from 'typescript';
 import { loadChatTranscript } from './helpers/load-chat-transcript.mjs';
 
@@ -31,7 +32,7 @@ assert.match(providerFailure, /code: "provider_client_error"[\s\S]*?retryable: f
 assert.match(runtimeChat, /case 'provider_retry'/);
 assert.doesNotMatch(api, /function localizedLlmTimeoutMessage/);
 assert.match(bubble, /function assistantTimeoutPresentation/);
-assert.match(bubble, /className="assistant-timeout-notice"/);
+assert.match(bubble, /className="conversation-status assistant-timeout-notice"/);
 assert.match(bubble, /data-timeout-reason=\{timeoutPresentation\.reason\}/);
 assert.match(styles, /\.assistant-timeout-notice\s*\{/);
 assert.match(bubble, /function assistantFailurePresentation/);
@@ -57,7 +58,7 @@ const presentationSource = syntax.statements.filter(statement => ts.isFunctionDe
 const presentationModule = { exports: {} };
 vm.runInNewContext(ts.transpileModule(presentationSource + '\nexport { assistantFailurePresentation };', {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText, { module: presentationModule, exports: presentationModule.exports });
+}).outputText, { uiText, module: presentationModule, exports: presentationModule.exports });
 for (const language of ['zh', 'en']) {
   const message = { role: 'assistant', status: 'failed', metadata: { stop_reason: 'model_output_limit_exceeded',
     stop_details: { maxOutputTokens: 8192, continuationAttempts: 0 } } };

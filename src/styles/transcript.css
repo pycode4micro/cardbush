@@ -26,69 +26,213 @@
   /* Keep short turns in the reading area after their response space is
      released. Bottom alignment would push the whole conversation down. */
   padding: clamp(56px, 12vh, 104px) var(--chat-inline-gutter, 16px) 0;
-  margin-right: var(--work-summary-content-inset);
   overflow-anchor: auto;
 }
 
-.conversation-connection-notice {
-  width: min(100%, var(--chat-track-width));
+.conversation-status {
+  --status-height: 26px;
+  width: min(100%, var(--chat-track-width, 704px));
   min-width: 0;
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  align-items: start;
-  gap: 9px;
-  margin: 2px auto 14px;
-  padding: 9px 11px;
-  color: var(--text-mid);
-  background: color-mix(in srgb, var(--composer-surface, var(--surface-raised)) 84%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 54%, transparent);
-  border-radius: 11px;
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--shadow) 28%, transparent);
-  animation: connection-notice-enter 160ms cubic-bezier(0.2, 0.72, 0.25, 1) both;
+  margin: 4px auto 14px;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.4;
 }
 
-.conversation-connection-notice > svg {
-  margin-top: 1px;
-  color: var(--text-soft);
+.conversation-status-line {
+  --capsule-bg: light-dark(#fff, #111);
+  --capsule-ink: light-dark(#505050, #c5c5c5);
+  --capsule-action: light-dark(#efefef, #2b2b2b);
+  --capsule-rule: color-mix(in srgb, var(--capsule-ink) 14%, transparent);
+  --capsule-button: max(22px, 1.8em);
+  display: flex;
+  align-items: center;
+  gap: clamp(6px, 2%, 14px);
+}
+
+.conversation-status-line::before,
+.conversation-status-line::after {
+  content: '';
+  flex: 1 0 min(3%, 16px);
+  height: 1px;
+  background: var(--capsule-rule);
+}
+
+.conversation-status-capsule {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--capsule-bg);
+  box-shadow: inset 0 0 0 1px var(--capsule-rule);
+  color: var(--capsule-ink);
+  font-weight: 500;
+}
+
+.conversation-status-capsule button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--capsule-button);
+  width: var(--capsule-button);
+  flex: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+.conversation-status-capsule .conversation-status-summary {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  padding-inline: 5px;
+  gap: 6px;
+}
+
+.conversation-status-summary .runtime-status-message {
+  max-width: 24ch;
+}
+
+.conversation-status-capsule svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.2;
+}
+
+.conversation-status-capsule .conversation-status-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.conversation-status-capsule .conversation-status-chevron {
+  width: 12px;
+  height: 12px;
+  opacity: .65;
+}
+
+.conversation-status-summary[aria-expanded="true"] .conversation-status-chevron {
+  transform: rotate(180deg);
+}
+
+.conversation-status-capsule .runtime-status-action {
+  background: var(--capsule-action);
+}
+
+.conversation-status-capsule button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--capsule-ink) 10%, transparent);
+}
+
+.conversation-status-capsule .runtime-status-action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--capsule-ink) 16%, var(--capsule-action));
+}
+
+.conversation-status-capsule button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.conversation-status-capsule button:focus-visible {
+  outline: 1px solid var(--capsule-ink);
+  outline-offset: 1px;
+}
+
+.conversation-status-details {
+  max-width: min(100%, 64ch);
+  margin: 8px auto 0;
+}
+
+.conversation-connection-notice.working {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 6px;
+}
+
+.conversation-status-text {
+  min-width: 0;
+  max-width: 100%;
+  text-align: center;
+}
+
+.conversation-status-text:not([open]) {
+  max-width: min(100%, 32ch);
+}
+
+.conversation-status-text summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--status-height);
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.conversation-status-text summary::after {
+  content: '';
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-right: 1px solid;
+  border-bottom: 1px solid;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.conversation-status-text[open] summary::after {
+  transform: translateY(1px) rotate(225deg);
+}
+
+.conversation-status .runtime-status-message {
+  flex: 0 1 auto;
+}
+
+.conversation-status-text small,
+.conversation-status-details small,
+.conversation-status-details pre {
+  display: block;
+  max-height: 180px;
+  margin: 4px 0 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--text-mid);
+  text-align: start;
+  font-size: inherit;
+  line-height: 1.55;
+  user-select: text;
+}
+
+.conversation-status-text summary:hover {
+  color: var(--text);
+}
+
+.conversation-status-text summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.conversation-connection-notice {
+  animation: connection-notice-enter 160ms ease-out;
 }
 
 .conversation-connection-notice.working > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: calc((var(--status-height) - 13px) / 2);
   animation: cardbush-spin 900ms linear infinite;
 }
 
-.conversation-connection-notice.failed {
-  color: color-mix(in srgb, var(--danger) 80%, var(--text));
-  background: color-mix(in srgb, var(--danger) 7%, var(--surface-raised));
-  border-color: color-mix(in srgb, var(--danger) 26%, var(--border));
-}
-
-.conversation-connection-notice.failed > svg {
-  color: var(--danger);
-}
-
-.conversation-connection-copy {
-  min-width: 0;
-  display: grid;
-  gap: 3px;
-}
-
-.conversation-connection-copy strong {
-  overflow: hidden;
-  color: currentColor;
-  font-size: calc(12.5px * var(--ui-font-scale, 1));
-  font-weight: 720;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.conversation-connection-copy span {
-  overflow: hidden;
-  color: var(--text-soft);
-  font-size: calc(11.5px * var(--ui-font-scale, 1));
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.assistant-timeout-notice {
+  color: var(--text-mid);
 }
 
 @keyframes connection-notice-enter {
@@ -173,14 +317,13 @@
   container: quick-context / inline-size;
   position: absolute;
   left: 20px;
-  right: calc(20px + var(--work-summary-content-inset, 0px));
+  right: 20px;
   top: 24px;
   bottom: 24px;
   z-index: 7;
   min-width: 0;
   min-height: 0;
   pointer-events: none;
-  transition: --work-summary-content-inset var(--panel-motion-duration) var(--panel-motion-ease);
 }
 
 .quick-context-handle {

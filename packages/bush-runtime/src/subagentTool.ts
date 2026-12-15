@@ -45,7 +45,7 @@ import type { PluginHook } from './pluginExtensions.js';
 import { assertParentAgent, CHILD_DELEGATION_ACTION } from './childAgentPolicy.js';
 import { ForkContextPool } from './forkContext.js';
 import { registerSubagentOptions } from './subagentOptions.js';
-import { CLEAN_AGENT_SETTINGS_SCHEMA, decodeCleanAgentSettings, decodeToolOrSkillNames, type CleanAgentSettings, type SubagentModelCatalog } from './cleanAgentSettings.js';
+import { CLEAN_AGENT_SETTINGS_SCHEMA, decodeCleanAgentSettings, decodeToolOrSkillNames, prepareResumedChildModel, type CleanAgentSettings, type SubagentModelCatalog } from './cleanAgentSettings.js';
 import { pluginAgentTools, validateAgentSkills, type PluginAgent } from './pluginExtensions.js';
 import { childConversationPage, childConversationReadHint, continuedChildTools, type ChildConversationSource } from './subagentConversation.js';
 import { presentTool } from './toolPresentation.js';
@@ -728,6 +728,10 @@ export function registerSubagentTool(
           }
           childSignal?.throwIfAborted();
           tasks.beginExecution(context.sessionId, taskId);
+          if (execution.serviceThread || saved?.metadata.subagentMode === 'clean') {
+            request = await prepareResumedChildModel(request, options.models, childSignal);
+            childSignal?.throwIfAborted();
+          }
           if (!execution.serviceThread) await options.saveChildRequest?.(request);
           await execution.onStarted?.({ taskId, sessionId: request.sessionId });
           return runChild(request, childSignal, parentAuthority);

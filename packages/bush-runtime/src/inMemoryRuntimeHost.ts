@@ -141,7 +141,7 @@ import { createHash } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-import { executeModelRound, isToolCallValidationFailure } from "./modelRound.js";
+import { executeModelRound, isToolCallValidationFailure, updateRoundUsage, type ModelRoundUsage } from "./modelRound.js";
 import { abortError, settleAtAbort } from "./abortSettlement.js";
 import { ModelRequestInterruption, ModelRequestInterrupted } from './modelRequestInterruption.js';
 import {
@@ -223,7 +223,7 @@ import { BackgroundToolCalls } from './backgroundToolCalls.js';
 import { RuntimeTurnSignals, type TurnWakeReason } from './turnSignals.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { childApprovalNoticeId, finishedChildApprovals } from './childApproval.js';
-import { TerminalCompletionNotifications } from './terminalCompletionNotifications.js';
+import { TerminalCompletionNotifications, terminalTaskStatus } from './terminalCompletionNotifications.js';
 import { asyncResultMessage } from './subagentTool.js';
 import { LocalSubagentInteractions } from './localSubagentInteractions.js';
 import { observationControl, queuedChild } from './subagentInteractions.js';
@@ -773,6 +773,10 @@ export class InMemoryRuntimeHost {
       registerWorkspaceTools(this.#toolRegistry, this.#workspaceObservations, { terminals: this.#workspaceTerminals, remote: options.remoteWorkspace, commandSandbox: options.commandSandbox, loadCommandSandbox: options.loadCommandSandbox,
         activeWorkspaces: sessionId => this.#agentExecutions.activeWritableWorkspaces(sessionId).filter(path => !path.startsWith('ssh:')),
         onTerminalStarted: (context, result) => this.#terminalNotifications.watch(context, result),
+        terminalObservation: (session, turn, id) => {
+          const job = this.#terminalNotifications.find(session, turn, id);
+          return job?.active ? job.id : undefined;
+        },
         ownsFileVersion: (sessionId, path) => this.#taskWorkspaces?.ownsFileVersion(sessionId, path) ?? Promise.resolve(false) });
       if (options.pythonDependencyFetch && options.loadCommandSandbox) {
         this.#pythonWheelCacheRoot = join(runtimeDataRoot, 'python-wheels');
@@ -800,14 +804,6 @@ export class InMemoryRuntimeHost {
       this.#toolRegistry,
       this.#subagentTasks,
       async (request, signal, parentWorkspaceAuthority) => {
-        // The child resume record is durable, the provider registry is local to this worker.
-        const binding = request.providerBinding, models = options.subagentModels;
-        if (request.metadata.agentThreadServiceTurn && binding && models?.isPrepared && !await models.isPrepared(binding)) {
-          const selected = await models.resolve(binding.bindingId, signal);
-          if (selected.providerBinding.bindingId !== binding.bindingId || selected.model !== request.model)
-            throw Error('thread_model_binding_changed');
-          request = { ...request, providerBinding: selected.providerBinding };
-        }
         const terminal = await this.#runPluginChild(request, signal, parentWorkspaceAuthority);
         return {
           terminal,
@@ -974,14 +970,16 @@ export class InMemoryRuntimeHost {
       terminals.map(terminal => {
         const id = String(terminal.terminalSessionId);
         const status = local ? this.#workspaceTerminals.status(context.sessionId, id) : terminal;
-        const notification = this.#terminalNotifications.list(context.sessionId, context.turnId).find(job => job.name === `terminal:${id}`);
+        const notification = this.#terminalNotifications.find(context.sessionId, context.turnId, id);
         const completion = notification?.locator ? notification : undefined;
+        const observing = notification?.active;
+        const taskStatus = terminalTaskStatus(status);
         const result = { terminal_session_id: id, state: String(status.state ?? 'unknown'), ...(status.exitCode !== undefined ? { exit_code: status.exitCode } : {}),
           ...(notification ? { observation_status: notification.status, ...(notification.locator ? { completion_reference: notification.locator } : {}) } : {}) };
         return { task_id: id, ...(notification ? { aliases: [notification.id], cancelObservation: () => notification.controller.abort() } : {}),
-          kind: 'terminal' as const, status: status.state === 'running' ? 'running' : status.exitCode === 0 ? 'completed' : status.exitCode == null ? String(status.state ?? 'unknown') : 'failed',
-          ...(notification && notification.status !== 'cancelled' ? { resultDelivery: 'active_turn' as const } : {}),
-          revision: `${status.state}:${status.exitCode}:${notification?.status ?? ''}`, summary: String(terminal.command ?? id).slice(0, 160),
+          kind: 'terminal' as const, status: taskStatus,
+          ...(observing || completion ? { resultDelivery: 'active_turn' as const } : {}),
+          revision: `${taskStatus}:${status.exitCode}:${notification?.status ?? ''}`, summary: String(terminal.command ?? id).slice(0, 160),
           readResult: async (_nodeIds: string[] | undefined, action: string) => {
             // The notification is an internal event. An explicit inspect can
             // consume the same archived observation before automatic delivery.
@@ -991,6 +989,12 @@ export class InMemoryRuntimeHost {
               reserveResult: () => this.#subagentTasks.delivery.reserveReference(completion.reference) };
           },
           wait: async (signal: AbortSignal) => {
+            // Join the existing subscription. Cancelling a single wait must not cancel delivery.
+            if (observing) {
+              await notification.promise;
+              if (notification.locator) return;
+              signal.throwIfAborted();
+            }
             if (local) return this.#workspaceTerminals.waitForCompletion(context.sessionId, id, signal);
             do {
               signal.throwIfAborted();
@@ -3494,6 +3498,7 @@ export class InMemoryRuntimeHost {
           const projectedTools = this.#modelToolDefinitions(request);
           const roundRequest = modelRequestSchema.parse({
             ...request,
+            ...(compactionJob ? { metadata: { ...request.metadata, runtimeMaintenance: 'context_compaction' } } : {}),
             tools: projectedTools,
             requestCapabilities: roundCapabilities(request, projectedTools, contextCompactionRequired || !!activeContextCompaction),
             messages: dispatchMessages,
@@ -3539,7 +3544,7 @@ export class InMemoryRuntimeHost {
             Parameters<RuntimeEventProjector["accept"]>[0]
           > = [];
           let result;
-          let observedUsage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number } = {};
+          const observedUsage: ModelRoundUsage = {};
           let dispatchedInputProjection: ProviderInputProjection | undefined;
           let providerInputSequence: number | undefined;
           const archiveMaintenanceResponse = () => {
@@ -3580,8 +3585,7 @@ export class InMemoryRuntimeHost {
                   onEvent: (event) => {
                     if (!current()) throw abortError('Model request is no longer active.');
                     input.execution.observe(event);
-                    if (event.kind === 'usage') observedUsage = { inputTokens: event.inputTokens,
-                      outputTokens: event.outputTokens, cachedInputTokens: event.cachedInputTokens };
+                    if (event.kind === 'usage') updateRoundUsage(observedUsage, event);
                     if (deferProviderProjection) deferredProviderEvents.push(event);
                     else if (!bufferApprovalText || event.kind !== 'text_delta') projector.accept(event);
                   },
@@ -3601,9 +3605,7 @@ export class InMemoryRuntimeHost {
                   conversationInputTokens: observedUsage.inputTokens,
                   contextWindowTokens: usage.contextWindowTokens, maxOutputTokens: roundRequest.maxOutputTokens,
                   ...(providerInputSequence !== undefined ? { providerInputSequence } : {}),
-                  inputTokens: observedUsage.inputTokens,
-                  ...(observedUsage.outputTokens !== undefined ? { outputTokens: observedUsage.outputTokens } : {}),
-                  ...(observedUsage.cachedInputTokens !== undefined ? { cachedInputTokens: observedUsage.cachedInputTokens } : {}) },
+                  ...observedUsage, inputTokens: observedUsage.inputTokens },
               });
               continueWithGuidance(projector); break;
             }
@@ -3668,13 +3670,7 @@ export class InMemoryRuntimeHost {
                   ? { contextWindowTokens: usage.contextWindowTokens }
                   : {}),
                 maxOutputTokens: roundRequest.maxOutputTokens,
-                inputTokens: result.usage.inputTokens,
-                ...(result.usage.outputTokens !== undefined
-                  ? { outputTokens: result.usage.outputTokens }
-                  : {}),
-                ...(result.usage.cachedInputTokens !== undefined
-                  ? { cachedInputTokens: result.usage.cachedInputTokens }
-                  : {}),
+                ...result.usage, inputTokens: result.usage.inputTokens,
                 ...(result.providerResponseId
                   ? { providerResponseId: result.providerResponseId }
                   : {}),

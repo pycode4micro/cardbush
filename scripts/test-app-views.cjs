@@ -704,9 +704,9 @@ runElectronFixture(app, async () => {
     await run(`
       window.inspectorArgs = null;
       const topbarProps = { title: 'Fixture', language: 'en', inspectorOpen: false,
-        onToggleInspector: (...args) => { inspectorArgs = args; }, onToggleWorkSummary: () => {} };
+        onToggleInspector: (...args) => { inspectorArgs = args; } };
       renderView(h(views.TopBar, topbarProps));
-      window.showToolbar = (inspectorOpen = true) => renderView(h(views.TopBar, { ...topbarProps, inspectorOpen, conversationContentAvailable: true }));
+      window.showToolbar = (inspectorOpen = true) => renderView(h(views.TopBar, { ...topbarProps, inspectorOpen, summary: { sessionId: "fixture", messages: [], changeReports: [] } }));
       void 0;
     `);
     await pause();
@@ -717,7 +717,7 @@ runElectronFixture(app, async () => {
     assert.deepEqual(await run('inspectorArgs'), [], 'the toggle must not receive a React click event');
     await run('showToolbar(false)');
     await until("document.querySelectorAll('.topbar button').length === 2", 'both conversation actions visible');
-    assert.equal(await run("document.querySelector('[data-work-summary-toggle]').nextElementSibling?.matches('[data-inspector-toggle]')"), true, 'work summary precedes the right sidebar toggle');
+    assert.equal(await run("document.querySelector('.window-conversation-identity:has([data-work-summary-toggle])').nextElementSibling?.matches('[data-inspector-toggle]')"), true, 'work summary precedes the right sidebar toggle');
     await run('showToolbar()');
     await until("!!document.querySelector('.topbar [data-inspector-toggle][aria-expanded=true]')", 'the title bar keeps the inspector toggle reachable');
     assert.equal(await run("document.querySelector('.topbar .lucide-menu')"), null, 'the old left sidebar hamburger is removed from conversation titles');
@@ -1160,10 +1160,36 @@ runElectronFixture(app, async () => {
     await run("updateChat({ activeConversationId: 'session-b', messages: [{ id: 'user-b', role: 'user', content: 'Other session only', createdAt: '2026-09-05T00:00:02Z' }] })");
     await until("document.querySelector('.message-list')?.textContent.includes('Other session only')", 'session switch');
     assert.equal(await run("document.querySelector('.message-list').textContent.includes('Fixture assistant answer')"), false, 'no cross-session transcript');
-    await run(`updateChat({ sending: false, messages: [{ id: 'context-failure', role: 'assistant', content: '', status: 'failed',
+    await run(`window.beforeFailure = {onClearError: chatProps.onClearError, onRefreshActiveSession: chatProps.onRefreshActiveSession};
+      window.refreshes = 0;
+      window.showFailure = () => updateChat({ sending: false, error: 'Connection timed out (UND_ERR_CONNECT_TIMEOUT)',
+        connectionRecovery: {state:'failed', source:'network', reason:'UND_ERR_CONNECT_TIMEOUT', sessionId:'session-b', createdAt:new Date().toISOString()},
+        onClearError: () => updateChat({error:null, connectionRecovery:undefined}),
+        onRefreshActiveSession: async () => { window.refreshes++; } });
+      showFailure();`);
+    await until("document.querySelector('.message-list-content .conversation-status.failed .conversation-status-summary')?.innerText.includes('Connection timed out')", 'inline timeout');
+    assert.equal(await run("document.querySelectorAll('.chat-panel .conversation-status.failed').length"), 1, 'the transport and its terminal error share one alert');
+    assert.equal(await run("!!document.querySelector('.chat-panel > .runtime-status-banner')"), false);
+    assert.ok(await run(`(() => {
+      const row = document.querySelector('.message-list-content .conversation-status.failed');
+      const box = row.getBoundingClientRect(), track = document.querySelector('.message-list-item').getBoundingClientRect();
+      return box.height <= 30 && Math.abs(box.left + box.right - track.left - track.right) < 2 &&
+        !row.innerText.includes('UND_ERR_CONNECT_TIMEOUT') && row.textContent.includes('UND_ERR_CONNECT_TIMEOUT');
+    })()`), 'collapsed diagnostics are centered and fit on one line');
+    await run("document.querySelector('.message-list-content .runtime-status-dismiss').click()");
+    await until("!document.querySelector('.conversation-status.failed')", 'dismiss failed connection');
+    assert.equal(await run('refreshes'), 0);
+    await run('showFailure()');
+    await until("!!document.querySelector('.message-list-content .runtime-status-action')", 'retry available');
+    await run("document.querySelector('.message-list-content .runtime-status-action').click()");
+    await until("refreshes===1 && !document.querySelector('.conversation-status.failed')", 'retry refreshes the session once');
+    await run(`updateChat({ ...beforeFailure, sending: false, messages: [{ id: 'context-failure', role: 'assistant', content: '', status: 'failed',
       metadata: { stop_reason: 'current_turn_context_limit_exceeded', stop_details: { estimatedPromptTokens: 225000, usableInputTokens: 224000 } } }] });`);
     await until("document.querySelector('[data-failure-reason=current_turn_context_limit_exceeded]')?.textContent.includes('225,000')", 'context failure explains the measured budget');
     assert.equal(await run("document.querySelector('[data-failure-reason=current_turn_context_limit_exceeded]').textContent.includes('224,000')"), true);
+    assert.equal(await run("document.querySelector('[data-failure-reason=current_turn_context_limit_exceeded]').innerText.includes('225,000')"), false, 'budget details start collapsed');
+    await run("document.querySelector('[data-failure-reason=current_turn_context_limit_exceeded] .conversation-status-summary').click()");
+    await until("document.querySelector('[data-failure-reason=current_turn_context_limit_exceeded]').innerText.includes('225,000')", 'budget details remain available');
     await run(`updateChat({ messages: [{ id: 'output-failure', role: 'assistant', content: '', status: 'failed',
       metadata: { stop_reason: 'model_output_limit_exceeded', stop_details: { continuationAttempts: 2 } } }] });`);
     await until("document.querySelector('[data-failure-reason=model_output_limit_exceeded]')?.textContent.includes('2 times')", 'output failure explains bounded continuation');
@@ -1180,7 +1206,9 @@ runElectronFixture(app, async () => {
       showRetryNotice();
     `);
     await until("document.querySelector('.conversation-connection-notice')?.textContent.includes('秒后重试')", 'retry countdown');
-    assert.equal(await run("document.querySelector('.conversation-connection-notice').textContent.includes('ECONNRESET')"), true, 'retry delay must not conceal the underlying failure');
+    assert.equal(await run("document.querySelector('.conversation-connection-notice').innerText.includes('ECONNRESET')"), false, 'hide diagnostic codes during countdown');
+    await run("document.querySelector('.conversation-connection-notice summary').click()");
+    await until("document.querySelector('.conversation-connection-notice').innerText.includes('ECONNRESET')", 'the retry reason is available on demand');
     assert.equal(await run("document.querySelector('.conversation-connection-notice').textContent.includes('将持续重试，可点击停止')"), true);
     await until("document.querySelector('.conversation-connection-notice')?.textContent.includes('正在重新请求模型')", 'elapsed retry delay becomes an in-flight request');
     await run(`retryNotice = { ...retryNotice, state: 'failed', message: 'Authentication failed' }; showRetryNotice();`);

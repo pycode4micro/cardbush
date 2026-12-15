@@ -30,6 +30,55 @@ function context(controller, turnId = 't') { return { requestId: 'r', sessionId:
   toolCall: { protocol: 'bush.tool_call.v1', id: 'start', name: 'terminal_exec', argumentsText: '{}' },
   actionManifest: manifest, turn: { signal: controller.signal, request: { sessionId: 's', turnId }, contextMessages: [] } }; }
 
+test('idle polls carry the active subscription; a timed wait neither replaces nor cancels its observer', { timeout: 20000 }, async t => {
+  const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
+  const wait = t.mock.method(TerminalSessionManager.prototype, 'waitForCompletion');
+  let initial, round = 0, previous = [];
+  const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, toolExecutionStore: store, provider: { async *stream(request) {
+    assert.deepEqual(request.messages.slice(0, previous.length), previous);
+    previous = structuredClone(request.messages);
+    const receipt = () => JSON.parse(request.messages.filter(m => m.role === 'tool').at(-1).content.split('\n\n')[0]);
+    if (++round === 1) {
+      yield* response(request, { name: 'terminal_exec', args: {
+        command: command("setInterval(()=>{if(require('node:fs').existsSync('done')){console.log('finished-once');process.exit(0)}},20)"),
+        cwd: root, shell, yield_time_ms: 1, timeout_ms: 12000,
+      } });
+    } else if (round === 2) {
+      initial = receipt();
+      assert.equal(initial.result_delivery, 'active_turn');
+      yield* response(request, { name: 'terminal_poll', args: { session_id: initial.terminalSessionId, yield_time_ms: 25 } });
+    } else if (round === 3) {
+      const poll = receipt();
+      assert.equal(poll.new_output, false);
+      assert.equal(poll.result_delivery, 'active_turn');
+      assert.equal(poll.completion_task_id, initial.completion_task_id);
+      assert.equal(poll.completion_notification, true);
+      assert.equal(poll.task_id, initial.task_id);
+      assert.equal(poll.sandbox, undefined);
+      yield* response(request, { name: 'await', args: { task_ids: [poll.task_id], yield_time_ms: 15 } });
+    } else if (round === 4) {
+      assert.equal(receipt().tasks[0].status, 'running');
+      await writeFile(join(root, 'done'), '');
+      yield* response(request, undefined, '');
+    } else {
+      const notices = request.messages.filter(m => m.name === 'background_tool_result');
+      assert.equal(notices.length, 1);
+      assert.match(notices[0].content, /finished-once/);
+      yield* response(request);
+    }
+  } } });
+  try {
+    const result = await host.runModelTurn({ protocol: 'bush.model_request.v1', requestId: 'r', sessionId: 's', turnId: 't',
+      model: 'fixture', permissionMode: 'all_free', messages: [{ role: 'user', content: 'run' }],
+      tools: registry.definitions(), metadata: { workspaceDir: root } });
+    assert.equal(result.payload.status, 'completed', JSON.stringify(result.payload));
+    assert.equal(round, 5);
+    assert.equal(wait.mock.callCount(), 1);
+    assert.equal(store.listByTool('s', 'terminal_completion').length, 1);
+    assert.ok(Object.hasOwn(store.listByTool('s', 'terminal_poll')[0].result, 'sandbox'));
+  } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
+});
+
 for (const action of ['await', 'inspect']) test(`real terminal exit is delivered once after ${action}, with no model polling and a stable message prefix`, { timeout: 20000 }, async t => {
   const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
   let rounds = 0, worked = false, previous = [], taskId;
@@ -159,9 +208,14 @@ const release = setInterval(() => {
   const directCommand = process.platform === 'win32' ? `"${process.execPath}" ${fixture}` : command(`require('./${fixture}')`);
   const initial = await terminals.start({ ownerSessionId: 's', cwd: root, shell: process.platform === 'win32' ? 'cmd' : shell, command: directCommand, yieldTimeMs: 1 });
   assert.equal(initial.state, 'running');
-  watcher.watch(context(controller), initial);
+  const observation = watcher.watch(context(controller), initial);
+  const job = watcher.find('s', 't', initial.terminalSessionId);
+  assert.equal(job.id, observation); assert.equal(job.active, true);
+  assert.equal(watcher.find('s', 'other', initial.terminalSessionId), undefined);
+  assert.equal(watcher.find('other', 't', initial.terminalSessionId), undefined);
   assert.equal(watcher.list('other', 't').length, 0); assert.equal(watcher.list('s', 'different').length, 0);
   controller.abort();
+  assert.equal(job.active, false, 'a cancelled observation cannot be advertised as active while its promise settles');
   assert.match((await deliveries[0].promise).content, /cancelled/);
   await writeFile(join(root, 'release-observer'), '');
   const exit = await terminals.waitForCompletion('s', initial.terminalSessionId);
@@ -169,6 +223,20 @@ const release = setInterval(() => {
   const polled = await terminals.poll('s', { sessionId: initial.terminalSessionId, yieldTimeMs: 1 });
   assert.match(polled.stdout, /still-ran/, 'observer never consumes manual output');
   assert.equal(store.listTurn('s', 't').length, 0); watcher.endTurn('s', 't'); assert.equal(watcher.list('s', 't').length, 0);
+});
+
+test('completion status uses process facts, including cancellation and cleanup failures with zero exit', async () => {
+  for (const [state, exitCode, status] of [['stopped', null, 'stopped'], ['failed', 0, 'failed'],
+    ['disconnected', 0, 'failed'], ['exited', 0, 'completed'], ['running', null, 'timeout']]) {
+    const result = { terminalSessionId: 'terminal', state, exitCode, stdout: '', stderr: '' };
+    const watcher = new TerminalCompletionNotifications({ waitForCompletion: async () => result }, new ToolExecutionStore(), undefined, () => {});
+    watcher.watch(context(new AbortController()), { terminalSessionId: 'terminal', state: 'running' });
+    const [job] = watcher.list('s', 't');
+    const message = await job.promise;
+    assert.equal(job.status, status, state);
+    assert.ok(message.content.includes(JSON.stringify(result.state)));
+    watcher.endTurn('s', 't');
+  }
 });
 
 test('SSH observers renew in the host and wait(any) ignores already settled jobs', async () => {

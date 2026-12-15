@@ -91,10 +91,11 @@ export function useHoverPreview(disabled = false, { interactive = false }: {
   } };
 }
 
-export function HoverPreview({ preview, className = '', boundarySelector, interactiveLabel, placement = 'side', clickOnly = false, onEscape, children }: {
+export function HoverPreview({ preview, className = '', boundarySelector, alignSelector, interactiveLabel, placement = 'side', clickOnly = false, onEscape, children }: {
   preview: ReturnType<typeof useHoverPreview>;
   className?: string;
   boundarySelector?: string;
+  alignSelector?: string;
   interactiveLabel?: string;
   placement?: 'side' | 'top' | 'bottom-start';
   clickOnly?: boolean;
@@ -109,7 +110,7 @@ export function HoverPreview({ preview, className = '', boundarySelector, intera
     if (!element.matches(':popover-open')) element.showPopover?.();
     const boundary = boundarySelector ? anchor.closest(boundarySelector) : null;
     const position = () => {
-      const trigger = anchor.getBoundingClientRect();
+      const trigger = (alignSelector && anchor.closest(alignSelector) || anchor).getBoundingClientRect();
       if (!anchor.isConnected || !trigger.width || !trigger.height) { close(); return; }
       const area = boundary?.getBoundingClientRect() ?? { left: 0, right: innerWidth, top: 0, bottom: innerHeight };
       element.style.maxWidth = `${Math.max(0, Math.min(innerWidth, area.right) - Math.max(0, area.left) - 24)}px`;
@@ -155,13 +156,13 @@ export function HoverPreview({ preview, className = '', boundarySelector, intera
     observer.observe(anchor);
     if (boundary) observer.observe(boundary);
     return () => observer.disconnect();
-  }, [anchor, boundarySelector, children, close, placement]);
+  }, [anchor, alignSelector, boundarySelector, children, close, placement]);
   // A visible preview must already respond to Escape and outside input.
   useLayoutEffect(() => {
     if (!anchor) return;
     const pointerDown = (event: globalThis.PointerEvent) => {
       if (interactiveLabel && event.target instanceof Node &&
-        (node.current?.contains(event.target) || (clickOnly && anchor.contains(event.target)))) return;
+        (node.current?.contains(event.target) || ((clickOnly || alignSelector) && anchor.contains(event.target)))) return;
       close();
     };
     const key = (event: KeyboardEvent) => {
@@ -176,6 +177,8 @@ export function HoverPreview({ preview, className = '', boundarySelector, intera
       // A long preview may scroll internally; only surrounding content moving
       // invalidates its anchor and dismisses it.
       if (event.target instanceof Node && node.current?.contains(event.target)) return;
+      // Scrolling a sibling transcript does not move a fixed caption.
+      if (alignSelector && event.target instanceof Element && !event.target.contains(anchor)) return;
       close();
     };
     document.addEventListener('pointerdown', pointerDown, true);
@@ -192,7 +195,7 @@ export function HoverPreview({ preview, className = '', boundarySelector, intera
       window.removeEventListener('resize', close);
       window.removeEventListener('scroll', scroll, true);
     };
-  }, [anchor, close, clickOnly, interactiveLabel, onEscape]);
+  }, [anchor, alignSelector, close, clickOnly, interactiveLabel, onEscape]);
   if (!anchor) return null;
   const hoverEvents = clickOnly ? undefined : {
     onPointerEnter: preview.keepOpen,

@@ -88,14 +88,11 @@ module.exports = async function testQuickContextLayout({ run, until, pause, wind
     }
     assert.equal(await run('chatProps.draft'), '保留这条草稿', 'resizing preserves the draft');
   }
-  await run("window.contextPanelClasses = document.querySelector('.chat-panel').className; document.querySelector('.chat-panel').classList.add('work-summary-docked', 'work-summary-visible'); undefined;");
-  await pause(400);
-  assert.notEqual(await run("getComputedStyle(document.querySelector('.quick-context-handle')).display"), 'none', 'rail stays available when the docked summary leaves enough room');
-  await checkRail('docked summary with a compact rail');
-  await run("document.body.style.setProperty('--test-chat-width', '960px')");
-  await until("getComputedStyle(document.querySelector('.quick-context-handle')).display === 'none'", 'docked summary reduces the usable conversation width');
-  await run("document.querySelector('.chat-panel').className = contextPanelClasses; undefined;");
-  await until("getComputedStyle(document.querySelector('.quick-context-handle')).display !== 'none'", 'closing summary restores rail without a window resize');
+  await run("document.body.style.setProperty('--test-chat-width', '960px');document.querySelector('[data-work-summary-toggle]').click()");
+  await until("!!document.querySelector('.conversation-work-summary')", 'open title summary');
+  await checkRail('the title summary does not reduce conversation width');
+  await run("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+  await until("!document.querySelector('.conversation-work-summary')", 'dismiss summary without a window resize');
   await run("document.querySelector('.composer-surface').style.minHeight = '260px'");
   await checkRail('expanded composer');
   await run("document.querySelector('.composer-surface').style.minHeight = ''");

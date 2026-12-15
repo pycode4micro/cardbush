@@ -1,4 +1,4 @@
-import { approvalModes, permissionModeSchema, reasoningEffortSchema, type RuntimePermissionMode, type ReasoningEffort, type RuntimeProviderBindingRef } from '@cardbush/bush-protocol';
+import { approvalModes, permissionModeSchema, reasoningEffortSchema, type RuntimePermissionMode, type ReasoningEffort, type RuntimeProviderBindingRef, type RuntimeSessionTurnRequest } from '@cardbush/bush-protocol';
 
 export interface SubagentModelOption {
   id: string;
@@ -16,6 +16,21 @@ export interface SubagentModelCatalog {
   isPrepared?: (binding: RuntimeProviderBindingRef) => Promise<boolean>;
   list: (signal?: AbortSignal) => Promise<SubagentModelOption[]>;
   resolve: (id: string, signal?: AbortSignal) => Promise<SubagentModelSelection>;
+}
+
+/** A saved thread outlives the worker's provider registry. Rebind only the same model. */
+export async function prepareResumedChildModel(
+  request: RuntimeSessionTurnRequest, models: SubagentModelCatalog | undefined, signal?: AbortSignal,
+): Promise<RuntimeSessionTurnRequest> {
+  const binding = request.providerBinding;
+  if (!binding || !models?.isPrepared || await models.isPrepared(binding)) return request;
+  signal?.throwIfAborted();
+  const modelId = request.metadata.childAgentModelId;
+  const id = typeof modelId === 'string' && modelId ? modelId : binding.bindingId;
+  const selected = await models.resolve(id, signal);
+  if (selected.id !== id || selected.providerBinding.bindingId !== binding.bindingId || selected.model !== request.model)
+    throw Error('thread_model_binding_changed');
+  return { ...request, providerBinding: selected.providerBinding };
 }
 
 export interface CleanAgentSettings {

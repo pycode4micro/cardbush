@@ -108,7 +108,8 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   const pageMessages = useMemo(() => journalMessages(pageEntries, sessionId), [pageEntries]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [draft, setDraft] = useState('');
   const draftRef = useRef(draft); draftRef.current = draft;
-  const [runtimeError, setRuntimeError] = useState('');
+  const [replyFailure, setReplyFailure] = useState<{ message: string; after?: string; dismissed?: boolean }>();
+  const runtimeError = replyFailure && !replyFailure.dismissed ? replyFailure.message : '';
   const [canRetry, setCanRetry] = useState(false);
   const [reportIssues, setReportIssues] = useState<NonNullable<ConversationJournalSnapshot['reportIssues']>>([]);
   const [submission, setSubmission] = useState<'send' | 'retry'>();
@@ -198,7 +199,20 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       setBusy(result.busy);
       setWorkingTasks(result.workingTasks ?? 0);
       setAssistantActivity(result.activity ?? (result.busy ? 'thinking' : result.workingTasks ? 'working' : 'idle'), result.expression, result.toolName, result.activeEvent);
-      setRuntimeError(result.error); setRetry(result.retry);
+      // Keep a failed reply at its journal position when later background reports arrive.
+      // Polling the same failure must also respect a local dismissal.
+      if (!result.error) setReplyFailure(undefined);
+      else {
+        const delta = result.entries.filter(isAssistantPageMessage);
+        const newInput = delta.some(entry => entry.role === 'user');
+        const previous = entriesRef.current;
+        setReplyFailure(current => {
+          if (!reset && !newInput && current?.message === result.error) return current;
+          const anchor = delta.at(-1) ?? (!reset ? previous.filter(isAssistantPageMessage).at(-1) : undefined);
+          return { message: result.error, after: anchor?.id };
+        });
+      }
+      setRetry(result.retry);
       setUserMessagePrediction(current => JSON.stringify(current) === JSON.stringify(result.userMessagePrediction) ? current : result.userMessagePrediction);
       setManagement(current => JSON.stringify(current) === JSON.stringify(result.management) ? current : result.management);
       setCanRetry(result.canRetry === true);
@@ -218,7 +232,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     return () => { closed = true; };
   }, [ready, capsule.surface, refresh]);
   useEffect(() => {
-    const reset = () => { sendingRequest.current = undefined; setSubmission(undefined); setSubmitted([]); setManagement(undefined); setCapsuleFiles([]); setDraft(''); setQuote(undefined); setReactions({}); closeMessageMenu(); setError(''); setRuntimeError(''); setRetry(null); setArriving(new Set()); void refresh().then(() => refresh()).catch(error => setError(String(error))); };
+    const reset = () => { sendingRequest.current = undefined; setSubmission(undefined); setSubmitted([]); setManagement(undefined); setCapsuleFiles([]); setDraft(''); setQuote(undefined); setReactions({}); closeMessageMenu(); setError(''); setReplyFailure(undefined); setRetry(null); setArriving(new Set()); void refresh().then(() => refresh()).catch(error => setError(String(error))); };
     window.addEventListener('cardbush:assistant-reset', reset);
     return () => window.removeEventListener('cardbush:assistant-reset', reset);
   }, [refresh, closeMessageMenu]);
@@ -271,7 +285,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     if (!failed) { setQuote(undefined); quoteRef.current = undefined; }
     sendingRequest.current = request;
     viewport.prepareSend();
-    setSubmission('send'); setError(''); setRuntimeError('');
+    setSubmission('send'); setError(''); setReplyFailure(undefined);
     let entry: ConversationEntry | undefined;
     try {
       const prior = failed?.entry ? failed : submittedRef.current.find(item => item.state === 'failed' && JSON.stringify(item.prompt) === JSON.stringify(text) && JSON.stringify(item.entry.replyTo) === JSON.stringify(replyTo));
@@ -329,7 +343,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
   };
   usePublishRegionConversation({ scope: localInspectorWorkspace('personal-assistant'), busy, error: error || runtimeError, messages: pageMessages, fill: setDraft, send }, active && !floating);
   const retryReply = async (reportId?: string) => {
-    if (!reportId) { viewport.prepareSend(); setError(''); setRuntimeError(''); }
+    if (!reportId) { viewport.prepareSend(); setError(''); setReplyFailure(undefined); }
     setSubmission('retry');
     try { await assistantBackend.retry(await prepareRef.current(), reportId); await refresh(); }
     catch (failure) {
@@ -389,6 +403,16 @@ export function AssistantView({ active, language, floating, prepare, observeActi
     {locator && <span key={locator.revision} ref={locatorRef} className="assistant-message-locator" aria-hidden="true"/>}
   </article></div>;
   };
+  const replyStatus = (error || runtimeError)
+    ? <RuntimeStatusBanner key={error || runtimeError} language={language} tone="error" message={assistantErrorText(error || runtimeError, language)}
+        actionLabel={!error && canRetry ? uiText(language)('assistantView.retryReply') : undefined}
+        onAction={!error && canRetry ? () => retryReply() : undefined}
+        onDismiss={() => {
+          if (error) setError('');
+          else setReplyFailure(current => current && { ...current, dismissed: true });
+        }}/>
+    : retry && <ConversationConnectionNotice language={language}
+        update={{ ...retry, sessionId, state: 'retrying', source: 'provider', reason: retry.code }}/>;
   const renderTimeline = (items: typeof timeline, quick = false) => {
     const reportRows = new Map<string | undefined, Array<{ key: string; at: string; issue: typeof reportIssues[number] }>>();
     for (const issue of [...reportIssues].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))) {
@@ -416,15 +440,20 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       const message = request ? uiText(language)('assistantView.reportForRequest', { request, status: issue.error }) : issue.error;
       return <div className="message-list-item assistant-message-row assistant-report-row" data-report-id={issue.id}>
         <RuntimeStatusBanner language={language} tone={issue.state === 'interrupted' ? 'notice' : 'error'} message={message}
+          summary={uiText(language)(issue.failureCategory === 'quota_exhausted' ? 'chatStatusViews.quotaUnavailable' : 'chatStatusViews.reportFailed')}
           actionLabel={!busy && !submitting ? uiText(language)(issue.failureCategory === 'quota_exhausted'
             ? 'assistantView.retryReportWithSelectedModel' : 'assistantView.retryReport') : undefined}
           onAction={!busy && !submitting ? () => retryReply(issue.id) : undefined}/>
       </div>;
     };
+    const anchor = !quick && !error && runtimeError && items.find(item => item.key === replyFailure?.after);
     return <>{rows.map(row => <Fragment key={row.key}>
       {separators.has(row.key) && <div className="assistant-time-separator"><time dateTime={row.at}>{assistantTimeLabel(row.at, language)}</time></div>}
       {'issue' in row ? renderReport(row.issue) : renderTimelineMessage(row.entry, quick)}
-    </Fragment>)}</>;
+      {row === anchor && replyStatus}
+    </Fragment>)}
+      {!quick && !anchor && replyStatus}
+    </>;
   };
   const typingBubble = replying && <div className="message-list-item assistant-message-row assistant-activity-row" data-message-role="status">
     <div className="assistant-typing-bubble" role="status" aria-label={uiText(language)('assistantView.replying')}>
@@ -459,12 +488,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
         const text = messageMenu.selection || assistantQuoteText(messageMenu.entry, language);
         closeMessageMenu(); void copyText(text).catch(() => setError(uiText(language)('assistantMessage.copyFailed')));
       }} onReact={reaction => void reactToMessage(messageMenu.entry.id, reactions[messageMenu.entry.id] === reaction ? null : reaction)}/>}
-    {(error || runtimeError) && <RuntimeStatusBanner language={language} tone="error" message={assistantErrorText(error || runtimeError, language)}
-      actionLabel={canRetry ? uiText(language)('assistantView.retryReply') : undefined} onAction={canRetry ? () => retryReply() : undefined}
-      onDismiss={() => { setError(''); setRuntimeError(''); }}/>}
     {eventNeedsResponse && <div className="assistant-event-response" role="status"><button type="button" onClick={() => setEventDialog({ eventId: activeEvent?.eventId })}>{uiText(language)('assistant.events.respond')}</button></div>}
-    {retry && !error && !runtimeError && <ConversationConnectionNotice language={language}
-      update={{ ...retry, sessionId, state: 'retrying', source: 'provider', reason: retry.code }}/>}
     <div className="assistant-body"><div className="assistant-chat chat-body" ref={chatBody}>
       <div className="chat-content-frame">
       <div className="assistant-messages message-list" ref={scroller} tabIndex={-1} role="log" aria-label={uiText(language)('assistantView.assistantConversation')}>
@@ -478,9 +502,10 @@ export function AssistantView({ active, language, floating, prepare, observeActi
         <div className="assistant-composer-dock composer-dock" ref={composerDock}>
           <ComposerPortalContext.Provider value={composerPortalTarget}>
           <QuickInputStatus language={language} messages={pageMessages} sending={busy || taskSummaries.some(task => !task.terminal && task.origin === 'subagent')}
-            submitting={submitting} error={error || runtimeError}
+            submitting={submitting} error={error || runtimeError} errorContent={replyStatus}
             recovery={retry ? { ...retry, sessionId, state: 'retrying', source: 'provider' } : null} sessionId={sessionId}>
             {renderTimeline(timeline.slice(-12), true)}
+            {!error && !runtimeError && replyStatus}
             {typingBubble}
           </QuickInputStatus>
           <AssistantComposer controls={composerControls} language={language} draft={draft} onDraftChange={setDraft}

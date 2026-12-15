@@ -298,16 +298,18 @@ test('interruption retains reported token usage without accepting a cancelled re
   const host = new InMemoryRuntimeHost({ provider: { async *stream(input, options) {
     calls++;
     options.onInputProjection?.({ format: 'guidance-fixture', transport: 'full', parameterDigests: {}, inputDigests: [`dispatch-${calls}`] });
-    yield event(input.requestId, 0, 'usage', { inputTokens: 100, outputTokens: calls === 1 ? 12 : 3 });
+    yield event(input.requestId, 0, 'usage', { inputTokens: 100, outputTokens: 1, cachedInputTokens: 40, cacheWriteTokens: calls === 1 ? 0 : 25 });
+    yield event(input.requestId, 1, 'usage', { outputTokens: calls === 1 ? 12 : 3 });
     if (calls === 1) await release.promise;
-    yield event(input.requestId, 1, 'text_delta', { delta: 'Answer' });
-    yield event(input.requestId, 2, 'response_completed', { finishReason: 'stop' });
+    yield event(input.requestId, 2, 'text_delta', { delta: 'Answer' });
+    yield event(input.requestId, 3, 'response_completed', { finishReason: 'stop' });
   } } });
   const running = host.runSessionTurn(request()); t.after(async () => { release.resolve(); await running; });
   await waitFor(() => calls === 1); await guide(host); await running;
   const history = await snapshot(host);
   assert.equal(history.turns[0].usage.inputTokens, 200); assert.equal(history.turns[0].usage.outputTokens, 15);
   assert.equal(facts(host).filter(e => e.kind === 'model_request_usage').length, 2);
+  assert.deepEqual(facts(host).filter(e => e.kind === 'model_request_usage').map(e => [e.payload.cachedInputTokens, e.payload.cacheWriteTokens]), [[40, 0], [40, 25]]);
   assert.deepEqual(facts(host).filter(e => e.kind === 'model_request_usage').map(e => e.payload.providerInputSequence),
     facts(host).filter(e => e.kind === 'provider_input_observed').map(e => e.sequence));
 });

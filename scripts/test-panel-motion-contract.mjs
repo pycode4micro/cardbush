@@ -48,7 +48,9 @@ assert.match(css, /--panel-motion-ease:/);
 assert.match(css, /\.soft-panel-hidden\s*\{/);
 assert.match(css, /\.sidebar\.soft-panel-hidden/);
 assert.match(css, /\.right-inspector\.soft-panel-hidden/);
-assert.match(css, /\.conversation-work-summary\.soft-panel-hidden/);
+const titleCss = read('src','features','chat','conversationTitle.css');
+const title = read('src','features','chat','ConversationTitle.tsx');
+assert.match(titleCss, /\.hover-preview\.conversation-summary-popup/);
 assert.match(css, /body\.sidebar-resizing \.sidebar[\s\S]*transition:\s*none/);
 assert.match(css, /body\.right-inspector-resizing \.right-inspector[\s\S]*transition:\s*none/);
 assert.match(css, /--conversation-pane-min-width:\s*340px/);
@@ -93,9 +95,11 @@ assert.match(
 assert.doesNotMatch(css, /--chat-track-width:\s*(787|672)px/);
 assert.match(
   css,
-  /\.error-banner,[\s\S]*?\.notice-banner\s*\{[\s\S]*?width:\s*min\(calc\(100% - 2 \* var\(--chat-inline-gutter\)\), var\(--chat-track-width\)\)/,
+  /\.notice-banner\s*\{[\s\S]*?width:\s*min\(calc\(100% - 2 \* var\(--chat-inline-gutter\)\), var\(--chat-track-width\)\)/,
   'Conversation notices must align with the shared chat track instead of using an independent width',
 );
+assert.match(css, /\.conversation-status\s*\{[^}]*width:\s*min\(100%, var\(--chat-track-width,/,
+  'Inline errors must align with the message track inside the transcript gutters');
 const sizingModule = ts.transpileModule(rightInspectorSizing, { compilerOptions: { module: ts.ModuleKind.ES2022 } }).outputText;
 const { fitInspectorSplit } = await import(`data:text/javascript;base64,${Buffer.from(sizingModule).toString('base64')}`);
 for (const available of [440, 692, 729, 1200]) {
@@ -113,7 +117,7 @@ assert.match(presence, /prefersReducedMotion\(\)/);
 assert.match(read('src', 'shared', 'motionPreference.ts'), /prefers-reduced-motion/);
 assert.match(app, /\(showChatRail \|\| projectsHost\) && <ChatSidebar showRail=\{showChatRail\}/);
 assert.match(app, /inspectorPresence\.mounted/);
-assert.match(app, /workSummaryPresence\.mounted/);
+assert.match(app, /summary=\{titleSummary\}/);
 assert.equal(
   (app.match(/className="right-inspector-tabs"/g) ?? []).length,
   1,
@@ -187,69 +191,38 @@ assert.doesNotMatch(
   /window\.innerWidth\s*<\s*1220[\s\S]{0,120}setSidebarCollapsed\(true\)/,
   'Opening or resizing the inspector must squeeze the chat stage without automatically hiding the left sidebar',
 );
-assert.match(app, /!showWorkSummary \|\| workSummaryDocked/);
-assert.match(app, /target\.closest\('\.conversation-work-summary'\)/);
-assert.match(app, /target\.closest\('\[data-work-summary-toggle\]'\)/);
-assert.match(app, /target\.closest\('\[data-inspector-toggle\]'\)/);
-assert.match(app, /target\.closest\('\.right-inspector'\)/);
-assert.match(app, /data-work-summary-toggle/);
+assert.match(title, /useHoverPreview\(!summary, \{ interactive: true \}\)/);
+assert.match(title, /data-work-summary-toggle/);
+assert.match(title, /aria-expanded=\{open\}/);
+assert.match(title, /keepOpenUntil=\{preview.keepOpenUntil\}/);
 assert.match(app, /data-inspector-toggle/);
-assert.match(
-  app,
-  /data-work-summary-toggle[\s\S]*?onClick=\{\(event\) => onToggleWorkSummary\(event\.currentTarget\)\}[\s\S]*?data-inspector-toggle[\s\S]*?onClick=\{\(\) => onToggleInspector\(\)\}/,
-  'The compact toolbar must place the summary before the far-right sidebar action',
-);
+assert.doesNotMatch(read('src','components','TopBar.tsx'), /data-work-summary-toggle|onToggleWorkSummary/);
 assert.doesNotMatch(
   app,
   /<span>\{language === 'zh' \? '(?:摘要|审查)'/,
   'Summary and review toolbar controls must remain icon-only',
 );
 assert.doesNotMatch(app, /onToggleTerminal|ConsoleDock|consoleMode|终端控制台|Terminal console/);
-assert.match(app, /--work-summary-anchor-right/);
-assert.match(app, /bodyBounds\.right - toggleBounds\.right/);
-assert.match(app, /onToggleWorkSummary\(event\.currentTarget\)/);
-assert.match(app, /setPaneCanDock\(bodyBounds\.width >= dockMinWidth\);[\s\S]*?if \(!toggle\) return;/);
-assert.match(app, /const workSummaryDocked = paneCanDock && !preview/);
-assert.match(app, /new ResizeObserver\(\(\) => updateWorkSummaryLayout\(\)\)/);
-assert.match(
-  app,
-  /const pinned = available && \(manualOpen \?\? paneCanDock\);[\s\S]*?const showWorkSummary = pinned \|\| preview;/,
-  'The work summary must stay visible independently of the external inspector',
-);
-assert.doesNotMatch(
-  app,
-  /const showWorkSummary = workSummaryVisible && !inspectorOpen|if \(inspectorOpen\) \{\s*onCloseInspector\(\)/,
-  'Opening the work summary must not close or be hidden by the external inspector',
-);
-assert.match(
-  app,
-  /const openChangeReview = useCallback\(\(filePath\?: string\) => \{\s*onOpenChangeReview\(filePath\);/,
-  'Opening review must preserve the independently visible work summary',
-);
+assert.match(app, /openWorkSummaryTab\(detail\);[\s\S]*?enterInspectorCover\(\)/);
+assert.match(app, /returnTo=\{taskWorkspace .*onClick: returnFromInspector/);
+assert.match(app, /conversation-return-tab[\s\S]*?onClick=\{returnTo.onClick\}/);
+assert.match(app, /inspectorControlsVisible && !taskPage && <InspectorCoverControls/);
+assert.match(summary, /onNavigate\?\.\(\); onOpenChangeReview\(\)/);
+assert.doesNotMatch(app, /workSummaryDocked|work-summary-content-inset/);
 assert.doesNotMatch(
   app,
   /inspectorSummaryOpen|setInspectorSummaryOpen|className="right-inspector-summary"/,
   'The inspector must not keep a duplicate change-count summary control',
 );
 assert.doesNotMatch(css, /\.right-inspector-summary\s*\{/);
-assert.match(
-  css,
-  /\.conversation-work-summary\s*\{[\s\S]*?right:\s*var\(--work-summary-anchor-right, 12px\);[\s\S]*?top:\s*8px/,
-  'Overlay placement stays anchored below the toolbar button',
-);
-assert.match(css, /\.chat-panel\.work-summary-docked \.conversation-work-summary\s*\{\s*right:\s*var\(--work-summary-dock-gutter\)/,
-  'The docked summary follows the pane edge independently of the toolbar button');
-assert.match(
-  css,
-  /\.work-summary-docked\.work-summary-visible \.chat-content-frame\s*\{[\s\S]*?--work-summary-content-inset:\s*calc\(var\(--work-summary-width\) \+ var\(--work-summary-dock-gutter\) \+ var\(--work-summary-reading-gap\)\)/,
-  'A docked summary must reserve its column without narrowing the scroll viewport',
-);
+assert.match(title, /placement="bottom-start"/, 'The summary must follow the caption without reserving a column');
+assert.match(title, /alignSelector="\.window-conversation-identity"/);
 assert.match(app, /const inspectorSplitPage = workspacePage \? undefined : splitPage\(section\);[\s\S]*?open: splitOpen, setOpen: setSplitOpen[\s\S]*?useInspectorTabs\(inspectorWorkspaceId, inspectorSplitPage\)/,
   'Inspector visibility belongs to its conversation workspace');
 assert.doesNotMatch(app, /sidebarPreviewWidth/);
 assert.match(app, /<SidebarResizer\b[^>]*language=\{language\}\s+width=\{sidebarWidth\}/);
 assert.match(sidebar, /soft-panel-motion/);
-assert.match(summary, /soft-panel-motion/);
+assert.match(title, /<HoverPreview/);
 assert.doesNotMatch(summary, /work-summary-history-turn|historyTurnPageSize/);
 assert.match(workSummaryInspector, /<AssistantLoopHistoryBlock/);
 assert.match(app, /<WorkSummaryInspector/);
@@ -272,8 +245,7 @@ assert.doesNotMatch(
   /work-summary-hidden\) \.composer-shadow-chat-host\s*\{\s*display:\s*none/,
   'Removing Shadow from the summary must not hide the standalone composer Shadow chat',
 );
-assert.match(css, /\.conversation-work-summary\s*\{[^}]*?width:\s*var\(--work-summary-width\)/);
-assert.match(css, /\.conversation-work-summary\s*\{[^}]*?border-radius:\s*14px/);
+assert.match(titleCss, /\.conversation-summary-popup\s*\{[^}]*?width: 388px;[^}]*?border-radius: 15px/);
 assert.match(sidebarResizer, /requestAnimationFrame/);
 assert.match(sidebarResizer, /writePreviewWidth\(latest\.scope, latest\.pendingWidth\)/);
 assert.match(sidebarResizer, /nextWidth < panelCollapseWidth/);
@@ -327,15 +299,7 @@ assert.equal(
 );
 assert.match(messageBubble, /key=\{segment\.id\}/);
 assert.doesNotMatch(messageBubble, /key=\{`\$\{segment\.id\}-\$\{index\}`\}/);
-assert.match(
-  css,
-  /\.work-summary-overlay \.conversation-work-summary\.soft-panel-hidden[\s\S]*?translateY\(-8px\)/,
-);
-assert.match(
-  css,
-  /\.conversation-work-summary\.soft-panel-hidden[\s\S]*?translateX\(14px\)/,
-  'Docked summary must keep the existing right-side exit motion',
-);
+assert.match(read('src','components','hover-preview.css'), /hover-preview-reveal/);
 assert.doesNotMatch(featureContent, /tool-install|tool-manager/);
 assert.doesNotMatch(css, /tool-install|tool-manager|tools-manager/);
 assert.match(theme, /\.app\.theme-dark select,[\s\S]*?color-scheme:\s*dark/);

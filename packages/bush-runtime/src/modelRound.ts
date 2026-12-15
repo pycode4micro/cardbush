@@ -23,6 +23,15 @@ export interface ModelRoundUsage {
   inputTokens?: number;
   outputTokens?: number;
   cachedInputTokens?: number;
+  cacheWriteTokens?: number;
+}
+
+// Providers can send partial cumulative snapshots. Never erase a counter when
+// a later event omits it, or sum two updates from the same dispatch.
+export function updateRoundUsage(usage: ModelRoundUsage, event: Extract<ModelEvent, { kind: 'usage' }>): void {
+  for (const key of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens'] as const) {
+    if (event[key] !== undefined) usage[key] = event[key];
+  }
 }
 
 export interface CompletedModelRound {
@@ -162,9 +171,7 @@ export async function executeModelRound(
         accumulator.accept(event);
         break;
       case "usage":
-        usage.inputTokens = event.inputTokens;
-        usage.outputTokens = event.outputTokens;
-        usage.cachedInputTokens = event.cachedInputTokens;
+        updateRoundUsage(usage, event);
         break;
       case "response_completed":
         completed = true;

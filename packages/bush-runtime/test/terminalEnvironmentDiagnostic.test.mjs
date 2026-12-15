@@ -4,6 +4,18 @@ import { inspectHostCommand, terminalEnvironmentDiagnostic } from '../dist/termi
 import { TerminalDiagnosticStream } from '../dist/terminalDiagnostics.js';
 import { projectTerminalResult, renderTerminalResult } from '../dist/toolResultText.js';
 
+test('terminal projections preserve automatic delivery, exact handles and truncation facts under pressure', () => {
+  const handle = 'terminal-' + 'a'.repeat(180);
+  const facts = { terminalSessionId: handle, task_id: handle, completion_notification: true,
+    completion_task_id: 'tool_task_terminal_123', state: 'running', stopRequested: true, stdoutTruncated: true, stderrTruncated: false };
+  const receipt = { ...facts, metadata: 'm'.repeat(10000), stdout: 's'.repeat(4000), stderr: '' };
+  for (const budget of [0, 1000]) {
+    const projected = projectTerminalResult(receipt, budget);
+    assert.deepEqual(JSON.parse(projected.split('\n\n')[0]), facts);
+    assert.ok(projected.length <= 1000);
+  }
+});
+
 const missing = { source: 'powershell', phase: 'command', category: 'ObjectNotFound', permissionDenied: false,
   exceptionType: 'System.Management.Automation.CommandNotFoundException', commandName: 'python' };
 const sandbox = { backend: 'windows-appcontainer', network: 'disabled', readableRoots: [], writableRoots: ['D:\\work'] };

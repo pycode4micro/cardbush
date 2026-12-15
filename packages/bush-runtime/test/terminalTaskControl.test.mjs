@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { ChildProcess } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,39 @@ function temporary(t) {
   t.after(() => { assert.equal(dirname(resolve(root)), resolve(tmpdir())); assert.ok(basename(root).startsWith('cardbush-terminal-control-')); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   return root;
 }
+
+test('an unconfirmed kill is bounded, remains observable and does not prevent stopping sibling terminals', { timeout: 15000 }, async t => {
+  const root = temporary(t), manager = new TerminalSessionManager();
+  const input = { ownerSessionId: 's', cwd: root, shell, yieldTimeMs: 1 };
+  const held = await manager.start({ ...input, command: command('setTimeout(()=>{},7000)') });
+  try {
+    const sibling = await manager.start({ ...input, command: command('setTimeout(()=>{},7100)') });
+    // Simulate an OS refusing just the first signal. Let real siblings terminate normally.
+    const kill = process.kill, killChild = ChildProcess.prototype.kill;
+    t.mock.method(process, 'kill', function(pid, signal) {
+      return pid === -held.pid ? false : kill.call(process, pid, signal);
+    });
+    t.mock.method(ChildProcess.prototype, 'kill', function(signal) {
+      return this.pid === held.pid ? false : killChild.call(this, signal);
+    });
+    await assert.rejects(manager.stopWithin(root), { code: 'terminal_stop_unconfirmed' });
+    const pending = manager.status('s', held.terminalSessionId);
+    assert.equal(pending.state, 'running');
+    assert.equal(pending.stopRequested, true);
+    assert.equal(manager.hasRunningWithin(root), true);
+    assert.throws(() => manager.status('s', sibling.terminalSessionId), { code: 'terminal_session_not_found' });
+    await assert.rejects(manager.write('s', { sessionId: held.terminalSessionId, chars: 'x', yieldTimeMs: 1 }),
+      { code: 'terminal_session_not_writable' });
+    t.mock.restoreAll();
+    const completion = manager.waitForCompletion('s', held.terminalSessionId);
+    assert.equal((await manager.stop('s', held.terminalSessionId)).state, 'stopped');
+    assert.equal((await completion).state, 'stopped');
+    assert.equal(manager.hasActiveProcesses(), false);
+  } finally {
+    t.mock.restoreAll();
+    await manager.close();
+  }
+});
 
 test('simultaneous identical starts create one process; ownership and later reruns remain independent', { timeout: 15000 }, async t => {
   const root = temporary(t), manager = new TerminalSessionManager();

@@ -597,11 +597,11 @@ export function useCardbushChat(
     }));
   }, []);
 
-  const clearConnectionRecovery = useCallback((sessionId: string) => {
+  const clearConnectionRecovery = useCallback((sessionId: string, failedOnly = false) => {
     const normalized = sessionId.trim();
     if (!normalized) return;
     setConnectionRecoveryByConversation((current) => {
-      if (!current[normalized]) return current;
+      if (!current[normalized] || (failedOnly && current[normalized].state !== 'failed')) return current;
       const next = { ...current };
       delete next[normalized];
       return next;
@@ -4339,8 +4339,10 @@ export function useCardbushChat(
 
   const clearError = useCallback(() => {
     setError(null);
-    clearSessionAttention(activeConversationIdRef.current, 'error');
-  }, [clearSessionAttention]);
+    const sessionId = activeConversationIdRef.current;
+    clearSessionAttention(sessionId, 'error');
+    clearConnectionRecovery(sessionId, true);
+  }, [clearSessionAttention, clearConnectionRecovery]);
   const clearNotice = useCallback(() => setNotice(null), []);
 
   return {

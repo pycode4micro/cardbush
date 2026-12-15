@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { returnedToolError } from '@cardbush/bush-protocol';
+import { returnedToolError, terminalCommandOutcome } from '@cardbush/bush-protocol';
 import { diagnosticExcerpt, DIAGNOSTIC_CHARS, projectFailure } from './toolResultProjection.js';
 import type { ToolHandlerContext } from './toolRegistry.js';
 import type { RemoteWorkspaceBridge } from './workspaceToolRouting.js';
@@ -11,7 +11,13 @@ import type { BackgroundToolJob } from './backgroundToolCalls.js';
 import type { TaskResultReference } from './taskResultDelivery.js';
 import { resolveExecutionFacts, toolFailureFacts } from './toolFailureFacts.js';
 
-type TerminalObservation = BackgroundToolJob & { reference: TaskResultReference; locator?: string };
+type TerminalObservation = BackgroundToolJob & { reference: TaskResultReference; locator?: string; readonly active: boolean };
+
+export function terminalTaskStatus(result: Record<string, unknown>): string {
+  const outcome = terminalCommandOutcome(result);
+  if (outcome === 'running' && result.stopRequested) return 'stopping';
+  return outcome === 'succeeded' ? 'completed' : outcome ?? 'unknown';
+}
 
 /** Active-turn subscriptions. A completion appends a new fact, never rewrites the start receipt. */
 export class TerminalCompletionNotifications {
@@ -31,7 +37,8 @@ export class TerminalCompletionNotifications {
     outer?.addEventListener('abort', cancel, { once: true });
     if (outer?.aborted) cancel();
     const reference = { sessionId: context.sessionId, taskId: id, attempt: context.turnId };
-    const job: TerminalObservation = { id, key, reference, controller, name: `terminal:${sessionId}`, status: 'running', attempts: 1, promise: undefined! };
+    const job: TerminalObservation = { id, key, reference, controller, name: `terminal:${sessionId}`, status: 'running', attempts: 1, promise: undefined!,
+      get active() { return this.status === 'running' && !controller.signal.aborted; } };
     this.jobs.set(id, job);
     const promise = (async (): Promise<JoinedSubagentResult['message']> => {
       try {
@@ -40,7 +47,7 @@ export class TerminalCompletionNotifications {
           ? await this.waitRemote(context.sessionId, sessionId, environment.workspaceDir!, controller.signal)
           : await this.terminals.waitForCompletion(context.sessionId, sessionId, controller.signal);
         controller.signal.throwIfAborted();
-        job.status = result.state === 'running' ? 'timeout' : result.exitCode === 0 ? 'completed' : 'failed';
+        job.status = result.state === 'running' ? 'timeout' : terminalTaskStatus(result);
         const rendered = renderTerminalResult(result) ?? JSON.stringify(result);
         const resultError = returnedToolError('terminal_exec', result);
         const execution = resultError && resolveExecutionFacts('returned', resultError,
@@ -72,6 +79,10 @@ export class TerminalCompletionNotifications {
   }
 
   list(session: string, turn: string) { return [...this.jobs.values()].filter(job => job.key === JSON.stringify([session, turn])); }
+
+  find(session: string, turn: string, terminalId: string) {
+    return this.list(session, turn).find(job => job.name === `terminal:${terminalId}`);
+  }
 
   endTurn(session: string, turn: string) {
     const key = JSON.stringify([session, turn]);

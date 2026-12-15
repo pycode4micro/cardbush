@@ -43,12 +43,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until("document.querySelectorAll('.markdown-table-scroll tbody tr').length === 5", 'screenshot table renders');
   for (const theme of ['theme-dark', 'theme-bright']) {
     await run(`viewTheme = ${JSON.stringify(theme)}; showTableFixture()`);
-    for (const [width, inset] of [[1200, 0], [980, 0], [900, 0], [780, 0], [520, 0], [360, 0], [1200, 340]]) {
-      await run(`tableWidth = ${width}; showTableFixture(); document.querySelector('.app').style.width = '${width}px';
-        document.querySelector('.chat-content-frame').style.setProperty('--work-summary-content-inset', '${inset}px');`);
+    for (const width of [1200, 980, 900, 860, 780, 520, 360]) {
+      await run(`tableWidth = ${width}; showTableFixture(); document.querySelector('.app').style.width = '${width}px';`);
       await pause(280);
       const box = await run('tableGeometry()');
-      const label = theme + ' / ' + width + 'px / inset ' + inset;
+      const label = theme + ' / ' + width + 'px';
       assert.ok(await run("(() => { const wrapper = document.querySelector('.markdown-table-scroll'); return getComputedStyle(wrapper.querySelector('table')).color === getComputedStyle(wrapper).color; })()"), label + ': table text inherits the readable theme color');
       assert.ok(box.overflow <= 1 && box.paneOverflow <= 1, label + ': all table columns fit without horizontal scrolling: ' + JSON.stringify(box));
       assert.ok(box.cellsOverflow.every(overflow => overflow <= 1), label + ': cell contents stay visible');
@@ -63,7 +62,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       assert.ok(box.rows.some(height => height > 48), label + ': longer explanations wrap across lines');
       assert.ok(Math.abs(box.table.left - box.prose.left) <= 1,
         label + ': a fitting table starts at the prose edge');
-      if (theme === 'theme-dark' && width === 1200 && !inset) {
+      if (theme === 'theme-dark' && width === 1200) {
         window.webContents.invalidate(); await pause(100);
         fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
         fs.writeFileSync(path.join(root, 'tmp', 'markdown-table-wrapped.png'), (await window.webContents.capturePage()).toPNG());
@@ -72,7 +71,6 @@ module.exports = async ({ run, until, pause, window, root }) => {
   }
   // Streaming uses the same table layout as the finished answer.
   await run(`tableWidth = 1200; document.querySelector('.app').style.width = '1200px';
-    document.querySelector('.chat-content-frame').style.setProperty('--work-summary-content-inset', '0px');
     showTableFixture({ messages: [{ ...tableMessage, status: 'streaming', metadata: {} }], sending: true, activeTurnId: 'table-turn' });`);
   await until("!!document.querySelector('.assistant-active-transcript .markdown-table-scroll')", 'streaming table');
   await pause(280);
@@ -139,5 +137,5 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until("document.querySelectorAll('.markdown-table-scroll tbody tr').length === 5", 'inspector table');
   assert.ok(await run("(() => { const table = document.querySelector('.markdown-table-scroll'); return table.scrollWidth <= table.clientWidth + 1; })()"), 'inspector wraps the same content');
   await run('renderView(null)');
-  console.log('Markdown table layout passed: fitting tables align with prose, dense tables expand only as needed, independent blocks, content changes, narrow/docked panes, streaming and bounded nested tables.');
+  console.log('Markdown table layout passed: fitting tables align with prose, dense tables expand only as needed, independent blocks, content changes, narrow/split panes, streaming and bounded nested tables.');
 };

@@ -35,14 +35,14 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
       action.right <= banner.right && text.getBoundingClientRect().right <= action.left && text.scrollWidth <= text.clientWidth+1;
   })()`;
   assert.ok(await read(reportFits), 'interrupted report aligns with the conversation track in a narrow window');
-  await click('.assistant-messages [data-report-id=stopped-b] button');
+  await click('.assistant-messages [data-report-id=stopped-b] .runtime-status-action');
   await until('fixture.retriedReport==="stopped-b"&&!document.querySelector("[data-report-id=stopped-b]")');
   await read(`fixture.reportIssues=[{id:'quota-b',messageIds:['time-2'],taskIds:['b'],state:'failed',failureCategory:'quota_exhausted',
     createdAt:timelineFixture[6].createdAt,error:'模型额度或计费不可用，任务结果已保留。切换可用模型或恢复额度后重试汇报。'}];void 0`);
   await until('document.querySelector(".assistant-messages [data-report-id=quota-b] [role=alert]")');
   assert.ok(await read(reportFits), 'quota report aligns with the conversation track in a narrow window');
-  assert.equal(await read('document.querySelector("[data-report-id=quota-b] button").textContent'), '用当前模型重试');
-  await click('.assistant-messages [data-report-id=quota-b] button');
+  assert.equal(await read('document.querySelector("[data-report-id=quota-b] .runtime-status-action").getAttribute("aria-label")'), '用当前模型重试');
+  await click('.assistant-messages [data-report-id=quota-b] .runtime-status-action');
   await until('fixture.retriedReport==="quota-b"&&!document.querySelector("[data-report-id=quota-b]")');
   for(const theme of ['dark','bright']){
     await read('fixture.theme('+JSON.stringify(theme)+');void 0');win.setSize(640,720);await pause(150);
@@ -51,6 +51,55 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
     assert.equal(await read('document.documentElement.scrollWidth<=innerWidth'),true);
     fs.writeFileSync(path.join(directory,'assistant-timestamps-'+theme+'.png'),(await win.webContents.capturePage()).toPNG());
   }
+  await read("fixture.runtimeError='网络异常 (UND_ERR_CONNECT_TIMEOUT)';void 0");
+  await until("document.querySelector('.assistant-messages .conversation-status.failed .conversation-status-summary')?.innerText.includes('连接超时')");
+  for (const theme of ['bright', 'dark']) {
+    await read('fixture.theme(' + JSON.stringify(theme) + ');void 0');
+    await pause(240);
+    const capsule = await read(`(() => {
+      const row = document.querySelector('.assistant-messages .conversation-status-line');
+      const pill = row.querySelector('.conversation-status-capsule');
+      const retry = pill.querySelector('.runtime-status-action');
+      const fg = getComputedStyle(pill).color, bg = getComputedStyle(pill).backgroundColor;
+      const rect = pill.getBoundingClientRect(), track = row.getBoundingClientRect();
+      return {
+        bg, fg, retryBg:getComputedStyle(retry).backgroundColor, retryFg:getComputedStyle(retry).color,
+        icon:getComputedStyle(pill.querySelector('.conversation-status-icon')).color,
+        retry:retry.getAttribute('aria-label'), iconButton:!!retry.querySelector('svg') && !retry.innerText.trim(),
+        rules:['::before','::after'].map(side=>parseFloat(getComputedStyle(row,side).width)),
+        fits:rect.width<track.width && row.scrollWidth<=row.clientWidth && rect.height<=30,
+        centered:Math.abs(rect.left+rect.right-track.left-track.right)<2,
+        crop:{x:Math.floor(track.left),y:Math.floor(rect.top-16),width:Math.round(track.width),height:62}
+      };
+    })()`);
+    const gray = level => 'rgb(' + [level,level,level].join(', ') + ')';
+    const [surface,ink,action] = theme === 'dark' ? [17,197,43] : [255,80,239];
+    assert.deepEqual([capsule.bg,capsule.fg,capsule.retryBg],[surface,ink,action].map(gray),
+      'the capsule and retry surface stay on the same side of the palette as the conversation');
+    assert.deepEqual([capsule.retryFg,capsule.icon],[capsule.fg,capsule.fg]);
+    assert.equal(capsule.retry,'重试回复');
+    assert.ok(capsule.iconButton && capsule.fits && capsule.centered && capsule.rules.every(width=>width>0),JSON.stringify(capsule));
+    fs.writeFileSync(path.join(directory,'error-capsule-'+theme+'.png'),(await win.webContents.capturePage(capsule.crop)).toPNG());
+  }
+  await read(`fixture.entries.push({...timelineFixture[5],id:'late-reply',createdAt:new Date(Date.parse(timelineFixture[6].createdAt)+1000).toISOString()});void 0`);
+  await until("document.querySelector('.assistant-messages [data-message-id=late-reply]')");
+  assert.deepEqual(await read(`(() => {
+    const row = document.querySelector('.assistant-messages .conversation-status.failed');
+    return [row.previousElementSibling.dataset.messageId, row.nextElementSibling.dataset.messageId,
+      row.scrollWidth <= row.clientWidth, row.getBoundingClientRect().height <= 30];
+  })()`), ['time-6', 'late-reply', true, true], 'a later background reply cannot move a failure to a different message');
+  await read("fixture.language('en');void 0");
+  await until("document.querySelector('.assistant-messages .conversation-status.failed .conversation-status-summary')?.innerText.includes('Connection timed out')");
+  await read("fixture.runtimeError='Long network error '+ 'x'.repeat(1500);void 0");
+  await until("document.querySelector('.assistant-messages .conversation-status-summary')?.textContent.includes('Long network error')");
+  assert.ok(await read(`(() => {
+    const line=document.querySelector('.assistant-messages .conversation-status-line');
+    const label=line.querySelector('.runtime-status-message');
+    const retry=line.querySelector('.runtime-status-action');
+    return line.scrollWidth<=line.clientWidth && label.scrollWidth>label.clientWidth &&
+      retry.getBoundingClientRect().width>=22 && retry.title===fixture.uiText('en')('assistantView.retryReply');
+  })()`), 'a long provider error truncates before the retry button');
+  await read("fixture.runtimeError='';fixture.language('zh');void 0");
   await read(`fixture.entries=Array.from({length:20},(_,i)=>({...timelineFixture[i%4],id:'recent-'+i,content:'连续消息 '+i,createdAt:new Date(Date.parse(timelineFixture[0].createdAt)+i*60000).toISOString()}));fixture.generation++;window.dispatchEvent(new Event('cardbush:assistant-reset'));void 0`);
   await until('document.querySelectorAll(".assistant-messages .assistant-message").length===20');
   assert.equal(await read('document.querySelectorAll(".assistant-messages .assistant-time-separator").length'),1);

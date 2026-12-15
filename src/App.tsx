@@ -1,3 +1,4 @@
+import { WindowBackTarget } from './features/navigation/WindowBackTarget';
 import { usePageEntrance } from './features/navigation/usePageEntrance';
 import type { SettingsPage } from './features/settings/settingsNavigation';
 import { ProfileCenter } from './features/profile/ProfileCenter';
@@ -792,6 +793,10 @@ function CardbushApp() {
     ? displayedInspectorTab.detail
     : null;
   const displayedInspectorTabs = inspectorTabs;
+  const currentTaskParent = conversationTitlebar === 'assistant' ? PERSONAL_ASSISTANT_SESSION : chat.activeConversationId;
+  const taskWorkspace = conversationTitlebar && inspectorCover && inspectorTabs.some(tab =>
+    (tab.kind === 'subagent' || tab.kind === 'team-run') && tab.detail.sessionId === currentTaskParent);
+  const taskPage = taskWorkspace && (displayedInspectorTab?.kind === 'subagent' || displayedInspectorTab?.kind === 'team-run');
   const activeInspectorTabIdentity = displayedInspectorTab?.id ?? '';
   const settingsVisible = settingsOpen && settingsReady;
   const inspectorVisible = inspectorOpen && !settingsVisible;
@@ -811,6 +816,7 @@ function CardbushApp() {
     removeInspectorTabs(closingIdentities, workspaceId);
     if (closingTabs.some((tab) => tab.kind === 'review')) setChangeReviewNotice('');
     setInspectorTabContextMenu(menu => workspaceId === inspectorWorkspaceId || menu && closingIdentities.has(menu.tabId) ? null : menu);
+    if (workspaceId === inspectorWorkspaceId && taskPage && closingIdentities.has(activeInspectorTabIdentity)) returnFromInspector();
     if (workspaceId === inspectorWorkspaceId && inspectorTabs.every(tab => closingIdentities.has(tab.id))) closeInspector();
   };
   const closeInspectorTab = (closingIdentity: string) => {
@@ -1934,7 +1940,22 @@ function CardbushApp() {
     : titleActivity && titleActivity.state !== 'idle' ? titleActivity.label : undefined;
   const chatTitle = conversationDisplayTitle(chat.activeConversation?.title ?? '') || uiText(language)('chatSidebar.newChat');
   const title = titlePage === 'assistant' ? assistantProfile.name : chatTitle;
-  const workSummaryAvailable = !inspectorControlsVisible;
+  const canObserveTasks = backendCapabilities.subagentObservability &&
+    backendCapabilities.subagentObservabilityProtocol === SUBAGENT_DISPATCH_EVENT_PROTOCOL;
+  const openTaskTab = (detail: WorkSummaryInspectorDetail) => {
+    if (detail.sessionId !== titleSessionId) return;
+    setQuickInputOpen(false);
+    openWorkSummaryTab(detail);
+    if (!inspectorCover) enterInspectorCover();
+  };
+  const titleSummary = conversationTitlebar === 'assistant' ? {
+    sessionId: PERSONAL_ASSISTANT_SESSION, messages: regionConversation?.messages ?? [], changeReports: [],
+    running: regionConversation?.busy, subagentObservabilityAvailable: canObserveTasks, teamAvailable: backendCapabilities.teamMode, onOpenTask: openTaskTab,
+  } : conversationTitlebar === 'chat' && viewingConversation && !chat.messagesLoading ? {
+    sessionId: chat.activeConversationId, messages: chat.activeMessages, changeReports: changeReportsByConversation[chat.activeConversationId] ?? [],
+    workspaceRoot: activeProjectDir, pathAliases: activeProjectPathAliases, running, activeTurnId: chat.activeTurnId,
+    onOpenChangeReview: () => openActiveConversationChangeReview(), subagentObservabilityAvailable: canObserveTasks, teamAvailable: backendCapabilities.teamMode, onOpenTask: openTaskTab,
+  } : undefined;
   const eventInbox = (sessionId: string) => <ConversationEventInbox key={sessionId} sessionId={sessionId} items={chat.unreadEventResults}
     language={language} requestedRunId={!settingsVisible && !workspacePage && requestedEvent?.sourceId === sessionId ? requestedEvent.runId : undefined}
     onLocated={clearRequestedEvent}/>;
@@ -2091,7 +2112,7 @@ function CardbushApp() {
         }}
         onError={error => { void showUiError(uiText(language)('app.actionFailed'), errorMessage(error)); }}
       >
-        <WindowConversationBar language={language} assistantName={assistantProfile.name} activeView={conversationTitlebar} viewingConversation={viewingConversation}
+        <WindowConversationBar language={language} assistantName={assistantProfile.name} activeView={conversationTitlebar} summary={titleSummary} viewingConversation={viewingConversation}
           conversation={{ id: titleSessionId, title, status: titleStatus, activity: titleActivity?.state }} open={openRecentConversation}/>
       </WindowFrame>
       {conversationSearch.open && <ConversationSearchDialog
@@ -2240,7 +2261,6 @@ function CardbushApp() {
             {section === 'chat' && (
               <ComposerPortalContext.Provider value={quickInputOpen ? quickInputTarget : null}>
               <ChatPanel
-                workSummaryAvailable={workSummaryAvailable}
                 browserTabs={composerBrowserTabs}
                 language={language}
                 theme={theme}
@@ -2268,11 +2288,7 @@ function CardbushApp() {
                 }
                 skills={chat.skills}
                 disabledSkillNames={disabledSkillNames}
-                subagentObservabilityAvailable={
-                  backendCapabilities.subagentObservability &&
-                  backendCapabilities.subagentObservabilityProtocol ===
-                    SUBAGENT_DISPATCH_EVENT_PROTOCOL
-                }
+                subagentObservabilityAvailable={canObserveTasks}
                 shadowAvailable={
                   section === 'chat' && backendCapabilities.shadowConversationActivation
                 }
@@ -2395,7 +2411,8 @@ function CardbushApp() {
               }`}>
                 {displayedInspectorTab && displayedInspectorTabs.length > 0 ? (
                   <>
-                    <InspectorTabStrip language={language} stripRef={inspectorTabsRef} onNewTab={openNewBrowserInspectorTab}>
+                    <InspectorTabStrip language={language} stripRef={inspectorTabsRef} onNewTab={openNewBrowserInspectorTab}
+                      returnTo={taskWorkspace ? { title, onClick: returnFromInspector } : undefined}>
                         {displayedInspectorTabs.map((tab) => {
                           const active = tab.id === activeInspectorTabIdentity;
                           const navigation = tab.kind === 'resource'
@@ -2438,6 +2455,7 @@ function CardbushApp() {
                                     ? <Clipboard size={13} aria-hidden="true" />
                                     : tab.kind === 'history'
                                       ? <Clock3 size={13} aria-hidden="true" />
+                                      : tab.kind === 'team-run' ? <UsersRound size={13} />
                                       : tab.kind === 'agent-definition'
                                         ? tab.detail.entity === 'employee' ? <Bot size={13} /> : <UsersRound size={13} />
                                       : tab.kind === 'subagent'
@@ -2661,7 +2679,7 @@ function CardbushApp() {
                             <ConversationInspectorOutlet id={tab.id} register={registerConversationInspectorOutlet} />
                           ) : tab.kind === 'shadow' ? (
                             <ShadowWindow embedded context={tab.context} />
-                          ) : tab.kind === 'history' || tab.kind === 'subagent' || tab.kind === 'agent-definition' ? (
+                          ) : tab.kind === 'history' || tab.kind === 'subagent' || tab.kind === 'team-run' || tab.kind === 'agent-definition' ? (
                             <WorkSummaryInspector
                               detail={tab.detail}
                               messages={tab.kind === 'history' ? [creationInspector, teamInspector].find(context => context?.sessionId === tab.detail.sessionId)?.messages ?? chat.messagesByConversation[tab.detail.sessionId] : undefined}
@@ -2742,7 +2760,8 @@ function CardbushApp() {
               </div>
             </aside>
           ) : null}
-          {!settingsVisible && inspectorControlsVisible && <InspectorCoverControls language={language} inputOpen={quickInputOpen}
+          {!settingsVisible && taskPage && <WindowBackTarget onBack={returnFromInspector}/>}
+          {!settingsVisible && inspectorControlsVisible && !taskPage && <InspectorCoverControls language={language} inputOpen={quickInputOpen}
             status={activeCreationInspector?.inputStatus}
             inert={(drawerLayout || inspectorCover) && !sidebarCollapsed} onTargetChange={setQuickInputTarget}
             onBack={returnFromInspector} ownsWindowBack={!workspacePage} onToggleInput={workspacePage ? undefined : () => {

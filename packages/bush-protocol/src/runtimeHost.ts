@@ -370,6 +370,7 @@ export const runtimeEventSchema = z.discriminatedUnion("kind", [
       inputTokens: z.number().int().nonnegative(),
       outputTokens: z.number().int().nonnegative().optional(),
       cachedInputTokens: z.number().int().nonnegative().optional(),
+      cacheWriteTokens: z.number().int().nonnegative().optional(),
       providerResponseId: z.string().min(1).optional(),
       preflightInputTokens: z.number().int().nonnegative().optional(),
       preflightMeasurement: z.enum(["provider", "fallback_estimate"]).optional(),

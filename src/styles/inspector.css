@@ -277,6 +277,13 @@ body.right-inspector-resizing .right-inspector-resizer {
   border-radius: 9px 9px 4px 4px;
 }
 
+.right-inspector-tab.conversation-return-tab {
+  flex: 0 1 clamp(40px, 16%, 180px);
+  min-width: 36px;
+}
+.conversation-return-tab .right-inspector-tab-select { color: var(--text-mid); }
+.conversation-return-tab .right-inspector-tab-select:hover { color: var(--text); }
+
 .right-inspector-tab:not(.active):not(:hover)::after {
   content: ''; position: absolute; right: 0; top: 9px; bottom: 9px; width: 1px; background: var(--border); pointer-events: none;
 }

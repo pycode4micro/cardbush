@@ -3,7 +3,7 @@ import { modelPluginSearchResult } from './pluginSearch.js';
 import { resultDelivery, type ResultDelivery, type TaskResultReference } from './taskResultDelivery.js';
 import { projectArchivedToolResult } from './archivedToolResultProjection.js';
 import { withFileSourceLocator } from './fileSourceReceipt.js';
-import { DEFAULT_TOOL_RESULT_MAX_CHARS } from './toolResultBudget.js';
+import { archivedResultBudget, DEFAULT_TOOL_RESULT_MAX_CHARS } from './toolResultBudget.js';
 import { diagnosticExcerpt, DIAGNOSTIC_CHARS, failurePreview, projectFailure } from './toolResultProjection.js';
 import { toolCallDisplay } from './toolDisplay.js';
 import { silentChildApproval } from './childApproval.js';
@@ -77,6 +77,7 @@ const TOOL_MESSAGE_OVERHEAD_TOKENS = 64;
 const MODEL_IMAGE_INPUT_ESTIMATED_TOKENS = 1_024;
 
 interface ModelToolResult {
+  previewBudget?: number;
   failure?: ReturnType<typeof projectFailure>;
   content: string;
   format: "json" | "text" | "mcp_discovery" | "archive_read";
@@ -421,7 +422,8 @@ export class RuntimeToolLoop {
         : { content: text, format: "text", appReference: appReferences[ordinal],
           ...(outcome.hookFeedback === undefined &&
               !imageObservations[ordinal]?.length && this.#registry.resolve(name)?.projectModelResult
-            ? { projectPreview: (maxChars: number) => this.#registry.projectModelResult(name, result, maxChars) } : {}) };
+            ? { previewBudget: this.#executionStore ? archivedResultBudget(name, result) : undefined,
+                projectPreview: (maxChars: number) => this.#registry.projectModelResult(name, result, maxChars) } : {}) };
     });
     const ingressBudget = Number.isInteger(input.modelContextIngressBudgetTokens) &&
         Number(input.modelContextIngressBudgetTokens) >= 0
@@ -622,7 +624,7 @@ function projectNativeToolResult(
   sessionId: string,
   turnId: string,
   toolCallId: string,
-  maxChars = DEFAULT_TOOL_RESULT_MAX_CHARS,
+  maxChars = result.previewBudget ?? DEFAULT_TOOL_RESULT_MAX_CHARS,
 ): string {
   const suffix = result.appReference ? `\n\n${result.appReference}` : '';
   const body = projectNativeToolResultBody(result, sessionId, turnId, toolCallId, Math.max(0, maxChars - suffix.length));

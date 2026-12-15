@@ -24,14 +24,20 @@ export type InspectorHistoryTab = {
 export type InspectorSubagentTab = {
   id: string; kind: 'subagent'; detail: Extract<WorkSummaryInspectorDetail, { kind: 'subagent-task' }>; title: string;
 };
+export type InspectorTeamRunTab = {
+  id: string; kind: 'team-run'; detail: Extract<WorkSummaryInspectorDetail, { kind: 'team-run' }>; title: string;
+};
 export type InspectorDefinitionTab = {
   id: string; kind: 'agent-definition'; detail: Extract<WorkSummaryInspectorDetail, { kind: 'agent-definition' }>; title: string;
 };
 export type InspectorConversationTab = { id: string; kind: 'conversation'; title: string };
 export type InspectorTab = InspectorResourceTab | InspectorReviewTab | InspectorShadowTab
-  | InspectorHistoryTab | InspectorSubagentTab | InspectorDefinitionTab | InspectorConversationTab | { id: string; kind: 'widgets' };
+  | InspectorHistoryTab | InspectorSubagentTab | InspectorTeamRunTab | InspectorDefinitionTab | InspectorConversationTab | { id: string; kind: 'widgets' };
 
-export function workSummaryInspectorTab(detail: WorkSummaryInspectorDetail, language: AppLanguage): InspectorHistoryTab | InspectorSubagentTab | InspectorDefinitionTab {
+export function workSummaryInspectorTab(detail: WorkSummaryInspectorDetail, language: AppLanguage): InspectorHistoryTab | InspectorSubagentTab | InspectorTeamRunTab | InspectorDefinitionTab {
+  if (detail.kind === 'team-run') return {
+    id: 'team-run:' + JSON.stringify([detail.sessionId, detail.runId]), kind: 'team-run', detail, title: detail.title,
+  };
   if (detail.kind === 'agent-definition') return {
     id: `definition:${detail.sessionId}:${detail.entity}:${detail.entityId}`, kind: 'agent-definition', detail,
     title: detail.title || detail.entityId,

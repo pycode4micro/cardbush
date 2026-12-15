@@ -17,6 +17,10 @@ const AgentDefinitionInspector = recoverableLazy('agent-definition',
   async () => ({ default: (await import('../team/AgentDefinitionInspector')).AgentDefinitionInspector }),
   (props, retry) => <DeferredModuleNotice language={props.language} retry={retry}/>);
 
+const TeamRunInspector = recoverableLazy('team-run',
+  async () => ({ default: (await import('../team/TeamRunInspector')).TeamRunInspector }),
+  (props, retry) => <DeferredModuleNotice language={props.language} retry={retry}/>);
+
 const emptyMessages: ChatMessage[] = [];
 
 export const WorkSummaryInspector = memo(function WorkSummaryInspector({ detail, messages = emptyMessages, language, active = true, conversationOptions }: {
@@ -29,6 +33,8 @@ export const WorkSummaryInspector = memo(function WorkSummaryInspector({ detail,
   return <Suspense fallback={<div className="deferred-module-notice" role="status">{uiText(language)('workSummaryInspector.loadingExecutionDetails')}</div>}>
     {detail.kind === 'turn-history'
       ? <TurnHistoryInspector detail={detail} messages={messages} language={language} active={active}/>
+      : detail.kind === 'team-run'
+        ? <TeamRunInspector key={detail.runId} detail={detail} language={language} active={active}/>
       : detail.kind === 'agent-definition'
         ? <AgentDefinitionInspector detail={detail} language={language} active={active}/>
         : <SubagentTaskInspector detail={detail} language={language} active={active} conversationOptions={conversationOptions}/>}

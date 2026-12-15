@@ -92,6 +92,9 @@ test('a truncated checkpoint retries its immutable source with unchanged convers
   const selected = request({ reasoningEffort: 'max' });
   const result = await fixture.host.runSessionTurn(selected);
   assert.equal(result.payload.status, 'completed');
+  assert.deepEqual(fixture.observed.map(input => input.metadata.runtimeMaintenance),
+    ['context_compaction', 'context_compaction', undefined], 'both checkpoint attempts are maintenance; the resumed round is generation');
+  assert.equal(selected.metadata.runtimeMaintenance, undefined);
   assert.deepEqual(fixture.observed.map(input => input.maxOutputTokens), [128000, 128000, 128000]);
   assert.deepEqual(fixture.observed.map(input => input.reasoningEffort), ['max', 'max', 'max']);
   assert.equal(selected.reasoningEffort, 'max'); assert.equal(selected.maxOutputTokens, 128000);

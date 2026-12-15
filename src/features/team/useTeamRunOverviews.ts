@@ -6,9 +6,9 @@ import { ConversationHostContext } from '../conversationHost';
 const empty: TeamRunOverview[] = [];
 const schema = teamRunOverviewSchema.array();
 
-export function useTeamRunOverviews(sessionId: string, enabled: boolean, activity: string) {
+export function useTeamRunOverviews(sessionId: string, enabled: boolean, activity: string, since?: string) {
   const host = useContext(ConversationHostContext);
-  const scope = JSON.stringify([host?.id, sessionId]);
+  const scope = JSON.stringify([host?.id, sessionId, since]);
   const [state, setState] = useState<{ scope: string; runs: TeamRunOverview[]; failed: boolean }>();
   useEffect(() => {
     if (!enabled || !sessionId || (host && !host.runtime)) return;
@@ -20,7 +20,7 @@ export function useTeamRunOverviews(sessionId: string, enabled: boolean, activit
         const runtime = conversationRuntime(host?.runtime);
         try {
           const runs = await runtime.client.command({ kind: TEAM_WORKFLOW_COMMAND,
-            payload: { action: 'run_overviews', session_id: sessionId } }, value => schema.parse(value), controller.signal);
+            payload: { action: 'run_overviews', session_id: sessionId, ...(since ? { since } : {}) } }, value => schema.parse(value), controller.signal);
           if (disposed) return;
           setState({ scope, runs, failed: false });
           if (runs.some(run => run.status === 'running')) timer = setTimeout(read, 2500);
@@ -31,7 +31,7 @@ export function useTeamRunOverviews(sessionId: string, enabled: boolean, activit
     }
     void read();
     return () => { disposed = true; clearTimeout(timer); controller.abort(); };
-  }, [sessionId, enabled, scope, host?.runtime, host?.id, activity]);
+  }, [sessionId, enabled, scope, host?.runtime, host?.id, activity, since]);
   return { runs: enabled && state?.scope === scope ? state.runs : empty,
     failed: enabled && state?.scope === scope && state.failed };
 }

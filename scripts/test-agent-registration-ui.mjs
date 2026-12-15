@@ -21,6 +21,7 @@ import {LoopExecutionPreviews} from '${local('src/features/tools/LoopExecutionPr
 import {WorkSummaryInspector} from '${local('src/features/chat/WorkSummaryInspector.tsx')}';
 import {workSummaryInspectorTab} from '${local('src/features/inspector/inspectorTabs.ts')}';
 import '${local('src/styles/theme.css')}';
+import '${local('src/features/chat/conversationTitle.css')}';
 import '${local('src/styles/app.css')}';
 window.reads=[]; window.taskReads=0; window.detailReads=0; window.disposals=0;
 window.roles=['策划','关键词分析师','编辑'].map((name,index)=>({revision:1,updatedAt:'2026-10-09',definition:{
@@ -50,8 +51,13 @@ window.client={command:async (command,decode)=>{
       createdAt:now,updatedAt:now,status:i===1?'paused':!window.finished?'running':'completed',
       nodes:team.definition.nodes.map((n,j)=>({id:n.id,name:roles[j].definition.name,dependsOn:n.depends_on,
         ...(j===0 && i===0?{taskId:memberTask.taskId,sessionId:memberTask.childSessionId}:{}),
-        ...(i===1 && j===1?{delivery:'blocked'}:{}),
+        ...(i===1 && j===1?{delivery:'blocked'}:i===1 && j===0?{delivery:'submitted'}:{}),
         status:i===0 && !window.finished?(j===2?'pending':'running'):i===1 && j===2?'pending':'completed'}))})));
+  }
+  if(command.kind==='runtime.team_workflow' && command.payload.action==='status'){
+    return decode({id:command.payload.run_id,teamId:'launch',teamRevision:1,parentSessionId:'parent',parentTurnId:'turn',
+      status:'running',input:'demo',createdAt:now,updatedAt:now,workflow:team.definition,agents:roles,
+      nodes:team.definition.nodes.map(n=>({id:n.id,status:'running'}))});
   }
   reads.push(command); if(window.blockRead) await new Promise(resolve=>window.releaseRead=resolve);
   if(command.payload.action!=='get') throw Error('Unexpected bulk read');
@@ -80,9 +86,9 @@ function Fixture(){
     openWorkSummary:detail=>{window.opened=detail; window.openedTab=workSummaryInspectorTab(detail,'zh');setOpened(detail);}}),[mode]);
   return <ConversationHostContext.Provider value={host}><div className="app theme-dark fixture-app">
     <main><h2>给我演示下 Team 功能</h2><p>员工注册与团队流程</p><LoopExecutionPreviews executions={executions} message={message} language={language} active={false}/>
-      <div className="chat-panel work-summary-requested fixture-summary"><ConversationWorkSummary messages={[message]} sessionId="parent" language={language}
+      <div className="chat-panel fixture-summary"><ConversationWorkSummary messages={[message]} sessionId="parent" language={language}
         changeReports={[]} onOpenChangeReview={()=>{}} subagentObservabilityAvailable={mode==='mixed'}/></div></main>
-    <aside className="fixture-inspector">{opened?.kind==='agent-definition' && <WorkSummaryInspector detail={opened} messages={[message]} language={language}/>}</aside>
+    <aside className="fixture-inspector">{(opened?.kind==='agent-definition'||opened?.kind==='team-run') && <WorkSummaryInspector detail={opened} messages={[message]} language={language}/>}</aside>
   </div></ConversationHostContext.Provider>;
 }
 root.render(<Fixture/>);

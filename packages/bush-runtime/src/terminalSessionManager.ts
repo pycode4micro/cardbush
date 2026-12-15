@@ -79,28 +79,31 @@ export class TerminalSessionManager {
   }
 
   hasActiveProcesses(): boolean {
-    return this.#starting.size > 0 || [...this.#sessions.values()].some(terminal => !terminal.closed);
+    return this.#starting.size > 0 || [...this.#sessions.values()].some(terminal => terminal.state === 'running');
   }
 
   hasRunningWithin(root: string): boolean {
     return [...this.#sessions.values()].some(terminal => terminal.state === "running" && isWithin(root, terminal.cwd));
   }
 
+  async #stopSessions(root?: string): Promise<void> {
+    // An unconfirmed stop must neither strand siblings nor release a live sandbox.
+    const results = await Promise.allSettled([...this.#sessions.values()]
+      .filter(terminal => terminal.state === 'running' && (root === undefined || isWithin(root, terminal.cwd)))
+      .map(terminal => this.stop(terminal.ownerSessionId, terminal.sessionId)));
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+
   async stopWithin(root: string): Promise<void> {
-    for (const terminal of [...this.#sessions.values()]) {
-      if (terminal.state === "running" && isWithin(root, terminal.cwd)) {
-        await this.stop(terminal.ownerSessionId, terminal.sessionId);
-      }
-    }
+    await this.#stopSessions(root);
     await this.#sandboxScopes.releaseWithin(root);
   }
 
   async close(): Promise<void> {
     this.#closing = true;
     await Promise.all(this.#starting.keys());
-    for (const terminal of [...this.#sessions.values()]) {
-      if (terminal.state === 'running') await this.stop(terminal.ownerSessionId, terminal.sessionId);
-    }
+    await this.#stopSessions();
     try { await this.#sandboxScopes.close(); }
     finally { await this.#windowsTerminalSupport.close(); }
   }
@@ -330,7 +333,7 @@ export class TerminalSessionManager {
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const terminal = this.#owned(ownerSessionId, input.sessionId);
-    if (terminal.state !== "running" || !terminal.child.stdin?.writable) {
+    if (terminal.state !== "running" || terminal.stopRequested || terminal.deadlineError || !terminal.child.stdin?.writable) {
       throw codedError("terminal_session_not_writable", `Terminal session ${input.sessionId} is not writable.`);
     }
     await new Promise<void>((resolvePromise, reject) => {
@@ -373,13 +376,12 @@ export class TerminalSessionManager {
 
   async #stopProcess(terminal: ManagedTerminalSession): Promise<void> {
     if (terminal.state !== 'running') return;
-    if (!terminal.deadlineError) {
+    if (!terminal.deadlineError && !terminal.closed) {
       terminal.stopRequested = true;
-      await terminateProcessTree(terminal);
+      terminal.guarded.stop();
     }
-    // `taskkill` completion and ChildProcess `exit` do not guarantee that the
-    // inherited stdio handles have closed. Wait for the bounded `close` fact so
-    // callers can safely reuse or delete the terminal working directory.
+    // The close handler awaits guard cleanup before publishing the final state.
+    // Awaiting the guard here first would leave a failed kill outside the timeout.
     await this.#waitForClose(terminal, 1_000);
     if (terminal.state === "running") {
       throw codedError("terminal_stop_unconfirmed", "The terminal has not confirmed exit. Its process and session remain tracked; wait or retry stopping it.");
@@ -577,15 +579,11 @@ function appendTerminalOutput(
 
 function terminalTiming(terminal: ManagedTerminalSession) {
   const observedAt = terminal.endedAt ?? Date.now();
-  return { phase: terminal.state === 'running' ? terminal.guarded.phase?.() ?? 'executing' : 'finished',
+  return { ...(terminal.stopRequested && terminal.state === 'running' ? { stopRequested: true } : {}),
+    phase: terminal.state === 'running' ? terminal.guarded.phase?.() ?? 'executing' : 'finished',
     startedAt: new Date(terminal.startedAt).toISOString(), durationMs: observedAt - terminal.startedAt,
     lastOutputAt: terminal.lastOutputAt ? new Date(terminal.lastOutputAt).toISOString() : null,
     outputIdleMs: observedAt - (terminal.lastOutputAt ?? terminal.startedAt) };
-}
-
-async function terminateProcessTree(terminal: ManagedTerminalSession): Promise<void> {
-  terminal.guarded.stop();
-  await terminal.guarded.complete();
 }
 
 function abortReason(signal: AbortSignal): Error {

@@ -63,6 +63,7 @@ export function childConversationSummaries(tasks: SubagentTaskSnapshot[]) {
       return activity > latest ? activity : latest;
     }, '');
     return { ...original, status: current.status, terminal: current.terminal,
+      requestPrompt: current.requestPrompt || original.requestPrompt,
       responsePrompt: current.responsePrompt, errorMessage: current.errorMessage, updatedAt,
       completedAt: current.completedAt, usage: current.usage, raw: current.raw };
   }).sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));

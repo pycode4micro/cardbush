@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ToolRegistry, registerWorkspaceTools, RuntimeToolLoop, ToolExecutionStore, InMemoryRuntimeEventLog } from '../dist/index.js';
+import { ToolRegistry, registerExtendedBuiltins, registerWorkspaceTools, RuntimeToolLoop, ToolExecutionStore, InMemoryRuntimeEventLog } from '../dist/index.js';
 import { TerminalCompletionNotifications } from '../dist/terminalCompletionNotifications.js';
 import { compactReceipt } from '../dist/recordedToolHandoff.js';
 
@@ -27,18 +27,64 @@ test('terminal receipts distinguish nonzero exit and diagnostics without rewriti
   }
 });
 
-async function projected(result, budget, count = 1) {
+async function projected(result, budget, count = 1, archive = true) {
   const defaults = new ToolRegistry(); registerWorkspaceTools(defaults);
   const registry = new ToolRegistry();
   registry.register({ ...defaults.resolve('terminal_exec'), authorize: () => ({ kind: 'allow' }), execute: () => result });
   const store = new ToolExecutionStore();
-  const loop = new RuntimeToolLoop({ registry, executionStore: store, eventLog: new InMemoryRuntimeEventLog(),
+  const loop = new RuntimeToolLoop({ registry, executionStore: archive ? store : undefined, eventLog: new InMemoryRuntimeEventLog(),
     identity: { requestId: 'r', sessionId: 's', turnId: 't' } });
   const calls = Array.from({ length: count }, (_, i) => ({ protocol: 'bush.tool_call.v1', id: `call-${i}`, name: 'terminal_exec',
     argumentsText: JSON.stringify({ command: 'fixture', cwd: process.cwd(), yield_time_ms: 1 }) }));
   const response = await loop.execute(calls, { round: 1, assistantMessageId: 'a', modelContextIngressBudgetTokens: budget });
   return { store, response, registry };
 }
+
+test('clean successful commands project at 8k with a retrievable original and intact Unicode boundaries', async () => {
+  for (const state of ['exited', 'completed']) {
+    const result = { terminalSessionId: 'done', state, exitCode: 0, stdout: 'HEAD' + '中文😀'.repeat(2600) + 'TAIL', stderr: '' };
+    const { store, response, registry } = await projected(result);
+    const text = response.messages[0].content;
+    const header = JSON.parse(text.split('\n\n')[0]);
+    assert.ok(text.length <= 8000 && text.length > 7900 && text.isWellFormed());
+    assert.match(text, /HEAD/); assert.match(text, /TAIL/);
+    assert.equal(header.locator, 'tool-result://s/t/call-0');
+    const original = store.get('s', 't', 'call-0');
+    assert.deepEqual(original.result, result);
+    assert.equal(header.originalChars, original.modelText.length);
+    registerExtendedBuiltins(registry, { readToolResultText: locator => {
+      assert.equal(locator, header.locator);
+      return original.modelText;
+    } });
+    const read = registry.resolve('read_archived_tool_result');
+    const page = await read.execute({ sessionId: 's', input: read.decodeInput({ locator: header.locator, max_chars: 16000 }) });
+    assert.equal(page.complete, true);
+    assert.equal(page.text, registry.renderModelResult('terminal_exec', result));
+    const shared = await projected(result, 7200, 2);
+    assert.ok(shared.response.messages.reduce((n, msg) => n + msg.content.length, 0) <= 7200);
+    for (const message of shared.response.messages) assert.match(message.content, /TAIL/);
+  }
+});
+
+test('an absent archive, pending output, or diagnostics retain the previous preview limit', async () => {
+  const result = { state: 'exited', exitCode: 0, stdout: 'x'.repeat(9500), stderr: '' };
+  for (const patch of [null, { state: 'running', exitCode: null }, { stderr: 'warning' }, { stderrTruncated: true },
+    { shellDiagnostic: { source: 'powershell', phase: 'command' } }, { commandStarted: false }]) {
+    const { response } = await projected({ ...result, ...patch }, undefined, 1, patch !== null);
+    assert.ok(response.messages[0].content.includes(result.stdout));
+    assert.doesNotMatch(response.messages[0].content, /"archived":true/);
+  }
+});
+
+test('a running handle survives a shared zero budget even with oversized environment diagnostics', async () => {
+  const identities = { task_id: 'terminal-1', terminalSessionId: 'terminal-1', completion_task_id: 'terminal-notification',
+    completion_notification: true, result_delivery: 'active_turn' };
+  const { response } = await projected({ ...identities, state: 'running', stdout: 'x'.repeat(2000), stderr: '',
+    environmentDiagnostic: { reason: 'y'.repeat(3000) } }, 0);
+  const [header, body] = response.messages[0].content.split('\n\n');
+  assert.equal(JSON.parse(header).archived, true);
+  assert.deepEqual(JSON.parse(body), { ...identities, state: 'running' });
+});
 
 test('12k terminal failure projects through live and history budgets with no lost phases or effects', async () => {
   const result = { state: 'exited', exitCode: 1, stdout: 'x'.repeat(12000), stderr: 'DIAGNOSTIC_END',

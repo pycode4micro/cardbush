@@ -16,14 +16,6 @@ body:is(.sidebar-resizing, .right-inspector-resizing, .change-review-resizing) *
   initial-value: 272px;
 }
 
-/* Animate the reading column and composer together while the native scroll
-   viewport keeps reaching the outer edge of the conversation pane. */
-@property --work-summary-content-inset {
-  syntax: '<length>';
-  inherits: true;
-  initial-value: 0px;
-}
-
 .compact-sidebar-backdrop { display: none; }
 
 .app {

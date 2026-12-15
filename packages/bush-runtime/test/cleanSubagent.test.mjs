@@ -96,6 +96,44 @@ test('explicit clean supplies the actual system and user messages without inheri
   assert.equal(child.metadata.agentRole, 'child');
 });
 
+test('clean continuation restores a missing provider before saving, and rejects a changed selection without running', async () => {
+  let saved, prepared = false;
+  const resolved = [];
+  const selection = { id: 'reviewer', model: 'review-model', providerBinding: { bindingId: 'binding', revision: '1' } };
+  let current = selection;
+  const f = fixture({
+    saveChildRequest: async request => { saved = structuredClone(request); },
+    loadChildRequest: async () => structuredClone(saved),
+    models: { list: async () => [current], resolve: async id => { resolved.push(id); return current; },
+      isPrepared: async binding => prepared && binding.revision === '2' },
+  });
+  const dispatch = args => invoke(f.registry, f.request, 'subagent', args);
+  await dispatch({ ...clean, allowed_tools: ['read_file'], settings: { model_id: 'reviewer', max_turns: 4 } });
+  const task_id = f.tasks.list(f.request.sessionId)[0].taskId;
+  const resume = () => dispatch({ task_id, prompt: 'continue' });
+  current = { ...selection, providerBinding: { bindingId: 'binding', revision: '2' } };
+  await resume();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].sessionId, f.requests[0].sessionId);
+  assert.deepEqual(f.requests[1].providerBinding, current.providerBinding);
+  assert.deepEqual(saved.providerBinding, current.providerBinding);
+  assert.deepEqual(saved.tools.map(tool => tool.name), ['read_file']);
+  assert.equal(saved.metadata.pluginAgentMaxTurns, 4);
+  prepared = true;
+  await resume();
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(resolved, ['reviewer', 'reviewer']);
+  prepared = false;
+  const lastSaved = saved;
+  for (const mismatch of [{ model: 'other' }, { id: 'other' }, { providerBinding: { bindingId: 'other', revision: '1' } }]) {
+    current = { ...selection, ...mismatch };
+    await resume();
+    assert.match(f.tasks.list(f.request.sessionId).at(-1).errorMessage, /thread_model_binding_changed/);
+    assert.equal(f.requests.length, 3);
+    assert.equal(saved, lastSaved);
+  }
+});
+
 test('clean parent selections reach the child model, generation, skills, limits and permission route', async () => {
   let resolved;
   const selected = { id: 'reviewer', model: 'review-model', providerBinding: { bindingId: 'reviewer', revision: '2' }, maxContextTokens: 64000, maxOutputTokens: 16000 };

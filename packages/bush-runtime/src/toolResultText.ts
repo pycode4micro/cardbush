@@ -39,18 +39,36 @@ export function renderTerminalResult(result: unknown): string | undefined {
     ...(environmentDiagnostic ? { environmentDiagnostic } : {}) }, ['stdout', 'stderr']);
 }
 
+/** An idle poll carries no new stream data. Keep the process and delivery facts;
+ * the native execution record still has the entire environment. */
+export function renderTerminalPoll(result: unknown): string | undefined {
+  const value = result as Record<string, unknown> | null;
+  if (value?.state !== 'running' || value.stdout !== '' || value.stderr !== '' ||
+      value.stdoutTruncated || value.stderrTruncated || value.errorCode || value.error ||
+      value.shellDiagnostic || value.environmentDiagnostic) return renderTerminalResult(result);
+  const { terminalSessionId, state, phase, stopRequested, durationMs, outputIdleMs,
+    task_id, completion_task_id, completion_notification, result_delivery } = value;
+  return JSON.stringify({ terminalSessionId, state, phase, stopRequested, durationMs, outputIdleMs,
+    new_output: false, task_id, completion_task_id, completion_notification, result_delivery });
+}
+
 /** Preserve process status and diagnostic tails under the final shared ingress
  * budget, including completion notifications. Full native output stays archived. */
 export function projectTerminalResult(result: unknown, maxChars: number): string | undefined {
   const full = renderTerminalResult(result);
   if (full === undefined || full.length <= maxChars) return full;
   const value = result as Record<string, unknown>;
-  const essentials: Record<string, unknown> = Object.fromEntries(['terminalSessionId', 'state', 'exitCode', 'signal', 'errorCode', 'nativeErrorCode', 'commandStarted', 'supervisorExitCode', 'sandboxPath', 'sandboxOperation', 'cwd', 'resolvedShell',
+  const essentials: Record<string, unknown> = Object.fromEntries(['state', 'phase', 'stopRequested', 'completion_notification', 'result_delivery',
+    'stdoutTruncated', 'stderrTruncated', 'exitCode', 'signal', 'errorCode', 'nativeErrorCode', 'commandStarted', 'supervisorExitCode', 'sandboxPath', 'sandboxOperation', 'cwd', 'resolvedShell',
     'taskMemoryBytes', 'totalMemoryBytes', 'peakMemoryBytes'].flatMap(key => {
     const item = value[key];
     return item === null || typeof item === 'number' || typeof item === 'string' || typeof item === 'boolean'
       ? [[key, typeof item === 'string' ? item.slice(0, key === 'sandboxPath' ? 1024 : 160) : item]] : [];
   }));
+  // These opaque handles are needed to observe the running command, even with no output budget.
+  for (const key of ['terminalSessionId', 'task_id', 'completion_task_id']) {
+    if (typeof value[key] === 'string') essentials[key] = value[key];
+  }
   const diagnostic = value.shellDiagnostic as Record<string, unknown> | undefined;
   if (diagnostic?.source === 'powershell') essentials.shellDiagnostic = {
     source: 'powershell', ...(typeof diagnostic.phase === 'string' && { phase: diagnosticExcerpt(diagnostic.phase, 160) }),
@@ -61,7 +79,15 @@ export function projectTerminalResult(result: unknown, maxChars: number): string
   const environmentDiagnostic = value.environmentDiagnostic ?? terminalEnvironmentDiagnostic(value);
   if (environmentDiagnostic) essentials.environmentDiagnostic = environmentDiagnostic;
   const notice = terminalNotice(value);
-  const minimum = JSON.stringify({ ...essentials, ...(notice ? { runtime_notice: notice } : {}) });
+  let minimum = JSON.stringify({ ...essentials, ...(notice ? { runtime_notice: notice } : {}) });
+  // The registry accepts at most 1024 characters at zero budget. Long environment
+  // metadata must not force the whole running receipt, including its handles, out.
+  if (minimum.length > 1024 && value.state === 'running' && maxChars < minimum.length) {
+    const { terminalSessionId, task_id, completion_task_id, completion_notification, result_delivery,
+      state, phase, stopRequested, stdoutTruncated, stderrTruncated } = essentials;
+    minimum = JSON.stringify({ terminalSessionId, task_id, completion_task_id, completion_notification, result_delivery,
+      state, phase, stopRequested, stdoutTruncated, stderrTruncated });
+  }
   if (maxChars <= minimum.length) return minimum;
   const fields = ['error', 'stderr', 'stdout'].filter(key => typeof value[key] === 'string' && (value[key] as string).length > 0);
   const fullMetadata = JSON.stringify({ ...Object.fromEntries(Object.entries(value).filter(([key]) => !fields.includes(key))),

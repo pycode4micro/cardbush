@@ -1,3 +1,4 @@
+import { dependencyColumns } from '../../shared/dependencyColumns';
 import { uiText } from '../../i18n';
 import { dump, load, JSON_SCHEMA } from 'js-yaml';
 
@@ -168,17 +169,7 @@ export function layoutNodes(nodes: MdNode[], flow = false): Map<string, MdPositi
       y: 120 + radius + Math.sin(index * Math.PI * 2 / nodes.length - Math.PI / 2) * radius,
     }));
   } else {
-    const levels = new Map<string, number>(), visiting = new Set<string>();
-    const depth = (node: MdNode): number => {
-      if (levels.has(node.id)) return levels.get(node.id)!;
-      if (visiting.has(node.id)) return 0;
-      visiting.add(node.id);
-      const dependencies = nodeDependencies(node).map(id => nodes.find(item => item.id === id)).filter((item): item is MdNode => Boolean(item));
-      const level = dependencies.length ? Math.max(...dependencies.map(depth)) + 1 : 0;
-      visiting.delete(node.id); levels.set(node.id, level); return level;
-    };
-    const groups = new Map<number, MdNode[]>();
-    nodes.forEach(node => { const level = depth(node); groups.set(level, [...groups.get(level) ?? [], node]); });
+    const groups = dependencyColumns(nodes, nodeDependencies);
     const rows = Math.max(1, ...[...groups.values()].map(group => group.length));
     for (const [level, group] of groups) group.forEach((node, row) => positions.set(node.id, {
       x: 80 + level * 280, y: 110 + (row + (rows - group.length) / 2) * 140,

@@ -42,7 +42,6 @@ import {
   normalizeActiveTurnTranscriptForDisplay,
   stabilizeAssistantTranscriptRows,
 } from '../chatMessages/transcript/messageProjection';
-import { useConversationWorkSummary } from './useConversationWorkSummary';
 import { ScrollBottomButton } from './ScrollBottomButton';
 import { useScrollBottomPresence } from '../../hooks/useScrollBottomPresence';
 import { useBatchedTranscript } from '../chatMessages/useBatchedTranscript';
@@ -80,7 +79,6 @@ import {
   saveConversationScrollPosition,
   type ConversationScrollPosition,
 } from './conversationScrollPosition';
-import { ConversationWorkSummary } from './ConversationWorkSummary';
 import { TurnRuntimeDetails } from './TurnRuntimeDetails';
 import {
   ComposerRuntimePreTest,
@@ -126,6 +124,7 @@ import {
   RuntimeStatusBanner,
   ConversationConnectionNotice,
 } from './ChatStatusViews';
+import { connectionSummary } from './ConversationStatusText';
 import { WorkspaceLocationButton } from '../ssh/WorkspaceLocationPicker';
 import { WelcomeComposer } from './WelcomeComposer';
 import { conversationDisplayTitle } from '../../shared/conversationTitle';
@@ -1846,18 +1845,10 @@ export function ChatPanel({
     ],
   );
 
-  const summaryAvailable = workSummaryAvailable && !embedded && !progressive && !loading && !showWelcome && renderMessages.length > 0;
-  const { showWorkSummary, workSummaryDocked, workSummaryAnchorRight, workSummaryPresence,
-    toggleWorkSummary, workSummaryHoverProps, workSummaryPanelProps, keepWorkSummaryOpenUntil } =
-    useConversationWorkSummary(chatBodyRef, activeConversationId, inspectorOpen, summaryAvailable);
-  const openChangeReview = useCallback((filePath?: string) => {
-    onOpenChangeReview(filePath);
-  }, [onOpenChangeReview]);
   const chatBodyStyle = {
     '--composer-dock-height': `${composerDockHeight}px`,
     '--quick-context-bottom-inset': `${quickContextBottomInset}px`,
     '--stream-status-height': `${streamStatusHeight}px`,
-    '--work-summary-anchor-right': `${workSummaryAnchorRight}px`,
   } as CSSProperties;
   const scrollBottomVisible = useScrollBottomPresence({
     scrollerRef: listScrollerRef, requestedVisible: showScrollBottom, scope: scrollPositionKey,
@@ -1960,6 +1951,17 @@ export function ChatPanel({
     );
   }
 
+  const failure = error || refreshError;
+  const failedConnection = connectionRecovery?.state === 'failed' ? connectionRecovery : undefined;
+  const failureNotice = failure && <RuntimeStatusBanner language={language} tone="error"
+    message={failure} summary={failedConnection && (connectionSummary(language, failedConnection.reason, failure)
+      ?? uiText(language)('chatStatusViews.connectionFailed'))}
+    actionLabel={uiText(language)('common.retry')}
+    onAction={async () => { await refreshBackendWithFeedback({ silent: false }); onClearError(); }}
+    onDismiss={() => { setRefreshError(''); onClearError(); }}/>;
+  const connectionNotice = connectionRecovery && connectionRecovery.state !== 'recovered' && !(failure && failedConnection)
+    && <ConversationConnectionNotice language={language} update={connectionRecovery}/>;
+
   return (
     <VoiceConversation disabled={readOnlyActions || inputReadOnly}
       target={{ agent: voiceAgent, environment: host?.environmentId ?? 'local', sessionId: runtimeSessionId, messages,
@@ -1969,15 +1971,13 @@ export function ChatPanel({
     {(!embedded || progressive) && <QuickInputStatus language={language} messages={renderMessages} sending={sending} stopping={stopping}
       expandOnError={progressive}
       submitting={submissionPending} waiting={hasInteraction} error={error || refreshError} recovery={connectionRecovery} queued={queuedMessageCount}
-      errorContent={progressive && (error || refreshError) ? <RuntimeStatusBanner language={language} tone="error" message={error || refreshError}
-        actionLabel={uiText(language)('common.retry')} onAction={async () => { await refreshBackendWithFeedback({ silent: false }); onClearError(); }}
-        onDismiss={() => { setRefreshError(''); onClearError(); }}/> : undefined}
+      errorContent={failureNotice}
       sessionId={activeConversationId} interaction={interactionContent ?? (pendingInteraction && <InteractionCard
         key={pendingInteraction.id} language={language} interaction={pendingInteraction} onReply={onReplyInteraction} onCancel={onCancelInteraction}/>)}>
       <MessageFileReferenceScope workspaceRoot={activeProjectDir} pathAliases={projectPathAliases}>
         {progressive && notice && <RuntimeStatusBanner language={language} tone="notice" message={notice} onDismiss={onClearNotice}/>}
         {renderMessages.slice(-12).map((message, index) => renderMessage(message, index, true))}
-        {connectionRecovery && connectionRecovery.state !== 'recovered' && <ConversationConnectionNotice language={language} update={connectionRecovery}/>}
+        {connectionNotice}
         {transcriptFooter}
       </MessageFileReferenceScope>
     </QuickInputStatus>}
@@ -1985,19 +1985,20 @@ export function ChatPanel({
       hidden={progressive}
       role={!embedded ? 'region' : undefined}
       aria-label={!embedded ? conversationDisplayTitle(title) : undefined}
-      className={`chat-panel${!embedded ? ' composer-layout-managed' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${!workSummaryPresence.mounted ? ' work-summary-hidden' : ' work-summary-requested'}${workSummaryPresence.visible ? ' work-summary-visible' : ''}${workSummaryDocked ? ' work-summary-docked' : ' work-summary-overlay'}${windowMaximized ? ' window-maximized' : ' window-restored'}`}
+      className={`chat-panel${!embedded ? ' composer-layout-managed' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${windowMaximized ? ' window-maximized' : ' window-restored'}`}
     >
       {!embedded && <TopBar
         title={title}
         language={language}
-        conversationContentAvailable={renderMessages.length > 0}
-        workSummaryVisible={showWorkSummary}
-        workSummaryHoverProps={workSummaryHoverProps}
+        summary={headerActionsTarget === undefined && workSummaryAvailable && !loading && !showWelcome ? {
+          sessionId: activeConversationId, messages: renderMessages, changeReports, workspaceRoot: activeProjectDir,
+          pathAliases: projectPathAliases, subagentObservabilityAvailable, running: sending, activeTurnId,
+          onOpenChangeReview: () => onOpenChangeReview(),
+        } : undefined}
         inspectorOpen={inspectorOpen}
         workspaceControl={headerActions}
         actionsTarget={headerActionsTarget}
         showActionTooltips={Boolean(headerActionsTarget)}
-        onToggleWorkSummary={summaryAvailable ? toggleWorkSummary : undefined}
         onToggleInspector={onToggleInspector}
       />}
       {notice && (
@@ -2006,22 +2007,6 @@ export function ChatPanel({
           tone="notice"
           message={notice}
           onDismiss={onClearNotice}
-        />
-      )}
-      {(error || refreshError) && (
-        <RuntimeStatusBanner
-          language={language}
-          tone="error"
-          message={error || refreshError}
-          actionLabel={uiText(language)('common.retry')}
-          onAction={async () => {
-            await refreshBackendWithFeedback({ silent: false });
-            onClearError();
-          }}
-          onDismiss={() => {
-            setRefreshError('');
-            onClearError();
-          }}
         />
       )}
       <div
@@ -2092,23 +2077,6 @@ export function ChatPanel({
               onConfigureModels={onConfigureModels}
               onCreateConversation={onCreateConversation}
             />, composerMount.container)}
-        {!loading && workSummaryPresence.mounted && (
-          <ConversationWorkSummary
-            language={language}
-            sessionId={activeConversationId}
-            messages={renderMessages}
-            changeReports={changeReports}
-            onOpenChangeReview={openChangeReview}
-            workspaceRoot={activeProjectDir}
-            pathAliases={projectPathAliases}
-            subagentObservabilityAvailable={subagentObservabilityAvailable}
-            softVisible={workSummaryPresence.visible}
-            running={sending}
-            activeTurnId={activeTurnId}
-            hoverProps={workSummaryPanelProps}
-            keepOpenUntil={keepWorkSummaryOpenUntil}
-          />
-        )}
         {!loading && !showWelcome && (
           <QuickContextRail
             language={language}
@@ -2122,11 +2090,16 @@ export function ChatPanel({
         )}
         <div className="chat-content-frame">
         {loading ? (
-          <BackendLoading language={language} history={historyLoading} />
+          <BackendLoading language={language} history={historyLoading}>
+            {failureNotice}
+            {connectionNotice}
+          </BackendLoading>
         ) : showWelcome ? (
           <WelcomeComposer workspaceControl={host ? welcomeWorkspaceControl : <WorkspaceLocationButton
             language={language} projects={availableProjects} root={selectedProjectDir}
             disabled={sending} onSelect={onWelcomeProjectChange} />}>
+            {failureNotice}
+            {connectionNotice}
             <div ref={composerMount.attach} />
           </WelcomeComposer>
         ) : (
@@ -2169,12 +2142,8 @@ export function ChatPanel({
                   </span>}
                 </div>}
                 {messageRows}
-                {connectionRecovery && connectionRecovery.state !== 'recovered' && (
-                  <ConversationConnectionNotice
-                    language={language}
-                    update={connectionRecovery}
-                  />
-                )}
+                {failureNotice}
+                {connectionNotice}
                 {transcriptFooter}
               </div>
             </MessageFileReferenceScope>

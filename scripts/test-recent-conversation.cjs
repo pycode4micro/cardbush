@@ -35,6 +35,8 @@ async function run() {
   const titlebarTest = process.argv.includes('--conversation-titlebars');
   const scrollInputTest = process.argv.includes('--scroll-input');
   let assistantActivity = 'idle';
+  const { taskFixture, verifyTaskTabs } = require('./helpers/title-task-tabs.cjs');
+  const finished = new Set();
   const assistantJournal = new ConversationJournal(path.join(root, 'runtime-state', 'conversation-journal'));
   for (const [id, role, source, visibility] of [
     ['assistant-question', 'user', 'page', 'conversation'],
@@ -45,6 +47,8 @@ async function run() {
     id, content: role === 'assistant' ? Array(90).fill(id).join('\n\n') : id, role, source, visibility, createdAt: new Date().toISOString(),
   });
   const sessionId = 'local-navigation-test';
+  const createdAt = new Date().toISOString();
+  if (titlebarTest) for (const parent of [sessionId, PERSONAL_ASSISTANT_SESSION]) store.ensureSession('child-' + parent, { title: '手柄适配' });
   store.ensureSession('local-empty', { title: 'Empty conversation' });
   store.ensureSession('local-earlier', { title: 'Earlier conversation' });
   const earlierStamp = new Date(Date.now() - 86400000).toISOString();
@@ -103,6 +107,15 @@ async function run() {
       const result = await handler(...args);
       responses++;
       const command = args[1]?.command;
+      if (titlebarTest && result?.ok) {
+        const payload = command?.payload;
+        const parent = payload?.parentSessionId;
+        if (parent === sessionId || parent === PERSONAL_ASSISTANT_SESSION) {
+          const { task } = taskFixture(parent, createdAt, finished.has(parent));
+          if (command.kind === 'runtime.list_subagent_tasks') return { ...result, result: [task] };
+          if (command.kind === 'runtime.get_subagent_task') return { ...result, result: task };
+        }
+      }
       if (titlebarTest && command?.kind === ASSISTANT_CONVERSATION_COMMAND && result?.ok &&
           ['read', 'activity'].includes(command.payload?.action)) {
         return { ...result, result: { ...result.result, activity: assistantActivity } };
@@ -111,6 +124,14 @@ async function run() {
     });
   };
   require(path.join(project, 'dist-electron/bootstrap.js'));
+  if (titlebarTest) {
+    const { DefinitionStore } = await import('../packages/bush-runtime/dist/definitionStore.js');
+    const { teamRunSchema } = await import('@cardbush/bush-protocol');
+    const runs = new DefinitionStore(value => teamRunSchema.parse(value), path.join(root, 'runtime-state', 'teams', 'runs'));
+    for (const parent of [sessionId, PERSONAL_ASSISTANT_SESSION]) {
+      await runs.put(taskFixture(parent, createdAt).run, 0);
+    }
+  }
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const wait = async (check, label) => {
     const deadline = Date.now() + 18000;
@@ -213,7 +234,7 @@ async function run() {
     app.exit(0);
     return;
   }
-  const summary = '.window-conversation-actions [data-work-summary-toggle]';
+  const summary = '.window-conversation-identity [data-work-summary-toggle]';
   const inspector = '.window-conversation-actions [data-inspector-toggle]';
   const titlebarFits = () => read(`(() => {
     const frame = document.querySelector('.window-frame');
@@ -224,9 +245,11 @@ async function run() {
     const native = frame.dataset.nativeControls === 'true';
     const area = native ? navigator.windowControlsOverlay?.getTitlebarAreaRect() : frame.getBoundingClientRect();
     const center = rect => rect.y + rect.height / 2;
+    // The CSS caption reserves at least 32 CSS px, even when zoom shrinks the native overlay.
+    const frameCenter = center(frame.getBoundingClientRect());
     return !!area?.width && name.width > 0 && summary.width >= 24 && name.right <= summary.left &&
       summary.right <= inspector.left && inspector.right <= area.right &&
-      Math.abs(center(summary) - center(area)) <= 2 && Math.abs(center(inspector) - center(area)) <= 2 &&
+      Math.abs(center(summary) - frameCenter) <= 2 && Math.abs(center(inspector) - frameCenter) <= 2 &&
       (!native || !frame.querySelector('.window-button'));
   })()`);
   if (titlebarTest) {
@@ -267,14 +290,20 @@ async function run() {
     await click('[data-nav-section=assistant]');
     await visible('.window-frame h1.window-conversation-name');
     await visible(summary); await visible(inspector);
-    await wait(async () => Math.abs((await chrome()).nativeArea[3] - 44) <= 1, 'Assistant caption height');
+    await wait(async () => Math.abs((await chrome()).nativeArea[3] - 32) <= 1, 'Assistant caption height');
     await expectSameChrome(homeChrome, 'Assistant');
     assert.equal(await read("!!document.querySelector('.assistant-view > .topbar')"), false);
     assert.equal(await read("document.querySelector('.window-conversation-status').textContent"), '');
     const sameSurface = () => read(`(() => {
       const bar = document.querySelector('.window-frame');
       const view = document.querySelector('.assistant-view');
-      return getComputedStyle(bar, '::before').backgroundColor === getComputedStyle(view).backgroundColor &&
+      const sample = document.createElement('span');
+      sample.style.background = 'var(--header-glass)';
+      bar.append(sample);
+      const glass = getComputedStyle(sample).backgroundColor;
+      sample.remove();
+      return getComputedStyle(bar, '::before').backgroundColor === glass &&
+        getComputedStyle(bar).getPropertyValue('--surface') === getComputedStyle(view).getPropertyValue('--surface') &&
         Math.abs(bar.getBoundingClientRect().bottom - view.getBoundingClientRect().top) <= 1;
     })()`);
     await wait(sameSurface, 'the title uses the conversation surface and meets the transcript');
@@ -285,10 +314,14 @@ async function run() {
       assert.match(await read(`document.querySelector('${status}').textContent`), label);
     }
     const checkActions = async panel => {
+      await verifyTaskTabs({ win, read, wait, click, visible, pause, summary, panel, root,
+        finish: () => finished.add(panel === '.assistant-view' ? PERSONAL_ASSISTANT_SESSION : sessionId) });
       await click(summary);
-      await visible(panel + ' .conversation-work-summary.soft-panel-visible');
+      await visible('.conversation-summary-popup .conversation-work-summary');
+      assert.equal(await read("document.querySelectorAll('.conversation-summary-popup .work-summary-section-title').length"), 4);
+      assert.equal(await read("document.querySelectorAll('.window-conversation-actions [data-work-summary-toggle]').length"), 0);
       await click(summary);
-      await wait(() => read(`!document.querySelector('${panel} .conversation-work-summary')`), 'summary closed');
+      await wait(() => read(`!document.querySelector('.conversation-work-summary')`), 'summary closed');
       await click(inspector);
       await visible('.right-inspector');
       await visible(inspector + '[aria-expanded=true]');
@@ -319,10 +352,10 @@ async function run() {
     await visible('[data-message-id="turn-45-0"]');
     assert.equal(await read("document.querySelector('.window-conversation-name').textContent"), '设计评审记录');
     assert.equal(await read("document.querySelector('.window-conversation-status').textContent"), '');
-    assert.equal(await read("!!document.querySelector('.main-stage > .chat-panel > .topbar')"), false);
-    await wait(async () => Math.abs((await chrome()).nativeArea[3] - 44) <= 1, 'ordinary conversation caption height');
+    assert.equal(await read("!!document.querySelector('.main-stage .chat-panel[role=region] > .topbar')"), false);
+    await wait(async () => Math.abs((await chrome()).nativeArea[3] - 32) <= 1, 'ordinary conversation caption height');
     await expectSameChrome(homeChrome, 'Conversation');
-    await checkActions('.main-stage > .chat-panel');
+    await checkActions('.main-stage .chat-panel:has([data-message-id="turn-45-0"])');
     await checkWidths();
     fs.writeFileSync(path.join(root, 'conversation-titlebar.png'), (await win.webContents.capturePage()).toPNG());
     await restoreHomeWidth();
@@ -732,11 +765,11 @@ async function run() {
   const summaryPoint = await read(`(() => {const r=document.querySelector('${summary}').getBoundingClientRect();
     return {x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};})()`);
   move(summaryPoint);
-  const preview = '.chat-body > .conversation-work-summary';
-  await visible(preview+'.soft-panel-visible');
+  const preview = '.conversation-summary-popup .conversation-work-summary';
+  await visible(preview);
   await wait(()=>read(`!document.querySelector('${preview}')?.getAnimations().length`),'work summary reveal settles');
   const previewPoint = await read(`(() => {
-    const el=document.querySelector('${preview}'), r=el.getBoundingClientRect(), panel=el.closest('.chat-body').getBoundingClientRect();
+    const el=document.querySelector('${preview}'), r=el.getBoundingClientRect(), panel=document.body.getBoundingClientRect();
     const y=Math.round(r.top+25);
     return {x:Math.round(r.x+r.width/2), y, rect:r.toJSON(), panel:panel.toJSON(),
       hits:[r.left+4,r.right-4].map(x=>document.elementFromPoint(x,y)?.className), fits:r.left>=panel.left && r.right<=panel.right && r.bottom<=panel.bottom &&
@@ -745,6 +778,7 @@ async function run() {
   assert.ok(previewPoint.fits, 'the summary is visible and reachable inside the conversation: '+JSON.stringify(previewPoint));
   move({x:previewPoint.x,y:previewPoint.y}); await pause(440);
   await visible(preview);
+  await toggleTool(summary); await wait(() => read("!document.querySelector('.conversation-work-summary')"), 'close from title');
   await toggleTool(summary); await visible('.conversation-work-summary');
   await toggleTool(summary); await wait(() => read("!document.querySelector('.conversation-work-summary')"), 'summary closes from the same group');
   await toggleTool(inspector); await visible('.right-inspector');
@@ -764,7 +798,7 @@ async function run() {
     await wait(toolbarFits, 'chat controls fit at ' + width + ' pixels');
   }
   const checkChatMargins = async (label, selector) => {
-    const chat = '.main-stage > .chat-panel[role=region]';
+    const chat = '.main-stage .chat-panel[role=region]';
     await visible(chat + ' .composer-surface');
     await wait(() => read("document.querySelector('.sidebar').getAnimations().every(animation => animation.playState !== 'running')"), 'sidebar settles');
     const sample = () => read(`(() => {
@@ -803,8 +837,8 @@ async function run() {
   assert.equal(await titleStatus(), null, 'an idle Assistant only shows its name');
   await visible(summary);
   assert.deepEqual(await read("Array.from(document.querySelectorAll('.window-conversation-actions button'), button => [button.hasAttribute('data-work-summary-toggle'),button.hasAttribute('data-inspector-toggle')])"),
-    [[true,false],[false,true]], 'Assistant toolbar offers work summary and inspector only');
-  await toggleTool(summary); await visible('.assistant-view .conversation-work-summary');
+    [[false,true]], 'Assistant keeps only inspector in the action group');
+  await toggleTool(summary); await visible('.conversation-summary-popup .conversation-work-summary');
   await toggleTool(summary);
   await toggleTool(inspector); await visible('.right-inspector'); await toggleTool(inspector);
   await read("document.querySelector('[data-nav-section=assistant]').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:72, clientY:120}));void 0");

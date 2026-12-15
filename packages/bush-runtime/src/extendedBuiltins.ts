@@ -117,24 +117,38 @@ function registerArchivedToolResult(
   });
 }
 
+// Bind every local source before admission, including relative paths. Only remote
+// URLs and inline image bytes may bypass workspace path resolution and pinning.
+function localImagePath(input: Record<string, unknown>): string | undefined {
+  const url = requiredText(input.url, "url");
+  if (/^(?:https?:\/\/|data:image\/)/i.test(url)) return undefined;
+  if (!isAbsolute(url) && /^[a-z][a-z\d+.-]*:/i.test(url)) throw new Error("Unsupported image URL scheme.");
+  return url;
+}
+
 function registerImageInput(registry: ToolRegistry, images: ModelImageStore) {
   registry.register(bindWorkspaceFileAuthorization<Record<string, unknown>>({
-    definition: { name: "inject_image_input", description: "Queue a validated local image path, http(s) URL, or base64 data image for the next model round. Local and data images become immutable observations (up to 4 megapixels, 4096px edge and 1 MB). Images within these limits are kept unchanged; graphics try lossless encoding before lossy compression. Original files and UI previews are preserved. For small text, charts or precise visual inspection, use detail: high and crop the relevant area from the original source, or set original: true to retain full-resolution pixels (9 MB limit). Reopening a saved model observation cannot recover discarded pixels. Remote URLs are passed to the provider. detail controls model vision detail, not file compression.", inputSchema: objectSchema(["url"], { url: { type: "string" }, label: { type: "string" }, caption: { type: "string" }, detail: { type: "string", enum: ["auto", "low", "high"] }, original: { type: "boolean", default: false } }) },
+    definition: { name: "inject_image_input", description: "Queue a workspace-relative or absolute local image path, http(s) URL, or base64 data image for the next model round. Local and data images become immutable observations (up to 4 megapixels, 4096px edge and 1 MB). Images within these limits are kept unchanged; graphics try lossless encoding before lossy compression. Original files and UI previews are preserved. For small text, charts or precise visual inspection, use detail: high and crop the relevant area from the original source, or set original: true to retain full-resolution pixels (9 MB limit). Reopening a saved model observation cannot recover discarded pixels. Remote URLs are passed to the provider. detail controls model vision detail, not file compression.", inputSchema: objectSchema(["url"], { url: { type: "string" }, label: { type: "string" }, caption: { type: "string" }, detail: { type: "string", enum: ["auto", "low", "high"] }, original: { type: "boolean", default: false } }) },
     manifest: manifest("image.inject", false, "session"), parallelSafe: false,
     decodeInput: object,
     authorize: async (context) => {
-      const url = requiredText(context.input.url, "url");
-      return isAbsolute(url) ? authorizePath('read')({ ...context, input: { path: url } }) : { kind: "allow" };
+      const path = localImagePath(context.input);
+      return path ? authorizePath('read')({ ...context, input: { path } }) : { kind: "allow" };
     },
     execute: async (context) => {
       const url = requiredText(context.input.url, "url");
-      if (!isAbsolute(url) && !/^https?:\/\//i.test(url) && !/^data:image\//i.test(url)) throw new Error("url must be an absolute path, http(s) URL, or data image.");
       const modelInputUrl = await images.snapshot(url, context.signal, { original: context.input.original === true });
       return success(context, { queued: true }, isAbsolute(url) ? [url] : [], ["image_input"], [{ artifact_id: `image_${randomUUID()}`, type: "image", ...(isAbsolute(url) ? { path: url } : { uri: url }), display: "inline", metadata: { model_input: true, model_input_url: modelInputUrl, detail: text(context.input.detail) || "auto" } }]);
     },
   }, undefined, {
-    paths: input => typeof input.url === 'string' && isAbsolute(input.url) ? [input.url] : [],
-    resolve: (input, canonical) => typeof input.url === 'string' && isAbsolute(input.url) ? { ...input, url: canonical(input.url) } : input,
+    paths: input => {
+      const path = localImagePath(input);
+      return path ? [path] : [];
+    },
+    resolve: (input, canonical) => {
+      const path = localImagePath(input);
+      return path ? { ...input, url: canonical(path) } : input;
+    },
   }));
 }
 

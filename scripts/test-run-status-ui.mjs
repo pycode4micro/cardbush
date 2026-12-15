@@ -46,12 +46,12 @@ window.renderFixture = (active, phase = 'mixed', language = 'zh') => {
 };
 window.unmountFixture = () => root.unmount();
 let failureRoot;
-window.renderFailure = language => {
+window.renderFailure = (language, { readOnlyActions = false, sending = false } = {}) => {
  failureRoot ??= createRoot(document.getElementById('root'));
  const no = async () => {};
  failureRoot.render(<div className="app theme-dark" style={{minWidth:0,width:'100%',padding:24,boxSizing:'border-box'}}>
-  <MessageBubble message={{id:'failure',role:'assistant',content:'',status:'failed',metadata:{stop_reason:'invalid_request_error',stop_details:{status:400,message:'400 Tool names must be unique.'}}}}
-   language={language} sending={false} activeTurnId="" activeAssistantMessageId="" onRegenerate={no} onEditUserMessage={no} onRetryGuidance={no} onRevertChangeReport={no}/>
+  <MessageBubble message={{id:'failure',turnId:'retry-turn',role:'assistant',content:'',status:'failed',metadata:{stop_reason:'invalid_request_error',stop_details:{status:400,message:'400 Tool names must be unique.'}}}}
+   language={language} readOnlyActions={readOnlyActions} sending={sending} activeTurnId="" activeAssistantMessageId="" onRegenerate={async message => {window.retryTurn=message.turnId}} onEditUserMessage={no} onRetryGuidance={no} onRevertChangeReport={no}/>
  </div>);
 };
 window.renderPlan = (reason, status = 'completed', theme = 'theme-dark') => {

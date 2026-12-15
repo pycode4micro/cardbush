@@ -1,4 +1,5 @@
 import { readSourceFile } from './helpers/read-source-file.cjs';
+import { uiText } from '@cardbush/platform/i18n';
 import { readAppViewSources } from './helpers/app-view-sources.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -56,12 +57,18 @@ assert.equal(
 );
 
 assert.match(app, /<ConversationConnectionNotice/);
-assert.match(app, /连接异常，正在恢复/);
-assert.match(app, /连接已建立，正在同步运行状态/);
-assert.match(app, /正在重试/);
-assert.match(app, /\[retryStatus, update\.message \|\| update\.reason, keepTrying\]/);
+for (const [key, expected] of [
+  ['connectionInterruptedRecovering', /连接异常，正在恢复/],
+  ['connectedSynchronizingTheRunningTurn', /连接已建立，正在同步运行状态/],
+  ['retrying', /正在重试/],
+  ['willKeepRetryingUseStopToCancel', /将持续重试，可点击停止/],
+]) {
+  assert.ok(app.includes('chatStatusViews.' + key));
+  assert.match(uiText('zh')('chatStatusViews.' + key), expected);
+}
+assert.match(app, /\[title, retryStatus\]/);
+assert.match(app, /\[diagnostic, update\.message \|\| update\.reason, keepTrying\]/);
 assert.match(app, /update\.maxAttempts === null/);
-assert.match(app, /将持续重试，可点击停止/);
 assert.match(app, /window\.clearInterval\(timer\)/);
 assert.doesNotMatch(app, />连接已恢复</);
 assert.match(styles, /\.conversation-connection-notice\s*\{/);
@@ -74,9 +81,9 @@ assert.ok(consumerNode);
 const consumerSource = ts.transpileModule(consumerNode.getText(sourceFile), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
-const consumeEvents = new Function('runtimeThinkingEvent', 'assistantStreamChunk', 'toolLifecycle', 'conversationInteractions',
+const consumeEvents = new Function('runtimeThinkingEvent', 'assistantStreamChunk', 'toolLifecycle', 'conversationInteractions', 'publishFileEditEvent', 'publishModelActivity',
   consumerSource + '\nreturn consumeRuntimeEvents;'
-)((event, phase) => ({ phase }), event => ({ messageId: event.payload.messageId }), event => event, runtime => runtime.interactions);
+)((event, phase) => ({ phase }), event => ({ messageId: event.payload.messageId }), event => event, runtime => runtime.interactions, () => {}, () => {});
 const replay = async kinds => {
   const states = [], deltas = [];
   const events = kinds.map((kind, index) => ({

@@ -1,0 +1,158 @@
+.window-conversation-identity[data-summary=true] {
+  position: relative;
+  -webkit-app-region: no-drag;
+}
+
+.conversation-summary-trigger {
+  flex: none;
+  margin-inline-start: 6px;
+  padding: 5px 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  border: none;
+  color: var(--text-mid);
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+/* Keep one hit area for the caption, status and disclosure. */
+.conversation-summary-trigger::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.conversation-summary-trigger .window-conversation-status:has(> span) { margin-inline-start: 0; }
+.conversation-summary-trigger svg { width: 14px; height: 14px; }
+.conversation-summary-trigger[aria-expanded=true] svg { transform: rotate(180deg); }
+.conversation-summary-trigger:is(:hover, :focus-visible, [aria-expanded=true]) {
+  background: var(--chrome-control-hover, var(--hover));
+  color: var(--text);
+}
+
+.hover-preview.conversation-summary-popup {
+  width: 388px;
+  padding: 0;
+  border-radius: 15px;
+  border-color: color-mix(in srgb, var(--text) 12%, transparent);
+  background: var(--surface-raised);
+  -webkit-app-region: no-drag;
+}
+
+.conversation-summary-popup .conversation-work-summary {
+  max-height: inherit;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: inherit;
+  color: var(--text);
+}
+
+.conversation-work-summary .work-summary-overview { outline: none; padding: 5px 14px; }
+.conversation-work-summary .work-summary-section-title { padding-inline: 0; }
+.conversation-work-summary .work-summary-section-title > h3 {
+  flex: none;
+  font-size: var(--work-summary-content-font-size);
+  color: var(--text);
+}
+.conversation-work-summary .work-summary-section-title > :is(.work-summary-execution-states, .work-summary-empty) {
+  margin: 0 0 0 auto;
+  justify-content: flex-end;
+  color: var(--text-mid);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
+
+.summary-thread-list, .summary-team-run {
+  --summary-edge: color-mix(in srgb, var(--text) 25%, transparent);
+  font-size: var(--work-summary-content-font-size);
+}
+.summary-thread-list button, .summary-team-run button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 5px;
+  font: inherit;
+  text-align: start;
+  color: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+.summary-thread-list button:hover, .summary-team-run button:hover { background: var(--hover); }
+.summary-thread-list small, .summary-team-run small {
+  color: var(--text-mid);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+.summary-thread-list button {
+  width: calc(100% - 16px);
+  margin-inline-start: 16px;
+  position: relative;
+}
+.summary-thread-list button::before, .summary-thread-list button:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: -11px;
+  top: 0;
+  height: 50%;
+  width: 11px;
+  border-left: 1px solid var(--summary-edge);
+}
+.summary-thread-list button::before { border-bottom: 1px solid var(--summary-edge); border-bottom-left-radius: 7px; }
+.summary-thread-list button:not(:last-child)::after { top: 50%; }
+.summary-thread-copy, .summary-team-link strong { flex: 1; min-width: 0; }
+.summary-thread-copy > *, .summary-team-link strong, .summary-graph span, .summary-node-description {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.summary-thread-copy strong, .summary-team-link strong { font-weight: 550; }
+.summary-thread-copy small { margin-top: 2px; }
+.summary-state, .summary-team-link svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.summary-state[data-status=running] { color: var(--info); }
+.summary-state[data-status=completed] { color: var(--success); }
+.summary-state:is([data-status=failed], [data-status=blocked]) { color: var(--danger); }
+@media (prefers-reduced-motion:no-preference) {
+  html:not([data-motion-preference=off]) .summary-state[data-status=running] { animation: cardbush-spin 1.4s linear infinite; }
+}
+
+.summary-team-link { width: 100%; }
+.summary-team-run + .summary-team-run { margin-top: 8px; border-top: 1px solid var(--border); }
+.summary-graph-scroll { overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; max-height: 176px; }
+.summary-graph {
+  position: relative;
+  min-width: calc(var(--columns) * 90px);
+  --step-size: calc(42px * var(--ui-font-scale, 1));
+  height: calc(var(--rows) * var(--step-size));
+}
+.summary-graph > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke: var(--summary-edge);
+  fill: none;
+}
+.summary-graph button {
+  position: absolute;
+  top: calc((var(--y) + .5) * var(--step-size));
+  left: calc((var(--x) + .5) * 100% / var(--columns));
+  transform: translate(-50%, -50%);
+  width: min(140px, calc(82% / var(--columns)));
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+.summary-graph button[data-current=true], .summary-graph button:hover {
+  border-color: color-mix(in srgb, var(--info) 50%, var(--border));
+  background: color-mix(in srgb, var(--info) 9%, var(--surface-raised));
+}
+.summary-node-description { margin-top: 4px; text-align: center; }
