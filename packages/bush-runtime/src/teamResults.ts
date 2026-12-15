@@ -26,7 +26,7 @@ export function teamResultNodeIds(run: TeamRun): string[] {
 /** Model receipts are progressive; the stored run and native UI retain every output. */
 export function teamRunResult(run: TeamRun, outputNodeIds?: string[]) {
   const selected = new Set(outputNodeIds);
-  return { run_id: run.id, team_id: run.teamId, status: run.status, execution_status: run.status,
+  return { run_id: run.id, ...(run.recoveredFromRunId && { recovered_from_run_id: run.recoveredFromRunId }), team_id: run.teamId, status: run.status, execution_status: run.status,
     delivery_status: teamDeliveryStatus(run), delivery_authority: 'node_agent', content_verified_by_host: false,
     result_version: resultVersion(run),
     ...(run.canvas ? { canvas: run.canvas } : {}),

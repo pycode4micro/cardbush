@@ -282,3 +282,92 @@ test('tasks wait any returns the first result while its sibling stays running', 
   const terminal = await host.runModelTurn({ protocol: 'bush.model_request.v1', requestId: 'r', sessionId: 'parent', turnId: 't', model: 'fixture', tools: registry.definitions(), messages: [{ role: 'user', content: 'two children' }] });
   assert.equal(terminal.payload.status, 'completed'); assert.ok(parentRound >= 5);
 });
+
+test('fresh child recovery survives lost snapshots and never borrows prior context or capabilities', async () => {
+  const tasks = new SubagentTaskStore(), registry = new ToolRegistry(), requests = [];
+  let loads = 0;
+  const dispatcher = registerSubagentTool(registry, tasks, async request => {
+    requests.push(request);
+    return { terminal: { kind: 'turn_terminal', payload: { status: 'completed', reason: 'model_completed', finalMessageId: 'answer' } },
+      session: { sessionId: request.sessionId, turns: [{ turnId: request.turnId, status: 'completed', usage: {},
+        messages: [{ messageId: 'answer', message: { role: 'assistant', content: 'done', toolCalls: [] } }] }] } };
+  }, { loadChildRequest: async () => { loads++; throw Error('runtime_provider_binding_not_found'); } });
+  const tool = registry.resolve('subagent');
+  assert.deepEqual(tool.definition.inputSchema.properties.recovery_mode.enum, ['resume', 'rebase', 'restart']);
+  const invoke = (args, sessionId = 'parent') => dispatcher.dispatch({
+    input: tool.decodeInput(args), sessionId, turnId: 'new', toolCall: { id: crypto.randomUUID() }, capabilityIds: [],
+    turn: { request: { sessionId, turnId: 'new', model: 'current', tools: registry.definitions(), metadata: { workspaceDir: '/current' },
+      permissionMode: 'ask_for_approval' }, contextMessages: [{ role: 'user', content: 'PRIVATE PARENT' }] }
+  }, { waitForResult: true });
+  const start = { taskId: 'old', parentSessionId: 'parent', parentTurnId: 'previous', childSessionId: 'old-child', childTurnId: 'first',
+    prompt: 'OLD ASSIGNMENT', agentName: 'Art', inheritContext: true, inheritedMessageCount: 15 };
+  tasks.start(start);
+  const args = { task_id: 'old', prompt: 'updated assignment', recovery_mode: 'rebase' };
+  await assert.rejects(invoke(args), /running/);
+  tasks.finish({ parentSessionId: 'parent', taskId: 'old', status: 'failed', finalResponse: 'OLD OUTPUT', errorMessage: 'expired', usage: {} });
+  const source = tasks.get('parent', 'old');
+  await assert.rejects(invoke(args, 'foreign'), /owned/);
+  await assert.rejects(invoke({ ...args, recovery_mode: 'resume' }), /runtime_provider_binding_not_found/);
+  for (const patch of [{ delivery: 'queue' }, { delivery: 'insert' }, { response: {} }, { task_id: undefined }, { recovery_mode: 'auto' }])
+    assert.throws(() => tool.decodeInput({ ...args, ...patch }));
+  const linked = await invoke(args);
+  const clean = await invoke({ ...args, recovery_mode: 'restart' });
+  assert.equal(loads, 1);
+  assert.equal(linked.recoveredFromTaskId, 'old');
+  assert.equal(tasks.get('parent', linked.taskId).recoveredFromTaskId, 'old');
+  assert.equal(clean.recoveredFromTaskId, undefined);
+  assert.equal(clean.restartedFromTaskId, undefined, 'UI replacement is not a result handoff');
+  assert.equal(tasks.get('parent', clean.taskId).restartedFromTaskId, 'old');
+  assert.equal(tasks.get('parent', linked.taskId).restartedFromTaskId, undefined);
+  assert.equal(new Set(['old-child', linked.childSessionId, clean.childSessionId]).size, 3);
+  assert.equal(requests.length, 2);
+  for (const result of [linked, clean]) {
+    assert.equal(result.status, 'completed');
+    assert.equal(result.inheritedMessageCount, 0);
+    assert.equal(tasks.get('parent', result.taskId).resumedFromTaskId, undefined);
+  }
+  for (const request of requests) {
+    assert.equal(request.model, 'current');
+    assert.equal(request.metadata.workspaceDir, '/current');
+    assert.match(JSON.stringify(request), /updated assignment/);
+    assert.doesNotMatch(JSON.stringify(request), /OLD ASSIGNMENT|OLD OUTPUT|PRIVATE PARENT|old-child/);
+  }
+  assert.deepEqual(tasks.get('parent', 'old'), source);
+});
+
+test('fresh remote children enforce assignment ownership, current identity and deployment policy before dispatch', async () => {
+  const { PERSONAL_ASSISTANT_SESSION: sessionId } = await import('@cardbush/bush-protocol');
+  const tasks = new SubagentTaskStore(), registry = new ToolRegistry(), calls = [];
+  let identity = 'different-worker';
+  const dispatcher = registerSubagentTool(registry, tasks, async () => assert.fail('unexpected local dispatch'), {
+    remoteAgents: {
+      list: async () => [{ id: 'worker', name: 'Worker', agentId: identity }],
+      run: async (request, signal, accept) => { calls.push(request); accept(); return { status: 'completed', finalResponse: 'done', errorMessage: '', usage: {} }; },
+    },
+  });
+  for (const [taskId, extra] of [['remote', { remote: { connectionId: 'worker', agentId: 'expected-worker' } }],
+      ['local', {}], ['member', { origin: 'team', teamId: 'example', teamMemberId: 'art' }], ['removed', { agentProfileId: 'registered:missing' }]]) {
+    tasks.start({ taskId, parentSessionId: sessionId, parentTurnId: 'first', originMessageIds: ['a'], childSessionId: 'prior-' + taskId, childTurnId: 'child',
+      prompt: 'old assignment', inheritContext: false, inheritedMessageCount: 0, ...extra });
+    tasks.finish({ parentSessionId: sessionId, taskId, status: 'failed', errorMessage: 'expired', finalResponse: '', usage: {} });
+  }
+  const invoke = (task_id, metadata = {}, recovery_mode = 'rebase') => dispatcher.dispatch({
+    input: registry.resolve('subagent').decodeInput({ task_id, recovery_mode, prompt: 'new assignment' }),
+    sessionId, turnId: 'second', toolCall: { id: crypto.randomUUID() }, capabilityIds: [],
+    turn: { request: { sessionId, turnId: 'second', model: 'current', tools: registry.definitions(), permissionMode: 'ask_for_approval',
+      metadata: { assistantEventEvidence: [{ id: 'b' }], ...metadata } }, contextMessages: [] },
+  }, { waitForResult: true });
+  await assert.rejects(invoke('member'), /Team/);
+  await assert.rejects(invoke('removed'), /does not exist/);
+  await assert.rejects(invoke('local', { toolExecutionPolicy: 'web_restricted' }), /forbidden/);
+  await assert.rejects(invoke('remote'), /identity changed/);
+  identity = 'expected-worker';
+  for (const mode of ['rebase', 'restart']) await assert.rejects(invoke('remote', { assistantReportId: 'report-b' }, mode), { code: 'assistant_origin_mismatch' });
+  assert.equal(calls.length, 0);
+  const result = await invoke('remote');
+  assert.equal(result.status, 'completed');
+  assert.equal(calls.length, 1);
+  assert.notEqual(calls[0].sessionId, 'prior-remote');
+  assert.deepEqual(tasks.get(sessionId, result.taskId).originMessageIds, ['b']);
+  assert.doesNotMatch(calls[0].prompt, /old assignment/);
+});

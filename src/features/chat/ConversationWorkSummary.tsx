@@ -22,6 +22,7 @@ import { teamStatusLabel } from '../team/teamFlowGraph';
 import { useTeamRunOverviews } from '../team/useTeamRunOverviews';
 import { conversationTaskPlan } from './conversationTaskPlan';
 import { RuntimeTaskPlan } from './TurnRuntimeDetails';
+import { summaryRuns, summaryThreads } from './workSummaryExecutions';
 import { ConversationWorkSummarySections } from './ConversationWorkSummarySections';
 
 const noPathAliases: ProjectPathAlias[] = [];
@@ -77,15 +78,18 @@ export function ConversationWorkSummary({
   const teamActivity = taskFeed.filter(task => task.origin === 'team').map(task => [task.taskId, task.status, task.updatedAt].join(':')).join('|');
   const team = useTeamRunOverviews(parent, enabled && teamAvailable,
     JSON.stringify([running, runEvents, teamActivity]), since);
-  const nodeIds = new Set(team.runs.flatMap(run => run.nodes.flatMap(node => [node.taskId, node.sessionId]).filter(Boolean)));
-  const subagentTasks = allTasks.filter(task => task.origin !== 'team' &&
-    !(task.taskId && nodeIds.has(task.taskId)) && !(task.childSessionId && nodeIds.has(task.childSessionId)))
-    .sort((a, b) => Number(a.terminal) - Number(b.terminal));
-  const runs = [...team.runs].sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'));
-  const threadStates = subagentTasks.map(task => isQueuedSubagentTask(task)
+  const threads = useMemo(() => {
+    // Members of archived Teams must not reappear as standalone threads.
+    const nodeIds = new Set(team.runs.flatMap(run => run.nodes.flatMap(node => [node.taskId, node.sessionId]).filter(Boolean)));
+    const standalone = allTasks.filter(task => task.origin !== 'team' &&
+      !(task.taskId && nodeIds.has(task.taskId)) && !(task.childSessionId && nodeIds.has(task.childSessionId)));
+    return summaryThreads(standalone, taskFeed);
+  }, [allTasks, taskFeed, team.runs]);
+  const runs = useMemo(() => summaryRuns(team.runs), [team.runs]);
+  const threadStates = threads.current.map(task => isQueuedSubagentTask(task)
     ? { status: 'queued', label: t('automationPanel.queued') }
     : { status: task.status, label: subagentTaskPresentation(task, language).label });
-  const teamStates = runs.map(run => ({ status: run.status, label: teamStatusLabel(run.status, language) }));
+  const teamStates = runs.current.map(run => ({ status: run.status, label: teamStatusLabel(run.status, language) }));
   const changeSummary = useMemo(
     () => summarizeChangeReports(changeReports),
     [changeReports],
@@ -117,7 +121,7 @@ export function ConversationWorkSummary({
             if (completion) keepOpenUntil?.(completion);
           }}
           changes={changeSummary} onOpenChangeReview={onOpenChangeReview && (() => { onNavigate?.(); onOpenChangeReview(); })}
-          threads={subagentTasks} runs={runs} tasks={taskFeed} sessionId={parent} onOpenTask={openTask}
+          threads={threads} runs={runs} tasks={taskFeed} sessionId={parent} onOpenTask={openTask}
           threadStates={threadStates} teamStates={teamStates} teamLoadFailed={team.failed} />
       </div>
     </aside>

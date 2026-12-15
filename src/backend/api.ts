@@ -2759,6 +2759,8 @@ function runtimeSubagentTask(task: RuntimeSubagentTask): SubagentTaskSnapshot {
     childSessionId: task.childSessionId,
     childTurnId: task.childTurnId,
     origin: task.origin,
+    recoveredFromTaskId: task.recoveredFromTaskId,
+    restartedFromTaskId: task.restartedFromTaskId,
     teamId: task.teamId,
     teamMemberId: task.teamMemberId,
     agentProfileId: task.agentProfileId,

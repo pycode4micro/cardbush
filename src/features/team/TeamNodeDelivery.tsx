@@ -9,6 +9,7 @@ export function TeamNodeDelivery({ node, language }: { node: TeamRun['nodes'][nu
   const checkLabels: Record<string, MessageKey> = { passed: 'teamDelivery.checkPassed', failed: 'teamDelivery.checkFailed', not_checked: 'teamDelivery.notChecked' };
   return <section className="team-node-delivery" aria-label={t('teamDelivery.title')}>
     <strong>{t('teamDelivery.state', { status: teamDeliveryLabel(node.delivery?.status, language) })}</strong>
+    {node.reusedFrom && <p>{t('taskRecovery.reused', { id: node.reusedFrom.runId })}</p>}
     <p>{t('teamDelivery.authority')}</p>
     {submission && <>
       <MarkdownContent content={submission.summary} language={language}/>

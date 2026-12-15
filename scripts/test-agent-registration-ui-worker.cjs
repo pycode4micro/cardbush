@@ -10,8 +10,8 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, width: 1160, height: 950, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true } });
   const read = script => win.webContents.executeJavaScript(script);
   const frame = () => read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-  const until = async script => {
-    const end = Date.now() + 5000;
+  const until = async (script, timeout = 5000) => {
+    const end = Date.now() + timeout;
     while (!(await read(script))) {
       if (Date.now() > end) throw Error('Timed out: ' + script + '; ' + await read('document.body.innerText'));
       await new Promise(resolve => setTimeout(resolve, 25));
@@ -83,12 +83,21 @@ app.whenReady().then(async () => {
     await click('.summary-graph button:nth-of-type(2)');
     assert.deepEqual(await read('[opened.kind,opened.runId,opened.nodeId]'), ['team-run','run-0','step-1']);
     await until('document.querySelector(".team-run-inspector .team-flow-detail strong")?.textContent === "关键词分析师"');
+    assert.equal(await read('!!document.querySelector(".task-recovery-actions")'),false, 'an active Team cannot be restarted');
     const runTab = await read('openedTab.id');
     await click('.summary-graph button:nth-of-type(3)');
     assert.equal(await read('openedTab.id'), runTab, 'selecting a different step reuses the run tab');
     await until('document.querySelector(".team-run-inspector .team-flow-detail strong")?.textContent === "编辑"');
     await click('.summary-team-run:last-child .summary-team-link');
     assert.notEqual(await read('openedTab.id'), runTab, 'two runs of the same workflow have independent tabs');
+    await until('!!document.querySelector(".team-run-inspector .task-recovery-actions")');
+    await click('.task-recovery-actions button[aria-haspopup]');
+    await until('document.querySelectorAll(".task-recovery-options button").length === 2');
+    await click('.task-recovery-options button:first-child');
+    assert.match(await read('window.recoveryDraft'), /run-1.*rebase/);
+    assert.equal(await read('window.recoverySent'), undefined, 'rebase is a draft until sent from the owning conversation');
+    await click('.task-recovery-actions button:first-child');
+    assert.match(await read('window.recoverySent'), /run-1/);
     await read('window.finished=true');
     await until(`${status('team-runs', 'completed')} === "1 项执行已结束"`);
     assert.deepEqual((await read(graphStates)).slice(0, 3), ['unsubmitted', 'unsubmitted', 'unsubmitted'],
@@ -98,6 +107,49 @@ app.whenReady().then(async () => {
     await click('.loop-subagent-previews .loop-subagent-preview[data-task-id="employee-task"]');
     assert.equal(await read('opened.kind'), 'subagent-task');
     assert.equal(await read('opened.task.agentName'), '策划');
+    // No active run, no tool event: opening a restart elsewhere must still refresh this window.
+    await read('window.replacements=true');
+    await until(`${count('team-runs')} === "3" && document.querySelectorAll(".work-summary-history").length === 2`, 8000);
+    assert.equal(await read(count('subagents')), '3', 'same-name siblings and another connection stay separate');
+    assert.equal(await read('document.querySelectorAll(".summary-graph").length'), 3, 'all parallel runs remain visible');
+    assert.equal(await read('document.querySelectorAll(".work-summary-section-title [data-status=failed]").length'), 0);
+    assert.equal(await read('document.querySelectorAll(".work-summary-history-row").length'), 0, 'history is lazy');
+    await click('.work-summary-team-runs .work-summary-history summary');
+    await click('.work-summary-subagents .work-summary-history summary');
+    await until('document.querySelectorAll(".work-summary-history-row").length === 4');
+    await read(`Object.assign(document.querySelector('.fixture-summary').style,{width:'360px'});document.querySelector('.work-summary-subagents').scrollIntoView(); void 0`);
+    await frame();
+    assert.ok(await read('Array.from(document.querySelectorAll(".work-summary-history")).every(item => item.scrollWidth <= item.clientWidth)'));
+    writeFileSync(resolve('tmp/task-summary-history.png'), (await win.webContents.capturePage()).toPNG());
+    await click('.work-summary-team-runs .work-summary-history-row:last-child');
+    assert.equal(await read('opened.runId'), 'old');
+    const caption = '.team-run-inspector .team-flow-run-caption';
+    await until('document.querySelector(".team-run-inspector .task-recovery-actions")');
+    await read("window.lostWorker=true;document.dispatchEvent(new Event('visibilitychange'));void 0");
+    await until('document.querySelector(".team-flow-run-caption > button")?.textContent === "刷新远端状态"');
+    assert.equal(await read('!!document.querySelector(".team-run-inspector .task-recovery-actions")'), false);
+    assert.equal(await read('window.remoteRefresh'), undefined, 'polling does not contact the remote Worker');
+    await click(caption + ' > button');
+    assert.deepEqual(await read('window.remoteRefresh'), { action:'status', run_id:'old', session_id:'parent', refresh_remote:true });
+    await read('window.lostWorker=false;window.resumeOld=true');
+    await until('document.querySelector(".team-flow-run-caption > span")?.textContent === "运行中"', 7500);
+    assert.equal(await read('!!document.querySelector(".team-run-inspector .task-recovery-actions,.team-flow-run-caption > button")'), false);
+    await read("window.resumeOld=false;document.dispatchEvent(new Event('visibilitychange'));void 0");
+    await until('document.querySelector(".team-run-inspector .task-recovery-actions")');
+    await until(`${count('team-runs')} === "3"`);
+    await click('.work-summary-subagents .work-summary-history-row:first-of-type');
+    assert.equal(await read('opened.task.childSessionId'), 'employee-session');
+    await click('.summary-team-run .summary-team-link');
+    assert.equal(await read('opened.runId'), 'new');
+    await read("setLanguage('en')");
+    await until('document.querySelector(".work-summary-history summary").textContent === "Execution history (2)"');
+    await read("window.failOverview=true; document.dispatchEvent(new Event('visibilitychange')); void 0");
+    await until('!!document.querySelector(".work-summary-team-runs [role=status]")');
+    assert.equal(await read(count('team-runs')), '3', 'transient errors preserve the last successful projection');
+    await read("window.failOverview=false; window.resumeOld=true; setLanguage('zh')");
+    await until('!document.querySelector(".work-summary-team-runs [role=status]")', 8000);
+    await until(`${count('team-runs')} === "4" && ${count('subagents')} === "4"`);
+    assert.equal(await read('document.querySelectorAll(".work-summary-history-row").length'), 2, 'live predecessors return to the active list');
     await read('setMode("failed")'); await frame();
     assert.equal(await read('document.querySelectorAll(".loop-registration-preview:disabled").length'), 1);
     assert.equal(await read('document.querySelectorAll(".loop-registration-preview:not(:disabled)").length'), 4);

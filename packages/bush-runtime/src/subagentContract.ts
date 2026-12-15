@@ -11,7 +11,7 @@ export function agentInvocation(field: 'agent_id' | 'agent_type' | 'target_agent
  * unions/conditionals. Cross-field rules are explicit in the field descriptions
  * and enforced by the decoder, before any child is started or guided. */
 export const SUBAGENT_ARGUMENTS = {
-  followup: ['action', 'prompt', 'task_id', 'run_in_background', 'delivery', 'response', 'report_approval', 'origin_message_ids'],
+  followup: ['action', 'prompt', 'task_id', 'run_in_background', 'delivery', 'response', 'report_approval', 'origin_message_ids', 'recovery_mode'],
   employee: ['action', 'prompt', 'agent_id', 'mode', 'name', 'run_in_background', 'origin_message_ids'],
   remote: ['action', 'prompt', 'target_agent', 'name', 'run_in_background', 'files', 'origin_message_ids'],
   save: ['action', 'agent', 'expected_revision'],

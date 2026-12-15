@@ -888,6 +888,8 @@ export interface SubagentDispatchEvent {
 }
 
 export interface SubagentTaskSnapshot {
+  recoveredFromTaskId?: string;
+  restartedFromTaskId?: string;
   remote?: { connectionId: string; agentId?: string };
   protocol: string;
   taskId?: string;

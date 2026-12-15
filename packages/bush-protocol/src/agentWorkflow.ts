@@ -49,9 +49,20 @@ export const teamWorkflowSchema = z.object({
   if (team.nodes.some(node => !visit(node.id))) context.addIssue({ code: 'custom', message: 'Workflow dependencies must exist, be unique and form an acyclic graph.' });
 });
 export type TeamWorkflow = z.infer<typeof teamWorkflowSchema>;
+
+/** Invalidation follows dependency edges, including transitive dependents. */
+export function teamRerunScope(workflow: TeamWorkflow, selected: readonly string[]): Set<string> {
+  const affected = new Set(selected);
+  if (selected.some(id => !workflow.nodes.some(node => node.id === id))) throw Error('Unknown Team node ID.');
+  for (const id of affected) {
+    for (const node of workflow.nodes) if (node.depends_on.includes(id)) affected.add(node.id);
+  }
+  return affected;
+}
 export interface DefinitionReceipt<T> { revision: number; updatedAt: string; definition: T }
 
 const nodeAttemptSchema = z.object({
+  reusedFrom: z.object({ runId: z.string().min(1), nodeId: id, attempt: z.number().int().nonnegative().optional() }).optional(),
   status: z.enum(['pending', 'running', 'completed', 'failed', 'stopped', 'unavailable']),
   taskId: z.string().optional(), sessionId: z.string().optional(),
   output: z.string().default(''), error: z.string().default(''),
@@ -62,6 +73,10 @@ export const workflowNodeStateSchema = nodeAttemptSchema.extend({
   id, attempts: z.array(nodeAttemptSchema).optional(),
 });
 export const teamRunSchema = z.object({
+  launchFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  recoveredFromRunId: z.string().min(1).optional(),
+  // Display-only replacement. A restart never reads the predecessor's inputs or outputs.
+  restartedFromRunId: z.string().min(1).optional(),
   id: z.string().min(1), teamId: id, teamRevision: z.number().int().positive(),
   parentSessionId: z.string().min(1), parentTurnId: z.string().min(1),
   originMessageIds: z.array(z.string().min(1).max(220)).max(256).optional(),
@@ -74,8 +89,12 @@ export const teamRunSchema = z.object({
 });
 export type TeamRun = z.infer<typeof teamRunSchema>;
 
+export function hasUnsettledTeamNodes(run: TeamRun, scope?: ReadonlySet<string>) {
+  return run.nodes.some(node => (!scope || scope.has(node.id)) && (node.status === 'unavailable' || node.status === 'running'));
+}
+
 /** Read-only conversation projection. Excludes prompts, agent settings and node outputs. */
-export const teamRunOverviewSchema = teamRunSchema.pick({ id: true, teamId: true, teamRevision: true,
+export const teamRunOverviewSchema = teamRunSchema.pick({ id: true, teamId: true, teamRevision: true, recoveredFromRunId: true, restartedFromRunId: true,
   parentSessionId: true, status: true, createdAt: true, updatedAt: true }).extend({
   name: z.string(), nodes: z.array(workflowNodeStateSchema.pick({ id: true, status: true, taskId: true, sessionId: true }).extend({
     name: z.string(), dependsOn: z.array(id), delivery: teamDeliverySchema.shape.status.optional(),

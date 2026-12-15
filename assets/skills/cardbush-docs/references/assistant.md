@@ -20,8 +20,20 @@ Assistant 持续使用同一个主会话，负责和用户对话、派发及管�
 - 本地第一层子 Agent 可通过 `request_subagent` 申请第二层协助，支持 `fork` 和 `clean`。派发前由直接父 Agent 审批，这次批准只覆盖指定子任务。第二层不能再次派发，同一根轮次最多同时运行两个第二层任务、累计启动四个。Team 节点的依赖和交付仍由 Team 管理。
 - `fork` 在内存中共享不可变的消息截点，只为本分支新增的消息分配副本。模型请求按截点和增量还原上下文，子会话的后续消息独立保存。
 - 同一轮有多条可归属的用户消息时，新建 `subagent` 或运行 Team 用宿主给出的 `origin_message_id` 填写 `origin_message_ids`，选择实际属于该任务的消息。
-- 本地同级子线程间传递简短信息时，若有 `send_message`，从 `runtime_environment.sections.agents.items` 选择 `canMessage: true` 的目标，传入 `target`（对方的 `agentId`）和 `message`。正文自动进入目标当前执行，`queued` 仅表示已入队。群组协作、跨 Runtime 通信、文件和持久记录使用 AgentChatroom。房间内定向发送及回复都要指定收件人，省略时全房间可见。
+- 本地子线程可用 `send_message` 的 `list` 查看同伴。向 `canMessage: true` 的目标发送 `target`（agentId）、`target_execution_id`（executionId）及 `message`。跨任务先用 `request` 发送无正文邀请，接收方在 `runtime_environment.sections.agents.requests` 中按 `request_id` 自行 `accept` 或 `reject`，也可提前 `allow` 指定执行。连接限双方本次执行，`close` 可关闭。`status` 按 `message_id` 或 `request_id` 查询，`queued` 表示入队，`delivered` 表示进入模型请求。直发不会唤醒空闲线程。群组协作、跨 Runtime 通信、文件和持久记录使用 AgentChatroom。房间内定向发送及回复都要指定收件人，省略时全房间可见。
 - 用原来的 `task_id` 补充同一任务。默认对运行中的任务立即引导，对已结束的任务沿用原子会话继续。正在运行的工具可先完成再接收引导。仅在希望另排一轮时使用 `queue`。这里的 `queue` 是子任务的投递方式，与普通会话输入的引导设置是两件事。
+
+### 恢复已结束的线程
+
+在父会话的工作摘要中打开线程。「继续执行」向原父会话发送请求。「更多执行方式」中的两个选项会把请求追加到父会话草稿，补充当前目标、工作目录和需要沿用的产物后发送。Team 成员随 [Team 运行](bush-it.md) 一起恢复。
+
+- **继续执行**。用 `subagent` 的 `task_id` 和 `prompt`，省略 `recovery_mode` 或设为 `resume`。原会话和历史保留，显式指定的旧模型或配置失效时可能无法继续。
+- **重新接续**。用原 `task_id`、新 `prompt` 和 `recovery_mode: "rebase"`。返回新的线程与任务 ID，`recoveredFromTaskId` 记录来源。父 Agent 可以通过 `tasks` 查看原交付，把选定的内容写入新任务。旧消息、旧授权和父对话快照不会自动复制。
+- **重新开始**。用原 `task_id`、新 `prompt` 和 `recovery_mode: "restart"`。新线程独立执行，不继承旧对话或结果。工作区现有文件仍在。
+
+左上角任务窗口按线程统计。通过「重新接续」或「重新开始」替换的旧线程收进「执行历史」，仍可打开原记录。独立派发的同名线程分别显示。仅为展示记录的替换关系不延续旧授权或消息通道。
+
+两种新开方式使用当前工作区和权限。注册角色及插件按当前可用配置解析，临时角色按新任务说明运行，远端身份必须与原连接一致。新开时不能混用 `delivery` 或 `response`。只允许原父会话操作已结束的独立线程，运行中的线程仍使用引导、排队或停止。
 
 ## 回执与汇报
 

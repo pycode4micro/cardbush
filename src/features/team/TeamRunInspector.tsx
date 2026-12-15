@@ -1,11 +1,12 @@
-import { useContext, useEffect, useState } from 'react';
-import { TEAM_WORKFLOW_COMMAND, teamRunSchema, type TeamRun } from '@cardbush/bush-protocol';
+import { useCallback, useState } from 'react';
+import { TEAM_WORKFLOW_COMMAND, teamRunSchema, hasUnsettledTeamNodes } from '@cardbush/bush-protocol';
 import { X } from 'lucide-react';
 import { uiText } from '../../i18n';
-import { conversationRuntime } from '../../backend/conversationRuntime';
-import { ConversationHostContext } from '../conversationHost';
+import type { ConversationRuntime } from '../../backend/conversationRuntime';
+import { useTeamQuery } from './useTeamQuery';
 import { MarkdownContent } from '../chatMessages';
 import type { WorkSummaryInspectorDetail } from '../subagents/subagentObservabilityEvents';
+import { TaskRecoveryActions, type RecoveryParent } from '../chat/TaskRecoveryActions';
 import { TeamFlowDiagram } from './TeamFlowDiagram';
 import { TeamNodeDelivery } from './TeamNodeDelivery';
 import { TeamRunResults } from './TeamRunResults';
@@ -15,45 +16,33 @@ import './team-workspace.css';
 type Detail = Extract<WorkSummaryInspectorDetail, { kind: 'team-run' }>;
 
 // Load only this historical run, independently of the editable workflow and current team selection.
-export function TeamRunInspector({ detail, language, active }: { detail: Detail; language: string; active: boolean }) {
-  const host = useContext(ConversationHostContext);
+export function TeamRunInspector({ detail, language, active, recovery }: { detail: Detail; language: string; active: boolean; recovery?: RecoveryParent }) {
   const t = uiText(language);
-  const [run, setRun] = useState<TeamRun>();
-  const [failed, setFailed] = useState(false);
-  const [retry, refresh] = useState(0);
+  const query = useCallback(async (runtime: ConversationRuntime, signal: AbortSignal, checkRemote: boolean) => {
+    const data = await runtime.client.command({ kind: TEAM_WORKFLOW_COMMAND,
+      payload: { action: 'status', run_id: detail.runId,
+        ...(checkRemote ? { refresh_remote: true, session_id: detail.sessionId } : {}) } }, value => teamRunSchema.parse(value), signal);
+    if (data.id !== detail.runId || data.parentSessionId !== detail.sessionId) throw Error('Team run scope mismatch.');
+    return { data, running: data.status === 'running' || data.status === 'paused' };
+  }, [detail.sessionId, detail.runId]);
+  const { data: run, failed, retry, checking, checkRemote } = useTeamQuery(active, query);
   const [selection, select] = useState({ detail, id: detail.nodeId });
   const selected = selection.detail === detail ? selection.id : detail.nodeId;
-  useEffect(() => {
-    if (!active || (host && !host.runtime)) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function update() {
-      try {
-        const runtime = conversationRuntime(host?.runtime);
-        try {
-          const next = await runtime.client.command({ kind: TEAM_WORKFLOW_COMMAND,
-            payload: { action: 'status', run_id: detail.runId } }, value => teamRunSchema.parse(value), controller.signal);
-          if (controller.signal.aborted) return;
-          if (next.id !== detail.runId || next.parentSessionId !== detail.sessionId) { setFailed(true); return; }
-          setRun(next);
-          setFailed(false);
-          if (next.status === 'running' || next.status === 'paused') timer = setTimeout(update, 2500);
-        } finally { if (!host?.runtime) runtime.dispose(); }
-      } catch { if (!controller.signal.aborted) setFailed(true); }
-    }
-    void update();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [detail.sessionId, detail.runId, active, host, retry]);
 
   const agents = run?.agents.map(item => item.definition) ?? [];
   const node = run?.workflow.nodes.find(item => item.id === selected);
   const state = run?.nodes.find(item => item.id === selected);
   return <section className="work-summary-inspector team-run-inspector" aria-label={detail.title}>
     {failed && <div role="alert">{t('teamWorkSummary.loadFailed')}
-      <button type="button" onClick={() => refresh(value => value + 1)}>{t('common.retry')}</button></div>}
+      <button type="button" onClick={retry}>{t('common.retry')}</button></div>}
     {!run && !failed && <p role="status">{t('workSummaryInspector.loadingExecutionDetails')}</p>}
     {run && <>
-      <header className="team-flow-run-caption"><strong>{run.workflow.name}</strong><span>{teamStatusLabel(run.status, language)}</span></header>
+      <header className="team-flow-run-caption"><strong>{run.workflow.name}</strong><span>{teamStatusLabel(run.status, language)}</span>
+        {run.recoveredFromRunId && <span title={run.recoveredFromRunId}>{t('taskRecovery.source', { id: run.recoveredFromRunId })}</span>}
+        {active && !failed && recovery && run.status !== 'running' && (hasUnsettledTeamNodes(run)
+          ? <button type="button" disabled={checking} onClick={checkRemote}>{t('taskRecovery.checkRemote')}</button>
+          : <TaskRecoveryActions kind="team" id={run.id} parent={recovery} language={language} canResume={run.status !== 'completed'}/>)}
+      </header>
       <TeamRunResults run={run} language={language}/>
       <TeamFlowDiagram language={language} readOnly run={run} workflow={run.workflow} agents={agents}
         selectedId={selected ?? ''} onSelect={id => select({ detail, id: selected === id ? undefined : id })}/>

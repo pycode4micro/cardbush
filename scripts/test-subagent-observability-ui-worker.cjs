@@ -38,9 +38,14 @@ app.whenReady().then(async () => {
     await window.loadFile(join(directory, 'index.html'));
     await until(statusMatches('completed', '已完成'));
     assert.equal(await read(count), '1');
-    assert.equal(await read('document.querySelectorAll(".work-summary-subagents :is(button,[popover],svg)").length'), 0);
+    assert.equal(await read('document.querySelectorAll(".work-summary-subagents .work-summary-section-title :is(button,[popover],svg)").length'), 0);
     await read('document.querySelector(".work-summary-subagents h3").click()');
     assert.equal(await read('Boolean(window.openedChild)'), false);
+    assert.equal(await read('document.querySelectorAll(".work-summary-subagents [popover]").length'), 0);
+    assert.equal(await read('document.querySelectorAll(".summary-thread-list button").length'), 1);
+    await read('document.querySelector(".summary-thread-list button").click()');
+    assert.deepEqual(await read('[window.openedChild.kind,window.openedChild.sessionId,window.openedChild.task.childSessionId]'),
+      ['subagent-task','parent','child'], 'the row opens its own thread directly, without a secondary popup');
     assert.doesNotMatch(await read('document.body.innerText'), /待父级审查|父级已接受|审查状态|契约状态/);
     writeFileSync(resolve('tmp/subagent-completed.png'), (await window.webContents.capturePage()).toPNG());
     for (const language of ['zh', 'en']) {

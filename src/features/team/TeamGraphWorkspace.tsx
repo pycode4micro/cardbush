@@ -1,7 +1,7 @@
 import { uiText } from '../../i18n';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FilePenLine, GitBranch, MessageSquarePlus, MoreHorizontal, Play, Square, Trash2, Unlink, X } from 'lucide-react';
-import { TEAM_WORKFLOW_COMMAND, teamWorkflowSchema, type DefinitionReceipt, type TeamWorkflow, type UserPromptInput } from '@cardbush/bush-protocol';
+import { TEAM_WORKFLOW_COMMAND, hasUnsettledTeamNodes, teamRerunScope, teamWorkflowSchema, type DefinitionReceipt, type TeamWorkflow, type UserPromptInput } from '@cardbush/bush-protocol';
 import type { CreationChatOptions, CreationInspectorContext } from '../mdPresentation/CreationConversation';
 import type { MdPosition } from '../mdPresentation/markdownGraph';
 import { ComposerPresentationContext } from '../composer/ComposerPresentationContext';
@@ -12,6 +12,7 @@ import { useMarkdownFile } from '../mdPresentation/useMarkdownFile';
 import { acceptTeamWorkflow, currentTeamWorkflow, refreshTeamWorkspace, teamCommand, useTeamWorkspace } from './teamWorkspaceStore';
 import { teamFromMarkdown, teamToMarkdown } from './teamMarkdown';
 import { consumeTeamDocumentRequest, setTeamOpenDocument, useTeamWorkspaceNavigation } from './teamWorkspaceNavigation';
+import { FreshRecoveryOptions } from '../chat/TaskRecoveryActions';
 import { TeamFlowDiagram } from './TeamFlowDiagram';
 import { TeamViewPicker } from './TeamViewPicker';
 import { TeamRunResults } from './TeamRunResults';
@@ -142,9 +143,15 @@ export function TeamGraphWorkspace({ language, chatOptions = {}, onOpenConversat
           onChange={value => { setView(value); setNodeId(''); setError(''); }}/>}
         {run?.status === 'running' ? <button type="button" disabled={busy} onClick={() => void perform(() => teamCommand(TEAM_WORKFLOW_COMMAND, { action: 'stop', run_id: run.id }))}><Square size={14}/>{uiText(language)('automationPanel.stop')}</button>
           : resumable && foreignRun ? <button type="button" disabled={!onOpenConversation} onClick={() => onOpenConversation?.(run.parentSessionId)}>{uiText(language)('teamGraphWorkspace.continueInOriginalChat')}</button>
+          : run && hasUnsettledTeamNodes(run) ? <button type="button" disabled={busy} onClick={() => void perform(() =>
+            teamCommand(TEAM_WORKFLOW_COMMAND, { action: 'status', run_id: run.id, session_id: run.parentSessionId, refresh_remote: true }))}>
+            {uiText(language)('taskRecovery.checkRemote')}</button>
           : record && !imported && <button type="button" disabled={busy || !chat || chat.busy} onClick={() => { openInput(); void chat?.send(resumable ? uiText(language)('teamGraphWorkspace.resumeRunRetainingCompletedSteps', { value1: run.id }) : uiText(language)('teamGraphWorkspace.runThisWorkflow')); }}><Play size={14}/>{resumable ? uiText(language)('teamGraphWorkspace.resume') : uiText(language)('teamGraphWorkspace.run')}</button>}
         {record && !imported && <details className="team-flow-menu" open={menu} onToggle={event => setMenu(event.currentTarget.open)}>
           <summary aria-label={uiText(language)('teamGraphWorkspace.workflowActions')}><MoreHorizontal size={18}/></summary><div>
+            {run && !foreignRun && run.status !== 'running' && !hasUnsettledTeamNodes(run) &&
+              <FreshRecoveryOptions kind="team" id={run.id} language={language} disabled={busy || !chat || chat.busy}
+                draft={text => { setMenu(false); ask(text); }}/>}
             <button type="button" disabled={!chat || chat.busy} onClick={() => { setMenu(false); resetTeamConversation(teamId); setConversationVersion(value => value + 1); openInput(); }}><MessageSquarePlus size={14}/>{uiText(language)('teamGraphWorkspace.newConversation')}</button>
             <button type="button" disabled={files.busy} onClick={() => { setMenu(false); void files.save(teamToMarkdown(record.definition), record.definition.name, true); }}><Download size={14}/>{uiText(language)('teamGraphWorkspace.exportMarkdown')}</button>
             <button type="button" onClick={() => { setMenu(false); openBushItDocument(teamToMarkdown(record.definition), { id: record.definition.id, revision: record.revision }); }}><FilePenLine size={14}/>{uiText(language)('teamGraphWorkspace.editMarkdownInCreate')}</button>
@@ -174,7 +181,7 @@ export function TeamGraphWorkspace({ language, chatOptions = {}, onOpenConversat
               {run && <MessageFileReferenceScope workspaceRoot={run.parentSessionId === chat?.sessionId ? chat.root : undefined}><MarkdownContent content={run.nodes.find(item => item.id === id)?.output || uiText(language)('teamGraphWorkspace.availableWhenTheUpstreamStepCompletes')} language={language}/></MessageFileReferenceScope>}</div>; })}</details>}
             {node.acceptance && <p>{uiText(language)('teamDelivery.criteria', { criteria: node.acceptance })}</p>}
             {nodeState && <TeamNodeDelivery node={nodeState} language={language}/>}
-            {run && run.status !== 'running' && !foreignRun && <button type="button" disabled={!chat || chat.busy} onClick={() => ask(uiText(language)('teamDelivery.rerunRequest', { run: run.id, node: node.id }))}>{uiText(language)('teamDelivery.rerun')}</button>}
+            {run && run.status !== 'running' && !foreignRun && <button type="button" disabled={!chat || chat.busy || hasUnsettledTeamNodes(run, teamRerunScope(run.workflow, [node.id]))} onClick={() => ask(uiText(language)('teamDelivery.rerunRequest', { run: run.id, node: node.id }))}>{uiText(language)('teamDelivery.rerun')}</button>}
             {nodeState?.error && <p role="alert">{nodeState.error}</p>}{nodeState?.output && <div className="team-flow-result"><strong>{uiText(language)('teamGraphWorkspace.result')}</strong><MessageFileReferenceScope workspaceRoot={run?.parentSessionId === chat?.sessionId ? chat?.root : undefined}><MarkdownContent content={nodeState.output} language={language}/></MessageFileReferenceScope></div>}
           </div>{!imported && <button type="button" className="team-flow-edit-step" disabled={!chat} onClick={() => ask(uiText(language)('teamGraphWorkspace.changeTheStep', { value1: node.name || node.id }))}>{uiText(language)('teamGraphWorkspace.askAiToChangeThisStep')}</button>}
         </section>}

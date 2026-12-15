@@ -25,6 +25,13 @@ test('portable full and projected declarations explain the recorded follow-up er
     const validate = ajv.compile(withToolDisplayTitle(definition).inputSchema);
     const input = { task_id: 'child-task', prompt: '请收尾', run_in_background: true, _display_title: title };
     assert.equal(validate(input), true, JSON.stringify(validate.errors));
+    assert.match(definition.inputSchema.properties.task_id.description, /recovery_mode/);
+    for (const recovery_mode of ['resume', 'rebase', 'restart']) {
+      const recovery = { ...input, recovery_mode };
+      assert.equal(validate(recovery), true, JSON.stringify(validate.errors));
+      assert.equal(decodeSubagentInput(stripToolDisplayTitle(recovery, definition)).recoveryMode, recovery_mode);
+    }
+    assert.equal(validate({ ...input, recovery_mode: 'unknown' }), false);
     for (const extra of [{ name: '安全与权限审核' }, { mode: 'fork' }, { agent_id: 'employee' }, { target_agent: 'remote' }, { agent_type: 'plugin:role' }]) {
       assert.throws(() => decodeSubagentInput(stripToolDisplayTitle({ ...input, ...extra }, definition)));
     }

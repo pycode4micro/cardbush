@@ -44,12 +44,16 @@ export function subagentConfigurationLabel(task: SubagentTaskSnapshot, language:
   return registeredId ?? '';
 }
 
+export function childConversationKey(task: SubagentTaskSnapshot) {
+  return JSON.stringify([task.parentSessionId, task.remote?.connectionId ?? '',
+    task.childSessionId || task.taskId || task.toolCallId || task.parentTurnId]);
+}
+
 /** Shared by the ordinary work summary and Assistant: one entry per child conversation. */
 export function childConversationSummaries(tasks: SubagentTaskSnapshot[]) {
   const conversations = new Map<string, SubagentTaskSnapshot[]>();
   for (const task of [...tasks].sort((a, b) => (a.createdAt || a.startedAt || '').localeCompare(b.createdAt || b.startedAt || ''))) {
-    const key = JSON.stringify([task.parentSessionId, task.remote?.connectionId ?? '',
-      task.childSessionId || task.taskId || task.toolCallId || task.parentTurnId]);
+    const key = childConversationKey(task);
     const group = conversations.get(key) ?? [];
     group.push(task); conversations.set(key, group);
   }

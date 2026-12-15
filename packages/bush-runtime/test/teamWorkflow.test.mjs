@@ -2,12 +2,14 @@ import { RuntimeTaskTools } from '../dist/taskTools.js';
 import { RuntimeTurnSignals } from '../dist/turnSignals.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm, readFile, writeFile, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile, readdir, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { teamWorkflowSchema, developmentDesktop, PERSONAL_ASSISTANT_SESSION, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import { RegisteredAgentStore, TeamWorkflowManager, ToolRegistry, registerSubagentTool, SubagentTaskStore } from '../dist/index.js';
 import { teamCompletionAlreadyRead, teamCompletionNotice, teamRunResult } from '../dist/teamResults.js';
+import { teamResultResolver } from '../dist/remoteChildResult.js';
+import { toolFailureFacts } from '../dist/toolFailureFacts.js';
 
 const gate = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 // A successful fixture models the child's explicit native tool submission.
@@ -28,7 +30,8 @@ async function setup(t, run, options = {}) {
   for (const id of ['stock', 'shipping', 'review']) await agents.put({ id, name: id, system_prompt: `${id} role` }, 0);
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), saved = new Map();
   const subagents = registerSubagentTool(registry, tasks, run, { agents, saveChildRequest: async request => { saved.set(request.sessionId, structuredClone(request)); }, loadChildRequest: async id => saved.get(id), ...options });
-  const manager = new TeamWorkflowManager(agents, subagents.dispatch, { directory: join(root, 'teams'), readConversation: subagents.readConversation });
+  const manager = new TeamWorkflowManager(agents, subagents.dispatch, { directory: join(root, 'teams'), readConversation: subagents.readConversation,
+    remoteNodes: teamResultResolver(tasks, options.remoteAgents) });
   manager.register(registry);
   const parent = new AbortController(); let serial = 0;
   const call = async (input, overrides = {}, signal = parent.signal, invokeTool = async () => { throw Error('unexpected nested tool'); }) => {
@@ -72,6 +75,11 @@ test('Assistant Team nodes keep the verified request binding and reject foreign 
   await assert.rejects(f.call({ action: 'rerun', run_id: started.run_id, node_ids: ['stock'] },
     { sessionId, metadata: { assistantReportId: 'report-a', assistantEventEvidence: [{ id: 'a' }] } }),
   { code: 'assistant_origin_mismatch' });
+  for (const recovery_mode of ['rebase', 'restart']) {
+    await assert.rejects(f.call({ action: 'resume', run_id: started.run_id, recovery_mode, input: 'another job' },
+      { sessionId, metadata: { assistantReportId: 'report-a', assistantEventEvidence: [{ id: 'a' }] } }),
+    { code: 'assistant_origin_mismatch' });
+  }
   assert.deepEqual((await f.manager.listRuns(sessionId))[0].originMessageIds, ['b']);
   assert.equal(f.tasks.list(sessionId).length, 3);
 });
@@ -599,6 +607,135 @@ test('an unavailable remote outcome remains unknown and never releases downstrea
   const result = await f.waitFor({ task_ids: [start.run_id] });
   assert.equal(result.status, 'interrupted'); assert.equal(result.nodes[0].status, 'unavailable');
   assert.equal(result.nodes[0].delivery.status, 'unsubmitted'); assert.equal(result.nodes[1].status, 'pending');
+  for (const input of [{ action: 'resume' }, { action: 'rerun', node_ids: ['stock'] },
+    ...['rebase', 'restart'].map(recovery_mode => ({ action: 'resume', recovery_mode, input: 'new job' }))]) {
+    await assert.rejects(f.call({ ...input, run_id: start.run_id }), error => {
+      assert.equal(error.code, 'team_run_unsettled');
+      assert.deepEqual(toolFailureFacts(error), { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'inspect_existing' });
+      return true;
+    });
+  }
+  assert.equal(f.tasks.list('parent').length, 1);
+});
+
+test('lost Worker receipt fences only the affected graph until the original turn is confirmed', async t => {
+  let remote, calls = 0, stage = 'working';
+  const f = await setup(t, async request => outcome(request, 'local'), { remoteAgents: {
+    list: async () => [{ id: 'remote', name: 'Remote', agentId: stage === 'replaced' ? 'other' : 'worker' }],
+    run: async (request, signal, accepted) => {
+      remote = request; calls++; accepted(); throw Error('lost transport after acceptance');
+    },
+    control: async ({ control }) => ({
+      contextId: control.contextId, taskId: stage === 'wrong-task' ? 'foreign' : control.taskId, cursor: 1,
+      state: stage === 'working' ? 'working' : 'completed', interactions: [],
+      progress: { phase: 'test', text: '', completedActions: 0, failedActions: 0 },
+    }),
+    read: async () => outcome({ ...remote, ...(stage === 'wrong-turn' ? { turnId: 'foreign' } : {}) }, 'receipt').session,
+  } });
+  await f.agents.put({ id: 'review', name: 'review', system_prompt: 'role', remote: { connection_id: 'remote', agent_id: 'worker' } }, 1);
+  const definition = { ...flow, nodes: [...flow.nodes, { id: 'audit', agent_id: 'stock', prompt: 'audit' }] };
+  await f.call({ action: 'save', definition, expected_revision: 0 });
+  const { run_id } = await f.call({ action: 'run', team_id: flow.id, input: 'first' });
+  const wait = () => f.waitFor({ task_ids: [run_id] });
+  assert.equal((await wait()).nodes[2].status, 'unavailable');
+  await f.call({ action: 'rerun', run_id, node_ids: ['audit'] });
+  assert.equal((await wait()).nodes[3].attempt, 2);
+  for (stage of ['working', 'replaced', 'wrong-task', 'wrong-turn']) {
+    await assert.rejects(f.call({ action: 'rerun', run_id, node_ids: ['stock'] }), { code: 'team_run_unsettled' });
+  }
+  stage = 'settled';
+  const refresh = { action: 'status', refresh_remote: true, session_id: 'parent', run_id };
+  await assert.rejects(f.manager.configure({ ...refresh, session_id: 'other' }), /unavailable/);
+  const confirmed = await f.manager.configure(refresh);
+  assert.equal(confirmed.status, 'completed');
+  assert.equal(confirmed.nodes[2].delivery.submission.summary, 'receipt');
+  assert.equal((await f.call({ action: 'resume', run_id })).status, 'completed');
+  assert.equal(calls, 1);
+});
+
+test('a restarted scheduler cannot certify an accepted Worker stopped, including previously misclassified snapshots', async t => {
+  const started = gate(), release = gate();
+  const f = await setup(t, async () => assert.fail('remote only'), { remoteAgents: {
+    list: async () => [{ id: 'remote', name: 'Remote', agentId: 'worker' }],
+    run: async (_, signal, accepted) => {
+      accepted(); started.resolve(); await release.promise;
+      return { status: 'completed', errorMessage: '', usage: {}, finalResponse: 'done', submission: submitted('done') };
+    },
+  } });
+  await f.agents.put({ id: 'stock', name: 'stock', system_prompt: 'role', remote: { connection_id: 'remote', agent_id: 'worker' } }, 1);
+  await f.call({ action: 'save', definition: { ...flow, nodes: [flow.nodes[0]] }, expected_revision: 0 });
+  const { run_id } = await f.call({ action: 'run', team_id: flow.id, input: 'remote' });
+  await started.promise;
+  try {
+    for (const legacy of [false, true]) {
+      const directory = join(f.root, legacy ? 'previous' : 'snapshot');
+      await cp(join(f.root, 'teams'), directory, { recursive: true });
+      if (legacy) {
+        const files = join(directory, 'runs');
+        const path = join(files, (await readdir(files)).find(name => name.endsWith('.json')));
+        const record = JSON.parse(await readFile(path, 'utf8'));
+        record.definition.status = 'interrupted';
+        record.definition.nodes[0].status = 'stopped';
+        await writeFile(path, JSON.stringify(record));
+      }
+      const manager = new TeamWorkflowManager(f.agents, async () => assert.fail('no replay'), {
+        directory, remoteNodes: teamResultResolver(f.tasks),
+      });
+      const restored = await manager.configure({ action: 'status', run_id });
+      assert.equal(restored.status, 'interrupted');
+      assert.equal(restored.nodes[0].status, 'unavailable');
+      assert.ok(f.tasks.get('parent', restored.nodes[0].taskId).remoteAcceptedAt);
+      await manager.close();
+    }
+  } finally { release.resolve(); await f.waitFor({ task_ids: [run_id] }); }
+});
+
+test('an outstanding Worker lookup does not block an unrelated Team admission', async t => {
+  const entered = gate(), release = gate();
+  const f = await setup(t, async request => outcome(request, 'local'), { remoteAgents: {
+    list: async () => [{ id: 'remote', name: 'Remote', agentId: 'worker' }],
+    run: async () => ({ status: 'unavailable', finalResponse: '', errorMessage: 'offline', usage: {} }),
+    control: async () => { entered.resolve(); await release.promise; throw Error('offline'); },
+    read: async () => undefined,
+  } });
+  await f.agents.put({ id: 'stock', name: 'stock', system_prompt: 'role', remote: { connection_id: 'remote', agent_id: 'worker' } }, 1);
+  await f.call({ action: 'save', definition: { ...flow, nodes: [flow.nodes[0]] }, expected_revision: 0 });
+  await f.call({ action: 'save', definition: { ...flow, id: 'local', nodes: [flow.nodes[1]] }, expected_revision: 0 });
+  const { run_id } = await f.call({ action: 'run', team_id: flow.id, input: 'remote' });
+  await f.waitFor({ task_ids: [run_id] });
+  let settled = false;
+  const wait = assert.rejects(f.call({ action: 'resume', run_id }), { code: 'team_run_unsettled' }).then(() => { settled = true; });
+  await Promise.race([entered.promise, wait]);
+  try {
+    const next = await f.call({ action: 'run', team_id: 'local', input: 'other job' });
+    assert.equal((await f.waitFor({ task_ids: [next.run_id] })).status, 'completed');
+    assert.equal(settled, false);
+  } finally { release.resolve(); await wait; }
+});
+
+test('cancellation during the definition read leaves no accepted Team or child attempt', async t => {
+  const f = await setup(t, async () => assert.fail('not admitted'));
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  const read = f.manager.definitions.get.bind(f.manager.definitions);
+  const controller = new AbortController();
+  f.manager.definitions.get = async id => { const value = await read(id); controller.abort(); return value; };
+  await assert.rejects(f.call({ action: 'run', team_id: flow.id, input: 'cancel' }, {}, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(await f.manager.listRuns('parent'), []);
+  assert.deepEqual(f.tasks.list('parent'), []);
+});
+
+test('background reports cannot resume another assignment via active or terminal early returns', async t => {
+  const release = gate(), started = gate();
+  const f = await setup(t, async request => { started.resolve(); await release.promise; return outcome(request, 'A'); });
+  await f.call({ action: 'save', definition: { ...flow, nodes: [flow.nodes[0]] }, expected_revision: 0 });
+  const a = { sessionId: PERSONAL_ASSISTANT_SESSION, metadata: { assistantEventEvidence: [{ id: 'A' }] } };
+  const b = { sessionId: PERSONAL_ASSISTANT_SESSION, metadata: { assistantEventEvidence: [{ id: 'B' }], assistantReportId: 'report-b' } };
+  const { run_id } = await f.call({ action: 'run', team_id: flow.id, input: 'first' }, a);
+  const reject = () => assert.rejects(f.call({ action: 'resume', run_id }, b), { code: 'assistant_origin_mismatch' });
+  try { await started.promise; await reject(); } finally { release.resolve(); }
+  await f.waitFor({ task_ids: [run_id] }, a);
+  await reject();
+  assert.equal((await f.call({ action: 'resume', run_id }, a)).status, 'completed');
 });
 
 test('repeated invalidation does not create phantom downstream execution attempts', async t => {
@@ -614,4 +751,112 @@ test('repeated invalidation does not create phantom downstream execution attempt
   const run = await f.manager.configure({ action: 'status', run_id: start.run_id });
   assert.equal(run.nodes[1].delivery.status, 'invalidated'); assert.equal(run.nodes[1].attempt, 1);
   assert.equal(run.nodes[1].attempts.length, 1); assert.equal(run.nodes[1].attempts[0].status, 'completed');
+});
+
+test('Team recovery pins the owner, uses the current graph and carries only explicit submitted dependencies', async t => {
+  let first = true;
+  const requests = [];
+  const f = await setup(t, async request => {
+    requests.push(request);
+    const name = request.metadata.registeredAgent.definition.id;
+    return outcome(request, (first ? 'OLD-' : 'NEW-') + name, first && name === 'shipping');
+  });
+  const status = run_id => f.manager.configure({ action: 'status', run_id });
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  const { run_id } = await f.call({ action: 'run', team_id: flow.id, input: 'OBSOLETE-GAME' });
+  assert.equal((await f.waitFor({ task_ids: [run_id] })).status, 'failed');
+  const original = await status(run_id);
+  first = false;
+  const recover = { action: 'resume', run_id, recovery_mode: 'rebase', input: 'CURRENT-GAME', reuse_node_ids: ['stock'] };
+  await assert.rejects(f.call(recover, { sessionId: 'foreign' }), /unavailable/);
+  for (const patch of [{ recovery_mode: 'restart' }, { recovery_mode: 'resume' }, { recovery_mode: 'other' },
+    { input: '' }, { reuse_node_ids: ['shipping'] }, { reuse_node_ids: ['stock', 'stock'] }, { reuse_node_ids: ['invalid'] }])
+    await assert.rejects(f.call({ ...recover, ...patch }));
+  await assert.rejects(f.call({ action: 'resume', run_id, recovery_mode: 'restart' }), /new input/);
+  assert.equal((await f.manager.listRuns('parent')).length, 1);
+  await f.call({ action: 'save', definition: { ...flow, nodes: flow.nodes.map(node => ({ ...node, prompt: 'UPDATED-' + node.id })) }, expected_revision: 1 });
+  requests.length = 0;
+  const linked = await f.call(recover, { turnId: 'new-turn', model: 'replacement' });
+  assert.notEqual(linked.run_id, run_id);
+  assert.equal(linked.recovered_from_run_id, run_id);
+  assert.deepEqual(linked.reused_node_ids, ['stock']);
+  const result = await f.waitFor({ task_ids: [linked.run_id] });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.recovered_from_run_id, run_id);
+  const state = await status(linked.run_id);
+  assert.equal(state.teamRevision, 2);
+  assert.equal(state.nodes[0].reusedFrom.runId, run_id);
+  assert.equal(state.nodes[0].sessionId, undefined);
+  assert.equal(state.nodes[0].taskId, undefined);
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(JSON.stringify(requests), /OBSOLETE-GAME|OLD-shipping|PRIVATE PARENT/);
+  assert.match(JSON.stringify(requests[1]), /OLD-stock/);
+  assert.match(JSON.stringify(requests[1]), /UPDATED-review/);
+  await assert.rejects(f.call({ ...recover, run_id: linked.run_id, reuse_node_ids: ['review'] }), /dependencies/);
+  requests.length = 0;
+  const independent = await f.call({ action: 'resume', run_id, recovery_mode: 'restart', input: 'ANOTHER-GAME' });
+  assert.equal((await f.waitFor({ task_ids: [independent.run_id] })).status, 'completed');
+  const separate = await status(independent.run_id);
+  assert.equal(separate.recoveredFromRunId, undefined);
+  assert.equal(separate.restartedFromRunId, run_id);
+  assert.equal(independent.restartedFromRunId, undefined, 'UI replacement is not a result handoff');
+  const overviews = await f.manager.configure({ action: 'run_overviews', session_id: 'parent' });
+  assert.equal(overviews.find(item => item.id === linked.run_id).recoveredFromRunId, run_id);
+  assert.equal(overviews.find(item => item.id === independent.run_id).restartedFromRunId, run_id);
+  assert.deepEqual(await f.manager.configure({ action: 'run_overviews', session_id: 'foreign' }), []);
+  assert.equal(requests.length, 3);
+  assert.doesNotMatch(JSON.stringify(separate), /OLD-stock|OBSOLETE-GAME|CURRENT-GAME/);
+  assert.deepEqual(await status(run_id), original);
+  const rerun = await f.call({ action: 'rerun', run_id: linked.run_id, node_ids: ['stock'] });
+  await f.waitFor({ task_ids: [rerun.run_id] });
+  const updated = await status(linked.run_id);
+  assert.equal(updated.nodes[0].attempts[0].reusedFrom.runId, run_id);
+  assert.equal(updated.nodes[0].reusedFrom, undefined);
+  assert.equal(updated.nodes[1].sessionId, state.nodes[1].sessionId);
+});
+
+test('fresh Team recovery cannot start during execution or reuse a reply without submission', async t => {
+  const hold = gate();
+  const f = await setup(t, async request => { await hold.promise; return outcome(request, 'only text', false, null); });
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  const { run_id } = await f.call({ action: 'run', team_id: flow.id, input: 'initial' });
+  const args = { action: 'resume', run_id, recovery_mode: 'rebase', input: 'new', reuse_node_ids: ['stock'] };
+  try { await assert.rejects(f.call(args), { code: 'team_run_unsettled' }); } finally { hold.resolve(); }
+  assert.equal((await f.waitFor({ task_ids: [run_id] })).status, 'paused');
+  await assert.rejects(f.call(args), /submitted/);
+  assert.equal((await f.manager.listRuns('parent')).length, 1);
+});
+
+test('23-node recovery reuses 11 declared deliveries, starts the 4 failed and 8 pending steps afresh, then restarts all 23', async t => {
+  const completed = Array.from({ length: 11 }, (_, i) => 'ready-' + i);
+  const failed = Array.from({ length: 4 }, (_, i) => 'failed-' + i);
+  const pending = Array.from({ length: 8 }, (_, i) => 'pending-' + i);
+  const nodes = [...completed, ...failed, ...pending].map(id => ({
+    id, agent_id: 'stock', prompt: 'step ' + id, depends_on: completed.includes(id) ? [] : failed.includes(id) ? completed : failed,
+  }));
+  const requests = [];
+  let initial = true;
+  const f = await setup(t, async request => {
+    const id = request.metadata.teamMemberId;
+    requests.push(request);
+    return outcome(request, id, initial && failed.includes(id));
+  });
+  await f.call({ action: 'save', definition: { ...flow, max_parallel: 4, nodes }, expected_revision: 0 });
+  const { run_id } = await f.call({ action: 'run', team_id: flow.id, input: 'version one' });
+  const wait = run_id => f.waitFor({ task_ids: [run_id] });
+  const original = await wait(run_id);
+  assert.equal(original.status, 'failed');
+  assert.equal(original.nodes.filter(n => n.status === 'failed').length, 4);
+  assert.equal(original.nodes.filter(n => n.status === 'pending').length, 8);
+  initial = false;
+  await f.agents.put({ id: 'stock', name: 'stock', system_prompt: 'replacement role' }, 1);
+  const rebased = await f.call({ action: 'resume', run_id, recovery_mode: 'rebase', input: 'version two', reuse_node_ids: completed });
+  assert.equal((await wait(rebased.run_id)).status, 'completed');
+  assert.deepEqual(requests.slice(15).map(r => r.metadata.teamMemberId).sort(), [...failed, ...pending].sort());
+  assert.ok(requests.slice(15).every(r => r.metadata.registeredAgent.revision === 2));
+  const restarted = await f.call({ action: 'resume', run_id, recovery_mode: 'restart', input: 'version three' });
+  assert.equal((await wait(restarted.run_id)).status, 'completed');
+  assert.equal(requests.length, 15 + 12 + 23);
+  assert.equal(new Set(requests.map(r => r.sessionId)).size, requests.length);
+  assert.equal((await f.manager.configure({ action: 'status', run_id })).status, 'failed');
 });

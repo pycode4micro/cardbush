@@ -11,6 +11,7 @@ export type EnvironmentSource = (context: EnvironmentReadContext) => unknown | P
 /** One model-facing observation boundary. Sources retain ownership of resources. */
 export class RuntimeEnvironment {
   constructor(private readonly agents: Pick<AgentExecutionRegistry, 'get' | 'related'> & {
+    peerRequests?: (session: string, turn: string) => { agentId: string; executionId: string; requestId: string }[] | undefined;
     presentPeers?: (session: string, turn: string, peers: RuntimeAgentFact[], limit: number) => RuntimeAgentFact[];
   } = { get: () => undefined, related: () => [] }, private sourceTimeoutMs = 1000) {}
   private sources = new Map<string, EnvironmentSource>();
@@ -53,10 +54,12 @@ export class RuntimeEnvironment {
     const workspaceDir = typeof request.metadata.workspaceDir === 'string' ? request.metadata.workspaceDir : self?.workspaceDir ?? projectDir;
     const mode = request.permissionMode ?? self?.permissionMode;
     const modelFact = (fact: RuntimeAgentFact) => fact.permissionMode === undefined ? fact : { ...fact, permissionMode: approvalMode(fact.permissionMode) };
+    const requests = modelView && this.agents.peerRequests?.(request.sessionId, request.turnId);
     const sections: Record<string, unknown> = {
       host: { platform: process.platform, architecture: process.arch },
       workspace: { projectDir, workspaceDir },
       agents: modelView ? { self: self && modelFact(self),
+        ...(requests && requests.length && { requests }),
         items: (this.agents.presentPeers?.(request.sessionId, request.turnId, live, 64) ?? live.slice(0, 64)).map(modelFact), total: live.length,
         ...(lastKnown.length ? { lastKnown: lastKnown.slice(0, 64).map(modelFact), lastKnownTotal: lastKnown.length } : {}),
         ...(related.length > current.length ? { historicalCount: related.length - current.length } : {}),

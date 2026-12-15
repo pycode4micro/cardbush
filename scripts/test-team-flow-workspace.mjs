@@ -5,13 +5,15 @@ import { createRequire } from 'node:module';
 import ts from 'typescript';
 import * as protocol from '@cardbush/bush-protocol';
 const require = createRequire(import.meta.url);
-function load(path) {
+function load(path, deps = {}) {
   const exports = {};
-  new Function('exports', 'require', ts.transpileModule(readFileSync(path, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(exports, id => id === '@cardbush/bush-protocol' ? protocol : id === '../../i18n' ? require('@cardbush/platform/i18n') : require(id));
+  new Function('exports', 'require', ts.transpileModule(readFileSync(path, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(exports, id => deps[id] ?? (id === '@cardbush/bush-protocol' ? protocol : id === '../../i18n' ? require('@cardbush/platform/i18n') : require(id)));
   return exports;
 }
 const { teamGraphDocument, teamNodeTitle } = load('src/features/team/teamFlowGraph.ts');
-const { layoutNodes, graphLinks, nodePosition } = load('src/features/mdPresentation/markdownGraph.ts');
+const { layoutNodes, graphLinks, nodePosition } = load('src/features/mdPresentation/markdownGraph.ts', {
+  '../../shared/dependencyColumns': load('src/shared/dependencyColumns.ts'),
+});
 const { teamConversationRequest } = load('src/features/team/teamConversationContext.ts');
 
 test('the shared canvas respects workflow dependencies and centers parallel levels', () => {

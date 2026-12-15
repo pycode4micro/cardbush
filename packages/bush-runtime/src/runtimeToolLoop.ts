@@ -65,6 +65,7 @@ export interface RuntimeToolLoopOptions {
 
 export interface RuntimeToolRoundResult {
   messages: ModelMessage[];
+  successfulTools: string[];
   requiresDeliveryCheckpoint?: boolean;
   commitDeliveries?: () => Promise<void>;
   releaseDeliveries?: () => void;
@@ -481,13 +482,14 @@ export class RuntimeToolLoop {
       });
     }
     const hookMessages = toolHookMessages(outcomes);
-    const approvals = outcomes.map((outcome, index) => executedCalls[index]?.name === 'subagent' &&
-      outcome.kind === 'returned' && !outcome.resultError && !outcome.rejectToolResult && outcome.hookFeedback === undefined
+    const successful = outcomes.map(outcome => outcome.kind === 'returned' && !outcome.resultError &&
+      !outcome.rejectToolResult && outcome.hookFeedback === undefined ? outcome : undefined);
+    const approvals = successful.map((outcome, index) => outcome && executedCalls[index]?.name === 'subagent'
       ? silentChildApproval(outcome.result) : undefined);
-    const delivered = outcomes.map(outcome => outcome.kind === 'returned' && !outcome.resultError &&
-      !outcome.rejectToolResult && outcome.hookFeedback === undefined ? resultDelivery(outcome.result) : undefined);
+    const delivered = successful.map(outcome => outcome ? resultDelivery(outcome.result) : undefined);
     return {
       messages: [...toolMessages, ...hookMessages],
+      successfulTools: successful.flatMap((outcome, index) => outcome ? [executedCalls[index]!.name] : []),
       ...(approvals.length && !hookMessages.length && approvals.every((id): id is string => id !== undefined) ? { childApprovals: approvals } : {}),
       taskResultReferences: delivered.map((delivery, index) => delivery?.references(String(toolMessages[index]?.content ?? '')) ?? []),
       requiresDeliveryCheckpoint: delivered.some(delivery => delivery?.requiresCheckpoint === true),

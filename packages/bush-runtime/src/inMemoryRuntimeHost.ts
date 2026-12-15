@@ -10,6 +10,7 @@ import { readUserPrompt, promptContextMetadata, REPORT_DELIVERY_INSTRUCTIONS } f
 import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
 import { findPluginAgent, type AgentSources } from './agentCatalog.js';
 import { RegisteredAgentStore, activeRegistration, registeredAgentProfile, validateRegisteredHooks } from './registeredAgents.js';
+import { teamResultResolver } from './remoteChildResult.js';
 import { TeamWorkflowManager } from './teamWorkflow.js';
 import { teamCompletionNotice, teamResultReference } from './teamResults.js';
 import { AssistantConversation } from './assistantConversation.js';
@@ -476,6 +477,7 @@ export class InMemoryRuntimeHost {
   readonly #conversations: RuntimeConversations;
   readonly #agentExecutions = new AgentExecutionRegistry();
   readonly #environment = new RuntimeEnvironment({
+    peerRequests: (session, turn) => this.#conversations.mailbox.requests(session, turn),
     presentPeers: (session, turn, peers, limit) => this.#conversations.mailbox.present(session, turn, peers, limit),
     get: (session, execution) => { const fact = this.#agentExecutions.get(session, execution);
       return fact && { ...fact, hostId: this.#capabilities.hostId, transport: 'local' as const }; },
@@ -899,6 +901,7 @@ export class InMemoryRuntimeHost {
       eventWorkSignal: request => this.#assistantEvents.workSignal(request),
       resultDelivery: this.#subagentTasks.delivery,
       readConversation: subagents?.readConversation,
+      remoteNodes: teamResultResolver(this.#subagentTasks, options.remoteAgents),
       resolveNodeTaskId: (run, node) => {
         const matches = this.#subagentTasks.list(run.parentSessionId).filter(task => task.origin === 'team'
           && task.teamId === run.teamId && task.teamMemberId === node.id && task.childSessionId === node.sessionId);
@@ -3607,6 +3610,10 @@ export class InMemoryRuntimeHost {
                 {
                   signal,
                   readImage: this.#modelImageReader(roundRequest.messages),
+                  onDispatch: dispatched => {
+                    if (current() && !activeContextCompaction && !signal.aborted)
+                      this.#conversations.mailbox.dispatched(request.sessionId, request.turnId, dispatched.messages);
+                  },
                   attempts: modelAttempts,
                   reservedToolCallIds: [...committedToolCallIds, ...modelToolCallIds(generatedMessages.map(fact => fact.message))],
                   onCompatibilityDiagnostic: payload => {
@@ -4440,6 +4447,8 @@ export class InMemoryRuntimeHost {
           generatedMessages,
         });
         messages = appliedGuidance.messages;
+        if (toolRound.successfulTools.some(name => name !== 'send_message' && name !== 'await'))
+          this.#conversations.mailbox.progress(request.sessionId, request.turnId);
         if (!appliedGuidance.count && completedRound.toolCalls.length === 1 && completedRound.toolCalls[0]?.name === 'run_tools') {
           scriptBeforeNextRequest = completedRound.toolCalls[0].id;
         }
@@ -4933,6 +4942,8 @@ export class InMemoryRuntimeHost {
       }
     }
     this.#guidanceQueues.delete(input.turnKey);
+    if (queued.some(guidance => guidance.webhook)) this.#conversations.mailbox.end(input.request.sessionId, input.request.turnId);
+    else this.#conversations.mailbox.progress(input.request.sessionId, input.request.turnId);
     const guidanceMessages = queued.flatMap((guidance) => {
       // The product supplies a snapshot of this new user input. Append it once
       // beside the guidance, without rewriting earlier clocks or visible text.

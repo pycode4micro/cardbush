@@ -63,6 +63,7 @@ const models={defaultModelId:'deepseek',models:[{id:'deepseek',modelName:'deepse
   {id:'gpt',modelName:'gpt-6-astra',provider:'openai',apiKey:'',baseUrl:'https://api.example.invalid/v1',hasApiKey:true,maxContextTokens:400000,maxCompletionTokens:8000}]};
 const call=async()=>models;
 let current='a',language='zh',theme='dark',refreshing=false;
+window.setRecoveryFixture=origin=>{selectedTasks[current]={...taskFor(current),origin,status:'failed',terminal:true};render();return selectedTasks[current].taskId;};
 window.setRefreshing=value=>{refreshing=value;render();};
 window.setAgentConfiguration=kind=>{
   tasks[current]={...taskFor(current),agentProfileId:kind==='id-only'?'registered:missing':kind?'registered:fixture':undefined,
@@ -106,7 +107,7 @@ const remoteHost={id:'rich-remote',sessionId:'rich-remote',environmentId:'fixtur
     if(path!==remoteChart)throw Error('Unexpected remote preview: '+path);
     return {source:'data:text/html,'+encodeURIComponent('<!doctype html><main>Remote child chart</main>'),dispose(){}};}};
 window.show=(id,lang='zh',mode='dark')=>{current=id;language=lang;theme=mode;taskFor(id);render();};
-render=()=>root.render(<div className={'app theme-'+theme} style={{height:'100vh',width:'100%',display:'flex'}}><main style={{flex:1,padding:32}}>主会话保持在这里</main><aside style={{width:620,height:'100%',borderLeft:'1px solid var(--border)'}}><SubagentConversationView key={current} task={selectedTasks[current]??taskFor(current)} parentSessionId="parent" language={language} active theme={theme} refresh={async()=>render()} refreshing={refreshing} error="" runtime={runtime} base={base} host={current===remoteHost.id?remoteHost:undefined} call={call} readTasks={readTasks}/></aside></div>);
+render=()=>root.render(<div className={'app theme-'+theme} style={{height:'100vh',width:'100%',display:'flex'}}><main style={{flex:1,padding:32}}>主会话保持在这里</main><aside style={{width:620,height:'100%',borderLeft:'1px solid var(--border)'}}><SubagentConversationView recovery={{busy:false,draft:text=>{window.recoveryDraft=text},resume:async text=>{window.recoverySent=text;return true}}} key={current} task={selectedTasks[current]??taskFor(current)} parentSessionId="parent" language={language} active theme={theme} refresh={async()=>render()} refreshing={refreshing} error="" runtime={runtime} base={base} host={current===remoteHost.id?remoteHost:undefined} call={call} readTasks={readTasks}/></aside></div>);
 window.show('a');
 `;
 try {

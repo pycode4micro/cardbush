@@ -283,14 +283,19 @@ module.exports = async ({ run, until, pause, window, root }) => {
     const summaryScroll = await run(`(() => {
       const panel = document.querySelector('.conversation-work-summary');
       const contents = panel.querySelector('.work-summary-overview');
+      const popup = panel.closest('.conversation-summary-popup');
       const top = panel.getBoundingClientRect().top;
       const transcriptTop = summaryScroller.scrollTop;
       contents.scrollTop = contents.scrollHeight;
-      return { scrollTop: contents.scrollTop, samePanel: top === panel.getBoundingClientRect().top,
+      return { scrollTop: contents.scrollTop, popupOverflow: popup.scrollHeight - popup.clientHeight,
+        panelOverflow: panel.scrollHeight - panel.clientHeight,
+        samePanel: top === panel.getBoundingClientRect().top,
         sameTranscript: transcriptTop === summaryScroller.scrollTop };
     })()`);
     assert.ok(summaryScroll.scrollTop > 0 && summaryScroll.samePanel && summaryScroll.sameTranscript,
       'long summaries scroll inside the compact card');
+    assert.equal(summaryScroll.popupOverflow, 0, 'the popover border must not create a second vertical scrollbar');
+    assert.equal(summaryScroll.panelOverflow, 0, 'only the overview scrolls within the summary panel');
     await run('summaryPaneWidth = 320; renderSummaryLayout({ changeReports: summaryReportsOriginal });');
     await assertLayout();
     await window.webContents.debugger.attach('1.3');

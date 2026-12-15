@@ -559,9 +559,12 @@ function CardbushApp() {
   const [hostRegionConversation, setHostRegionConversation] = useState<RegionConversation | null>(null);
   useEffect(() => { setRegionSelectionId(''); }, [inspectorWorkspaceId]);
   const regionConversation: RegionConversation | undefined = workspacePage ? undefined : activeCreationInspector ? {
-    scope: inspectorWorkspaceId, busy: activeCreationInspector.busy, error: activeCreationInspector.error, messages: activeCreationInspector.messages, send: activeCreationInspector.send,
+    scope: inspectorWorkspaceId, busy: activeCreationInspector.busy, error: activeCreationInspector.error, messages: activeCreationInspector.messages, appendDraft: activeCreationInspector.appendDraft, send: activeCreationInspector.send,
   } : section === 'assistant' || section === 'md-presentation' || section === 'team' ? (hostRegionConversation?.scope === inspectorWorkspaceId ? hostRegionConversation : undefined) : {
     scope: inspectorWorkspaceId, busy: chat.sending, error: chat.error, messages: chat.activeMessages, fill: setActiveDraft,
+    appendDraft: text => setDraftsByConversation(current => ({
+      ...current, [activeDraftKey]: [current[activeDraftKey], text].filter(Boolean).join('\n\n'),
+    })),
     send: text => submissionReceipt(accepted => chat.sendMessage(text, chat.activeConversation ?? undefined, undefined, undefined, undefined, undefined, accepted)),
   };
   const [inspectorNavigationByTarget, setInspectorNavigationByTarget] = useState<
@@ -2702,6 +2705,12 @@ function CardbushApp() {
                               language={language}
                               active={active}
                               conversationOptions={inspectorConversationOptions}
+                              recovery={active && regionConversation?.appendDraft && tab.detail.sessionId ===
+                                (section === 'assistant' ? PERSONAL_ASSISTANT_SESSION : inspectorConversationId) ? {
+                                  busy: regionConversation.busy,
+                                  resume: prompt => { revealConversation(); return regionConversation.send(prompt); },
+                                  draft: prompt => { regionConversation.appendDraft?.(prompt); revealConversation(); },
+                                } : undefined}
                             />
                           ) : displayedReviewConversation ? (
                             <ConversationChangeDialog

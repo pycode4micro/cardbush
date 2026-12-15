@@ -24,10 +24,12 @@ import { useConversationViewState, conversationViewKey } from '../../shared/conv
 import { subagentConversationBackend } from './subagentConversationBackend';
 import { isQueuedSubagentTask, subagentConfigurationLabel, subagentTaskPresentation, subagentTaskTitle } from './subagentTaskPresentation';
 import { subagentModelConfig, type SubagentExecutionModel } from './subagentConversationModel';
+import { TaskRecoveryActions, type RecoveryParent } from '../chat/TaskRecoveryActions';
 import './subagent-conversation.css';
 import './subagent-activity.css';
 
 export type SubagentConversationOptions = {
+  recovery?: RecoveryParent;
   theme?: ThemeMode;
   thinkingVisible?: boolean;
   guidanceDeliveryMode?: 'queue' | 'immediate';
@@ -82,7 +84,7 @@ function RemoteChildConversation({ connectionId, ...props }: Props & { connectio
   </ConversationHostContext.Provider>;
 }
 
-export function SubagentConversationView({ task, language, active, refresh, refreshing, error: taskError, runtime, base, host, call, readTasks,
+export function SubagentConversationView({ task, language, active, recovery, refresh, refreshing, error: taskError, runtime, base, host, call, readTasks,
   theme = 'dark', thinkingVisible = true, guidanceDeliveryMode = 'queue', visualInputEnabled = false,
   disabledSkillNames = noSkills, onToggleSkill = nothing, onConfigureModels = nothing }: Props & {
   runtime: ConversationRuntime; base: ConversationBackend; host?: ConversationHost; call?: AgentCall; readTasks: () => Promise<SubagentTaskSnapshot[]>;
@@ -201,10 +203,14 @@ export function SubagentConversationView({ task, language, active, refresh, refr
           <div className="subagent-heading-label"><strong title={title}>{title}</strong><small>{t('subagentConversation.threadStatus', { status: status.label })}</small></div>
           <dl className="subagent-thread-facts">
             {configuration && <div><dt>{t('teamWorkspace.agents')}</dt><dd title={configuration}>{configuration}</dd></div>}
+            {task.recoveredFromTaskId && <div><dt>{t('taskRecovery.source', { id: task.recoveredFromTaskId })}</dt></div>}
             {executionModel && <div><dt>{t('subagentConversation.executionModel')}</dt><dd title={executionModel.model}>{executionModel.model}</dd></div>}
             <div><dt>{t('remoteWorkers.execution')}</dt><dd title={location}>{location}</dd></div>
           </dl>
         </div>
+        {active && recovery && !busy && task.origin === 'subagent' && task.taskId && task.terminal &&
+          ['completed', 'failed', 'stopped'].includes(task.status) &&
+          <TaskRecoveryActions kind="thread" id={task.taskId} parent={recovery} language={language}/>}
         <button type="button" disabled={refreshing} title={uiText(language)('subagentConversation.refreshConversation')} onClick={() => void refreshAll().catch(error => setError(String(error)))}><RefreshCw className={refreshing ? 'subagent-activity-spinner' : undefined}/></button>
       </header>
       <ChatPanel embedded welcomeEnabled={false} workSummaryAvailable={false}

@@ -36,6 +36,9 @@ export const subagentAgentConfigurationSchema = z.object({
   id: z.string().min(1), name: z.string().min(1), revision: z.number().int().positive(),
 });
 
+export const taskRecoveryModeSchema = z.enum(['resume', 'rebase', 'restart']);
+export type TaskRecoveryMode = z.infer<typeof taskRecoveryModeSchema>;
+
 export const subagentTaskSchema = z.object({
   protocol: z.literal(BUSH_SUBAGENT_TASK_PROTOCOL),
   taskId: z.string().min(1),
@@ -55,6 +58,9 @@ export const subagentTaskSchema = z.object({
   agentConfiguration: subagentAgentConfigurationSchema.optional(),
   agentName: z.string().min(1).optional(),
   resumedFromTaskId: z.string().min(1).optional(),
+  recoveredFromTaskId: z.string().min(1).optional(),
+  // For summary presentation only. This does not grant thread or mailbox continuity.
+  restartedFromTaskId: z.string().min(1).optional(),
   queuedAfterTaskId: z.string().min(1).optional(),
   executionStartedAt: z.string().min(1).optional(),
   remoteAcceptedAt: z.string().datetime().optional(),

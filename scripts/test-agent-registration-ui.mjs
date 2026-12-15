@@ -47,6 +47,13 @@ window.client={command:async (command,decode)=>{
   if(command.kind==='runtime.team_workflow' && command.payload.action==='run_overviews'){
     overviewCalls.push(command.payload.session_id);
     if(command.payload.session_id!=='parent') throw Error('wrong parent');
+    if(window.failOverview) throw Error('Temporary overview read failure');
+    if(window.replacements) {
+      const run = (id, status, extra = {}) => ({id, teamId:'launch', name:team.definition.name, teamRevision:1,
+        parentSessionId:'parent', createdAt:now, updatedAt:now, status, nodes:[{id:'node', name:id, status, dependsOn:[]}], ...extra});
+      return decode([run('new','running',{restartedFromRunId:'middle'}), run('parallel','running'), run('other','running',{teamId:'second'}),
+        run('middle','failed',{recoveredFromRunId:'old'}), run('old',window.resumeOld?'running':'failed')]);
+    }
     return decode([0,1].map(i=>({id:'run-'+i,teamId:'launch',teamRevision:1,name:team.definition.name,parentSessionId:'parent',
       createdAt:now,updatedAt:now,status:i===1?'paused':!window.finished?'running':'completed',
       nodes:team.definition.nodes.map((n,j)=>({id:n.id,name:roles[j].definition.name,dependsOn:n.depends_on,
@@ -55,15 +62,24 @@ window.client={command:async (command,decode)=>{
         status:i===0 && !window.finished?(j===2?'pending':'running'):i===1 && j===2?'pending':'completed'}))})));
   }
   if(command.kind==='runtime.team_workflow' && command.payload.action==='status'){
+    if(command.payload.refresh_remote) window.remoteRefresh=command.payload;
+    const old=command.payload.run_id==='old';
+    const status=old?(window.resumeOld?'running':window.lostWorker?'interrupted':'failed'):command.payload.run_id==='run-1'?'paused':'running';
     return decode({id:command.payload.run_id,teamId:'launch',teamRevision:1,parentSessionId:'parent',parentTurnId:'turn',
-      status:'running',input:'demo',createdAt:now,updatedAt:now,workflow:team.definition,agents:roles,
-      nodes:team.definition.nodes.map(n=>({id:n.id,status:'running'}))});
+      status,input:'demo',createdAt:now,updatedAt:now,workflow:team.definition,agents:roles,
+      nodes:team.definition.nodes.map(n=>({id:n.id,status:status==='interrupted'?'unavailable':status==='paused'?'pending':status}))});
   }
   reads.push(command); if(window.blockRead) await new Promise(resolve=>window.releaseRead=resolve);
   if(command.payload.action!=='get') throw Error('Unexpected bulk read');
   const value=command.kind==='runtime.agent_registry'?roles.find(role=>role.definition.id===command.payload.agent_id):team;
   if(window.missing || !value) throw Error('Definition is unavailable.'); return decode(structuredClone(value));},
-  listSubagentTasks:async()=>{taskReads++;return [continuation,parallelTask,rawTask(true),rawTask(false),memberTask];},getSubagentTask:async({taskId})=>rawTask(taskId==='employee-task')};
+  listSubagentTasks:async()=>{taskReads++;
+    if(window.replacements) return [
+      {...rawTask(true), taskId:'new-thread', childSessionId:'new-session', restartedFromTaskId:'middle-thread'},
+      {...rawTask(true), taskId:'middle-thread', childSessionId:'middle-session', recoveredFromTaskId:'continued-task',status:'failed'},
+      {...continuation,status:window.resumeOld?'running':'failed'},rawTask(true),parallelTask,
+      {...memberTask,origin:'team'}, {...rawTask(true),taskId:'other-worker',childSessionId:'employee-session',remote:{connectionId:'worker'}}];
+    return [continuation,parallelTask,rawTask(true),rawTask(false),memberTask];},getSubagentTask:async({taskId})=>rawTask(taskId==='employee-task')};
 const root=createRoot(document.getElementById('root'));
 function Fixture(){
   const [mode,setMode]=useState('history'), [opened,setOpened]=useState(), [language,setLanguage]=useState('zh');
@@ -88,7 +104,8 @@ function Fixture(){
     <main><h2>给我演示下 Team 功能</h2><p>员工注册与团队流程</p><LoopExecutionPreviews executions={executions} message={message} language={language} active={false}/>
       <div className="chat-panel fixture-summary"><ConversationWorkSummary messages={[message]} sessionId="parent" language={language}
         changeReports={[]} onOpenChangeReview={()=>{}} subagentObservabilityAvailable={mode==='mixed'}/></div></main>
-    <aside className="fixture-inspector">{(opened?.kind==='agent-definition'||opened?.kind==='team-run') && <WorkSummaryInspector detail={opened} messages={[message]} language={language}/>}</aside>
+    <aside className="fixture-inspector">{(opened?.kind==='agent-definition'||opened?.kind==='team-run') && <WorkSummaryInspector detail={opened} messages={[message]} language={language}
+      recovery={{busy:false,draft:text=>{window.recoveryDraft=text},resume:async text=>{window.recoverySent=text;return true}}}/>}</aside>
   </div></ConversationHostContext.Provider>;
 }
 root.render(<Fixture/>);

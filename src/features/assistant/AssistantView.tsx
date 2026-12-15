@@ -341,7 +341,8 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       if (version === assistantBackend.contextVersion()) setError(uiText(language)('assistantMessage.reactionFailed'));
     } finally { reactionPending.current = false; setReacting(false); }
   };
-  usePublishRegionConversation({ scope: localInspectorWorkspace('personal-assistant'), busy, error: error || runtimeError, messages: pageMessages, fill: setDraft, send }, active && !floating);
+  const appendDraft = useCallback((text: string) => setDraft(current => [current, text].filter(Boolean).join('\n\n')), []);
+  usePublishRegionConversation({ scope: localInspectorWorkspace('personal-assistant'), busy, error: error || runtimeError, messages: pageMessages, fill: setDraft, appendDraft, send }, active && !floating);
   const retryReply = async (reportId?: string) => {
     if (!reportId) { viewport.prepareSend(); setError(''); setReplyFailure(undefined); }
     setSubmission('retry');

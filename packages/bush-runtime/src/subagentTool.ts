@@ -1,8 +1,10 @@
+import { decodeRecoveryMode, freshChildInput, recoveryModeField } from './taskRecovery.js';
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
 import { taskReceiptDelivery, withAutomaticChildResult } from './taskResultDelivery.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { registeredAgentPreset, presetOptions, presetForProfile, assertPresetDispatch } from './registeredAgentPresets.js';
-import { registerTeamSubmission, childSubmission, childExecutionFacts } from './teamSubmission.js';
+import { registerTeamSubmission } from './teamSubmission.js';
+import { observeRemoteResult } from './remoteChildResult.js';
 import { uiText, resolveUiLanguage } from '@cardbush/platform/i18n';
 import { randomUUID, createHash } from "node:crypto";
 import { withToolFailureFacts } from './toolFailureFacts.js';
@@ -86,6 +88,7 @@ export interface SubagentInput {
   agentType?: string;
   runInBackground?: boolean;
   taskId?: string;
+  recoveryMode?: ReturnType<typeof decodeRecoveryMode>;
   originMessageIds?: string[];
   delivery?: 'queue' | 'insert';
   response?: RemoteResponse;
@@ -263,7 +266,7 @@ export function registerSubagentTool(
           report_approval: { type: 'boolean', description: 'With a permission response, set true only when the user explicitly asked to be told about this approval. Omit for routine approvals. This does not grant permissions or change who decides.' },
           name: { type: 'string', minLength: 1, maxLength: SUBAGENT_NAME_MAX_LENGTH, description: renderPromptTemplate('subagent-name-description') },
           ...(options.remoteAgents ? { target_agent: { type: 'string', description: 'Saved HTTP Agent ID from list_subagent_options.remote_agents. Supply prompt, target_agent and optional name/run_in_background; follow up with task_id. Uses its own workspace, model, tools and instructions; parent history, credentials and local paths are not copied. Results arrive as subagent_result.' } } : {}),
-          ...(options.loadChildRequest || options.guideChild || options.remoteAgents ? { task_id: { type: 'string', minLength: 1, description: 'Owned child taskId from a subagent result, or task_id with kind=subagent from tasks list. Never substitute agent_id, childSessionId, team run_id or a workflow node ID. Supply task_id and prompt, with optional run_in_background; the original history and execution host are retained.' } } : {}),
+          ...(options.loadChildRequest || options.guideChild || options.remoteAgents ? { recovery_mode: recoveryModeField, task_id: { type: 'string', minLength: 1, description: 'Owned child taskId from a subagent result, or task_id with kind=subagent from tasks list. Never substitute agent_id, childSessionId, team run_id or a workflow node ID. Supply task_id and prompt, with optional run_in_background; default resume retains history and host. Fresh recovery modes require a settled task and a new prompt without delivery or response.' } } : {}),
           mode: { type: 'string', enum: ['fork', 'clean'], default: 'fork', description: 'fork starts from a snapshot of the parent conversation. clean starts an independent thread using agent_id or an explicit system_prompt and settings. Discover saved configurations with list_subagent_options. Use task_id to continue an existing thread.' },
           system_prompt: { type: 'string', minLength: 1, description: 'Required for an unregistered clean Agent; omit when using agent_id or fork. Sets the actual system message. Host permissions cannot be overridden.' },
           allowed_tools: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 }, description: 'Clean mode only. Exact work tool names from your exposed catalog; omitted keeps the parent catalog, [] permits no work tools. Team assignments retain team_submit unless explicitly disabled. Intersects with any plugin Agent role and host restrictions. Enforced at execution, not just a prompt suggestion.' },
@@ -281,7 +284,7 @@ export function registerSubagentTool(
       const description = scope.canRecall
         ? 'Dispatch one child per call; independent assignments can run concurrently. Saved agents and plugin roles use agent_id or agent_type. A running receipt has a taskId: await waits for its result in this turn; tasks inspect reads progress. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. For explicit clean configuration, load get_tool_schema with name=subagent. For saved configurations, load the save or delete action by name and action.'
         : definition.description;
-      const fields = scope.canRecall ? ['action', 'name', 'prompt', 'agent_id', 'agent_type', 'task_id', 'target_agent', 'run_in_background',
+      const fields = scope.canRecall ? ['action', 'name', 'prompt', 'agent_id', 'agent_type', 'task_id', 'recovery_mode', 'target_agent', 'run_in_background',
         'delivery', 'response', 'report_approval', 'origin_message_ids'] : Object.keys(definition.inputSchema.properties as object);
       return presentTool(definition, {
         fields, ...(scope.canRecall ? { actions: ['run'] } : {}),
@@ -373,20 +376,8 @@ export function registerSubagentTool(
     for (const task of tasks.list(parentSessionId)) {
       if (!task.resultWatched || !task.remote || task.status !== 'running' || tasks.startedHere(parentSessionId, task.taskId)) continue;
       try {
-        const observation = remoteObservationSchema.parse(await options.remoteAgents.control({ ...task.remote, parentSessionId,
-          control: observationControl(task) }, signal));
-        tasks.observe(parentSessionId, task.taskId, observation);
-        if (['queued', 'working', 'input_required'].includes(observation.state)) continue;
-        const session = await options.remoteAgents.read({ ...task.remote, parentSessionId, sessionId: task.childSessionId }, signal);
-        if (session && session.sessionId !== task.childSessionId) throw new Error('Child result identity mismatch.');
-        const turn = session?.turns.find(turn => turn.turnId === task.childTurnId);
-        if (!turn && observation.state === 'completed') continue; // The worker has not committed its result yet.
-        const final = [...turn?.messages ?? []].reverse().find(item => item.message.role === 'assistant' && !item.message.toolCalls.length
-          && item.metadata?.runtimeMaintenance !== 'context_compaction')?.message;
-        tasks.finish({ parentSessionId, taskId: task.taskId, status: observation.state === 'completed' ? 'completed'
-          : ['canceled', 'interrupted'].includes(observation.state) ? 'stopped' : 'failed',
-          finalResponse: final?.content ?? '', errorMessage: observation.state === 'completed' ? '' : turn?.reason ?? observation.state, usage: turn?.usage ?? {},
-          submission: childSubmission(turn, task.childSessionId), diagnostics: childExecutionFacts(turn) });
+        const result = await observeRemoteResult(tasks, options.remoteAgents, task, signal);
+        if (result) tasks.finish({ parentSessionId, taskId: task.taskId, ...result });
       } catch (error) {
         signal?.throwIfAborted();
         tasks.observe(parentSessionId, task.taskId, tasks.get(parentSessionId, task.taskId)?.observation,
@@ -423,16 +414,26 @@ export function registerSubagentTool(
     }
   }
 
-  async function dispatch(context: ToolHandlerContext<SubagentInput>, execution: SubagentExecutionOptions = {}, queued = false, nested = false): Promise<unknown> {
-      const eventWork = options.eventWorkSignal?.(context.turn?.request);
-      if (eventWork) {
-        eventWork.throwIfAborted();
-        context = { ...context, signal: context.signal ? AbortSignal.any([context.signal, eventWork]) : eventWork };
-      }
+  async function dispatch(caller: ToolHandlerContext<SubagentInput>, execution: SubagentExecutionOptions = {}, queued = false, nested = false): Promise<unknown> {
+      const eventWork = options.eventWorkSignal?.(caller.turn?.request);
+      eventWork?.throwIfAborted();
+      let context = { ...caller, signal: eventWork && caller.signal ? AbortSignal.any([caller.signal, eventWork]) : eventWork ?? caller.signal };
       if (!context.turn) throw new Error("Subagent dispatch requires the parent Turn context.");
       if (nested) assertNestedOwner(context);
       else assertParentAgent(context.turn.request);
       reconcile(context.sessionId);
+      const selected = context.input.taskId ? tasks.get(context.sessionId, context.input.taskId) : undefined;
+      const mode = context.input.recoveryMode ?? 'resume';
+      const source = mode !== 'resume' ? selected : undefined;
+      const lineage = !source ? {} : mode === 'rebase'
+        ? { recoveredFromTaskId: source.taskId } : { restartedFromTaskId: source.taskId };
+      if (mode !== 'resume') {
+        if (!source || nested || queued || execution.team || execution.serviceThread || execution.agent)
+          throw Error('Fresh recovery requires an owned standalone child in its parent conversation.');
+        if (tasks.runningForChild(context.sessionId, source.childSessionId).length)
+          throw Error('This child session is still running.');
+        context.input = freshChildInput(source, context.input);
+      }
       if (context.turn.request.metadata.toolExecutionPolicy === 'web_restricted' &&
           (context.input.registration || context.input.agentId || context.input.agentType || context.input.systemPrompt || context.input.settings || context.input.allowedTools || context.input.runInBackground || execution.team || execution.agent))
         throw new Error('This deployment only permits administrator-registered remote Agents.');
@@ -443,10 +444,12 @@ export function registerSubagentTool(
         const saved = await options.agents.save(input.agent, input.revision, options, context.signal);
         return { agent_id: saved.definition.id, name: saved.definition.name, revision: saved.revision, updatedAt: saved.updatedAt, enabled: saved.definition.enabled };
       }
-      const previous = context.input.taskId ? tasks.get(context.sessionId, context.input.taskId) : undefined;
+      const previous = source ? undefined : selected;
       const employee = execution.agent ?? (context.input.agentId ? await options.agents?.get(context.input.agentId) : undefined);
+      if (source && !!source.remote !== !!(context.input.targetAgent || employee?.definition.remote))
+        throw Error('The execution host changed. Start a new task after verifying the connection.');
       try {
-        assertPresetDispatch(context.turn.request, presetForProfile(previous?.agentProfileId));
+        assertPresetDispatch(context.turn.request, presetForProfile(selected?.agentProfileId));
         assertPresetDispatch(context.turn.request, registeredAgentPreset(employee?.definition.id));
       } catch (error) {
         throw withToolFailureFacts(error as Error, { dispatch: 'not_started', effects: 'none', result: 'known' });
@@ -468,7 +471,8 @@ export function registerSubagentTool(
       if (context.input.taskId && !previous) throw new Error('Only a subagent task owned by this parent conversation can receive a follow-up. Use taskId from the subagent result or task_id with kind=subagent from tasks list; Agent configuration IDs, childSessionId and Team run IDs are not child task IDs.');
       if (previous && previous.origin !== 'subagent' && !context.input.response && context.input.delivery !== 'insert' && (!execution.team || previous.teamId !== execution.team.id)) throw new Error('This task belongs to a Team workflow node. Use team resume with the workflow run_id for unfinished steps, or tasks to inspect/stop the workflow run.');
       const origins = execution.team ? { originMessageIds: execution.team.originMessageIds } :
-        assistantDelegationOrigins(context.turn.request, context.input.originMessageIds, previous?.originMessageIds);
+        assistantDelegationOrigins(context.turn.request, context.input.originMessageIds,
+          context.turn.request.metadata.assistantReportId ? selected?.originMessageIds : previous?.originMessageIds);
       if (!queued && (context.input.delivery === 'queue' || context.input.response)) {
         if (!previous) throw new Error('Interaction requires an owned task_id.');
         const receipt = await interactions.control(context, { profile: 'subagent-remote-proton', version: '0.1',
@@ -505,6 +509,8 @@ export function registerSubagentTool(
         const targetId = previous?.remote?.connectionId ?? employee?.definition.remote?.connection_id ?? context.input.targetAgent!;
         const target = (await remoteTargets(options, context.signal)).get(targetId);
         if (!target) throw new Error('The selected Agent connection is unavailable.');
+        if (source?.remote && (!source.remote.agentId || source.remote.connectionId !== targetId || source.remote.agentId !== target.agentId))
+          throw Error('The remote Agent identity changed. Start a new task after verifying the connection.');
         if (previous?.remote?.agentId && target.agentId !== previous.remote.agentId) throw new Error('The remote Agent identity changed. Start a new task after verifying the connection.');
         if (worker) await activeRegistration(options.agents, worker.id, worker.revision);
         context.signal?.throwIfAborted();
@@ -519,7 +525,7 @@ export function registerSubagentTool(
         const preceding = previous && context.input.delivery === 'queue'
           ? tasks.runningForChild(context.sessionId, childSessionId).at(-1) : undefined;
         execution.serviceThread?.claim();
-        tasks.start({ taskId, ...origins, parentSessionId: context.sessionId, parentTurnId: context.turnId, childSessionId, childTurnId,
+        tasks.start({ taskId, ...origins, ...lineage, parentSessionId: context.sessionId, parentTurnId: context.turnId, childSessionId, childTurnId,
           agentName: previous?.agentName ?? worker?.name ?? resolveSubagentName({ name: context.input.name ?? target.name }) ?? fallbackSubagentName(childSessionId, parent.metadata.uiLanguage),
           prompt: context.input.prompt, inheritContext: false, inheritedMessageCount: 0, remote,
           ...(execution.team ? { origin: 'team', teamId: execution.team.id, teamMemberId: execution.team.nodeId } : {}),
@@ -550,7 +556,11 @@ export function registerSubagentTool(
             accept();
             if (options.remoteAgents!.control && !execution.serviceThread) void watchChild(context, taskId, observationSignal);
           });
-        })().catch(error => ({ status: error instanceof Error && error.name === 'AbortError' ? 'stopped' as const : 'failed' as const, finalResponse: '', errorMessage: error instanceof Error ? error.message : String(error), usage: {} }))
+        })().catch(error => ({
+            status: execution.team && tasks.get(context.sessionId, taskId)?.remoteAcceptedAt ? 'unavailable' as const
+              : error instanceof Error && error.name === 'AbortError' ? 'stopped' as const : 'failed' as const,
+            finalResponse: '', errorMessage: error instanceof Error ? error.message : String(error), usage: {},
+          }))
           .then(result => tasks.finish({ parentSessionId: context.sessionId, taskId, ...result })).finally(() => observer.abort());
         if (options.asyncDispatch && !execution.waitForResult) {
           // Await admission, never the work itself. A rejected submission is a
@@ -701,7 +711,7 @@ export function registerSubagentTool(
 
       const parent = context.turn!.request;
       execution.serviceThread?.claim();
-      tasks.start({ taskId, ...origins, parentSessionId: context.sessionId, parentTurnId: context.turnId,
+      tasks.start({ taskId, ...origins, ...lineage, parentSessionId: context.sessionId, parentTurnId: context.turnId,
         agentName,
         childSessionId, childTurnId, background, agentProfileId: registered ? `registered:${registered.definition.id}` : profile?.id, prompt: context.input.prompt, inheritContext, inheritedMessageCount: saved?.prefixMessages.length ?? inherited.length,
         ...(registered ? { agentConfiguration: { id: registered.definition.id, name: registered.definition.name, revision: registered.revision } } : {}),
@@ -854,6 +864,7 @@ function submittedResult(task: ReturnType<SubagentTaskStore["start"]>): Record<s
     ...(task.agentProfileId ? { agentProfileId: task.agentProfileId } : {}),
     ...(task.agentConfiguration ? { agentConfiguration: task.agentConfiguration } : {}),
     ...(task.agentName ? { agentName: task.agentName } : {}),
+    ...(task.recoveredFromTaskId && { recoveredFromTaskId: task.recoveredFromTaskId }),
     taskId: task.taskId,
     status: queuedChild(task) ? 'queued' : task.status,
     ...(queuedChild(task) ? { delivery: 'queue', queuedAfterTaskId: task.queuedAfterTaskId, executionStarted: false } : {}),
@@ -871,6 +882,7 @@ function taskResult(task: ReturnType<SubagentTaskStore["finish"]>, tasks: Subage
     ...(task.agentProfileId ? { agentProfileId: task.agentProfileId } : {}),
     ...(task.agentConfiguration ? { agentConfiguration: task.agentConfiguration } : {}),
     ...(task.agentName ? { agentName: task.agentName } : {}),
+    ...(task.recoveredFromTaskId && { recoveredFromTaskId: task.recoveredFromTaskId }),
     taskId: task.taskId,
     status: task.status,
     childSessionId: task.childSessionId,
@@ -894,7 +906,7 @@ export function decodeSubagentInput(input: unknown): SubagentInput {
   }
   const object = input as Record<string, unknown>;
   const unexpected = Object.keys(object).filter(
-    (key) => !['prompt', 'name', 'mode', 'system_prompt', 'allowed_tools', 'settings', 'agent_type', 'run_in_background', 'task_id', 'target_agent', 'action', 'agent_id', 'agent', 'expected_revision', 'delivery', 'response', 'report_approval', 'origin_message_ids'].includes(key),
+    (key) => !['prompt', 'name', 'mode', 'system_prompt', 'allowed_tools', 'settings', 'agent_type', 'run_in_background', 'task_id', 'target_agent', 'action', 'agent_id', 'agent', 'expected_revision', 'delivery', 'response', 'report_approval', 'origin_message_ids', 'recovery_mode'].includes(key),
   );
   if (unexpected.length > 0) throw new Error(`unsupported subagent arguments: ${unexpected.join(", ")}`);
   if (object.action !== undefined && !['run', 'save', 'delete'].includes(String(object.action))) throw new Error('Invalid subagent action.');
@@ -905,6 +917,9 @@ export function decodeSubagentInput(input: unknown): SubagentInput {
     return { prompt: '', mode: 'clean', registration: { action: object.action, agent: object.agent, id: object.agent_id as string | undefined, revision: Number(object.expected_revision) } };
   }
   if (object.agent !== undefined || object.expected_revision !== undefined) throw new Error('agent and expected_revision require a registration action.');
+  const recoveryMode = decodeRecoveryMode(object.recovery_mode);
+  if (recoveryMode && (!object.task_id || object.delivery !== undefined || object.response !== undefined))
+    throw Error('recovery_mode requires task_id and prompt without delivery or response.');
   const origins = object.origin_message_ids === undefined ? {} : { originMessageIds: assistantOriginMessageIdsSchema.parse(object.origin_message_ids) };
   if ((object.delivery !== undefined || object.response !== undefined) && !object.task_id) throw new Error('delivery and response require an owned task_id.');
   if (object.report_approval !== undefined && (typeof object.report_approval !== 'boolean' || (object.response as RemoteResponse | undefined)?.kind !== 'permission'))
@@ -934,8 +949,8 @@ export function decodeSubagentInput(input: unknown): SubagentInput {
   }
   if (object.task_id !== undefined) {
     if (typeof object.task_id !== 'string' || !object.task_id.trim()) throw new Error('task_id must be non-empty.');
-    if (!onlySubagentArguments(object, 'followup')) throw new Error('Follow-up accepts task_id with prompt and optional delivery/run_in_background, or response (action may be run). Remove name, mode, agent_type and configuration fields; the existing child keeps its name and configuration. This call has not started or guided any child.');
-    return { prompt, ...origins, ...scheduling, mode: 'fork', taskId: object.task_id.trim(),
+    if (!onlySubagentArguments(object, 'followup')) throw new Error('Follow-up accepts task_id with prompt and optional delivery or recovery_mode, optional run_in_background, or response (action may be run). Remove name, mode, agent_type and configuration fields; the existing child keeps its name and configuration. This call has not started or guided any child.');
+    return { prompt, ...origins, ...scheduling, mode: 'fork', taskId: object.task_id.trim(), ...(recoveryMode && { recoveryMode }),
       delivery: object.delivery as 'queue' | 'insert' | undefined, response: object.response === undefined ? undefined : remoteResponseSchema.parse(object.response),
       reportApproval: object.report_approval === true };
   }

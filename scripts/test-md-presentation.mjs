@@ -14,7 +14,9 @@ function module(path, deps = {}) {
   new Function('exports', 'require', ts.transpileModule(readFileSync(path, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText)(exports, id => deps[id] ?? (id === '../../i18n' ? i18n : require(id)));
   return exports;
 }
-const graph = module('src/features/mdPresentation/markdownGraph.ts');
+const graph = module('src/features/mdPresentation/markdownGraph.ts', {
+  '../../shared/dependencyColumns': module('src/shared/dependencyColumns.ts'),
+});
 const page = module('src/features/mdPresentation/pageDocument.ts');
 test('page title and body editing preserve metadata, heading content and Team sections', () => {
   const document = { attributes: { name: '旧标题', author: '作者', team: { id: 'one' } }, introduction: '# 旧标题\n\n## 理由\n\n解释。', nodes: [{ id: 'task', attributes: { agent_id: 'worker' }, body: '任务' }] };

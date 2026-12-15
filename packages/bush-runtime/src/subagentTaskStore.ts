@@ -119,6 +119,8 @@ export class SubagentTaskStore {
     agentConfiguration?: SubagentTask['agentConfiguration'];
     agentName?: string;
     resumedFromTaskId?: string;
+    recoveredFromTaskId?: string;
+    restartedFromTaskId?: string;
     queuedAfterTaskId?: string;
     remote?: SubagentTask['remote'];
     phase?: "discussion" | "execution";
@@ -366,6 +368,8 @@ function validateTransition(parentSessionId: string, state: ParentTasks, event: 
       "agentProfileId",
       "agentName",
       "resumedFromTaskId",
+      "recoveredFromTaskId",
+      "restartedFromTaskId",
       "queuedAfterTaskId",
       "phase",
       "createdAt",

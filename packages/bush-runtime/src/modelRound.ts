@@ -60,6 +60,7 @@ export interface FailedModelRound {
 export type ModelRoundResult = CompletedModelRound | FailedModelRound;
 
 export interface ModelRoundOptions extends ModelStreamOptions {
+  onDispatch?: (request: ModelRequest) => void;
   onEvent?: (event: ModelEvent) => void | Promise<void>;
   /** Calls in durable history that are outside this request's projected context. */
   reservedToolCallIds?: Iterable<string>;
@@ -119,14 +120,16 @@ export async function executeModelRound(
   let lastSequence = -1;
   const usage: ModelRoundUsage = {};
 
-  for await (const candidate of provider.stream(request, {
+  const stream = provider.stream(request, {
     signal: options.signal, onInputProjection: options.onInputProjection,
     readImage: options.readImage,
     attempts: options.attempts ?? new ModelRequestAttempts(),
     onRequestBodyBudget: options.onRequestBodyBudget,
     onCompatibilityDiagnostic: options.onCompatibilityDiagnostic,
     onStreamDiagnostic: options.onStreamDiagnostic,
-  })) {
+  });
+  options.onDispatch?.(request);
+  for await (const candidate of stream) {
     const event = modelEventSchema.parse(candidate);
     if (event.kind === 'response_failed') event.retryable = modelFailureAction(event) === 'retry';
     if (event.requestId !== request.requestId) {

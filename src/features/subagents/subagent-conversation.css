@@ -18,8 +18,8 @@
 @container thread-heading (width < 440px) {
   .subagent-thread-facts dt { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; }
 }
-.subagent-conversation-heading button { display: grid; flex: none; place-items: center; width: 28px; height: 28px; background: transparent; color: var(--text-soft); border: 0; border-radius: 6px; }
-.subagent-conversation-heading button:hover { background: var(--surface-strong); }
+.subagent-conversation-heading > button { display: grid; flex: none; place-items: center; width: 28px; height: 28px; background: transparent; color: var(--text-soft); border: 0; border-radius: 6px; }
+.subagent-conversation-heading > button:hover { background: var(--surface-strong); }
 .subagent-conversation > .chat-panel { flex: 1; min-width: 0; min-height: 0; width: 100%; border: 0; border-radius: 0; --chat-track-width: 704px; --chat-table-width: 908px; --chat-inline-gutter: 16px; }
 .subagent-message-author { color: var(--text-soft); font-size: 11px; line-height: 1.5; margin-bottom: 6px; }
 .subagent-conversation-pending { padding: 20px; color: var(--text-soft); }

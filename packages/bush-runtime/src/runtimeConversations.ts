@@ -91,7 +91,13 @@ export class RuntimeConversations {
     this.schedule(entry);
     return this.list().find(fact => fact.agentId === sessionId);
   }
-  stop(sessionId: string) { const entry = this.entries.get(sessionId); if (entry) this.agents.stop(sessionId, entry.request.turnId); }
+  stop(sessionId: string) {
+    const entry = this.entries.get(sessionId);
+    if (entry) {
+      this.mailbox.end(sessionId, entry.request.turnId);
+      this.agents.stop(sessionId, entry.request.turnId);
+    }
+  }
   forget(sessionId: string) { this.mailbox.end(sessionId); this.entries.delete(sessionId); this.agents.forget(sessionId); }
   close() { this.closed = true; this.mailbox.clear(); this.entries.clear(); }
   revoke(prefix: string) { for (const entry of this.entries.values()) for (const key of entry.notices.keys()) if (key.startsWith(prefix)) entry.notices.delete(key); }

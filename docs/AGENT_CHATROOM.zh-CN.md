@@ -13,20 +13,22 @@ AgentChatroom 是默认安装的**内置原生插件**，经普通插件目录�
 | `subagent` | 创建子任务，或针对原有任务继续分派 | 父会话拥有的 `task_id` |
 | `tasks` | 列表、检查、停止；`action=conversation` 读取一个子会话的输入和终轮回复 | 单个 `task_ids`，可带分页 `cursor` |
 | `await` | 立即返回已启动任务的状态回执 | 当前会话拥有的非空 `task_ids` |
-| `send_message` | 给正在执行的本地同级子线程发送简短交接信息 | `target` 使用标有 `canMessage` 的同伴的 `agentId` |
+| `send_message` | 在执行中的本地子线程间传递简短交接信息 | `target` 使用标有 `canMessage` 的同伴的 `agentId` |
 | `agentchatroom` | 发现、创建及加入房间，邀请同伴、收发消息及分享文件 | 宿主绑定的 `agent_id`、对端 `runtime_id` 和已加入的 `room_id` |
 
 房间消息不能分派或恢复子任务，也不能读取其他会话的记录。子会话读取复用相同的所有权检查和本地/远程读取器，中间推理与工具活动保持私有。子会话记录通过 `tasks` 读取。热刷新保留已暴露的旧聊天室 schema，新会话使用统一工具。
 
 `RuntimeTurnSignals` 统一管理本轮等待、超时、取消及用户/同伴唤醒原因；子任务、后台工具和房间等待共用它。执行器负责任务生命周期，AgentChatroom 负责日志、成员和游标，`RuntimeConversations` 负责消息邮箱与独立会话的有限空闲唤醒。
 
-## 同级子线程直发
+## 本地子线程直发
 
-具备原生工具的子线程可以调用 `send_message({"target":"<agentId>","message":"接口已增加 revision 字段。"})`。从 `runtime_environment.sections.agents.items` 选择 `canMessage: true` 的目标。双方必须是同一父会话在同一轮派发的本地活跃子线程，来源消息集合、任务类型一致，且双方均允许通信。Team 成员还需属于同一次运行。仅在同一工作区无法获得直发权限。
+`send_message` 供已获通信权限、正在执行的本地子线程使用。它不会唤醒空闲线程、授予操作权限或提交任务结果。多人讨论、跨 Runtime 协作、文件和持久记录继续使用 AgentChatroom。
 
-Runtime 按到达顺序排队，在模型请求边界以内部 `agent_peer_context` 交付正文，按不可信的同伴数据处理。双方无需加房或调用读取工具。同一轮重放相同工具调用 ID 和内容会返回原消息 ID，变更内容会被拒绝。每轮最多发送和接收各 64 条，单条最多 4,000 字符，待收队列含消息元数据最多 16,000 字符。
-
-`queued` 仅表示已入队。未交付消息随本次执行结束而失效，不能启动或恢复子线程。依赖和成果仍需向父 Agent 汇报。群组、远程协作或需要持久记录时使用房间。
+- **发现同伴**。查看 `runtime_environment.sections.agents.items`，或调用 `{"action":"list"}` 分页查看当前 Runtime 下可通信的本地子线程。把 `nextOffset` 作为下一页的 `offset`。跨项目发现仅提供执行地址和连接状态，不包含项目路径、对话历史和提示词。
+- **同任务直发**。对于 `canMessage: true` 的目标，可以调用 `{"target":"<agentId>","target_execution_id":"<executionId>","message":"接口已增加 revision 字段。"}`。默认操作为 `send`。在同一父会话内，Assistant 按来源消息集合归组，普通会话按首次派发轮次归组并沿用已确认的续接关系，Team 按运行实例归组。共享目录本身不授予直发权限。只有同任务且执行地址未变时，才可省略 `target_execution_id`。
+- **跨任务邀请**。发起方调用 `{"action":"request","target":"<agentId>","target_execution_id":"<executionId>"}`，不能携带正文。接收方在下次模型请求的 `sections.agents.requests` 中看到发起方地址和 `requestId`，自行调用 `{"action":"accept","request_id":"<requestId>"}` 或 `reject`。双方也可以独立发出邀请，接收方还可以用 `allow` 提前同意指定执行地址的请求。预授权只占授权方的发起名额。即便双方都预授权，也要有一方实际发出请求。双方同意后建立双向连接。任一方可通过 `close` 和请求编号关闭连接。拒绝或关闭后，同一对执行不能重复邀请。任一执行结束，连接随之失效，后续执行不会继承授权。
+- **回执**。当前执行内用 `{"action":"status","request_id":"<requestId>"}` 查连接状态，用 `{"action":"status","message_id":"<messageId>"}` 查己方发出的消息。`queued` 表示已入队。如果同时返回 `wakeFailed: true`，说明通知正在等待的执行时发生异常，消息仍会保留至下次模型请求。`delivered` 表示消息已包含在交给模型提供方的请求中，不能据此判断模型是否理解或回复。关闭连接会撤回仍在队列中的消息并标为 `expired`，已经追加的上下文保持不变。接收方执行结束时，尚未进入模型请求的消息标为 `target_ended`。同一调用 ID 和相同参数重放时返回最新状态，变更参数会报冲突。不同调用即使正文相同也分别交付。
+- **容量**。正文按到达顺序作为不可信的内部 `agent_peer_context` 交付，审批和控制通知独立。每次执行收发各限 64 条，同一对端单向最多 32 条，跨任务合计每个方向最多 16 条。每个活跃任务收发各限 256 条，跨任务各限 64 条。正文每条最多 4,000 字符，未交付内容含封装最多 16,000 字符，其中单个发送者最多 9,000 字符，外部任务合计最多 6,000 字符。发起和接收各有 8 个名额，来自同一任务的待定邀请最多 2 个。控制操作累计达到 128 次后停止接纳新连接，仍可处理已有邀请、关闭连接、查询状态和按剩余额度收发消息。最多连续接收 4 批同伴消息，跨任务最多 2 批。收到新用户输入，或成功执行 `send_message` 和 `await` 以外的工具后，连续计数重置。失败的调用不重置计数。超限返回 `peer_mailbox_full` 和 `capacity_exceeded`，保留已接收的内容。
 
 ## 发现与范围
 
