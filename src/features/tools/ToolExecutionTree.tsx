@@ -51,7 +51,7 @@ type TreeProps = {
 
 function BatchRows({ branch: { root, steps }, renderRow }: Pick<TreeProps, 'renderRow'> & { branch: Branch }) {
   return <ul className="tool-call-tree tool-batch-steps">
-    {steps.map(step => <li key={step.id}>{renderRow(step, 'step')}</li>)}
+    {steps.slice().reverse().map(step => <li key={step.id}>{renderRow(step, 'step')}</li>)}
     <li key={root.id} className="tool-batch-dispatch">{renderRow(root, 'dispatch')}</li>
   </ul>;
 }
@@ -65,7 +65,7 @@ function BatchBranch({ branch, language, active, renderRow, selectedExecutionId,
   const current = selectToolActivityExecution(branch.steps);
   const status = active && current && activeToolStatusLabel(current, language);
   return <>
-    <button type="button" className="tool-execution-row tool-batch-toggle"
+    <button type="button" className="tool-execution-row tool-batch-toggle" data-branch-id={branch.root.id}
       aria-expanded={open} aria-controls={open ? id : undefined}
       onClick={event => preserveScrollPositionForToggle(event.currentTarget, () => setOpen(value => !value))}>
       <ToolLogo name={branch.root.name} size={14} />
@@ -92,7 +92,7 @@ export function ToolExecutionTree({ branches, ...props }: TreeProps & { branches
     return <BatchRows branch={first} renderRow={props.renderRow} />;
   }
   return <ul className="tool-call-tree">
-    {branches.map(branch => <li key={branch.root.id}>
+    {branches.slice().reverse().map(branch => <li key={branch.root.id}>
       {branch.steps.length
         ? <BatchBranch branch={branch} initiallyOpen={branch.root.id === initialBatch} {...props} />
         : props.renderRow(branch.root, 'direct')}

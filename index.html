@@ -20,6 +20,7 @@
           dark: '#1a1a1a',
           bright: '#f5f3ef',
         };
+        const textColors = { dark: '#f0ede7', bright: '#1e1c1a' };
         let theme = 'dark';
         let customColors = {};
         try {
@@ -77,8 +78,27 @@
           const imported = JSON.parse(localStorage.getItem('cardbush_imported_theme_style') || 'null');
           if (localStorage.getItem('cardbush_theme_mode') !== 'custom' && profile?.theme !== 'imported') customColors = {};
           if (imported?.base !== (theme === 'bright' ? 'light' : 'dark') && imported?.base !== 'parchment') customColors = {};
+          const hasPalette = Object.keys(customColors).length > 0;
           for (const [key, field] of [['background', 'background'], ['text', 'foreground'], ['accent', 'accent']]) {
             if (/^#[0-9a-f]{6}$/i.test(profile?.[field] || '')) customColors[key] = profile[field];
+          }
+          // Match resolvePalette before the React bundle loads.
+          if (!hasPalette && (customColors.background || customColors.text)) {
+            const luminance = hex => {
+              const [r, g, b] = [1, 3, 5].map(i => {
+                const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+                return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+              });
+              return .2126 * r + .7152 * g + .0722 * b;
+            };
+            const other = theme === 'bright' ? 'dark' : 'bright';
+            const bg = luminance(customColors.background || colors[theme]);
+            const fg = luminance(customColors.text || textColors[theme]);
+            if ((customColors.background?.toLowerCase() === colors[other] && customColors.text?.toLowerCase() === textColors[other]) ||
+                ((!customColors.background || !customColors.text) && (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05) < 4.5)) {
+              delete customColors.background;
+              delete customColors.text;
+            }
           }
           const motion = appearance?.reducedMotion || 'system';
           document.documentElement.dataset.motionPreference = motion;
@@ -86,7 +106,7 @@
         } catch { customColors = {}; }
         document.documentElement.dataset.startTheme = theme;
         const background = customColors.background || colors[theme] || colors.dark;
-        const text = customColors.text || (theme === 'bright' ? '#1e1c1a' : '#f0ede7');
+        const text = customColors.text || textColors[theme];
         const accent = customColors.accent || (theme === 'bright' ? '#175fb5' : '#83baff');
         document.documentElement.style.colorScheme = theme === 'bright' ? 'light' : 'dark';
         document.documentElement.style.setProperty('--cardbush-window-bg', background);

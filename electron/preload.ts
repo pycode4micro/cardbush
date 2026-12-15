@@ -353,6 +353,18 @@ const desktopApi = {
     ipcRenderer.invoke('appearance:set-window-theme', theme, options) as Promise<import('./windowAppearance').WindowAppearanceState | undefined>,
   publishVisualTheme: (context: import('./visualThemeContextSchema').VisualThemeContext) =>
     ipcRenderer.invoke('appearance:publish-visual-theme', context) as Promise<void>,
+  onAppearanceRequest: (handle: (patch: import('./appearanceTools').AppearancePatch | null) => Promise<unknown>) => {
+    const listener = (event: Electron.IpcRendererEvent, request: { patch: import('./appearanceTools').AppearancePatch | null; deadline: number }) => {
+      const port = event.ports[0];
+      if (!port) return;
+      if (Date.now() >= request.deadline) { port.close(); return; }
+      void handle(request.patch).then(value => port.postMessage({ value }), error =>
+        port.postMessage({ error: error instanceof Error ? error.message : 'appearance_update_failed' })
+      ).finally(() => port.close());
+    };
+    ipcRenderer.on('appearance:request', listener);
+    return () => ipcRenderer.removeListener('appearance:request', listener);
+  },
   onWindowAppearanceChanged: (callback: (state: import('./windowAppearance').WindowAppearanceState) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, state: import('./windowAppearance').WindowAppearanceState) => callback(state);
     ipcRenderer.on('appearance:window-changed', listener);

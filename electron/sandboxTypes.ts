@@ -11,6 +11,7 @@ export type SandboxSetupStatus = {
   detail?: string;
 };
 export interface SandboxSetupHost {
+  dispose(): void;
   get(): Promise<SandboxSetupStatus>;
   install(): Promise<SandboxSetupStatus>;
   update(enabled: boolean): Promise<SandboxSetupStatus>;

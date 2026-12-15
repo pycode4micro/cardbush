@@ -299,6 +299,7 @@ export interface InMemoryRuntimeHostOptions {
   preferPreparedToolHandoffs?: boolean;
   commandSandbox?: import('./commandSandboxPolicy.js').CommandSandboxConfiguration;
   loadCommandSandbox?: () => Promise<import('./commandSandboxPolicy.js').CommandSandboxConfiguration>;
+  sandboxCheckPending?: () => boolean;
   /** Desktop-owned access to the existing network route for PyPI artifacts. */
   pythonDependencyFetch?: typeof fetch;
   remoteWorkspace?: RemoteWorkspaceBridge;

@@ -48,6 +48,7 @@ import {
 } from './toolExecutionState';
 import { batchStepsLabel, executionBranches, executionFailed, ToolExecutionTree, type ToolRowKind } from './ToolExecutionTree';
 import { useToolActivity } from './useToolActivity';
+import { ToolExecutionDetails } from './ToolExecutionDetails';
 import {
   defaultToolExecutionExpanded,
   readToolExecutionDisclosure,
@@ -138,7 +139,7 @@ function ExecutionDisclosure({
   const running = renderedExecutions.some((execution) =>
     isToolRunningInContext(execution, active),
   );
-  const activity = useToolActivity(renderedExecutions, disclosureId);
+  const activity = useToolActivity(renderedExecutions, running);
   const branches = useMemo(() => executionBranches(renderedExecutions), [renderedExecutions]);
   const changeReport = useMemo(
     () => toolChangeReportFromExecutions(renderedExecutions),
@@ -267,9 +268,8 @@ function ExecutionDisclosure({
     (branch.root === activity || branch.steps.includes(activity)));
   const mixedTree = branches.length > 1 && branches.some(branch => branch.steps.length);
   const failed = (batch || mixedTree) && renderedExecutions.some(executionFailed);
-  const groupSummary = mixedTree && (expanded || (failed && !running));
   const logoExecution = batch?.root ?? activity;
-  const runSummary = logoExecution && !groupSummary
+  const runSummary = logoExecution
     ? toolActionTitle(logoExecution, language) : uiText(language)('toolExecutionBlock.activity');
   const t = uiText(language);
   const activityStatus = activity ? toolActivityStatus(activity, language, active) : '';
@@ -277,7 +277,7 @@ function ExecutionDisclosure({
     (activity?.state === 'awaiting_permission' || activity?.state === 'awaiting_solution');
   const note = mixedTree && failed
     ? t('toolExecutionBlock.includesFailures')
-    : batch?.steps.length && !groupSummary ? batchStepsLabel(batch, language) : '';
+    : batch?.steps.length && !(mixedTree && expanded) ? batchStepsLabel(batch, language) : '';
   const status = !note ? activityStatus : failed && !running ? note
     : t('toolExecutionBlock.stepStatus', { steps: note, status: activityStatus });
   const historySummary = historyLabel && !running
@@ -305,7 +305,7 @@ function ExecutionDisclosure({
         <ChevronDown size={16} className={expanded ? 'expanded' : ''} />
       </button>
       {expanded && (
-        <div className="tool-execution-details">
+        <ToolExecutionDetails count={renderedExecutions.length} selectedExecutionId={selectedExecutionId}>
           <ToolExecutionTree
             selectedExecutionId={selectedExecutionId}
             branches={branches}
@@ -329,7 +329,7 @@ function ExecutionDisclosure({
             )}
           />
           {changes}
-        </div>
+        </ToolExecutionDetails>
       )}
     </div>
   );
@@ -389,8 +389,8 @@ function RuntimeContextCompactionBlock({
         <ChevronDown size={16} className={expanded ? 'expanded' : ''} />
       </button>
       {expanded && (
-        <div className="tool-execution-details">
-          {executions.map((item) => (
+        <ToolExecutionDetails count={executions.length} selectedExecutionId={null}>
+          {executions.slice().reverse().map((item) => (
             <RuntimeContextCompactionDetail
               key={item.id}
               execution={item}
@@ -398,7 +398,7 @@ function RuntimeContextCompactionBlock({
               language={language}
             />
           ))}
-        </div>
+        </ToolExecutionDetails>
       )}
     </div>
   );

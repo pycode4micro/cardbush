@@ -58,8 +58,8 @@ async function run() {
   const bind = () => command('runtime.upsert_provider_binding', { protocol: 'bush.provider_binding_config.v1', bindingId: 'fixture-config', adapter: 'openai_responses', apiKey: 'FIXTURE_ONLY', baseURL: `http://127.0.0.1:${server.address().port}/v1` });
   const automate = value => command('runtime.automation', value);
   const until = async check => { const end=Date.now()+6000; while (!await check()) { if(Date.now()>end)throw Error('Condition timed out'); await new Promise(resolve=>setTimeout(resolve,25)); } };
-  const assertExtension = (before, after) => {
-    assert.deepEqual(after.tools, before.tools, 'worker launches preserve the source tool declarations and order');
+  const assertExtension = (before, after, expectedTools) => {
+    assert.deepEqual(after.tools, expectedTools, 'each turn preserves the declarations and order allowed in its scope');
     assert.deepEqual(after.input.slice(0, before.input.length), before.input, 'the full transmitted history remains a prefix');
     for (const key of ['temperature', 'top_p', 'max_output_tokens', 'reasoning']) assert.deepEqual(after[key], before[key]);
   };
@@ -76,6 +76,13 @@ async function run() {
       tools, ...generation, prefixMessages: [{ role: 'system', content: '使用中文，按用户请求执行。' }], inputMessages: [{ messageId: 'human', message: { role: 'user', content: '建立会话。' } }],
       metadata: {}, sessionMetadata: { title: 'Fixture schedule' }, permissionMode: 'ask_for_approval' });
     assert.equal(result.payload.status, 'completed');
+    // Native Responses appends hosted search for local user turns. Each
+    // automation must retain the full local catalog without that capability.
+    assert.equal(requests.length, 1);
+    const userTools = requests[0].tools;
+    const automationTools = userTools.filter(tool => tool.type === 'function');
+    assert.deepEqual(automationTools.map(tool => tool.name), sharedTools);
+    assert.deepEqual(userTools, [...automationTools, { type: 'web_search' }]);
     const job = await automate({ action: 'create', definition: { name: '项目检查', prompt: '检查最新结果。', sessionId: 'session', timeZone: 'Asia/Shanghai', trigger: { kind: 'once', at: new Date(Date.now()+3600000).toISOString() } } });
     assert.equal((await automate({ action: 'list' })).sessions[0].title, 'Fixture schedule');
     // Restart the actual utility worker. Provider bindings are private and must be rehydrated.
@@ -83,7 +90,7 @@ async function run() {
     await automate({ action: 'run', id: job.id });
     await until(async () => (await automate({ action: 'list' })).jobs[0].runs.at(-1)?.status === 'completed');
     assert.equal(requests.length, 2); assert.equal(modelReads, 1); assert.ok(notices >= 4);
-    assert.deepEqual(requests[1].tools, requests[0].tools);
+    assert.deepEqual(requests[1].tools, automationTools, 'an isolated run after restart keeps only the source functions');
     for (const key of ['temperature', 'top_p', 'max_output_tokens', 'reasoning']) assert.deepEqual(requests[1][key], requests[0][key], `saved ${key} survives restart`);
     assert.ok(JSON.stringify(requests[1]).includes('检查最新结果。'));
     assert.ok(JSON.stringify(requests[1]).includes('使用中文，按用户请求执行。'));
@@ -120,9 +127,9 @@ async function run() {
     assert.equal(followed.turns[1].messages[0].metadata.automationReminder.total, 1);
     const reminder = followed.turns[1].messages.find(message => message.message.name === 'automation_unread_reminder');
     assert.equal(reminder.message.visibility, 'internal');
-    assertExtension(requests[1], requests[2]);
+    assertExtension(requests[1], requests[2], userTools);
     await automate({ action: 'mark_read', runIds: [executed.id] });
-    await followup('after-read'); assertExtension(requests[2], requests[3]);
+    await followup('after-read'); assertExtension(requests[2], requests[3], userTools);
     const afterRead = await command('runtime.get_session', { sessionId: executed.sessionId });
     assert.deepEqual(afterRead.turns[1].messages.find(message => message.message.name === 'automation_unread_reminder'), reminder);
     const cleared = afterRead.turns[2].messages.find(message => message.message.name === 'automation_unread_reminder');
@@ -136,28 +143,40 @@ async function run() {
     const continued = await automate({ action: 'create', definition: { name: '继续原会话', prompt: '检查已有记录。', sessionId: 'session', executionMode: 'conversation', timeZone: 'Asia/Shanghai', trigger: { kind: 'event', event: 'PostToolUse', tool: 'fixture_uninvoked_event', cooldownSeconds: 60 } } });
     await automate({ action: 'run', id: continued.id });
     await until(async () => (await automate({ action: 'list' })).jobs.find(job => job.id === continued.id).runs.at(-1)?.status === 'completed');
-    assert.equal(requests.length, 5); assertExtension(requests[0], requests[4]);
-    await followup('source-followup', 'session'); assertExtension(requests[4], requests[5]);
+    assert.equal(requests.length, 5); assertExtension(requests[0], requests[4], automationTools);
+    await followup('source-followup', 'session'); assertExtension(requests[4], requests[5], userTools);
     await automate({ action: 'run', id: continued.id });
     await until(async () => { const runs = (await automate({ action: 'list' })).jobs.find(job => job.id === continued.id).runs; return runs.length === 2 && runs.at(-1).status === 'completed'; });
-    assert.equal(requests.length, 7); assertExtension(requests[5], requests[6]);
+    assert.equal(requests.length, 7); assertExtension(requests[5], requests[6], automationTools);
     const continuedHistory = await command('runtime.get_session', { sessionId: 'session' });
     assert.equal(continuedHistory.turns.flatMap(turn => turn.messages).filter(item => item.message.name === 'automation_context').length, 2);
     const independent = await automate({ action: 'create', definition: { name: '独立闹钟', prompt: '检查当前项目的导出结果。', sessionId: 'session', executionMode: 'conversation', timeZone: 'Asia/Shanghai', trigger: { kind: 'once', at: new Date(Date.now() + 3600000).toISOString() } } });
     assert.equal(independent.executionMode, 'isolated');
     assert.equal((await command('runtime.delete_session', { sessionId: 'session' })).deleted, true);
     assert.equal((await automate({ action: 'list' })).jobs.find(job => job.id === independent.id).state, 'active');
+    // Compare the same isolated job across restart, with no source left to re-read.
+    const runIndependent = async count => {
+      await automate({ action: 'run', id: independent.id });
+      await until(async () => {
+        const runs = (await automate({ action: 'list' })).jobs.find(job => job.id === independent.id).runs;
+        return runs.length === count && runs.at(-1).status === 'completed';
+      });
+      assert.equal(requests.length, 7 + count, 'each explicit launch makes exactly one model request');
+      const request = requests.at(-1);
+      assert.deepEqual(request.tools, automationTools);
+      for (const key of ['temperature', 'top_p', 'max_output_tokens', 'reasoning']) assert.deepEqual(request[key], requests[0][key]);
+      assert.doesNotMatch(JSON.stringify(request.input), /建立会话|继续解释结果|检查已有记录/);
+      return request;
+    };
+    const beforeRestart = await runIndependent(1);
     controller.stop(); await command('runtime.automation_start');
-    await automate({ action: 'run', id: independent.id });
-    await until(async () => (await automate({ action: 'list' })).jobs.find(job => job.id === independent.id).runs.at(-1)?.status === 'completed');
+    const afterRestart = await runIndependent(2);
+    assert.deepEqual(afterRestart.tools, beforeRestart.tools, 'worker restart preserves the entire automation catalog');
     const independentRun = (await automate({ action: 'list' })).jobs.find(job => job.id === independent.id).runs.at(-1);
     const detached = await automate({ action: 'conversation', id: independent.id, runIds: [independentRun.id] });
     assert.equal(detached.sourceSession, undefined); assert.equal(detached.executionSessionAvailable, true);
     assert.equal(detached.job.sessionId, 'session'); assert.equal(detached.run.result, '已检查。');
     assert.equal(await command('runtime.get_session', { sessionId: 'session' }), null, 'deleted source is not recreated');
-    assert.equal(requests.length, 8); assert.deepEqual(requests[7].tools, requests[0].tools);
-    for (const key of ['temperature', 'top_p', 'max_output_tokens', 'reasoning']) assert.deepEqual(requests[7][key], requests[0][key]);
-    assert.doesNotMatch(JSON.stringify(requests[7].input), /建立会话|继续解释结果|检查已有记录/);
     const temporary = await command('runtime.get_session', { sessionId: independentRun.sessionId });
     assert.equal(temporary.metadata.hidden, true);
     await command('runtime.update_session_metadata', { sessionId: temporary.sessionId, expectedRevision: temporary.revision, metadata: { ...temporary.metadata, hidden: false } });

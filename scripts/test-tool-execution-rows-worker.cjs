@@ -20,6 +20,8 @@ app.whenReady().then(async () => {
       if(await run('document.querySelector(".tool-execution-summary").getAttribute("aria-expanded")==="false"'))
         await run('document.querySelector(".tool-execution-summary").click()');
       await until('document.querySelectorAll(".tool-execution-row").length===3');
+      assert.deepEqual(await run('[...document.querySelectorAll("[data-execution-id]")].map(row=>row.dataset.executionId)'),
+        ['running','search','shell'],'the latest action is next to the disclosure');
       assert.equal(await run('document.querySelectorAll(".tool-execution-output,.tool-output-actions").length'),0);
       assert.equal(await run('requests.length'),0,'opening a package cannot fetch hidden native results');
       assert.ok(await run('[...document.querySelectorAll(".tool-execution-row")].every(row=>row.offsetHeight<=32)'));
@@ -172,6 +174,11 @@ app.whenReady().then(async () => {
     assert.equal(await run('document.querySelector(".tool-execution-label").textContent'),'核对部门制度');
     await run(`executions=executions.map(e=>({...e,state:'completed'}));renderFixture();`); await pause();
     assert.equal(await run('document.querySelector(".tool-execution-label").textContent'),'核对部门制度');
+    await run(`executions=executions.map(e=>e.id==='first'?{...e,state:'awaiting_permission'}:e);renderFixture()`); await pause();
+    assert.equal(await run('document.querySelector(".tool-execution-label").textContent'),'读取产品资料');
+    await run(`executions=executions.map(e=>({...e,state:'completed'}));renderFixture()`); await pause();
+    assert.equal(await run('document.querySelector(".tool-execution-label").textContent'),'核对部门制度',
+      'a late approval settling must restore the latest action in both live and replayed history');
     // Both collapsed and expanded descriptions switch language without restoring status text.
     await run(`messageId='localized-title';active=true;executions=[{...executions[0],id:'localized',name:'terminal_exec',state:'completed',
       metadata:{displayTitle:'Check project type errors',displayTitles:{zh:'检查项目类型错误',en:'Check project type errors'}}}];renderFixture();`);
@@ -232,6 +239,9 @@ app.whenReady().then(async () => {
       assert.doesNotMatch(metrics, /272k|53\.3%/);
       assert.equal(await run('document.querySelector(".runtime-context-compaction-metrics").title'), '145,045 / 141,952 tokens');
       await pause(); writeFileSync(resolve('tmp/context-compaction-window-'+language+'.png'), (await window.webContents.capturePage()).toPNG());
+      await run(`executions=[...executions,{...executions[0],id:messageId+'-next'}];renderFixture()`);await pause();
+      assert.deepEqual(await run('[...document.querySelectorAll(".runtime-context-compaction-detail")].map(el=>el.dataset.executionId)'),
+        ['context-budget-'+language+'-next','context-budget-'+language], 'maintenance calls follow the same display order');
     }
     // Real script steps carry the dispatch title. Show it once and keep each
     // return value independently accessible, even when events arrive late.
@@ -246,6 +256,8 @@ app.whenReady().then(async () => {
     assert.equal(await run('document.querySelector(".tool-call-tree")'), null);
     await run('document.querySelector(".tool-execution-summary").click()'); await pause();
     assert.equal(await run('document.querySelectorAll(".tool-call-tree > li").length'),4);
+    assert.deepEqual(await run('[...document.querySelectorAll(".tool-call-tree [data-execution-id]")].map(el=>el.dataset.executionId)'),
+      ['batch:child:2','batch:child:1','batch:child:0','batch'],'show recent steps first and keep the dispatch receipt last');
     assert.equal(await run('document.querySelector(".tool-execution-block").innerText.split("核对项目配置").length'),2);
     assert.equal(await run('document.querySelector("[data-execution-id=\'batch:child:1\'] .tool-execution-row-label").textContent'),
       require('../src/i18n/locales/zh.json').messages['toolExecutionState.read_file']);
@@ -278,10 +290,12 @@ app.whenReady().then(async () => {
     await run('document.querySelector(".tool-execution-summary").click()'); await pause();
     assert.equal(await run('document.querySelectorAll(".tool-batch-toggle").length'),2);
     assert.equal(await run('document.querySelectorAll(".tool-execution-detail").length'),2,'independent and orphan calls remain separate');
-    assert.ok(await run('document.querySelectorAll(".tool-batch-toggle")[1].textContent.includes("等待授权")'));
-    await run('document.querySelector(".tool-batch-toggle").click()'); await pause();
+    assert.deepEqual(await run(`[...document.querySelectorAll('.tool-call-tree > li > :first-child')].map(row=>row.dataset.branchId||row.dataset.executionId)`),
+      ['orphan:child:0','second','batch','unrelated'],'reverse roots only, leaving each child with its own batch');
+    assert.ok(await run('document.querySelector("[data-branch-id=second]").textContent.includes("等待授权")'));
+    await run('document.querySelector("[data-branch-id=batch]").click()'); await pause();
     assert.equal(await run('document.querySelectorAll(".tool-call-tree .tool-call-tree > li").length'),3);
-    assert.equal(await run('document.querySelectorAll(".tool-batch-toggle")[1].getAttribute("aria-expanded")'),'false');
+    assert.equal(await run('document.querySelector("[data-branch-id=second]").getAttribute("aria-expanded")'),'false');
     assert.ok(await run(`document.querySelector('.tool-batch-steps .tool-execution-row-label').getBoundingClientRect().left >
       document.querySelector('.tool-batch-toggle .tool-execution-row-label').getBoundingClientRect().left`));
     assert.equal(await run(`getComputedStyle(document.querySelector('.tool-batch-steps > li'),'::before').borderBottomStyle`),'solid');
@@ -289,7 +303,9 @@ app.whenReady().then(async () => {
       const title=e.id==='unrelated'?'读取项目说明':e.id==='orphan:child:0'?'检查运行日志':e.id.startsWith('second')?'验证构建环境':e.summary;
       return {...e,summary:title,metadata:{displayTitle:title}};
     });renderFixture()`);
-    await until('document.querySelectorAll(".tool-batch-toggle")[1].textContent.includes("验证构建环境")');
+    await until('document.querySelector("[data-branch-id=second]").textContent.includes("验证构建环境")');
+    assert.equal(await run('document.querySelector(".tool-execution-label").textContent'),'验证构建环境',
+      'an expanded mixed group keeps the current purpose and permission priority');
     await captureTree('mixed');
     // The same text boundary can start with a batch and acquire more top-level
     // calls. The selected step must remain visible throughout that transition.
@@ -353,6 +369,26 @@ app.whenReady().then(async () => {
         .every(el=>el.clientWidth>0&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1)`),
         'narrow batch labels and permission states fit without clipping');
     }
+    await run(`language='zh';messageId='reading-history';active=true;
+      window.list=document.querySelector('.message-list'); list.style.width='100%';list.style.height='235px';
+      window.makeRow=i=>({...step('call-'+i,'read_file'),metadata:{displayTitle:'检查文件 '+i}});
+      executions=Array.from({length:30},(_,i)=>makeRow(i));renderFixture()`);
+    await until('document.querySelector(".tool-execution-summary").getAttribute("aria-expanded")==="false"');
+    await run('document.querySelector(".tool-execution-summary").click()');await pause();
+    await run(`window.row=document.querySelector('[data-execution-id=call-12]');row.querySelector('button').click()`);
+    await until('row.querySelector(".tool-execution-output")?.textContent==="result-call-12"');
+    await run('row.scrollIntoView({block:"center",behavior:"instant"})');await pause();
+    const top=await run('row.getBoundingClientRect().top');
+    for (let i=30;i<=32;i++) {
+      await run(`executions=[...executions,makeRow(${i})];renderFixture()`);await pause();
+      assert.equal(await run('document.querySelector("[data-execution-id]").dataset.executionId'),'call-'+i);
+      assert.equal(await run('document.querySelector(".tool-execution-label").textContent'),'检查文件 '+i);
+      assert.equal(await run('row.querySelector(".tool-execution-output").textContent'),'result-call-12');
+      assert.ok(Math.abs(await run('row.getBoundingClientRect().top')-top)<=1,'prepending steps must keep the selected result in place');
+    }
+    await run('row.querySelector("button").click()');await pause();
+    await run('list.scrollTop=0;executions=[...executions,makeRow(33)];renderFixture()');await pause();
+    assert.equal(await run('list.scrollTop'),0,'the start of the list stays visible while following the latest action');
     assert.equal(window.webContents.getURL(),url); assert.equal(navigations,0);
     console.log('Tool rows UI passed: both themes, compact rows, one detail, exact output/copy, wrap, completion, lazy hydration, retry, late results, zero navigation.');
   } finally { window.destroy(); }

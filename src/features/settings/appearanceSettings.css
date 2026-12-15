@@ -28,6 +28,15 @@
 .appearance-number input { width: 70px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-strong); }
 .appearance-range input { width: 160px; accent-color: var(--accent); }
 .appearance-range output { width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
+.appearance-material-fallback { display: none; }
+html[data-window-material="none"] .appearance-material-fallback { display: block; }
+.appearance-material-row { flex-wrap: wrap; }
+.appearance-material-row .appearance-range { max-width: 100%; }
+.appearance-material-row input { min-width: 0; }
+.appearance-material-row output { flex: 0 0 4ch; }
+.appearance-range button { display: grid; place-items: center; padding: 6px; background: transparent; color: var(--text-mid); }
+.appearance-range button:disabled { opacity: .35; }
+.appearance-range button svg { width: 14px; height: 14px; }
 .appearance-imports { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0 16px; border-top: 1px solid var(--border); }
 .appearance-hint { font-size: calc(12px * var(--ui-font-scale, 1)); color: var(--text-soft); }
 @media (max-width: 560px) {

@@ -14,9 +14,9 @@ import { useAssistantPermissions } from './features/assistant/assistantPermissio
 import {
   APPEARANCE_STORAGE_KEY,
   appearanceVariables,
-  appearanceHasCustomPalette,
   normalizeAppearance,
 } from './features/appearance/appearancePreferences';
+import { useAppearanceManagement } from './features/appearance/useAppearanceManagement';
 import { useAppearanceRuntime } from './features/appearance/useAppearanceRuntime';
 import { pickWorkspace } from './features/ssh/WorkspaceLocationPicker';
 import './features/agents/agents.css';
@@ -364,9 +364,8 @@ function CardbushApp() {
   const shadowAccentColor =
     String(importedThemeVariables['--accent'] ?? themeAccentColor(theme));
 
-  useWindowAppearance(theme, themePreference, windowMaterial,
+  const pendingAppearance = useWindowAppearance(theme, themePreference, windowMaterial,
     importedThemeVariables['--text'] as string | undefined,
-    appearanceHasCustomPalette(appearance, theme, appSettings.importedThemeStyle),
     importedThemeVariables['--bg'] as string | undefined);
   useVisualThemeContext(theme, themePreference);
 
@@ -1079,11 +1078,14 @@ function CardbushApp() {
     );
   }, [openWorkSummaryTab]);
 
-  const setThemePreference = (value: ThemePreference) => {
+  const setThemePreference = useCallback((value: ThemePreference) => {
     setThemePreferenceState(value);
     window.localStorage.setItem('cardbush_theme_mode', value);
     window.localStorage.removeItem('cardbush_light_theme_style');
-  };
+  }, []);
+
+  useAppearanceManagement({ settings: appSettings, setAppSettings, themePreference, systemDark,
+    material: windowMaterial, setThemePreference, setWindowMaterial, pendingAppearance });
 
   const setLanguageMode = (value: AppLanguageMode) => {
     setLanguageModeState(value);

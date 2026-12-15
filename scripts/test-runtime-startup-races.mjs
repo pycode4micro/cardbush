@@ -50,7 +50,7 @@ function fixture(timeout = 2000) {
   const wait = name => gates[name]?.promise ?? Promise.resolve();
   class Controller {
     disposed = false;
-    constructor() { controllers.push(this); this.boot = wait('worker'); this.stopped = deferred(); }
+    constructor(options) { this.options = options; controllers.push(this); this.boot = wait('worker'); this.stopped = deferred(); }
     async start() { await Promise.race([this.boot, this.stopped.promise]); if (this.disposed) throw Error('disposed'); }
     dispose() { this.disposed = true; this.stopped.resolve(); }
     async command(message) { await this.start(); calls.push(message); return { ok: true, result: message.operationId }; }
@@ -119,7 +119,13 @@ function fixture(timeout = 2000) {
         async start() { this.listening = true; return this; }
         async command(input) { return { listening: this.listening, sessionId: input.sessionId }; }
       } };
-      if (url.endsWith('sandboxSetup.mjs')) return { SandboxSetup: class { get() { return wait('probe'); } } };
+      if (url.endsWith('sandboxSetup.mjs')) {
+        await wait('sandbox-import');
+        return { SandboxSetup: class {
+          async get() { await wait('probe'); return { state: 'ready' }; }
+          dispose() { this.disposed = true; }
+        } };
+      }
       if (url.endsWith('productMcpManagement.mjs')) return { async startProductMcpManagement() {
         const manager = { url: 'fixture', token: 'fixture', closed: 0, async close() { this.closed++; await wait('close'); } };
         managers.push(manager); await wait('management'); return manager;
@@ -144,7 +150,7 @@ function fixture(timeout = 2000) {
 }
 
 test('early desktop requests wait for one boot and each dispatches once', async () => {
-  const f = fixture(); f.gates.probe = deferred();
+  const f = fixture(); f.gates['sandbox-import'] = deferred();
   let settled = 0;
   const requests = [f.invoke('automation:command', { action: 'reminder' }),
     f.invoke('automation:command', { action: 'list' }),
@@ -154,13 +160,56 @@ test('early desktop requests wait for one boot and each dispatches once', async 
     ...Array.from({ length: 20 }, () => f.context.ensureRuntimeHostReady())].map(p => p.then(value => { settled++; return value; }));
   await flush(); assert.equal(settled, 0); assert.equal(f.context.runtimeStartupStatus.attempt, 1);
   assert.equal(f.context.dependentStarts.length, 0, 'dependent services cannot compete with Runtime initialization');
-  f.gates.probe.resolve(); await Promise.all(requests);
+  f.gates['sandbox-import'].resolve(); await Promise.all(requests);
   assert.equal(f.controllers.length, 1); assert.equal(f.context.runtimeStartupStatus.phase, 'ready');
   assert.deepEqual(f.context.dependentStarts, ['ready']);
   assert.ok(f.context.startupSteps.some(entry => entry.step === 'worker-ready' && entry.stage === 'runtime-step-completed'));
   assert.equal(f.calls.filter(item => item.command.kind === 'runtime.automation').length, 2);
   assert.equal(f.calls.filter(item => item.command.kind === 'runtime.mcp_reconnect').length, 1);
   await f.context.startRuntimeServices(); assert.equal(f.controllers.length, 1);
+});
+
+test('a 20.776 s startup probe and late EBUSY cannot block IPC or restart a healthy desktop', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = fixture(15_000);
+  f.gates.probe = deferred();
+  const reads = Promise.all([f.context.ensureRuntimeHostReady(), f.invoke('cardbush-product-host:command', { kind: 'model.list' })]);
+  await flush();
+  assert.equal(f.context.runtimeStartupStatus.phase, 'ready');
+  const [controller, models] = await reads;
+  assert.equal(models.kind, 'model.list');
+  assert.equal(controller.options.env.CARDBUSH_SANDBOX_STARTUP_CHECK, '1');
+  const policy = controller.options.onMcpHostRequest('sandbox.initialized', {});
+  let resolved = false;
+  policy.then(() => { resolved = true; });
+  t.mock.timers.tick(15_446); await flush();
+  assert.equal(resolved, false);
+  assert.equal(f.context.runtimeStartupStatus.phase, 'ready');
+  assert.deepEqual(f.context.dependentStarts, ['ready']);
+  t.mock.timers.tick(5_330);
+  f.gates.probe.reject(Object.assign(new Error('probe cleanup'), { code: 'EBUSY' }));
+  assert.equal(await policy, 'blocked');
+  assert.equal(f.warnings.at(-1)[1].code, 'EBUSY');
+  assert.ok(f.context.startupSteps.some(entry => entry.step === 'sandbox-check' && entry.stage === 'runtime-step-failed' && entry.elapsedMs === 20_776));
+  assert.ok(!f.context.startupSteps.some(entry => entry.stage === 'runtime-phase-timeout'));
+  assert.equal(await f.context.ensureRuntimeHostReady(), controller);
+  assert.equal(f.controllers.length, 1);
+  assert.equal(f.context.runtimeStartupStatus.attempt, 1);
+  assert.equal(f.errors.length, 0);
+});
+
+test('shutdown cancels a background probe without waiting for the shell or republishing readiness', async () => {
+  const f = fixture();
+  f.gates.probe = deferred();
+  await f.context.ensureRuntimeHostReady();
+  const readyCount = f.statuses.length;
+  await f.context.shutdownDesktopHosts();
+  assert.equal(f.context.sandboxSetup.disposed, true);
+  await assert.rejects(f.context.ensureRuntimeHostReady(), /shutting down/);
+  assert.equal(f.products[0].maintenanceStops, 1);
+  f.gates.probe.resolve(); await flush();
+  assert.equal(f.statuses.length, readyCount);
+  assert.deepEqual(f.context.dependentStarts, ['ready']);
 });
 
 test('failed boot retains the cause, background reads never retry, explicit retry is single-flight', async () => {
@@ -188,10 +237,10 @@ test('failed boot retains the cause, background reads never retry, explicit retr
 test('cold preparation cannot consume worker or settings readiness budgets', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const f = fixture(1000);
-  for (const stage of ['probe', 'worker', 'apps']) f.gates[stage] = deferred();
+  for (const stage of ['sandbox-import', 'worker', 'apps']) f.gates[stage] = deferred();
   const outcome = f.context.ensureRuntimeHostReady().then(controller => ({ controller }), error => ({ error }));
   await flush();
-  t.mock.timers.tick(700); f.gates.probe.resolve(); await flush();
+  t.mock.timers.tick(700); f.gates['sandbox-import'].resolve(); await flush();
   assert.equal(f.controllers.length, 1);
   t.mock.timers.tick(18_000); await flush();
   assert.equal(f.context.runtimeStartupStatus.phase, 'initializing', 'a cold worker can exceed both former deadlines after product startup');
@@ -210,7 +259,7 @@ test('cold preparation cannot consume worker or settings readiness budgets', asy
   assert.deepEqual(f.context.dependentStarts, ['ready']);
 });
 
-for (const stage of ['probe', 'management', 'browser', 'product-import', 'worker', 'apps']) {
+for (const stage of ['sandbox-import', 'management', 'browser', 'product-import', 'worker', 'apps']) {
   test(`timeout during ${stage} cannot publish an old host after retry`, async () => {
     const f = fixture(30); const oldGate = deferred(); f.gates[stage] = oldGate;
     const outcome = assert.rejects(f.context.ensureRuntimeHostReady(), /did not become ready within 30ms/);

@@ -40,8 +40,6 @@ import {
   InMemoryRuntimeEventLog,
   InMemoryRuntimeHost,
   RuntimeShutdown,
-  commandSandboxConfiguration,
-  loadCommandSandboxConfiguration,
   CoordinationStore,
   SessionStore,
   registerSkillTools,
@@ -58,6 +56,7 @@ import { RuntimePluginState } from './runtimePluginState.mjs';
 import { ProxyFetchPool } from './proxyFetch.mjs';
 import { openPluginAgentMcp } from './pluginAgentMcp.mjs';
 import { McpHostBridge, isMcpHostMessage } from './mcpHostBridge.js';
+import { runtimeCommandSandbox } from './runtimeCommandSandbox.mjs';
 import { registerDesktopBrowserTools } from './desktopBrowserTools.mjs';
 import { registerAgentDesktopTools } from './agentDesktopTools.mjs';
 import {
@@ -611,6 +610,7 @@ function withBundledAppsServer(input: unknown, appsConfig: ReturnType<typeof rea
       defaultToolPolicy: { permission: 'ask', parallelSafe: false, visibleToChild: true },
       toolPolicies: {
         list_mcp_servers: { permission: 'allow', parallelSafe: true, visibleToChild: true },
+        read_appearance: { permission: 'allow', parallelSafe: true, visibleToChild: true },
         list_managed_runtimes: { permission: 'allow', parallelSafe: true, visibleToChild: true },
         read_home_component: { permission: 'allow', parallelSafe: true, visibleToChild: true },
         preview_home_component: { permission: 'allow', parallelSafe: false, visibleToChild: true },
@@ -1021,8 +1021,7 @@ host = new InMemoryRuntimeHost({
     hostResources: ({ request, signal }) => mcpHost.request('environment.snapshot', { sessionId: request.sessionId }, signal),
     mcp: () => ({ servers: (publishedMcpCatalog()?.servers ?? []).map(server => ({ id: server.id, health: server.health, updateState: server.updateState })) }),
   },
-  commandSandbox: commandSandboxConfiguration(process.env),
-  loadCommandSandbox: () => loadCommandSandboxConfiguration(process.env, process.env.CARDBUSH_SANDBOX_SETTINGS_PATH),
+  ...runtimeCommandSandbox(process.env, mcpHost),
   // Only the desktop host implements ssh.workspace. A service's local tasks
   // must not acquire an unavailable SSH source from this shared worker.
   ...(!process.env.CARDBUSH_SERVICE_ID && process.env.CARDBUSH_MCP_DESKTOP_BRIDGE === '1' ? {

@@ -7,6 +7,7 @@ public static class NativeTitlebarProbe {
   [StructLayout(LayoutKind.Sequential)] public struct Point { public int x; public int y; }
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, uint attribute, out int value, uint size);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
@@ -46,4 +47,8 @@ if ($null -ne $request.command) {
   if ([int]$request.command -notin @(0xf030, 0xf120, 0xf020, 0xf060)) { throw 'Unsupported test window command' }
   if (-not [NativeTitlebarProbe]::PostMessage($targetHandle, 0x112, [IntPtr]([int]$request.command), [IntPtr]0)) { throw 'Window command failed' }
 }
-@{hits=$hits; commands=$commands} | ConvertTo-Json -Depth 4 -Compress
+# DWMWA_SYSTEMBACKDROP_TYPE is available from Windows 11 22H2.
+$backdrop = -1
+$hr = [NativeTitlebarProbe]::DwmGetWindowAttribute($targetHandle, 38, [ref]$backdrop, 4)
+if ($hr -ne 0) { $backdrop = $null }
+@{hits=$hits; commands=$commands; backdrop=$backdrop} | ConvertTo-Json -Depth 4 -Compress

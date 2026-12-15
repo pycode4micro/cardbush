@@ -49,11 +49,36 @@ module.exports = async ({ run, until, click, choose, edit, pause, window, root }
   await checkColorFocus();
   assert.equal(await run("document.querySelector('[name=appearance-background]').closest('.appearance-color-control').querySelector('button').disabled"), true,
     'moving focus leaves the default color inherited');
+  await run("settingsProps.settings.appearance = views.normalizeAppearance({ shared: { background: '#1A1A1A' } }); renderSettings()");
+  await mode('light');
+  await until("document.querySelector('[name=appearance-background]').value === '#f5f3ef' && getComputedStyle(document.querySelector('.app')).color === 'rgb(30, 28, 26)'");
+  assert.equal(await run("getComputedStyle(document.querySelector('.app')).getPropertyValue('--surface').trim()"), '#ffffff');
+  await color('background', '#233347');
+  await until("settingsProps.settings.appearance.shared.background === '#233347' && document.querySelector('[name=appearance-background]').value === '#f5f3ef'");
+  await color('background', '#1A1A1A');
+  await until("settingsProps.settings.appearance.shared.background === '#1A1A1A' && document.querySelector('[name=appearance-background]').value === '#f5f3ef'");
+  await mode('dark');
+  await until("document.querySelector('[name=appearance-background]').value === '#1A1A1A'");
   await color('accent', '#B99A68');
   await until("getComputedStyle(document.querySelector('.app')).getPropertyValue('--accent') === '#B99A68'");
   await color('background', '#202124');
   await color('foreground', '#EEEEEE');
   await until("getComputedStyle(document.querySelector('.app')).color === 'rgb(238, 238, 238)'");
+  await run("document.documentElement.dataset.windowMaterial = 'none'");
+  assert.equal(await run("getComputedStyle(document.querySelector('.appearance-material-fallback')).display"), 'block');
+  await run("document.documentElement.dataset.windowMaterial = 'mica-alt'");
+  assert.equal(await run("getComputedStyle(document.querySelector('.appearance-material-fallback')).display"), 'none');
+  await select('appearance-material', 'mica');
+  await edit('[name=appearance-sidebarOpacity]', '23');
+  await edit('[name=appearance-wallpaperStrength]', '0');
+  await until("settingsProps.windowMaterial === 'mica' && settingsProps.settings.appearance.sidebarOpacity === 23 && settingsProps.settings.appearance.wallpaperStrength === 0");
+  await select('appearance-material', 'solid');
+  assert.equal(await run("document.querySelector('[name=appearance-sidebarOpacity]').disabled"), true);
+  await select('appearance-material', 'acrylic');
+  assert.equal(await run("settingsProps.settings.appearance.shared.background"), '#202124');
+  assert.equal(await run("document.querySelector('[name=appearance-sidebarOpacity]').value"), '23');
+  await run("document.querySelector('[name=appearance-sidebarOpacity]').parentElement.querySelector('button').click()");
+  await until("settingsProps.settings.appearance.sidebarOpacity === null && document.querySelector('[name=appearance-sidebarOpacity]').value === '40'");
   await color('foreground', 'invalid');
   assert.equal(await run("settingsProps.settings.appearance.shared.foreground"), '#EEEEEE');
   await run("document.querySelector('.appearance-advanced').open = true");
@@ -108,6 +133,7 @@ module.exports = async ({ run, until, click, choose, edit, pause, window, root }
   await until("settingsProps.settings.appearance.codeSize === 17");
   assert.deepEqual(await run('settingsProps.settings.appearance'), saved);
   await click('恢复外观默认设置');
+  await until("settingsProps.windowMaterial === 'auto' && settingsProps.settings.appearance.wallpaperStrength === null");
   await until("settingsProps.settings.appearance.interfaceSize === 14 && settingsProps.settings.appearance.shared.accent === ''");
   await run("document.querySelector('#appearance-probe').remove(); document.querySelector('.appearance-advanced').open = false; document.querySelector('.settings-content').scrollTop = 0");
   fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
@@ -118,6 +144,9 @@ module.exports = async ({ run, until, click, choose, edit, pause, window, root }
     fs.writeFileSync(path.join(root, 'tmp', 'appearance-settings-' + theme + '.png'), (await window.webContents.capturePage(undefined, { stayHidden: true })).toPNG());
   }
   await mode('dark');
+  await run("document.querySelector('[name=appearance-material]').closest('.settings-card').scrollIntoView({block:'center', behavior:'instant'})");
+  window.webContents.invalidate(); await pause(150);
+  fs.writeFileSync(path.join(root, 'tmp', 'appearance-materials.png'), (await window.webContents.capturePage(undefined, { stayHidden: true })).toPNG());
   await run("document.querySelector('.appearance-advanced').open = true; document.querySelector('.appearance-advanced').scrollIntoView({block:'start'})");
   window.webContents.invalidate(); await pause(150);
   fs.writeFileSync(path.join(root, 'tmp', 'appearance-settings-advanced.png'), (await window.webContents.capturePage(undefined, { stayHidden: true })).toPNG());
@@ -128,6 +157,7 @@ module.exports = async ({ run, until, click, choose, edit, pause, window, root }
     assert.ok(geometry.controls.every(el => el.left >= geometry.left - 1 && el.right <= geometry.right + 1), 'controls fit at ' + width);
   }
   await run("settingsProps.language = 'en'; renderSettings()");
-  await until("document.body.textContent.includes('Reduce motion')");
+  await until("document.body.textContent.includes('Reduce motion') && document.body.textContent.includes('Window material')");
+  assert.equal(await run("document.querySelector('[name=appearance-wallpaperStrength]').getAttribute('aria-label')"), 'Wallpaper tint strength');
   assert.equal(await run("document.querySelector('.appearance-settings-stack').textContent.includes('高级')"), false);
 };

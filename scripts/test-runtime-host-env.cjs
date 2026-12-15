@@ -4,6 +4,7 @@ const { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } 
 const { spawnSync } = require('node:child_process');
 const { resolve, join, dirname } = require('node:path');
 const { tmpdir } = require('node:os');
+const { createServer } = require('node:http');
 const electron = require('electron');
 
 const parent = resolve(tmpdir());
@@ -108,7 +109,15 @@ async function run() {
     assert.equal(detected.enabled, true, 'an installed sandbox is still enabled by default without a CLI override');
     assert.equal(detected.managed, false, 'an omitted policy must not become an administrative off override');
   }
-  const controller = new RuntimeUtilityProcessController({ modulePath: resolve('dist-electron/runtimeHostWorker.mjs'), env,
+  const resumedCheck = Promise.withResolvers();
+  let checks = 0;
+  const controller = new RuntimeUtilityProcessController({ modulePath: resolve('dist-electron/runtimeHostWorker.mjs'),
+    env: { ...env, CARDBUSH_SANDBOX_STARTUP_CHECK: '1' },
+    onMcpHostRequest: async operation => {
+      if (operation === 'sandbox.initialized') return ++checks === 1 ? detected.state : resumedCheck.promise;
+      if (operation === 'environment.snapshot') return {};
+      throw Error('Unexpected fixture operation: ' + operation);
+    },
     onStderr: text => process.stderr.write(text),
   });
   const host = new ElectronProductHostController({ dataRoot: join(root, 'product'), runtimeStateRoot: stateRoot,
@@ -120,6 +129,7 @@ async function run() {
     assert.equal(response.ok, true, JSON.stringify(response));
     return response.value;
   };
+  const chat = await localChat(controller, command);
   try {
     const [ready, capabilities] = await Promise.all([controller.start(), command(controller, 'runtime.get_capabilities')]);
     assert.deepEqual(ready.capabilities, capabilities);
@@ -141,16 +151,66 @@ async function run() {
       } finally { await file.close(); }
       console.log('Native Linux desktop sandbox passed: isolated command environment and exact-file worker.');
     }
+    await chat.send('before-restart');
     await product('sandbox.update', { enabled: false });
     assert.equal(JSON.parse(readFileSync(settings, 'utf8')).enabled, false);
     controller.stop();
     const restarted = await controller.start();
     assert.notEqual(restarted.capabilities.hostId, capabilities.hostId, 'restart creates a fresh Runtime process');
     assert.deepEqual(await command(controller, 'runtime.get_capabilities'), restarted.capabilities);
+    const environment = () => command(controller, 'runtime.get_environment', { sessionId: chat.sessionId });
+    assert.deepEqual((await environment()).sections.sandbox, { status: 'pending', active: null });
+    const history = () => command(controller, 'runtime.get_session', { sessionId: chat.sessionId });
+    assert.deepEqual((await history()).turns.map(turn => turn.turnId), ['before-restart']);
+    await chat.send('after-restart');
+    assert.deepEqual((await history()).turns.map(turn => turn.turnId), ['before-restart', 'after-restart']);
+    assert.equal(chat.inputs.length, 2);
+    assert.match(JSON.stringify(chat.inputs[1]), /before-restart/);
+    assert.match(JSON.stringify(chat.inputs[1]), /after-restart/);
+    assert.equal(checks, 2, 'only one check per worker, even with chat and environment reads');
+    assert.equal((await environment()).sections.sandbox.status, 'pending');
+    resumedCheck.resolve(detected.state);
+    for (let i = 0; i < 40 && (await environment()).sections.sandbox.status === 'pending'; i++)
+      await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal((await environment()).sections.sandbox.mode, 'off', 'completed check observes the saved choice');
     assert.equal((await product('sandbox.get')).enabled, false,
       'restart preserves a saved sandbox opt-out without forcing an environment override');
     console.log('Real desktop Runtime: concurrent startup/capability request, native sandbox detection, settings API and persisted opt-out after restart passed.');
   } finally {
+    resumedCheck.resolve('blocked');
+    chat.close();
     await host.shutdown().finally(() => controller.stop());
   }
+}
+
+// Only the model is simulated. The worker, persisted session, restart and desktop RPC are real.
+async function localChat(controller, command) {
+  const inputs = [], sessionId = 'sandbox-history';
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    inputs.push(JSON.parse(Buffer.concat(chunks).toString()).input);
+    const result = { id: 'resp_' + inputs.length, object: 'response', created_at: Math.floor(Date.now() / 1000),
+      model: 'fixture', status: 'completed', store: false, error: null, incomplete_details: null, usage: null,
+      output: [{ id: 'msg_' + inputs.length, type: 'message', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: 'Acknowledged.', annotations: [] }] }] };
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const event of [{ type: 'response.created', response: { ...result, status: 'in_progress', output: [] } },
+      { type: 'response.output_text.delta', delta: 'Acknowledged.', item_id: result.output[0].id, output_index: 0, content_index: 0 },
+      { type: 'response.completed', response: result }]) response.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+    response.end();
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  return { inputs, sessionId, close: () => server.close(), async send(id) {
+    const { binding } = await command(controller, 'runtime.upsert_provider_binding', {
+      protocol: 'bush.provider_binding_config.v1', bindingId: 'sandbox-test', adapter: 'openai_responses',
+      apiKey: 'FIXTURE_ONLY', baseURL: 'http://127.0.0.1:' + server.address().port + '/v1',
+    });
+    const turn = await command(controller, 'runtime.run_session_turn', {
+      protocol: 'bush.session_turn_request.v1', requestId: id, sessionId, turnId: id, model: 'fixture',
+      providerBinding: binding, tools: [], prefixMessages: [{ role: 'system', content: 'Be concise.' }],
+      inputMessages: [{ messageId: id, message: { role: 'user', content: id } }], metadata: {}, permissionMode: 'ask_for_approval',
+    });
+    assert.equal(turn.payload.status, 'completed');
+  } };
 }

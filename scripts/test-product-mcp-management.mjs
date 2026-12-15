@@ -23,7 +23,7 @@ async function seedManagedNode(root) {
   return executable;
 }
 
-test('desktop Assistant delegates plugin lifecycle and Home component management to the built-in CardBush Agent', async t => {
+test('desktop Assistant delegates appearance, plugin lifecycle and Home component management to the built-in CardBush Agent', async t => {
   const parent = resolve('tmp'); await mkdir(parent, { recursive: true });
   const root = await mkdtemp(join(parent, 'assistant-product-plugins-'));
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore();
@@ -33,7 +33,7 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
   const id = PERSONAL_ASSISTANT_SESSION, name = 'fixture-package';
   const home = homeLibrary.openLibrary(join(root, 'home-profile'));
   const tools = Object.fromEntries(['list_plugin_marketplaces', 'inspect_plugin', 'install_plugin', 'uninstall_plugin', 'ensure_managed_runtime',
-    'read_home_component', 'edit_home_component']
+    'read_home_component', 'edit_home_component', 'read_appearance', 'update_appearance']
     .map(tool => [tool, `mcp__cardbush_management__${tool}`]));
   const source = version => ({ kind: 'local', path: join(root, 'candidate-' + version) });
   const packageArgs = version => ({ plugin_id: name, source: source(version) });
@@ -50,6 +50,8 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
       }, cancelOperation: async () => {},
     } });
   let endpoint, runtime, mode, childVersion, taskId, desktopCompletion, widgetApprovals = 0;
+  let appearanceApprovals = 0;
+  const appearanceRequests = [];
   const stages = [], queries = [], calls = [];
   const round = (request, name, args = {}) => ({ name, args, id: `call-${request.requestId}` });
   const toolResults = request => request.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
@@ -77,14 +79,20 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
       { host: () => product, marketplace: () => assert.fail('Uses the local package source') }, undefined, {
         list: () => managePluginRuntime('list', undefined, undefined, managedRoot),
         ensure: (kind, version, signal) => ensurePluginRuntime(kind, version, managedRoot, () => assert.fail('Uses the local interpreter'), signal),
+      }, async patch => {
+        appearanceRequests.push(patch);
+        return { material: 'auto', effectiveMaterial: 'mica-alt', sidebarOpacity: patch?.sidebarOpacity ?? null };
       });
     await manager.apply({ protocol: 'bush.mcp_snapshot.v2', snapshotId: 'desktop-assistant-plugins', revision: 1, servers: [{
       id: 'cardbush_management', transport: { kind: 'streamable_http', url: endpoint.url, headers: { Authorization: `Bearer ${endpoint.token}` } },
       defaultToolPolicy: { permission: 'ask', visibleToChild: true }, toolPolicies: {
+        read_appearance: { permission: 'allow', visibleToChild: true },
         inspect_plugin: { permission: 'allow', visibleToChild: true }, read_home_component: { permission: 'allow', visibleToChild: true },
       },
     }] });
     for (const tool of Object.values(tools)) assert.ok(registry.resolve(tool)?.mcpHook, `${tool} must come from the real Desktop MCP server`);
+    assert.equal((await registry.resolve(tools.read_appearance).authorize({})).kind, 'allow');
+    assert.equal((await registry.resolve(tools.update_appearance).authorize({})).kind, 'ask');
     assert.match(registry.resolve(tools.inspect_plugin).definition.description, /specific candidate before a requested update/);
     runtime = new InMemoryRuntimeHost({ dataRoot: runtimeRoot, toolRegistry: registry, subagentTaskStore: tasks, loadPluginPackages,
       provider: { async *stream(request) {
@@ -92,6 +100,9 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
         const child = request.metadata.agentRole === 'child';
         const n = child ? queries.length : stages.length;
         (child ? queries : stages).push(request);
+        for (const name of [tools.read_appearance, tools.update_appearance]) {
+          assert.equal(request.tools.some(tool => tool.name === name), child && mode !== 'runtime', 'desktop appearance is scoped to the built-in agent');
+        }
         if (child && mode !== 'runtime') {
           assert.equal(request.metadata.registeredAgentId, 'builtin.cardbush');
           assert.equal(request.metadata.subagentMode, 'clean');
@@ -156,10 +167,10 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
             output = 'Received the child result.';
           }
         } else if (mode === 'blocked') {
-          if (n === 0) output = round(request, 'get_tool_schema', { names: [tools.inspect_plugin, tools.list_plugin_marketplaces, tools.edit_home_component] });
+          if (n === 0) output = round(request, 'get_tool_schema', { names: [tools.inspect_plugin, tools.list_plugin_marketplaces, tools.edit_home_component, tools.read_appearance, tools.update_appearance] });
           else if (n === 1) {
             assert.deepEqual(last.matches, []);
-            assert.deepEqual(last.errors.map(error => error.name), [tools.inspect_plugin, tools.list_plugin_marketplaces, tools.edit_home_component]);
+            assert.deepEqual(last.errors.map(error => error.name), [tools.inspect_plugin, tools.list_plugin_marketplaces, tools.edit_home_component, tools.read_appearance, tools.update_appearance]);
             for (const error of last.errors) assert.equal(error.agent.invocation.arguments.agent_id, 'builtin.cardbush');
             output = round(request, 'call_tool', { name: tools.inspect_plugin, arguments: packageArgs('0.9.0') });
           } else { assert.equal(last.code, 'tool_not_exposed'); output = 'Only the CardBush Agent can read plugin versions.'; }
@@ -176,6 +187,12 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
             assert.equal(completion.status, 'completed');
             if (mode === 'runtime') assert.equal(JSON.parse(completion.result).executable, executable);
             output = mode === 'runtime' ? 'Managed Node is ready.' : completion.result;
+          } else if (mode === 'appearance' && interaction && !appearanceApprovals) {
+            assert.equal(interaction.authority, 'parent_delegate');
+            assert.deepEqual(appearanceRequests, [null], 'only the read can execute before approval');
+            appearanceApprovals++;
+            output = round(request, 'subagent', { task_id: taskId, response: { kind: 'permission',
+              interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision: 'allow_once' } });
           } else if (mode === 'widget' && interaction && widgetApprovals === 0) {
             assert.equal(interaction.authority, 'parent_delegate');
             assert.deepEqual(home.snapshot().items, []);
@@ -183,6 +200,15 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
             output = round(request, 'subagent', { task_id: taskId, response: { kind: 'permission',
               interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision: 'allow_once' } });
           } else output = 'Dispatched.';
+        } else if (mode === 'appearance') {
+          if (n === 0) output = round(request, tools.read_appearance);
+          else if (n === 1) {
+            assert.equal(mcpResult(last).effectiveMaterial, 'mica-alt');
+            output = round(request, tools.update_appearance, { sidebarOpacity: 30 });
+          } else {
+            assert.equal(mcpResult(last).sidebarOpacity, 30);
+            output = 'Sidebar tint set to 30%.';
+          }
         } else if (mode === 'lookup') {
           if (n === 0) output = round(request, 'list_installed_plugins', { query: name });
           else {
@@ -233,7 +259,7 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
       const request = { protocol: 'bush.session_turn_request.v1', requestId: phase, sessionId: id, turnId: phase, model: 'scripted',
         prefixMessages: [], inputMessages: [{ messageId: phase, message: { role: 'user', content: question } }],
         tools: registry.definitions(), permissionMode: 'all_free', metadata: { mcpToolDiscovery: true, individuation: { habits: false, predictions: false },
-          ...(phase === 'widget' ? { subagentPermissionRouting: 'parent' } : {}) } };
+          ...(['widget', 'appearance'].includes(phase) ? { subagentPermissionRouting: 'parent' } : {}) } };
       await command({ action: 'turn', parent: request, profile: assistantProfileSchema.parse({}), entry });
       for (let i = 0; i < 500; i++) {
         const state = await command({ action: 'read' });
@@ -257,6 +283,9 @@ test('desktop Assistant delegates plugin lifecycle and Home component management
     assert.equal((await product.pluginInstallation(name)).version, '0.9.0');
     await run('remove', 'Uninstall the fixture package.', 'uninstalled');
     assert.equal(await product.pluginInstallation(name), undefined);
+    await run('appearance', 'Adjust only the sidebar tint to 30%.', 'Sidebar tint set to 30%.');
+    assert.equal(appearanceApprovals, 1);
+    assert.deepEqual(appearanceRequests, [null, { sidebarOpacity: 30 }]);
     await run('widget', 'Create the fixture Home component.', 'Saved fixture-widget.');
     assert.equal(widgetApprovals, 1);
     assert.equal(home.snapshot().items[0].html, '<p>ready</p>');

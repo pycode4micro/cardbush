@@ -4,7 +4,8 @@ Assistant 持续使用同一个主会话，负责和用户对话、派发及管�
 
 ## 内置 CardBush Agent
 
-- 在本机 Assistant 和启用了子 Agent 的桌面普通会话中，用 `subagent({"agent_id":"builtin.cardbush","prompt":"…"})` 管理本机资产库、已安装的主页组件、插件及 MCP 配置。Agent 列表和使用 MCP 工具发现时，`builtin_agents` 提供当前可调用的内置角色和准确 ID。角色随 Runtime 提供，派发时以 `clean` 启动。
+- 在本机 Assistant 和启用了子 Agent 的桌面普通会话中，用 `subagent({"agent_id":"builtin.cardbush","prompt":"…"})` 管理桌面外观、本机资产库、已安装的主页组件、插件、MCP、托管解释器及 Worker 连接。Agent 列表和使用 MCP 工具发现时，`builtin_agents` 提供当前可调用的内置角色和准确 ID。角色随 Runtime 提供，派发时以 `clean` 启动。
+- 修改本机样式时，在派发任务里写清要调整和要保留的选项。内置角色通过 `read_appearance` 查看当前设置，用 `update_appearance` 只改指定项。区分已保存的材质和当前生效的材质。详见[桌面外观设置](style-management.md#desktop-preferences)。
 - 预置角色在子 Agent 注册表中声明工具和允许的 Skill。需要产品说明时，用 `search_plugins` 的 `skill` 模式查找 `cardbush-docs`，用 `read_file` 读取返回的手册和相关参考文档。
 - CardBush Agent 启动时直接获得经宿主授权的固定产品工具定义。资产、组件和插件管理、托管解释器、MCP 与 Worker 连接沿用原执行和审批链路。已安装插件提供的业务工具仍由执行原任务的 Agent 调用。
 - 在任务里传递明确的项目、文件、资产版本或组件 ID。宿主沿用当前工作区、工具开关和子 Agent 权限配置。工具审批按现有规则处理，例如模型审批由父 Assistant 负责，宿主要求人工确认时交给用户。插件密钥由私有输入界面处理。

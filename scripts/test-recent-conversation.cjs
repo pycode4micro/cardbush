@@ -27,7 +27,19 @@ async function run() {
   app.setPath('appData', root); app.setPath('userData', root); app.setAppPath(project);
   const { FileSessionEventPersistence, SessionStore } = await import('@cardbush/bush-runtime');
   const materialTest = process.argv.includes('--sidebar-material');
-  if (materialTest) require('./helpers/sidebar-material.cjs').seedWallpaper(root);
+  let appearanceEndpoint;
+  if (materialTest) {
+    require('./helpers/sidebar-material.cjs').seedWallpaper(root);
+    const original = electron.utilityProcess.fork;
+    electron.utilityProcess.fork = function(entry, args, options) {
+      const env = options?.env;
+      if (env?.CARDBUSH_MCP_MANAGEMENT_URL) {
+        appearanceEndpoint = { url: env.CARDBUSH_MCP_MANAGEMENT_URL, token: env.CARDBUSH_MCP_MANAGEMENT_TOKEN };
+        electron.utilityProcess.fork = original;
+      }
+      return original.call(this, entry, args, options);
+    };
+  }
   const journal = new FileSessionEventPersistence({ root: path.join(root, 'runtime-state', 'sessions') });
   const store = new SessionStore({ persistence: journal });
   const { ConversationJournal } = await import('../packages/bush-runtime/dist/conversationJournal.js');
@@ -453,9 +465,21 @@ async function run() {
     app.quit(); return;
   }
   if (materialTest) {
+    // Reopen from the user's saved-default case, not just a pristine profile.
+    const material = await read('document.documentElement.dataset.windowMaterial');
+    assert.ok(['mica-alt', 'none'].includes(material));
+    await read(`localStorage.setItem('cardbush_theme_mode', 'dark');
+      localStorage.setItem('cardbush_appearance', JSON.stringify({shared:{background:'#1A1A1A'}}));`);
+    const reloaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    win.webContents.reload();
+    await reloaded;
+    await visible('.desktop-shell[data-page=assistant]');
+    await wait(async () => (await read('document.documentElement.dataset.windowMaterial')) === material, 'saved default keeps native material');
+    assert.equal(await read("JSON.parse(localStorage.getItem('cardbush_appearance')).shared.background"), '#1A1A1A');
     await enterChatFromList(sessionId);
     await visible('.chat-panel[role=region] .message-list');
     await require('./helpers/sidebar-material.cjs').inspect({ win, read, click, wait, pause, project });
+    await require('./helpers/sidebar-material.cjs').checkManagement({ read, win, visible, wait, material, endpoint: appearanceEndpoint });
     app.quit();
     return;
   }
@@ -750,7 +774,7 @@ async function run() {
       return {stage, library, shell:color('.desktop-shell'), material: document.documentElement.dataset.windowMaterial};
     })()`);
     const transparent = 'rgba(0, 0, 0, 0)';
-    if (continuous.material === 'mica') {
+    if (continuous.material === 'mica-alt') {
       assert.equal(continuous.shell, transparent, 'the native Mica backdrop extends under the entire rail');
       assert.notEqual(continuous.stage, transparent, 'page content has a solid reading surface');
     } else {

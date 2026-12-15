@@ -172,6 +172,7 @@ declare global {
       wallpaperAccent: () => Promise<import('../../electron/windowAppearance').WallpaperAccent>;
       setWindowTheme: (theme: 'bright' | 'dark', options?: import('../../electron/windowAppearance').WindowAppearanceOptions) => Promise<import('../../electron/windowAppearance').WindowAppearanceState | undefined>;
       publishVisualTheme: (context: import('../../electron/visualThemeContextSchema').VisualThemeContext) => Promise<void>;
+      onAppearanceRequest?: (handle: (patch: import('../../electron/appearanceTools').AppearancePatch | null) => Promise<unknown>) => () => void;
       onWindowAppearanceChanged: (callback: (state: import('../../electron/windowAppearance').WindowAppearanceState) => void) => () => void;
       productHostCommand: (command: unknown) => Promise<unknown>;
       mcpRequests: () => Promise<import('../../electron/mcpDesktopHost').McpUserRequest[]>;

@@ -149,6 +149,7 @@ app.whenReady().then(async () => {
         settings: { conversationStyle: views.readConversationStyle(), managedModelConfigs: [fixtureModel, { ...fixtureModel, id: 'vision', modelName: 'deepseek-v4-flash-vision-exp' }], terminal: { runtime: 'powershell' }, browser: {}, proxy: { mode:'none', httpProxy:'', httpsProxy:'', noProxy:'' }, thinking: {visible:true}, guidance: {deliveryMode:'queue'}, user: {}, font: {} },
         selectedModel: 'fixture', availableModels: [fixtureModel], backendCapabilities: {terminalRuntimes:['powershell','wsl'], runtimeAssetResetCategories:[], browserPrivacyMode:false, reasoningStream:true}, runtimeBusy: false, conversations: [], skills: [], disabledSkillNames: new Set(),
         initialSection: 'instructions', initialPluginTab: 'plugins',
+        windowMaterial: 'auto', onWindowMaterialChange: value => { settingsProps.windowMaterial = value; renderSettings(); },
         onThemePreferenceChange: value => { settingsProps.themePreference = value; renderSettings(); },
         onLanguageModeChange: value => { settingsProps.languageMode = value; renderSettings(); },
         onSettingsChange: fn => { settingsProps.settings = fn(settingsProps.settings); localStorage.setItem(views.APPEARANCE_STORAGE_KEY, JSON.stringify(views.normalizeAppearance(settingsProps.settings.appearance))); views.saveConversationStyle(settingsProps.settings.conversationStyle); renderSettings(); }, onUseModel: noop, onSidebarWidthChange: noop,

@@ -3,18 +3,18 @@ import { test } from 'node:test';
 import { mainWindowFrameOptions, resolveWindowAppearance, WindowAppearanceController } from '../dist-electron/windowAppearance.js';
 
 const input = {
-  theme: 'dark', preference: 'auto', customTheme: false,
+  theme: 'dark', preference: 'auto',
   platform: 'win32', release: '10.0.26200', reducedTransparency: false,
   highContrast: false, gpuCompositing: 'enabled',
 };
 
 test('native backdrop requires OS, compositor, theme and accessibility support', () => {
-  assert.equal(resolveWindowAppearance(input).material, 'mica');
-  assert.equal(resolveWindowAppearance({ ...input, theme: 'bright' }).material, 'mica');
+  assert.equal(resolveWindowAppearance(input).material, 'mica-alt');
+  assert.equal(resolveWindowAppearance({ ...input, theme: 'bright' }).material, 'mica-alt');
   for (const patch of [
     { platform: 'linux' }, { platform: 'darwin' }, { release: '10.0.22000' },
     { release: '10.0.17763' }, { release: '10.0.19044' }, { release: '10.0.19045' },
-    { release: 'unknown' }, { preference: 'solid' }, { customTheme: true },
+    { release: 'unknown' }, { preference: 'solid' },
     { reducedTransparency: true },
     { highContrast: true }, { gpuCompositing: 'disabled_software' },
   ]) for (const theme of ['dark', 'bright']) {
@@ -31,11 +31,22 @@ function fixture({ fails = false } = {}) {
     contentView: { setBackgroundColor: value => calls.push(['view', value]) },
     setBackgroundMaterial: value => {
       calls.push(['material', value]);
-      if (value === 'mica' && fails) throw Error('Native backdrop unavailable');
+      if (value === 'tabbed' && fails) throw Error('Native backdrop unavailable');
     },
   };
   return { calls, errors, captions, target, controller: new WindowAppearanceController(target, 'win32', error => errors.push(error)) };
 }
+
+test('native materials can change independently of the color and respect system restrictions', () => {
+  const { controller, calls } = fixture();
+  for (const [preference, native] of [['auto','tabbed'], ['mica','mica'], ['acrylic','acrylic'], ['solid','none']]) {
+    controller.apply(resolveWindowAppearance({ ...input, preference }), '#214563', '#ffffff');
+    assert.deepEqual(calls.filter(([action]) => action === 'material').at(-1), ['material', native]);
+    for (const key of ['highContrast','reducedTransparency']) {
+      assert.equal(resolveWindowAppearance({ ...input, preference, [key]: true }).material, 'none');
+    }
+  }
+});
 
 test('focus/restore does not repeatedly recreate a material; disabling restores both opaque layers', () => {
   const { calls, controller } = fixture();
@@ -44,10 +55,11 @@ test('focus/restore does not repeatedly recreate a material; disabling restores 
   for (let i = 0; i < 20; i++) controller.apply(mica, '#1a1a1a');
   assert.equal(calls.length, 3);
   assert.deepEqual(calls.slice(0, 2), [['window', '#00000000'], ['view', '#00000000']]);
+  assert.deepEqual(calls[2], ['material', 'tabbed'], 'dark uses Mica Alt');
   controller.apply(resolveWindowAppearance({ ...input, preference: 'solid' }), '#1a1a1a');
   assert.deepEqual(calls.slice(-3), [['material', 'none'], ['window', '#1a1a1a'], ['view', '#1a1a1a']]);
   controller.apply(resolveWindowAppearance({ ...input, theme: 'bright' }), '#f5f3ef');
-  assert.equal(calls.at(-1)[1], 'mica');
+  assert.deepEqual(calls.at(-1), ['material', 'tabbed'], 'light uses Mica Alt');
 });
 
 test('failed native material is reported once and leaves a readable opaque window without reload', () => {
@@ -69,6 +81,7 @@ test('native captions follow themes and palette edits without recreating the bac
   assert.ok(mainWindowFrameOptions('win32').titleBarOverlay);
   const { controller, calls, captions } = fixture();
   const custom = resolveWindowAppearance({ ...input, customTheme: true });
+  assert.equal(custom.material, 'mica-alt', 'legacy palette hints do not disable materials');
   controller.apply(custom, '#181818', '#c8b5ee');
   assert.equal(captions.at(-1).symbolColor, '#c8b5ee');
   const count = calls.length;

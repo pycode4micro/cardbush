@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { startDesktopMcpServer } from './desktopMcpServer.mjs';
 import { mcpServerSnapshotSchema, mcpOAuthFromConfig, pluginProxySchema } from '@cardbush/bush-protocol';
 import { z } from 'zod';
+import { appearancePatch, type AppearanceRequest } from './appearanceTools.js';
 import { configurePluginConnectionSchema, pluginConnectionIdentitySchema, type ConfigurePluginConnectionInput, type PluginConnectionIdentity } from './pluginConnectionManagement.mjs';
 import { mcpManagementView } from './productMcpManagementView.mjs';
 import { registerHomeComponentTools, type HomeToolHost, type HomePreview } from './homeComponentTools.mjs';
@@ -117,7 +118,7 @@ type RuntimeTools = {
 };
 
 export function createProductMcpManagementServer(getHost: () => ProductMcpManagementHost, home?:()=>HomeToolHost, preview?:HomePreview,
-  plugins?: PluginTools, htmlPreview?: HtmlPreview, runtimes?: RuntimeTools) {
+  plugins?: PluginTools, htmlPreview?: HtmlPreview, runtimes?: RuntimeTools, appearance?: AppearanceRequest) {
   const server = new McpServer({ name: PRODUCT_MCP_MANAGEMENT_ID, version: '1.0.0' });
   if (home) registerHomeComponentTools(server,home,preview);
   if (plugins) registerProductPluginTools(server, plugins.host, plugins.marketplace);
@@ -147,6 +148,21 @@ export function createProductMcpManagementServer(getHost: () => ProductMcpManage
       };
     }
   };
+  if (appearance) {
+    server.registerTool('read_appearance', {
+      description: 'Read CardBush desktop appearance, active color profile, installed resource availability and effective window material.',
+      inputSchema: z.strictObject({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async (_, context) => result(() => appearance(null, context.mcpReq.signal)));
+    server.registerTool('update_appearance', {
+      description: 'Apply only user-requested desktop appearance settings and return the resulting preferences and effective material. Omit untouched fields. Does not import files or modify source code.',
+      inputSchema: appearancePatch,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async (patch, context) => result(() => {
+      if (!Object.keys(patch).some(key => key !== 'profile') && !Object.keys(patch.profile ?? {}).length) throw new Error('appearance_empty_patch');
+      return appearance(patch, context.mcpReq.signal);
+    }));
+  }
   if (runtimes) {
     server.registerTool('list_managed_runtimes', {
       description: 'List installed CardBush-managed Node.js and Python versions and the active version on this desktop host. An empty list means no managed version is installed. This is an offline check and does not scan system installations or remote workers.',
@@ -202,6 +218,6 @@ export function createProductMcpManagementServer(getHost: () => ProductMcpManage
 
 /** Standard MCP over an authenticated loopback endpoint; Product Host remains the owner. */
 export function startProductMcpManagement(getHost: () => ProductMcpManagementHost, home?:()=>HomeToolHost, preview?:HomePreview,
-  plugins?: PluginTools, htmlPreview?: HtmlPreview, runtimes?: RuntimeTools) {
-  return startDesktopMcpServer(() => createProductMcpManagementServer(getHost, home, preview, plugins, htmlPreview, runtimes));
+  plugins?: PluginTools, htmlPreview?: HtmlPreview, runtimes?: RuntimeTools, appearance?: AppearanceRequest) {
+  return startDesktopMcpServer(() => createProductMcpManagementServer(getHost, home, preview, plugins, htmlPreview, runtimes, appearance));
 }

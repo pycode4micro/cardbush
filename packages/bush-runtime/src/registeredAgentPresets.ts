@@ -14,12 +14,13 @@ const outsideDesktop = (request: AgentRequest) => request.metadata.parentSession
 // Existing direct callers keep their project reads and CLI tools. Registration is the only source of child tool grants.
 const direct: Record<string, (request: AgentRequest) => boolean> = {
   ...Object.fromEntries(management.map(name => [name, outsideDesktop])),
+  [mcp('read_appearance')]: () => false, [mcp('update_appearance')]: () => false,
   asset_search: projectRead, asset_checkout: projectRead, asset_submit: outsideDelegation,
   asset_assign_project: () => false, list_installed_plugins: () => false,
 };
 const registration: RegisteredAgent = {
   id: 'builtin.cardbush', name: 'CardBush', enabled: true, hooks: [], guards: [],
-  description: 'Manage the local asset library, installed Home components, plugins, MCP connections, managed runtimes and saved Worker connections.',
+  description: 'Manage desktop appearance, the local asset library, installed Home components, plugins, MCP connections, managed runtimes and saved Worker connections.',
   get system_prompt() { return renderPromptTemplate('cardbush-agent'); },
   allowed_tools: ['read_file', 'search_plugins', 'worker_connection', ...Object.keys(direct),
     mcp('list_managed_runtimes'), mcp('ensure_managed_runtime')],
@@ -27,7 +28,7 @@ const registration: RegisteredAgent = {
 };
 
 // Built-in rows of RegisteredAgentStore, never written to the user's editable employee directory.
-const presets = [{ registration, revision: 3, server, direct, unavailableCode: 'cardbush_agent_unavailable' }];
+const presets = [{ registration, revision: 4, server, direct, unavailableCode: 'cardbush_agent_unavailable' }];
 export const registeredAgentPreset = (id: unknown) => presets.find(preset => preset.registration.id === id);
 export const presetForProfile = (profile?: string) => presets.find(preset => profile === `registered:${preset.registration.id}`);
 export function assertPresetDispatch(request: AgentRequest, preset: ReturnType<typeof registeredAgentPreset>) {

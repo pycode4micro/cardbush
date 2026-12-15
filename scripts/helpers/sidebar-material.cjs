@@ -17,6 +17,78 @@ exports.seedWallpaper = root => {
   fs.writeFileSync(path.join(target, 'TranscodedWallpaper'), image.toPNG(), { flag: 'wx' });
 };
 
+exports.checkManagement = async ({ read, win, visible, wait, material, endpoint }) => {
+  const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
+  const client = new Client({ name: 'appearance-test', version: '1.0.0' });
+  const invoke = async (patch, failure = false) => {
+    const result = await client.callTool({ name: patch ? 'update_appearance' : 'read_appearance', arguments: patch ?? {} });
+    assert.equal(Boolean(result.isError), failure, JSON.stringify(result.content));
+    if (!failure) return JSON.parse(result.content[0].text);
+  };
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url), {
+      requestInit: { headers: { Authorization: 'Bearer ' + endpoint.token } },
+    }));
+    const saved = await invoke();
+    assert.equal(saved.profile.background, '#1A1A1A');
+    assert.equal(saved.effectiveMaterial, material);
+    assert.equal(saved.material, 'auto');
+    assert.ok(!JSON.stringify(saved).includes('sourcePath'));
+    const bright = await invoke({ themePreference: 'light' });
+    assert.equal(bright.profile.background, '#1A1A1A', 'the stored override is kept');
+    assert.equal(bright.effectiveColors.background.toLowerCase(), '#f5f3ef');
+    assert.equal(bright.effectiveColors.foreground.toLowerCase(), '#1e1c1a');
+    // Production CSS minification shortens six-digit white to #fff.
+    assert.match(bright.effectiveColors.surface, /^#(?:fff|ffffff)$/i, 'the reading surface is pure white');
+    assert.equal(bright.effectiveMaterial, material);
+    assert.deepEqual(await invoke({ themePreference: 'dark' }), saved);
+    for (const invalid of [{}, { profile: {} }, { sidebarOpacity: 101 }, { material: 'invalid' },
+      { profile: { background: 'url(file:///test)' } }, { profile: { foreground: '#ffffff', css: 'body{}' } },
+      { material: 'solid', profile: { font: 'imported' } }]) await invoke(invalid, true);
+    assert.deepEqual(await invoke(), saved, 'failed updates leave all settings untouched');
+    const recolored = await invoke({ profile: { background: '#233347', accent: '#abccff' }, wallpaperStrength: 0, sidebarOpacity: 37 });
+    assert.equal(recolored.effectiveMaterial, material);
+    assert.equal(recolored.profile.accent, '#ABCCFF');
+    assert.equal(recolored.effectiveColors.background, '#233347');
+    assert.equal(recolored.effectiveColors.accent, '#ABCCFF');
+    assert.equal(await read("getComputedStyle(document.querySelector('.app')).getPropertyValue('--surface').trim()"), '#233347');
+    if (recolored.effectiveSidebar) {
+      assert.deepEqual(recolored.effectiveSidebar, { sidebarOpacity: 37, wallpaperStrength: 0 });
+      assert.equal(await read("getComputedStyle(document.querySelector('.sidebar'), '::before').opacity"), '0');
+    }
+    const solid = await invoke({ material: 'solid' });
+    assert.equal(solid.effectiveMaterial, 'none');
+    assert.equal(solid.effectiveSidebar, null);
+    assert.deepEqual(solid.profile, recolored.profile);
+    const light = await invoke({ separateModes: true, themePreference: 'light', material: 'mica', profile: { background: null } });
+    assert.equal(light.activeProfile, 'light');
+    assert.equal(light.profile.background, '');
+    assert.equal(light.effectiveMaterial, material === 'none' ? 'none' : 'mica');
+    const dark = await invoke({ themePreference: 'dark', material: 'acrylic', wallpaperStrength: null });
+    assert.equal(dark.profile.background, '#233347');
+    assert.equal(dark.effectiveMaterial, material === 'none' ? 'none' : 'acrylic');
+    const reloaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    win.webContents.reload();
+    await reloaded;
+    await visible('.desktop-shell');
+    await wait(async () => (await read('document.documentElement.dataset.windowMaterial')) === dark.effectiveMaterial, 'restored material');
+    assert.deepEqual(await invoke(), dark, 'preference, profile and tint survive a reload');
+    const typography = await invoke({
+      profile: { font: 'serif', foreground: '#fefefe' }, codeSize: 16, contrast: 80, reducedMotion: 'on', pointerCursor: false,
+    });
+    assert.equal(typography.profile.font, 'serif');
+    assert.equal(typography.effectiveColors.foreground, '#FEFEFE');
+    await wait(() => read("document.documentElement.dataset.reduceMotion === 'true' && document.querySelector('.app').dataset.pointerCursor === 'false'"), 'applied accessibility settings');
+    assert.equal(await read("getComputedStyle(document.querySelector('.app')).getPropertyValue('--code-font-size').trim()"), '16px');
+    const restored = await invoke({
+      separateModes: false, material: 'auto', sidebarOpacity: null, profile: { background: '#1A1A1A', accent: null, foreground: null, font: 'system' },
+      codeSize: saved.codeSize, contrast: saved.contrast, reducedMotion: saved.reducedMotion, pointerCursor: saved.pointerCursor,
+    });
+    assert.deepEqual(restored, saved, 'restore the active appearance without discarding other settings');
+    console.log('Desktop appearance MCP passed: authenticated read, narrow updates, invalid inputs, native acknowledgements, reload and restore.');
+  } finally { await client.close(); }
+};
+
 exports.inspect = async ({ win, read, click, wait, pause, project }) => {
   const reports = [];
   const snapshot = async label => {
@@ -55,7 +127,7 @@ exports.inspect = async ({ win, read, click, wait, pause, project }) => {
     return report;
   };
 
-  const translucent = await read("document.documentElement.dataset.windowMaterial === 'mica' && !matchMedia('(prefers-reduced-transparency: reduce), (forced-colors: active)').matches");
+  const translucent = await read("document.documentElement.dataset.windowMaterial === 'mica-alt' && !matchMedia('(prefers-reduced-transparency: reduce), (forced-colors: active)').matches");
   if (translucent) {
     await wait(() => read("getComputedStyle(document.querySelector('.sidebar')).getPropertyValue('--sidebar-wallpaper-field').includes('data:image/png')"), 'wallpaper colors arrived');
   }
@@ -152,6 +224,8 @@ exports.inspect = async ({ win, read, click, wait, pause, project }) => {
       features: [{name:'prefers-reduced-transparency',value:'reduce'}],
     });
     await wait(() => read("matchMedia('(prefers-reduced-transparency: reduce)').matches"), 'reduced transparency');
+    // matchMedia changes before the compositor paints the opaque fallback.
+    await read("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
     const opaque = await snapshot('reduced transparency');
     assert.equal(opaque.filter, 'none');
     assert.equal(opaque.wallpaperLayer, false);

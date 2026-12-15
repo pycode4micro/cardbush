@@ -9,7 +9,9 @@ import { openWindowsFileWithChooser, pickWindowsApplication, readWindowsApplicat
 import type { SandboxSetupHost } from './sandboxTypes';
 import type { RuntimeHostIpcRegistration } from './runtimeHostController.mjs' with { 'resolution-mode': 'import' };
 import type { RemoteSubagentAccepted, SshConnectionInput } from '@cardbush/bush-protocol' with { 'resolution-mode': 'import' };
-import { mainWindowFrameOptions, resolveWindowAppearance, WindowAppearanceController, type WallpaperAccent, type WindowAppearanceOptions, type WindowAppearanceState, type WindowMaterialPreference } from './windowAppearance';
+import { requestDesktopAppearance } from './desktopAppearance';
+import type { AppearanceRequest } from './appearanceTools';
+import { mainWindowFrameOptions, normalizeWindowMaterial, resolveWindowAppearance, WindowAppearanceController, type WallpaperAccent, type WindowAppearanceOptions, type WindowAppearanceState, type WindowMaterialPreference } from './windowAppearance';
 import { GlobalInstructionsStore, readAgentInstructionDocuments } from './globalInstructions';
 import { VisualThemeContextStore } from './visualThemeContext';
 import { UsageLedger } from './usageLedger';
@@ -389,7 +391,6 @@ const mainWindowThemeBackgrounds: Record<AppThemeMode, string> = {
 
 let lastMainWindowTheme: AppThemeMode = 'dark';
 let lastMainWindowMaterialPreference: WindowMaterialPreference = 'auto';
-let lastMainWindowCustomTheme = false;
 let lastMainWindowCaptionColor: string | undefined;
 const windowAppearanceControllers = new WeakMap<BrowserWindow, WindowAppearanceController>();
 const windowAppearanceStates = new WeakMap<BrowserWindow, WindowAppearanceState>();
@@ -503,7 +504,7 @@ function traceMainWindowComposition(
   }
   const traceId = ++windowCompositionTraceSequence;
   const startedAt = Date.now();
-  const expectedBackground = windowAppearanceStates.get(target)?.material === 'mica'
+  const expectedBackground = (windowAppearanceStates.get(target)?.material ?? 'none') !== 'none'
     ? '#00000000' : backgroundForMainWindowTheme(lastMainWindowTheme);
   const nativeState = () => {
     if (target.isDestroyed()) {
@@ -873,7 +874,6 @@ function applyMainWindowVisualMaterial(target: BrowserWindow, theme: AppThemeMod
   const state = controller.apply(resolveWindowAppearance({
     theme,
     preference: lastMainWindowMaterialPreference,
-    customTheme: lastMainWindowCustomTheme,
     platform: process.platform,
     release: os.release(),
     reducedTransparency: nativeTheme.prefersReducedTransparency,
@@ -891,7 +891,7 @@ function applyMainWindowVisualMaterial(target: BrowserWindow, theme: AppThemeMod
       stage: 'background-applied',
       theme,
       material: state.material,
-      requestedBackground: state.material === 'mica' ? '#00000000' : background,
+      requestedBackground: state.material !== 'none' ? '#00000000' : background,
       actualBackground,
       // For a normal HWND Electron's getter may omit alpha. It cannot verify
       // the native Mica surface; only compare opaque backing colors here.
@@ -2083,8 +2083,7 @@ ipcMain.handle('appearance:set-window-theme', (event, theme: AppThemeMode, optio
     theme === 'bright' || theme === 'dark'
       ? theme
       : 'dark';
-  lastMainWindowMaterialPreference = options?.material === 'solid' ? 'solid' : 'auto';
-  lastMainWindowCustomTheme = options?.customTheme === true;
+  lastMainWindowMaterialPreference = normalizeWindowMaterial(options?.material);
   lastMainWindowCaptionColor = typeof options?.captionColor === 'string' ? options.captionColor : undefined;
   lastMainWindowTheme = normalizedTheme;
   const source = options?.themeSource === 'dark' || options?.themeSource === 'light'
@@ -4088,11 +4087,18 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
   const sandboxHostEnv = { ...process.env, CARDBUSH_EXECUTION_SANDBOX: process.env.CARDBUSH_EXECUTION_SANDBOX || app.commandLine.getSwitchValue('execution-sandbox') || undefined };
   const sandboxModule = await runtimeStartupStep('sandbox-module', () => import(pathToFileURL(path.join(__dirname, 'sandboxSetup.mjs')).href));
   signal.throwIfAborted();
-  sandboxSetup = new sandboxModule.SandboxSetup({ path: sandboxSettingsPath, env: sandboxHostEnv, interactive: true,
+  // The host owns one settings queue across worker retries. A slow shell must
+  // not occupy the preparation deadline or race a second first-run policy write.
+  sandboxSetup ??= new sandboxModule.SandboxSetup({ path: sandboxSettingsPath, env: sandboxHostEnv, interactive: true,
     windowsHostDirectory: cardbushRuntimeIsPackaged ? path.join(process.resourcesPath, 'process-guard') : path.join(app.getAppPath(), 'dist-native', 'process-guard') }) as SandboxSetupHost;
-  // Detection never installs anything or prompts. An existing saved opt-out is preserved.
-  await runtimeStartupStep('sandbox-check', () => sandboxSetup!.get()).catch(error => console.warn('[sandbox-check]', error));
-  signal.throwIfAborted();
+  const sandboxCheck = runtimeStartupStep('sandbox-check', async () => {
+    const status = await sandboxSetup!.get();
+    if (status.state === 'blocked') console.warn('[sandbox-check] blocked', status.detail);
+    return status.state;
+  }).catch(error => {
+    if (!runtimeServicesStopping) console.warn('[sandbox-check]', error);
+    return 'blocked' as const;
+  });
   const bundledRipgrep = resolveBundledRipgrepPath();
   const managementModule = await runtimeStartupStep('management-module', () => import(pathToFileURL(path.join(__dirname, 'productMcpManagement.mjs')).href));
   signal.throwIfAborted();
@@ -4117,7 +4123,7 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
           }
           return result;
         },
-      }));
+      }, ((patch, abort) => requestDesktopAppearance(mainWindow, patch, abort)) satisfies AppearanceRequest));
   if (signal.aborted) { await management.close(); signal.throwIfAborted(); }
   productMcpManagement = management;
   const browserModule = await runtimeStartupStep('browser-module', () => import(pathToFileURL(path.join(__dirname, 'browserUseHost.mjs')).href));
@@ -4145,6 +4151,7 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
         // precedence; session settings and renderer payloads cannot change it.
         CARDBUSH_EXECUTION_SANDBOX: sandboxHostEnv.CARDBUSH_EXECUTION_SANDBOX,
         CARDBUSH_SANDBOX_SETTINGS_PATH: sandboxSettingsPath,
+        CARDBUSH_SANDBOX_STARTUP_CHECK: '1',
         CARDBUSH_MCP_MANAGEMENT_URL: productMcpManagement!.url,
         CARDBUSH_MCP_DESKTOP_BRIDGE: '1',
         CARDBUSH_DESKTOP_PROCESS_ID: String(process.pid),
@@ -4218,6 +4225,7 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
           await productHostController.refreshMcp(undefined, undefined, signal);
           return true;
         }
+        if (operation === 'sandbox.initialized') return sandboxCheck;
         if (operation === 'assistant.is-resident') return assistantResident;
         if (operation === 'assistant.attention') {
           const notice = payload as { id: string; text?: string; interaction: boolean };
@@ -4845,6 +4853,7 @@ async function shutdownDesktopHosts() {
   runtimeAutomationStartup = null;
   disposeCapabilityCatalogWatcher = undefined;
   runtimeServicesAbort?.abort(new RuntimeShutdownError());
+  sandboxSetup?.dispose();
 
   // Stop main-process commands while the Product Host still has its dependencies.
   const ownedCleanup = settleRuntimeCleanup([

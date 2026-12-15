@@ -44,6 +44,9 @@ module.exports = async ({ win, run, until, pause, root }) => {
     })()`);
     const before = systemMenuEvents;
     const result = await nativeProbe(points);
+    const material = await run("document.documentElement.dataset.windowMaterial");
+    const backdrop = { 'mica-alt': 4, mica: 2, acrylic: 3 }[material];
+    if (backdrop) assert.equal(result.backdrop, backdrop, label + ': Windows DWM confirms ' + material);
     const captionHits = { 'caption-minimize': 8, 'caption-maximize': 9, 'caption-close': 20 };
     for (const sample of result.hits) assert.equal(sample.hit, captionHits[sample.name] ?? (sample.name.startsWith('drag') ? 2 : 1), `${label}: ${sample.name} native hit-test`);
     for (const command of [0xf120, 0xf010, 0xf000, 0xf020, 0xf030, 0xf060]) {
@@ -68,6 +71,13 @@ module.exports = async ({ win, run, until, pause, root }) => {
     `);
     await pause(120);
     await check('before scrolling');
+    if (await run("document.documentElement.dataset.windowMaterial === 'mica-alt'")) {
+      for (const material of ['mica', 'acrylic', 'auto']) {
+        await run("changeAppearance('dark'," + JSON.stringify(material) + ")");
+        await until("document.documentElement.dataset.windowMaterial === " + JSON.stringify(material === 'auto' ? 'mica-alt' : material), material);
+        await check(material);
+      }
+    }
     for (const offset of [200, 550, 900, 1700]) {
       await run(`document.getElementById('native-titlebar-scroll-test').scrollTop = ${offset}; void 0`);
       await pause(60);

@@ -5,21 +5,21 @@
   --header-rail-width: var(--sidebar-width);
   --header-edge-fade: 8px;
   --header-glass: color-mix(in srgb, var(--surface) 96%, transparent);
-  --sidebar-tint: color-mix(in srgb, var(--surface) 68%, transparent);
+  --sidebar-tint: color-mix(in srgb, var(--surface) var(--sidebar-tint-opacity, 52%), transparent);
   --header-filter: blur(8px);
   --chrome-edge: color-mix(in srgb, var(--text) 14%, transparent);
   --chrome-control: color-mix(in srgb, var(--text) 5%, transparent);
   --chrome-control-hover: color-mix(in srgb, var(--text) 10%, transparent);
   --chrome-secondary: color-mix(in srgb, var(--text) 78%, var(--surface));
-  --sidebar-wallpaper-opacity: .055;
+  --sidebar-wallpaper-opacity: .08;
   --sidebar-overlay-filter: blur(32px);
 }
 .app[data-desktop-workspace].theme-dark {
-  --sidebar-tint: color-mix(in srgb, color-mix(in srgb, var(--surface) 95%, var(--text)) 58%, transparent);
+  --sidebar-tint: color-mix(in srgb, color-mix(in srgb, var(--surface) 95%, var(--text)) var(--sidebar-tint-opacity, 40%), transparent);
   --chrome-control: color-mix(in srgb, var(--text) 7%, transparent);
   --chrome-control-hover: color-mix(in srgb, var(--text) 12%, transparent);
   --chrome-secondary: color-mix(in srgb, var(--text) 86%, var(--surface));
-  --sidebar-wallpaper-opacity: .075;
+  --sidebar-wallpaper-opacity: .11;
 }
 .app[data-desktop-workspace]:has(> .sidebar-is-collapsed) { --header-rail-width: 48px; }
 .app[data-desktop-workspace] .window-navigation {
@@ -34,10 +34,10 @@
   background:var(--header-glass); backdrop-filter:var(--header-filter);
   mask-image:linear-gradient(to bottom, black var(--window-frame-height), transparent);
 }
-/* Only expose the native backing after the window has acknowledged Mica.
+/* Only expose the native backing after the window has acknowledged the native material.
    The rail, docked sidebar and drawer share one tint and one wallpaper layer. */
 @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
-  html[data-window-material="mica"] .app[data-desktop-workspace]:not([data-translucent-sidebar="false"], [data-window-material-preference="solid"], .has-custom-background) {
+  html:is([data-window-material="mica-alt"], [data-window-material="mica"], [data-window-material="acrylic"]) .app[data-desktop-workspace]:not([data-translucent-sidebar="false"], [data-window-material-preference="solid"], .has-custom-background) {
     & > .desktop-shell > .sidebar {
       background:var(--sidebar-tint);
       border-inline-end-color:var(--chrome-edge);
@@ -56,7 +56,7 @@
       content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
       border-radius:inherit;
       background:url('../../styles/workspace-grain.png') repeat, var(--sidebar-wallpaper-field,none) center / 100% 100% no-repeat;
-      opacity:var(--sidebar-wallpaper-opacity);
+      opacity:var(--sidebar-wallpaper-strength, var(--sidebar-wallpaper-opacity));
     }
     & > .desktop-shell[data-sidebar-layout="drawer"]:not(.sidebar-is-collapsed) {
       /* Blur page content only when the drawer can overlap it. */
@@ -97,7 +97,7 @@
   margin-top:var(--window-frame-height); height:calc(100% - var(--window-frame-height));
 }
 .app[data-desktop-workspace] .desktop-shell > .sidebar { box-sizing:border-box; padding-top:var(--window-frame-height); border-inline-end:1px solid var(--rail-divider); border-radius:0; }
-html[data-window-material="mica"] .app[data-desktop-workspace] > .desktop-shell { background:transparent; }
+html:is([data-window-material="mica-alt"], [data-window-material="mica"], [data-window-material="acrylic"]) .app[data-desktop-workspace] > .desktop-shell { background:transparent; }
 html[data-window-material] .app[data-desktop-workspace] > .window-frame { border:0; background:transparent; box-shadow:none; }
 .app[data-desktop-workspace] .desktop-shell > .main-stage:has(> .desktop-library:not([data-page-visible="false"])) { margin-top:0; }
 .app[data-desktop-workspace] .main-stage > .desktop-library { padding-block-start:calc(var(--window-frame-height) + var(--library-inset)); scroll-padding-top:var(--window-frame-height); }

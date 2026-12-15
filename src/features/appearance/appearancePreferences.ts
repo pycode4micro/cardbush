@@ -17,6 +17,10 @@ export interface AppearanceProfile {
   contentStyle: FontStyle;
   codeStyle: FontStyle;
 }
+export const sidebarDefaults = {
+  dark: { sidebarOpacity: 40, wallpaperStrength: 11 },
+  bright: { sidebarOpacity: 52, wallpaperStrength: 8 },
+} as const;
 export interface AppearancePreferences {
   separateModes: boolean;
   modeProfilesInitialized: boolean;
@@ -27,6 +31,8 @@ export interface AppearancePreferences {
   codeSize: number;
   reducedMotion: 'system' | 'on' | 'off';
   translucentSidebar: boolean;
+  sidebarOpacity: number | null;
+  wallpaperStrength: number | null;
   contrast: number;
   diffIndicators: 'color' | 'symbols';
   pointerCursor: boolean;
@@ -36,6 +42,8 @@ const choice = <T extends string>(value: unknown, options: readonly T[], fallbac
   options.includes(value as T) ? value as T : fallback;
 const bounded = (value: unknown, min: number, max: number, fallback: number) =>
   typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.min(max, Math.max(min, value))) : fallback;
+const percentage = (value: unknown) =>
+  typeof value === 'number' && Number.isFinite(value) ? bounded(value, 0, 100, 0) : null;
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 export const normalizeAppearanceColor = (value: unknown) =>
@@ -67,6 +75,8 @@ export function normalizeAppearance(value?: unknown): AppearancePreferences {
     codeSize: bounded(input.codeSize, 10, 20, 12),
     reducedMotion: choice(input.reducedMotion, ['system', 'on', 'off'], 'system'),
     translucentSidebar: input.translucentSidebar !== false,
+    sidebarOpacity: percentage(input.sidebarOpacity),
+    wallpaperStrength: percentage(input.wallpaperStrength),
     contrast: bounded(input.contrast, 0, 100, 60),
     diffIndicators: choice(input.diffIndicators, ['color', 'symbols'], 'color'),
     pointerCursor: input.pointerCursor !== false,
@@ -112,14 +122,48 @@ function fontFamily(font: AppearanceFont, importedFamily: string) {
   return sans;
 }
 
+function luminance(hex: string) {
+  const [r, g, b] = [1, 3, 5].map(i => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+  });
+  return .2126 * r + .7152 * g + .0722 * b;
+}
+
+// A saved default (or just one custom color) can become illegible when the
+// other half of a shared pair follows the system. Never overwrite the saved profile.
+export function resolvePalette(settings: AppearancePreferences, theme: ThemeMode, imported: ImportedThemeStyle | null) {
+  const saved = settings[appearanceProfileKey(settings, theme)];
+  const other = theme === 'bright' ? 'dark' : 'bright';
+  let profile = saved;
+  const palette = profile.theme === 'imported' && imported?.base === (theme === 'bright' ? 'light' : 'dark')
+    ? imported : null;
+  if (!palette && (saved.background || saved.foreground)) {
+    const bg = luminance(saved.background || THEME_BACKGROUNDS[theme]);
+    const fg = luminance(saved.foreground || THEME_FOREGROUNDS[theme]);
+    const oppositeDefaults = saved.background.toLowerCase() === THEME_BACKGROUNDS[other] &&
+      saved.foreground.toLowerCase() === THEME_FOREGROUNDS[other];
+    const inherited = !saved.background || !saved.foreground;
+    if (oppositeDefaults || (inherited && (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05) < 4.5)) {
+      profile = { ...saved, background: '', foreground: '' };
+    }
+  }
+  const overrides = Boolean(
+    (profile.background && (palette || profile.background.toLowerCase() !== THEME_BACKGROUNDS[theme])) ||
+    (profile.foreground && (palette || profile.foreground.toLowerCase() !== THEME_FOREGROUNDS[theme]))
+  );
+  return { profile, palette, overrides, fallback: profile !== saved };
+}
+
 export function appearanceVariables(settings: AppearancePreferences, theme: ThemeMode, imported: ImportedThemeStyle | null, importedFamily = ''): Record<string, string> {
-  const profile = settings[appearanceProfileKey(settings, theme)];
-  // A dark palette must never leak into the light profile (and vice versa).
-  const custom = profile.theme === 'imported' && imported?.base === (theme === 'bright' ? 'light' : 'dark')
-    ? importedThemeStyleVariables(imported) : {};
-  const vars: Record<string, string | number> = { ...custom };
+  const { profile, palette, overrides } = resolvePalette(settings, theme, imported);
+  const vars: Record<string, string | number> = palette ? importedThemeStyleVariables(palette) : {};
+  vars['--sidebar-tint-opacity'] = (settings.sidebarOpacity ?? sidebarDefaults[theme].sidebarOpacity) + '%';
+  vars['--sidebar-wallpaper-strength'] = (settings.wallpaperStrength ?? sidebarDefaults[theme].wallpaperStrength) + '%';
   if (profile.accent) vars['--accent'] = profile.accent;
-  if (profile.background || profile.foreground) {
+  if (profile.foreground && (palette || profile.foreground.toLowerCase() !== THEME_FOREGROUNDS[theme])) vars['--text'] = profile.foreground;
+  if (vars['--bg'] && !vars['--surface']) vars['--surface'] = vars['--bg'];
+  if (overrides && profile.background) {
     const bg = profile.background || vars['--bg'] || THEME_BACKGROUNDS[theme];
     const fg = profile.foreground || vars['--text'] || THEME_FOREGROUNDS[theme];
     Object.assign(vars, {
@@ -129,7 +173,7 @@ export function appearanceVariables(settings: AppearancePreferences, theme: Them
       '--user-bubble': `color-mix(in srgb, ${bg} 90%, ${fg})`,
     });
   }
-  if (settings.contrast !== 60 || profile.background || profile.foreground) {
+  if (settings.contrast !== 60 || overrides) {
     vars['--text-mid'] = `color-mix(in srgb, var(--text) ${58 + settings.contrast * .3}%, var(--surface))`;
     vars['--text-soft'] = `color-mix(in srgb, var(--text) ${34 + settings.contrast * .35}%, var(--surface))`;
     vars['--border'] = `color-mix(in srgb, var(--text) ${8 + settings.contrast * .2}%, var(--surface))`;
@@ -154,11 +198,6 @@ export function appearanceVariables(settings: AppearancePreferences, theme: Them
     '--code-font-style': profile.codeStyle === 'italic' ? 'italic' : 'normal',
   });
   return Object.fromEntries(Object.entries(vars).map(([key, value]) => [key, String(value)]));
-}
-
-export function appearanceHasCustomPalette(settings: AppearancePreferences, theme: ThemeMode, imported: ImportedThemeStyle | null) {
-  const profile = settings[appearanceProfileKey(settings, theme)];
-  return Boolean(profile.background || profile.foreground || (profile.theme === 'imported' && imported?.base === (theme === 'bright' ? 'light' : 'dark')));
 }
 
 export function resolveReducedMotion(preference: AppearancePreferences['reducedMotion'], system: boolean) {

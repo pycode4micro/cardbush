@@ -47,13 +47,13 @@ app.whenReady().then(async () => {
   win.setMenu(null);
   const errors = [];
   const controller = new WindowAppearanceController(win, process.platform, error => errors.push(String(error)));
-  let lastRequest = { theme: 'dark', material: 'auto', customTheme: false, themeSource: 'dark' };
+  let lastRequest = { theme: 'dark', material: 'auto', themeSource: 'dark' };
   let reducedTransparency = false;
   let delayedReply;
   let delayNext = false;
   const refresh = () => {
     const state = controller.apply(resolveWindowAppearance({
-      theme: lastRequest.theme, preference: lastRequest.material, customTheme: lastRequest.customTheme,
+      theme: lastRequest.theme, preference: lastRequest.material,
       platform: process.platform, release: os.release(), reducedTransparency: reducedTransparency || nativeTheme.prefersReducedTransparency,
       highContrast: nativeTheme.shouldUseHighContrastColors || nativeTheme.inForcedColorsMode,
       gpuCompositing: app.getGPUFeatureStatus().gpu_compositing,
@@ -133,8 +133,8 @@ app.whenReady().then(async () => {
       window.changeAppearance = (nextTheme, nextMaterial = 'auto', nextPreference = nextTheme === 'bright' ? 'light' : nextTheme) => {
         setTheme(nextTheme); setMaterial(nextMaterial); setThemePreference(nextPreference);
       };
-      views.useWindowAppearance(theme, themePreference === 'custom' ? 'dark' : themePreference, material, undefined, themePreference === 'custom');
-      return h('div', { className: 'app ' + ('theme-' + theme), 'data-desktop-workspace': '', 'data-translucent-sidebar': 'true', 'data-window-material-preference': material, style: { '--sidebar-width':'252px' } },
+      views.useWindowAppearance(theme, themePreference === 'custom' ? 'dark' : themePreference, material, undefined, themePreference === 'custom' ? '#202124' : undefined);
+      return h('div', { className: 'app ' + ('theme-' + theme), 'data-desktop-workspace': '', 'data-translucent-sidebar': 'true', 'data-window-material-preference': material, style: { '--sidebar-width':'252px', '--surface': themePreference === 'custom' ? '#202124' : undefined } },
         h(views.WindowFrame, { language:'zh', sidebarCollapsed:collapsed,
           actions:h(views.RecentConversationBar, {language:'zh', notices:[],openNotice:noop}),
           onBack:settings ? () => setSettings(false) : undefined, onError:error => failures.push(String(error)), menus:[{id:'view',label:'视图',items:[
@@ -160,12 +160,12 @@ app.whenReady().then(async () => {
     }
     createRoot(document.getElementById('root')).render(h(React.StrictMode, null, h(Preview)));
   `);
-  await until("document.documentElement.dataset.windowMaterial === 'mica' || document.documentElement.dataset.windowMaterial === 'none'", 'native acknowledgement');
+  await until("document.documentElement.dataset.windowMaterial === 'mica-alt' || document.documentElement.dataset.windowMaterial === 'none'", 'native acknowledgement');
   await pause(400);
   const nativeState = refresh();
   console.log('Native appearance:', JSON.stringify({ ...nativeState, background: win.getBackgroundColor(), gpu: app.getGPUFeatureStatus().gpu_compositing }));
-  if (nativeState.material === 'mica') {
-    await until("document.documentElement.dataset.windowMaterial === 'mica'", 'Mica');
+  if (nativeState.material === 'mica-alt') {
+    await until("document.documentElement.dataset.windowMaterial === 'mica-alt'", 'Mica');
     // Electron's getter serializes RGB for a normal HWND and drops alpha.
     assert.match(win.getBackgroundColor(), /^#000000(?:00)?$/);
     const paint = selector => run(`(() => {
@@ -181,7 +181,10 @@ app.whenReady().then(async () => {
         assert.equal(style.image, 'none', `${selector} must not cover native material with a gradient`);
         assert.ok(style.alpha < 255, `${selector} must expose native material`);
       }
-      assert.ok((await paint('.sidebar')).alpha > 0, 'docked sidebar tints native Mica');
+      const dark = await run("document.documentElement.dataset.startTheme === 'dark'");
+      const tint = (await paint('.sidebar')).alpha;
+      assert.ok(tint > 0, 'docked sidebar tints native Mica');
+      assert.ok(Math.abs(tint - 255 * (dark ? .40 : .52)) <= 1, 'sidebar preserves Mica Alt visibility in both themes');
       assert.equal((await paint('.main-stage')).alpha, 255, 'the reading surface stays opaque');
     };
     await checkTransparency();
@@ -190,7 +193,7 @@ app.whenReady().then(async () => {
     // A stale completion must not reopen transparency after a newer selection.
     delayNext = true;
     await run("changeAppearance('bright')");
-    await until("document.documentElement.dataset.startTheme === 'bright' && document.documentElement.dataset.windowMaterial === 'mica'", 'light');
+    await until("document.documentElement.dataset.startTheme === 'bright' && document.documentElement.dataset.windowMaterial === 'mica-alt'", 'light');
     await checkTransparency();
     reducedTransparency = true; refresh();
     await until("document.documentElement.dataset.windowMaterial === 'none'", 'newer system event');
@@ -198,10 +201,10 @@ app.whenReady().then(async () => {
     await pause(100);
     assert.equal(await run('document.documentElement.dataset.windowMaterial'), 'none', 'old reply cannot undo a newer system accessibility event');
     reducedTransparency = false; refresh();
-    await until("document.documentElement.dataset.windowMaterial === 'mica'", 'newer system restore');
+    await until("document.documentElement.dataset.windowMaterial === 'mica-alt'", 'newer system restore');
     delayNext = true;
     await run("changeAppearance('dark')");
-    await until("document.documentElement.dataset.startTheme === 'dark' && document.documentElement.dataset.windowMaterial === 'mica'", 'pending dark reply');
+    await until("document.documentElement.dataset.startTheme === 'dark' && document.documentElement.dataset.windowMaterial === 'mica-alt'", 'pending dark reply');
     await run("changeAppearance('dark','solid')");
     await until("document.documentElement.dataset.windowMaterial === 'none'", 'solid');
     delayedReply?.();
@@ -213,15 +216,15 @@ app.whenReady().then(async () => {
     assert.equal(await run("!!document.querySelector('.recent-art-tint')"), false, 'the header has no simulated artwork backdrop');
     assert.equal(await run("getComputedStyle(document.querySelector('.main-stage')).backgroundImage"), 'none');
     await run("changeAppearance('dark')");
-    await until("document.documentElement.dataset.windowMaterial === 'mica'", 'restored');
+    await until("document.documentElement.dataset.windowMaterial === 'mica-alt'", 'restored');
     reducedTransparency = true; refresh();
     await until("document.documentElement.dataset.windowMaterial === 'none'", 'OS accessibility change');
     reducedTransparency = false; refresh();
-    await until("document.documentElement.dataset.windowMaterial === 'mica'", 'OS restored');
+    await until("document.documentElement.dataset.windowMaterial === 'mica-alt'", 'OS restored');
     await run("changeAppearance('dark','auto','custom')");
-    await until("document.documentElement.dataset.windowMaterial === 'none'", 'custom palette owns backdrop');
+    await until("getComputedStyle(document.querySelector('.app')).getPropertyValue('--surface').trim() === '#202124' && document.documentElement.dataset.windowMaterial === 'mica-alt'", 'custom palette keeps native backdrop');
     await run("changeAppearance(\'dark\')");
-    await until("document.documentElement.dataset.windowMaterial === 'mica'", 'preview ready');
+    await until("document.documentElement.dataset.windowMaterial === 'mica-alt'", 'preview ready');
   }
   for (const theme of ['dark', 'bright']) {
     await run(`changeAppearance(${JSON.stringify(theme)}); openFixtureSettings(false)`);

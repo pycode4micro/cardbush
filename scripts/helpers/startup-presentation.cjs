@@ -15,15 +15,19 @@ module.exports = async ({ run, until, pause, window, root }) => {
   const style = { protocol: 'cardbush.appearance_style.v1', name: 'Startup fixture', base: 'light',
     colors: { background: '#e4eef7', text: '#142942', accent: '#405cad' } };
   try {
-    for (const [name, preference, systemDark, custom, expectedTheme, background, color] of [
+    for (const [name, preference, systemDark, custom, expectedTheme, background, color, shared] of [
       ['bright', 'light', false, null, 'bright', 'rgb(245, 243, 239)', 'rgb(30, 28, 26)'],
       ['dark', 'dark', false, null, 'dark', 'rgb(26, 26, 26)', 'rgb(240, 237, 231)'],
       ['system-light', 'system', false, null, 'bright', 'rgb(245, 243, 239)', 'rgb(30, 28, 26)'],
+      ['shared-dark-bg', 'light', false, null, 'bright', 'rgb(245, 243, 239)', 'rgb(30, 28, 26)', { background: '#1A1A1A' }],
+      ['shared-dark-pair', 'system', false, null, 'bright', 'rgb(245, 243, 239)', 'rgb(30, 28, 26)', { background: '#1A1A1A', foreground: '#F0EDE7' }],
+      ['shared-light-text', 'dark', true, null, 'dark', 'rgb(26, 26, 26)', 'rgb(240, 237, 231)', { foreground: '#242424' }],
+      ['shared-custom-bg', 'dark', false, null, 'dark', 'rgb(35, 51, 71)', 'rgb(240, 237, 231)', { background: '#233347' }],
       ['system-dark', 'system', true, null, 'dark', 'rgb(26, 26, 26)', 'rgb(240, 237, 231)'],
       ['retired-cyberpunk', 'cyberpunk', false, null, 'dark', 'rgb(26, 26, 26)', 'rgb(240, 237, 231)'],
       ['custom', 'custom', false, style, 'bright', 'rgb(228, 238, 247)', 'rgb(20, 41, 66)'],
     ]) {
-      const seed = `<script>localStorage.clear();localStorage.setItem('cardbush_theme_mode',${JSON.stringify(preference)});localStorage.setItem('cardbush_imported_theme_style',${JSON.stringify(JSON.stringify(custom))});const nativeMatchMedia=window.matchMedia;window.matchMedia=query=>query==='(prefers-color-scheme: dark)'?{matches:${systemDark}}:nativeMatchMedia(query);</script>`;
+      const seed = `<script>localStorage.clear();localStorage.setItem('cardbush_appearance',${JSON.stringify(JSON.stringify({shared}))});localStorage.setItem('cardbush_theme_mode',${JSON.stringify(preference)});localStorage.setItem('cardbush_imported_theme_style',${JSON.stringify(JSON.stringify(custom))});const nativeMatchMedia=window.matchMedia;window.matchMedia=query=>query==='(prefers-color-scheme: dark)'?{matches:${systemDark}}:nativeMatchMedia(query);</script>`;
       const file = path.join(directory, 'index.html');
       fs.writeFileSync(file, html.replace('<script>', `${seed}<script>`));
       await boot.loadFile(file);

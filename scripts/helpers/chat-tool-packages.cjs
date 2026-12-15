@@ -43,7 +43,8 @@ module.exports = async function testChatToolPackages({ run, until, pause, theme 
   await run("firstPackage.querySelector('.tool-execution-summary').click()");
   await until("firstPackage.querySelectorAll('[data-execution-id]').length === 100", 'expanded package retains all ordinary and editing operations');
   assert.deepEqual(await run("[...firstPackage.querySelectorAll('[data-execution-id]')].map(node => node.dataset.executionId)"),
-    Array.from({ length: 100 }, (_, index) => `package-tool-${index + 1}`));
+    Array.from({ length: 100 }, (_, index) => `package-tool-${100 - index}`),
+    'all 100 calls remain available newest first, matching the outer action');
   assert.equal(await run("Boolean(firstPackage.querySelector('.tool-change-block'))"), true, 'diff review remains accessible inside the package');
   assert.equal(await run("firstPackage.querySelectorAll('.tool-execution-row').length"), 100, 'an opened package shows compact execution rows');
   assert.equal(await run("firstPackage.querySelectorAll('.tool-execution-row-content, .tool-execution-output, .tool-output-actions').length"), 0, 'rows do not eagerly render outputs or repeated action bars');

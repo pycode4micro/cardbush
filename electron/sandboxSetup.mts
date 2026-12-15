@@ -16,6 +16,7 @@ export type SandboxSetupOptions = {
   // Host-owned test seams; no renderer or tool payload can supply these.
   platform?: NodeJS.Platform; probe?: () => Promise<Probe>; installer?: () => Promise<Installer | undefined>;
   install?: (plan: Installer) => Promise<void>;
+  removeProbeDirectory?: typeof rm;
 };
 
 /** Detect trusted package-manager capabilities, including derivatives, without a distribution-name allowlist. */
@@ -42,12 +43,23 @@ export class SandboxSetup {
   readonly #options: SandboxSetupOptions;
   readonly #env: NodeJS.ProcessEnv;
   readonly #platform: NodeJS.Platform;
+  readonly #shutdown = new AbortController();
   #queue: Promise<unknown> = Promise.resolve();
+  #reading?: Promise<SandboxSetupStatus>;
   constructor(options: SandboxSetupOptions) {
     this.#options = options; this.#env = { ...process.env, ...options.env }; this.#platform = options.platform ?? process.platform;
   }
-  get(): Promise<SandboxSetupStatus> { return this.#serial(() => this.#status()); }
+  dispose() { this.#shutdown.abort(); }
+  get(): Promise<SandboxSetupStatus> {
+    if (this.#reading) return this.#reading;
+    const reading = this.#serial(() => this.#status()).finally(() => {
+      if (this.#reading === reading) this.#reading = undefined;
+    });
+    this.#reading = reading;
+    return reading;
+  }
   update(enabled: boolean): Promise<SandboxSetupStatus> {
+    this.#reading = undefined; // A later read must queue behind this write.
     return this.#serial(async () => {
       if (typeof enabled !== 'boolean') throw Error('enabled must be a boolean.');
       const before = await this.#status();
@@ -57,6 +69,7 @@ export class SandboxSetup {
     });
   }
   install(): Promise<SandboxSetupStatus> {
+    this.#reading = undefined;
     return this.#serial(async () => {
       const before = await this.#status();
       if (before.managed) throw Error('Sandbox is controlled by the host administrator.');
@@ -83,7 +96,9 @@ export class SandboxSetup {
     finally { await rm(temp, { force: true }); }
   }
   async #status(): Promise<SandboxSetupStatus> {
+    this.#shutdown.signal.throwIfAborted();
     const probe = await this.#probe();
+    this.#shutdown.signal.throwIfAborted();
     const managed = ['required', 'off'].includes(this.#env.CARDBUSH_EXECUTION_SANDBOX?.trim() ?? '');
     const exists = await stat(this.#options.path).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return false; throw error; });
     // An installed component is enabled by default, but an explicit opt-out survives every check/restart.
@@ -113,7 +128,7 @@ export class SandboxSetup {
       return { state: missing ? 'missing' : 'blocked', installed: !missing, detail };
     }
     const directory = await mkdtemp(join(tmpdir(), 'cardbush-sandbox-check-'));
-    const abort = new AbortController(), timer = setTimeout(() => abort.abort(), 15000);
+    const signal = AbortSignal.any([AbortSignal.timeout(15_000), this.#shutdown.signal]);
     try {
       // Exercise the same selected shell and base modules as terminal_exec.
       const marker = `cardbush-sandbox-${randomUUID()}`;
@@ -123,18 +138,25 @@ export class SandboxSetup {
         cmd: `>probe.txt echo ${marker}&& type probe.txt`, posix: 'exit 0' }[shell];
       const invocation = commandInvocation(shell, probeCommand, context);
       const managed = await spawnResourceManagedProcess({ ...invocation,
-        cwd: directory, env: this.#env, hostPath, signal: abort.signal,
+        cwd: directory, env: this.#env, hostPath, signal,
         sandbox: { writableRoots: [directory], readableRoots: windowsInterpreterRoots(invocation.executable, this.#env, this.#platform), network: 'disabled', linuxExecutable } });
       let stderr = ''; managed.child.stdout.resume(); managed.child.stderr.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-2000); });
       let code: number | null;
       try { code = await new Promise<number | null>((resolve, reject) => { managed.child.once('error', reject); managed.child.once('exit', resolve); }); }
       catch (error) { await managed.complete(); throw error; }
       const report = await managed.complete();
+      signal.throwIfAborted();
       if (report?.code || code !== 0) throw Error(report?.message || stderr || `Sandbox check exited with ${code}.`);
       if (this.#platform === 'win32' && (await readFile(join(directory, 'probe.txt'), 'utf8')).replace(/^\uFEFF/, '').trim() !== marker) throw Error('Sandbox shell did not complete its file check.');
       return { state: 'ready', installed: true };
     } catch (error) { return { state: 'blocked', installed: true, detail: error instanceof Error ? error.message : String(error) }; }
-    finally { clearTimeout(timer); await rm(directory, { recursive: true, force: true }); }
+    finally {
+      // A shell can hold the working directory briefly even after its supervisor exits.
+      // Cleanup must never replace either the probe failure or a verified success.
+      await (this.#options.removeProbeDirectory ?? rm)(directory, {
+        recursive: true, force: true, maxRetries: 3, retryDelay: 100,
+      }).catch(error => console.warn('[sandbox-check] cleanup failed', error));
+    }
   }
   async #install(plan: Installer) {
     let executable = plan.executable, args = plan.args;

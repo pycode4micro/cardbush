@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SandboxSetup, sandboxInstaller } from '../dist-electron/sandboxSetup.mjs';
-import { loadCommandSandboxConfiguration } from '../packages/bush-runtime/dist/index.js';
+import { runtimeCommandSandbox } from '../dist-electron/runtimeCommandSandbox.mjs';
+import { loadCommandSandboxConfiguration, registerWorkspaceTools, ToolRegistry } from '../packages/bush-runtime/dist/index.js';
 import { ProductHost } from '../packages/cardbush-product-host/dist/index.js';
 
 async function fixture(t, override = {}) {
@@ -17,6 +18,88 @@ async function fixture(t, override = {}) {
     install: async () => { state.installs++; state.probe = { state: 'ready', installed: true }; }, ...override };
   return { options, state, setup: new SandboxSetup(options) };
 }
+
+test('desktop settings and concurrent command admissions share the first check through the policy write', async t => {
+  const gate = Promise.withResolvers();
+  let checks = 0, requests = 0;
+  const f = await fixture(t, { probe: async () => { checks++; await gate.promise; return { state: 'ready', installed: true }; } });
+  const startup = f.setup.get();
+  const policy = runtimeCommandSandbox({ CARDBUSH_SANDBOX_STARTUP_CHECK: '1', CARDBUSH_SANDBOX_SETTINGS_PATH: f.options.path }, {
+    async request(operation) {
+      assert.equal(operation, 'sandbox.initialized'); requests++;
+      return (await startup).state;
+    },
+  });
+  const settings = f.setup.get();
+  const registry = new ToolRegistry();
+  let start;
+  registerWorkspaceTools(registry, undefined, { ...policy,
+    terminals: { list: () => [], start: async options => { start = options; return {}; } } });
+  const terminal = registry.resolve('terminal_exec');
+  const call = { sessionId: 'fixture', turn: { request: { permissionMode: 'ask_for_approval', metadata: { workspaceDir: process.cwd() } } },
+    input: terminal.decodeInput({ command: 'echo fixture', cwd: process.cwd(), shell: process.platform === 'win32' ? 'cmd' : 'posix', yield_time_ms: 1 }) };
+  let decision;
+  const approval = terminal.authorize(call).then(result => { decision = result; });
+  let admitted = 0;
+  const commands = Array.from({ length: 6 }, async () => {
+    const snapshot = await policy.loadCommandSandbox();
+    admitted++;
+    return snapshot;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checks, 1);
+  assert.equal(admitted, 0);
+  assert.equal(decision, undefined, 'authorization waits for the initial policy');
+  assert.equal(policy.sandboxCheckPending(), true);
+  gate.resolve();
+  assert.equal((await settings).enabled, true);
+  const snapshots = await Promise.all(commands);
+  assert.ok(snapshots.every(config => config.mode === 'auto'));
+  await approval;
+  assert.equal(decision.kind, 'allow');
+  assert.equal(policy.sandboxCheckPending(), false);
+  assert.equal(requests, 1);
+  assert.equal(checks, 1);
+  const write = f.setup.update(false);
+  const next = f.setup.get();
+  await write;
+  assert.equal((await next).enabled, false);
+  assert.equal((await policy.loadCommandSandbox()).mode, 'off', 'the next command reads the new setting');
+  assert.equal(snapshots[0].mode, 'auto', 'already admitted commands keep their policy');
+  await terminal.execute(call);
+  assert.equal(start.sandbox.network, 'disabled');
+  assert.deepEqual(start.sandbox.writableRoots, [process.cwd()]);
+});
+
+test('failed desktop check cannot silently opt out, override explicit policy or accept corrupt settings', async t => {
+  const f = await fixture(t);
+  const policy = mode => runtimeCommandSandbox({ CARDBUSH_SANDBOX_STARTUP_CHECK: '1', CARDBUSH_SANDBOX_SETTINGS_PATH: f.options.path,
+    CARDBUSH_EXECUTION_SANDBOX: mode }, { request: async () => 'blocked' });
+  const desktop = policy();
+  assert.equal((await desktop.loadCommandSandbox()).mode, 'auto');
+  assert.equal((await policy('off').loadCommandSandbox()).mode, 'off');
+  await writeFile(f.options.path, JSON.stringify({ version: 1, enabled: false }));
+  assert.equal((await desktop.loadCommandSandbox()).mode, 'off');
+  assert.equal((await policy('required').loadCommandSandbox()).mode, 'required');
+  await writeFile(f.options.path, '{bad');
+  await assert.rejects(desktop.loadCommandSandbox(), { code: 'sandbox_policy_invalid' });
+  for (const env of [{}, { CARDBUSH_SANDBOX_STARTUP_CHECK: '1', CARDBUSH_SERVICE_ID: 'service' }]) {
+    const other = runtimeCommandSandbox(env, { request: () => assert.fail('not a desktop worker') });
+    assert.equal(other.sandboxCheckPending(), false);
+    assert.equal((await other.loadCommandSandbox()).mode, 'off');
+  }
+});
+
+test('shutdown during a check prevents a late first-run setting write', async t => {
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  const f = await fixture(t, { probe: async () => { started.resolve(); return gate.promise; } });
+  const status = f.setup.get();
+  await started.promise;
+  f.setup.dispose();
+  gate.resolve({ state: 'ready', installed: true });
+  await assert.rejects(status, { name: 'AbortError' });
+  await assert.rejects(stat(f.options.path), { code: 'ENOENT' });
+});
 
 test('installer detection recognizes package-manager capabilities without requiring distribution metadata', async () => {
   const detect = (available, trusted = true) => sandboxInstaller({ PATH: '/usr/bin:.:relative:/usr/sbin' }, {
@@ -217,6 +300,33 @@ test('actual host detects its sandbox without installing packages and retains en
   assert.equal(status.enabled, true); assert.equal(status.canInstall, false);
   assert.equal((await setup.update(false)).enabled, false);
   assert.equal((await setup.get()).enabled, false);
+});
+
+test('Windows EBUSY cleanup cannot replace a successful probe or the original shell error', { skip: process.platform !== 'win32' }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'cardbush-cleanup-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const warn = t.mock.method(console, 'warn', () => {});
+  const cleanupError = Object.assign(new Error('locked probe directory'), { code: 'EBUSY' });
+  const cleanups = [];
+  const removeProbeDirectory = async (path, options) => {
+    cleanups.push(options);
+    await rm(path, options);
+    throw cleanupError;
+  };
+  for (const broken of [false, true]) {
+    const setup = new SandboxSetup({ path: join(directory, 'sandbox.json'), removeProbeDirectory,
+      env: { CARDBUSH_EXECUTION_SANDBOX: undefined, CARDBUSH_TERMINAL_SHELL: broken ? join(directory, 'missing-shell.exe') : undefined } });
+    const status = await setup.get();
+    assert.equal(status.state, broken ? 'blocked' : 'ready', JSON.stringify(status));
+    assert.equal(status.enabled, true);
+    if (broken) {
+      assert.ok(status.detail);
+      assert.doesNotMatch(status.detail, /EBUSY|locked probe directory/);
+    }
+  }
+  assert.equal(cleanups.length, 2);
+  assert.ok(cleanups.every(options => options.maxRetries > 0 && options.retryDelay > 0));
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[1]), [cleanupError, cleanupError]);
 });
 
 test('Windows sandbox readiness runs the actual cmd probe without pwsh', { skip: process.platform !== 'win32' }, async t => {

@@ -36,8 +36,11 @@ export function remoteAgentFacts(tasks: SubagentTask[]): RuntimeAgentFact[] {
 
 export function registerSandboxEnvironment(environment: RuntimeEnvironment, options: {
   commandSandbox?: CommandSandboxConfiguration; loadCommandSandbox?: () => Promise<CommandSandboxConfiguration>;
+  sandboxCheckPending?: () => boolean;
 }) {
   environment.register('sandbox', async ({ request }) => {
+    // Chat observes startup without waiting for the shell or guessing its policy.
+    if (options.sandboxCheckPending?.()) return { status: 'pending', active: null };
     const configuration = options.loadCommandSandbox ? await options.loadCommandSandbox() : snapshotCommandSandbox(options.commandSandbox);
     if (configuration.mode === 'auto' && !request.permissionMode) return { mode: configuration.mode, active: null, reason: 'request_policy_unknown' };
     const policy = commandSandboxPolicyForRequest(configuration, { metadata: request.metadata, permissionMode: request.permissionMode ?? 'ask_for_approval' });
