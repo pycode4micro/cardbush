@@ -183,6 +183,8 @@ npm ci --ignore-scripts
 npm run package:agent -- --out /new/output/directory
 ```
 
+部署到 Linux 或 WSL 时可在 Windows 或 Linux 构建机执行 `npm run package:agent -- --platform linux --out release/agent-linux`。将同级的 `release/agent-linux.tgz` 传到目标机，解压到新目录后安装依赖。归档会校验 CLI 与内置搜索工具的执行权限，直接复制 Windows 目录或重新打包可能丢失权限。
+
 完整目录包包含服务、CLI、工作区包、内置资源、本 Skill 及目标平台所需的原生组件。在目标平台执行 `npm ci --omit=dev --ignore-scripts` 后可用 `npm link --ignore-scripts` 注册命令；不要跨平台复制 `node_modules`，也不要只复制一个 `.mjs`。Windows 原生构建需使用对应 Windows 构建环境；当前通用 npm 包必须同时具备 Windows 原生资源，缺少时不强行生成不完整 tarball。仅部署 Linux 时可在 Linux 从源码构建或生成 Linux 目录包。npm 发布沿用现有发布流程，普通部署不创建另一套安装器。
 
 直接在源码目录运行时，可在 `npm ci --ignore-scripts` 后执行 `npm run build:agent`，再用 `npm link --ignore-scripts` 注册两个命令，并用 `cardbush serve --help` 检查入口。

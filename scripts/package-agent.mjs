@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { packageBuildOutputs, runtimeWorkspaces } from './lib/runtime-workspaces.mjs';
+import { prepareAgentCommands, writeAgentArchive } from './lib/agent-archive.mjs';
 import { verifyProcessResourceHost } from '../packages/bush-runtime/dist/processes.js';
 import { verifyAgentBundledAssets, verifyAgentBundledMcp } from '../dist-electron/agentBundledAssets.mjs';
 
@@ -67,6 +68,7 @@ export async function packageAgent(root, output, platform = process.platform) {
   for (const file of ['package.json', 'package-lock.json', 'bin', 'dist-electron', 'assets']) {
     await cp(join(root, file), join(output, file), { recursive: true, filter });
   }
+  await prepareAgentCommands(output);
   await cp(join(root, 'scripts/agent-desktop'), join(output, 'scripts/agent-desktop'), { recursive: true, filter });
   await mkdir(join(output, 'deploy/agent'), { recursive: true });
   await cp(join(root, 'deploy/agent/install-windows-desktop.ps1'), join(output, 'deploy/agent/install-windows-desktop.ps1'));
@@ -112,16 +114,20 @@ export async function packageAgent(root, output, platform = process.platform) {
     + 'Resume: cardbush --resume <session-id> (keeps its workspace); options: cardbush --help\n'
     + 'Deploy the whole directory, including dist-native on Windows. Never copy credentials or task data into this release.\n'
     + 'Deployment Skill: assets/skills/cardbush-docs/references/agent-deployment.md\n');
+  if (platform === 'linux') await writeAgentArchive(output, output + '.tgz');
   return output;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { out: { type: 'string' }, verify: { type: 'string' } } });
+  const { values } = parseArgs({ options: { out: { type: 'string' }, verify: { type: 'string' }, platform: { type: 'string' } } });
+  const platform = values.platform ?? process.platform;
+  if (values.platform !== undefined && !['linux', 'win32', 'darwin'].includes(platform)) throw Error('Unsupported Agent platform: ' + platform);
   if (values.verify) {
-    await verifyAgentPackage(resolve(values.verify));
+    await verifyAgentPackage(resolve(values.verify), platform);
     console.log('Agent package verified.');
   } else {
     const { version } = JSON.parse(await readFile(join(sourceRoot, 'package.json'), 'utf8'));
-    console.log(await packageAgent(sourceRoot, values.out ?? join(sourceRoot, 'release', `agent-${version}-${process.platform}`)));
+    const output = await packageAgent(sourceRoot, values.out ?? join(sourceRoot, 'release', `agent-${version}-${platform}`), platform);
+    console.log(platform === 'linux' ? output + '.tgz' : output);
   }
 }

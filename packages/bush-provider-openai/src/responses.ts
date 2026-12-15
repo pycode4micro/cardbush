@@ -69,6 +69,9 @@ interface ResponsesProjection {
 }
 
 const INPUT_TOKEN_COUNT_CAPABILITY = "input_token_count";
+// Providers in the same registry share capability observations. Keep only the
+// in-flight identity here, never a prompt, token count, or caller's abort signal.
+const counterProbes = new WeakMap<ProviderCapabilityStore, Set<string>>();
 const OPENAI_API_ORIGIN = new URL(modelApiBaseURL("openai_responses")).origin;
 
 export interface ResponseNormalizationState {
@@ -435,10 +438,28 @@ export class OpenAIResponsesProvider implements ModelProvider {
     options: ModelStreamOptions = {},
   ): Promise<ModelInputTokenCount | undefined> {
     options.signal?.throwIfAborted();
-    if (this.#config.chatGpt || this.#readCapability(request.model, INPUT_TOKEN_COUNT_CAPABILITY) === "unsupported") {
-      return undefined;
+    if (this.#config.chatGpt) return undefined;
+    const status = this.#readCapability(request.model, INPUT_TOKEN_COUNT_CAPABILITY);
+    if (status === "unsupported") return undefined;
+    if (status === "supported") return this.#countRequest(request, options);
+
+    // A cold probe is optional. Concurrent turns can immediately use their own
+    // local estimate instead of waiting for another session's network request.
+    const probes = counterProbes.get(this.#capabilityStore) ?? new Set<string>();
+    const key = JSON.stringify([this.#capabilityScope, request.model]);
+    if (probes.has(key)) return undefined;
+    counterProbes.set(this.#capabilityStore, probes);
+    probes.add(key);
+    try {
+      return await this.#countRequest(request, options);
+    } finally {
+      probes.delete(key);
     }
+  }
+
+  async #countRequest(request: ModelRequest, options: ModelStreamOptions): Promise<ModelInputTokenCount | undefined> {
     const projection = await this.#project(request, options);
+    options.signal?.throwIfAborted();
     const budget = requestBodyBudget(projection.params, this.#maxRequestBodyBytes);
     options.onRequestBodyBudget?.(budget);
     // Do not send an oversized body to the counting endpoint either. Runtime

@@ -327,6 +327,51 @@ test('404/405/501 counting facts preserve generation bytes, scope and expiry acr
   });
 });
 
+test('parallel cold sessions probe an unknown counter once without waiting or sharing prompts', { timeout: 8000 }, async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const f = await fixture(t, async (body, path) => {
+    if (!path.endsWith('/input_tokens')) return {};
+    if (body.model !== model) return { inputTokens: 73 };
+    started.resolve();
+    await release.promise;
+    return { status: 404, error: { message: 'No counter' } };
+  });
+  const peer = new OpenAIResponsesProvider(f.config);
+  const leader = f.provider.countInputTokens(request());
+  try {
+    await started.promise;
+    const pending = Array.from({ length: 12 }, (_, i) => {
+      const req = request({ sessionId: 'peer-' + i, messages: [{ role: 'user', content: 'different input ' + i }] });
+      return (i % 2 ? peer : f.provider).countInputTokens(req);
+    });
+    assert.deepEqual(await Promise.all(pending), Array(12).fill(undefined));
+    assert.equal(f.calls.length, 1);
+    assert.ok(await peer.estimateInputTokens(request()) > 0);
+    assert.equal((await peer.countInputTokens(request({ model: 'other' }))).inputTokens, 73);
+  } finally { release.resolve(); }
+  assert.equal(await leader, undefined);
+  assert.equal(await peer.countInputTokens(request()), undefined);
+  assert.equal(f.calls.filter(call => call.body.model === model).length, 1);
+});
+
+test('cancelled capability probes release the next attempt and confirmed counters stay per request', async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const f = await fixture(t, async (body, _path, n) => {
+    if (n === 1) { started.resolve(); await release.promise; }
+    return { inputTokens: JSON.stringify(body.input).includes('longer') ? 27 : 11 };
+  });
+  const controller = new AbortController();
+  const probe = f.provider.countInputTokens(request(), { signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  try { await assert.rejects(probe); } finally { release.resolve(); }
+  assert.equal((await f.provider.countInputTokens(request())).inputTokens, 11);
+  const results = await Promise.all([request(), request({ messages: [{ role: 'user', content: 'longer' }] })]
+    .map(req => f.provider.countInputTokens(req)));
+  assert.deepEqual(results.map(result => result.inputTokens), [11, 27]);
+  assert.equal(f.calls.length, 4);
+});
+
 test('auth, temporary and input-specific counting errors remain recoverable without capability pollution', async t => {
   for (const status of [400, 401, 403, 408, 429, 500, 503]) await t.test(String(status), async t => {
     let recovered = false;

@@ -40,6 +40,8 @@ Windows terminals prefer PowerShell 7 (`pwsh`) and use cmd when it is unavailabl
 
 Source directory packaging: `npm run package:agent -- --out <new-directory>`, including service, CLI, assets, deployment Skill and DEPLOY.txt. Use a published version or install the target platform's dependencies; building a directory is not installing it.
 
+For Linux or WSL, run `npm run package:agent -- --platform linux --out release/agent-linux`. Extract `release/agent-linux.tgz` into a new directory on the target before installing dependencies. The archive preserves executable permissions for the CLI and file search. Copying or re-archiving the Windows directory can lose those permissions.
+
 ## Optional worker desktop
 
 Only add graphics when the independent worker needs visible UI:

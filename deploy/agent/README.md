@@ -52,6 +52,8 @@ Windows 终端默认优先使用 PowerShell 7（pwsh），找不到时使用 cmd
 
 源码构建完整核心目录包使用 `npm run package:agent -- --out <新目录>`；包内含服务、CLI、必要资源与部署 Skill。`DEPLOY.txt` 提供入口，实际安装通过发布版本或目标平台依赖安装完成。
 
+部署到 Linux 或 WSL 时，运行 `npm run package:agent -- --platform linux --out release/agent-linux`，将生成的 `release/agent-linux.tgz` 解压到目标机的新目录，再安装依赖。归档保留了命令行入口和文件搜索工具的执行权限。直接复制 Windows 目录或手工重新归档可能丢失这些权限。
+
 ## 可选 worker 桌面
 
 仅在需要可视化操作的独立 worker 上使用覆盖配置：

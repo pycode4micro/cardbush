@@ -1,5 +1,6 @@
 import { decodeCommandOutput } from '@cardbush/platform';
-import { realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { runtimeDistributionRoot } from './distributionRoot.js';
 import { processReportError, spawnResourceManagedProcess } from './processResourceGuard.js';
@@ -122,6 +123,7 @@ export async function trustedSearchExecutable(root: string, cwd: string, configu
       const executable = await realpath(candidate);
       if (isWithin(searchRoot, executable) || isWithin(workspace, executable) || !(await stat(executable)).isFile()) continue;
       if (process.platform === 'win32' && !executable.toLowerCase().endsWith('.exe')) continue;
+      if (process.platform !== 'win32') await access(executable, constants.X_OK);
       return executable;
     } catch { /* Try only the next explicit absolute host candidate. */ }
   }

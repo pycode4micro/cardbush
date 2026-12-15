@@ -111,9 +111,15 @@ test('configured search paths must resolve outside the workspace and cannot enab
   mkdirSync(work); mkdirSync(host);
   const name = process.platform === 'win32' ? 'rg.exe' : 'rg';
   const executable = join(host, name); writeFileSync(executable, 'host-owned fixture');
+  if (process.platform !== 'win32') {
+    chmodSync(executable, 0o644);
+    assert.equal(await trustedSearchExecutable(work, work, executable), undefined);
+    chmodSync(executable, 0o755);
+  }
   assert.equal(await trustedSearchExecutable(work, work, executable), executable);
   assert.equal(await trustedSearchExecutable(work, work, './rg'), undefined);
   const local = join(work, name); writeFileSync(local, 'workspace fixture');
+  if (process.platform !== 'win32') chmodSync(local, 0o755);
   const alias = join(host, 'redirect'); symlinkSync(work, alias, process.platform === 'win32' ? 'junction' : 'dir');
   assert.equal(await trustedSearchExecutable(work, work, join(alias, name)), undefined);
   assert.ok(workspaceSearchArguments(work, options(work)).includes('--no-config'));

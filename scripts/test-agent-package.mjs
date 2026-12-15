@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, writeFile, readFile, rm, cp, access } from 'node:fs/promises';
 import { join, dirname, resolve, sep } from 'node:path';
+import { list } from 'tar';
+import { writeAgentArchive } from './lib/agent-archive.mjs';
 import { packageAgent, verifyAgentPackage } from './package-agent.mjs';
 
 const base = resolve('tmp/agent-package-tests');
@@ -27,6 +30,15 @@ async function fixture(t) {
     'packages/cardbush-platform/package.json', 'packages/cardbush-platform/dist/index.js', 'packages/cardbush-platform/dist-cjs/index.js', 'assets/fixture.txt']) {
     await mkdir(dirname(join(source, path)), { recursive: true }); await writeFile(join(source, path), '{}');
   }
+  for (const command of ['cardbush', 'cardbush-agent']) {
+    await writeFile(join(source, 'bin', command + '.mjs'), '#!/usr/bin/env node\r\nconsole.log(42);\r\n');
+  }
+  const tools = join(source, 'assets/runtime-tools/ripgrep');
+  await mkdir(join(tools, 'linux-x64'), { recursive: true });
+  await writeFile(join(tools, 'linux-x64/rg'), 'test executable', { mode: 0o644 });
+  await writeFile(join(tools, 'manifest.json'), JSON.stringify({ platforms: {
+    'linux-x64': { executableSha256: createHash('sha256').update('test executable').digest('hex') },
+  } }));
   for (const name of ['cardbush-apps-mcp', 'cardbush-chrome-mcp']) {
     await mkdir(join(source, 'packages', name, 'dist'), { recursive: true });
     await writeFile(join(source, 'packages', name, 'package.json'), '{}');
@@ -47,6 +59,44 @@ async function fixture(t) {
   await writeFile(join(source,'assets/plugins/fixture/.codex-plugin/plugin.json'),JSON.stringify({name:'fixture',version:'1.0.0',description:'Fixture'}));
   return { root, source, output: join(root, 'output') };
 }
+const executables = ['bin/cardbush.mjs', 'bin/cardbush-agent.mjs', 'assets/runtime-tools/ripgrep/linux-x64/rg'];
+async function archiveFiles(file) {
+  const files = new Map();
+  await list({ file, onReadEntry: entry => {
+    if (entry.type === 'File') files.set(entry.path.replace(/^\.\//, ''), entry.mode & 0o7777);
+  } });
+  return files;
+}
+
+test('Linux tarball retains only staged files and restores executable modes without changing data files', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.source, 'assets/.env'), 'excluded');
+  await packageAgent(f.source, f.output, 'linux');
+  const files = await archiveFiles(f.output + '.tgz');
+  for (const executable of executables) assert.equal(files.get(executable), 0o755);
+  for (const command of executables.slice(0, 2)) {
+    assert.equal(await readFile(join(f.output, command), 'utf8'), '#!/usr/bin/env node\nconsole.log(42);\r\n');
+    assert.match(await readFile(join(f.source, command), 'utf8'), /^#!\/usr\/bin\/env node\r\n/);
+  }
+  assert.equal(files.get('assets/fixture.txt') & 0o111, 0);
+  assert.ok(files.has('DEPLOY.txt'));
+  assert.ok(!files.has('assets/.env'));
+  await assert.rejects(writeAgentArchive(f.output, f.output + '.tgz'), { code: 'EEXIST' });
+});
+
+test('portable npm archive respects the exact pack list and rejects missing or corrupted tools', async t => {
+  const f = await fixture(t), file = join(f.root, 'npm.tgz');
+  const npmFiles = new Set([...executables, 'package.json']);
+  await assert.rejects(writeAgentArchive(f.source, file, { npmFiles: new Set(['package.json']) }), /Missing executable/);
+  await writeAgentArchive(f.source, file, { npmFiles });
+  const files = await archiveFiles(file);
+  assert.deepEqual(new Set(files.keys()), new Set([...npmFiles].map(name => 'package/' + name)));
+  for (const executable of executables) assert.equal(files.get('package/' + executable), 0o755);
+  await writeFile(join(f.source, executables[2]), 'wrong executable');
+  await assert.rejects(packageAgent(f.source, f.output, 'linux'), /checksum mismatch/);
+  await assert.rejects(access(f.output + '.tgz'), { code: 'ENOENT' });
+});
+
 test('only runtime workspaces ship and their secondary public entry points are checked', async t => {
   const f = await fixture(t);
   const other = join(f.source, 'packages', 'unrelated');

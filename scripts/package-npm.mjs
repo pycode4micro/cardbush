@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { packageBuildOutputs, runtimeWorkspaces } from './lib/runtime-workspaces.mjs';
 import { packageAgent, verifyAgentPackage } from './package-agent.mjs';
-import { create as createTar, list as listTar } from 'tar';
+import { writeAgentArchive } from './lib/agent-archive.mjs';
 
 const run = promisify(execFile);
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
@@ -93,20 +93,7 @@ export async function packageNpm(root, output, { npmCli = process.env.npm_execpa
         throw new Error(`Unexpected private, development or desktop artifact in npm package: ${path}`);
       }
     }
-    // npm's Windows pack loses POSIX executable bits on non-bin resources.
-    // Keep npm's exact audited file list, then normalize only known executables.
-    const executables = new Set(['bin/cardbush.mjs', 'bin/cardbush-agent.mjs', 'assets/runtime-tools/ripgrep/linux-x64/rg']);
-    for (const path of executables) if (!files.has(path)) throw new Error(`Missing executable resource: ${path}`);
-    const normalized = join(output, 'portable.tgz');
-    await createTar({ cwd: stage, file: normalized, gzip: true, portable: true, noMtime: true, prefix: 'package/',
-      onWriteEntry: entry => { if (executables.has(entry.path.replace(/^package\//, ''))) entry.stat.mode = (entry.stat.mode & ~0o777) | 0o755; },
-    }, [...files].sort());
-    const executableModes = new Map();
-    await listTar({ file: normalized, onReadEntry: entry => {
-      if (executables.has(entry.path.replace(/^package\//, ''))) executableModes.set(entry.path.replace(/^package\//, ''), entry.mode);
-    } });
-    for (const path of executables) if (!(executableModes.get(path) & 0o111)) throw new Error(`Archive lost executable permissions: ${path}`);
-    await rename(normalized, join(output, info.filename));
+    await writeAgentArchive(stage, join(output, info.filename), { npmFiles: files });
     const archive = await readFile(join(output, info.filename));
     const report = { name: packageName, version: manifest.version, tarball: join(output, info.filename),
       size: archive.length, unpackedSize: info.unpackedSize, integrity: 'sha512-' + createHash('sha512').update(archive).digest('base64'),
@@ -117,7 +104,6 @@ export async function packageNpm(root, output, { npmCli = process.env.npm_execpa
     // Never leave a failed release tarball looking publishable. filename was
     // checked above; this can only remove this run's output file, not a tree.
     await rm(join(output, info.filename), { force: true });
-    await rm(join(output, 'portable.tgz'), { force: true });
     throw error;
   }
 }
