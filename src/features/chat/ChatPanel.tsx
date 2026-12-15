@@ -147,6 +147,7 @@ export function ChatPanel({
   language,
   theme,
   title,
+  composerRecipient,
   sidebarCollapsed,
   windowMaximized,
   inspectorOpen,
@@ -253,6 +254,7 @@ export function ChatPanel({
   language: AppLanguage;
   theme: ThemeMode;
   title: string;
+  composerRecipient?: string;
   sidebarCollapsed: boolean;
   windowMaximized: boolean;
   inspectorOpen: boolean;
@@ -2018,6 +2020,7 @@ export function ChatPanel({
         {!loading && (showWelcome || !hasInteraction) && createPortal(
             <Composer
               key={composerMount.key}
+              recipientName={composerRecipient}
               topAccessory={!showWelcome && currentTurnChangeSummary && <TurnChangeSummary
                 summary={currentTurnChangeSummary} language={language}
                 onContextMenu={host ? undefined : (event, filePath) => openFileContextMenu(event,

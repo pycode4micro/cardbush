@@ -1738,7 +1738,7 @@ function AssistantMessageContent({
     }
     if (listedExecutions.length) blocks.push(
       <ToolExecutionBlock
-        key={`tools-${groupKey || index}`}
+        key={`tools-${group.offset}`}
         executions={listedExecutions}
         showImagePreviews={false}
         language={language}

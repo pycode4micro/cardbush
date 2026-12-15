@@ -26,8 +26,7 @@
 }
 
 .conversation-summary-trigger .window-conversation-status:has(> span) { margin-inline-start: 0; }
-.conversation-summary-trigger svg { width: 14px; height: 14px; }
-.conversation-summary-trigger[aria-expanded=true] svg { transform: rotate(180deg); }
+.conversation-summary-trigger svg { width: 16px; height: 16px; }
 .conversation-summary-trigger:is(:hover, :focus-visible, [aria-expanded=true]) {
   background: var(--chrome-control-hover, var(--hover));
   color: var(--text);
@@ -55,12 +54,12 @@
 .conversation-work-summary .work-summary-section-title { padding-inline: 0; }
 .conversation-work-summary .work-summary-section-title > h3 {
   flex: none;
-  font-size: var(--work-summary-content-font-size);
-  color: var(--text);
 }
 .conversation-work-summary .work-summary-section-title > :is(.work-summary-execution-states, .work-summary-empty) {
   margin: 0 0 0 auto;
   justify-content: flex-end;
+}
+.conversation-work-summary .work-summary-section-title > .work-summary-execution-states {
   color: var(--text-mid);
   font-size: calc(12px * var(--ui-font-scale, 1));
 }

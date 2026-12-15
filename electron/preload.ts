@@ -616,13 +616,14 @@ const desktopApi = {
     ),
   showInspectorContextMenu: (payload: {
     guestWebContentsId: number;
+    offerQuickInput?: boolean;
     target: string;
     mediaType?: string;
     srcURL?: string;
     linkURL?: string;
     selectionText?: string;
     isEditable?: boolean;
-  }) => ipcRenderer.invoke('clipboard:show-inspector-context-menu', payload) as Promise<void>,
+  }) => ipcRenderer.invoke('clipboard:show-inspector-context-menu', payload) as Promise<'input' | void>,
   onOpenInspectorRequest: (
     callback: (payload: { target: string; title?: string }) => void,
   ) => {

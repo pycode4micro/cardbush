@@ -277,7 +277,7 @@ body.sidebar-resizing .right-inspector {
   white-space: nowrap;
 }
 
-.conversation-title.is-hover-scrollable {
+.conversation-title.is-overflowing {
   /*
    * Give the leading fade its own lane. The negative margin keeps the text at
    * its original alignment while the padding moves the mask one visual cell
@@ -288,9 +288,6 @@ body.sidebar-resizing .right-inspector {
   contain: paint;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
-}
-
-.conversation-title.is-overflowing {
   -webkit-mask-image: linear-gradient(
     90deg,
     #000 0,
@@ -317,30 +314,26 @@ body.sidebar-resizing .right-inspector {
   transform: translate3d(0, 0, 0);
 }
 
-.conversation-row:hover .conversation-title.is-hover-scrollable .conversation-title-text,
-.conversation-row:has(.conversation-pin:focus-visible, .conversation-archive:focus-visible) .conversation-title.is-hover-scrollable .conversation-title-text,
-.conversation-row:has(.sidebar-menu) .conversation-title.is-hover-scrollable .conversation-title-text {
+.conversation-row:hover .conversation-title.is-overflowing .conversation-title-text,
+.conversation-row:focus-visible .conversation-title.is-overflowing .conversation-title-text {
   animation: conversation-title-marquee var(--conversation-title-duration, 5s)
     linear 140ms forwards;
 }
 
-.conversation-row:hover .conversation-title.is-hover-scrollable,
-.conversation-row:has(.conversation-pin:focus-visible, .conversation-archive:focus-visible) .conversation-title.is-hover-scrollable,
-.conversation-row:has(.sidebar-menu) .conversation-title.is-hover-scrollable {
+.conversation-row:hover .conversation-title.is-overflowing,
+.conversation-row:focus-visible .conversation-title.is-overflowing {
   -webkit-mask-image: linear-gradient(
     90deg,
     transparent 0,
     #000 var(--conversation-title-edge-fade),
-    #000 calc(100% - var(--conversation-title-hover-actions) - var(--conversation-title-trailing-fade)),
-    transparent calc(100% - var(--conversation-title-hover-actions)),
+    #000 calc(100% - var(--conversation-title-trailing-fade)),
     transparent 100%
   );
   mask-image: linear-gradient(
     90deg,
     transparent 0,
     #000 var(--conversation-title-edge-fade),
-    #000 calc(100% - var(--conversation-title-hover-actions) - var(--conversation-title-trailing-fade)),
-    transparent calc(100% - var(--conversation-title-hover-actions)),
+    #000 calc(100% - var(--conversation-title-trailing-fade)),
     transparent 100%
   );
 }
@@ -357,9 +350,8 @@ body.sidebar-resizing .right-inspector {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :where(html:not([data-motion-preference="off"])) .conversation-row:hover .conversation-title.is-hover-scrollable .conversation-title-text,
-  :where(html:not([data-motion-preference="off"])) .conversation-row:has(.conversation-pin:focus-visible, .conversation-archive:focus-visible) .conversation-title.is-hover-scrollable .conversation-title-text,
-  :where(html:not([data-motion-preference="off"])) .conversation-row:has(.sidebar-menu) .conversation-title.is-hover-scrollable .conversation-title-text {
+  :where(html:not([data-motion-preference="off"])) .conversation-row:hover .conversation-title.is-overflowing .conversation-title-text,
+  :where(html:not([data-motion-preference="off"])) .conversation-row:focus-visible .conversation-title.is-overflowing .conversation-title-text {
     animation: none;
   }
 }
@@ -375,8 +367,6 @@ body.sidebar-resizing .right-inspector {
 }
 
 .conversation-row {
-  /* Idle titles use the row width; only hover reveals the 52px action lane. */
-  --conversation-title-hover-actions: 44px;
   position: relative;
   box-sizing: border-box;
   width: 100%;
@@ -392,11 +382,9 @@ body.sidebar-resizing .right-inspector {
 }
 
 .conversation-row:has(.conversation-running-indicator, .conversation-attention-indicator) {
-  --conversation-title-hover-actions: 16px;
   padding-right: 36px;
 }
 
-.conversation-row.without-quick-actions { --conversation-title-hover-actions: 0px; }
 
 .conversation-row.nested {
   padding-left: var(--sidebar-tree-child);
@@ -517,12 +505,6 @@ body.sidebar-resizing .right-inspector {
   }
 }
 
-.conversation-row:hover .conversation-running-indicator,
-.conversation-row:has(.conversation-pin:focus-visible, .conversation-archive:focus-visible) .conversation-running-indicator,
-.conversation-row:has(.sidebar-menu) .conversation-running-indicator {
-  opacity: 0;
-}
-
 .conversation-attention-indicator {
   position: absolute;
   top: 50%;
@@ -552,12 +534,6 @@ body.sidebar-resizing .right-inspector {
   font-weight: 680;
 }
 
-.conversation-row:hover .conversation-attention-indicator,
-.conversation-row:has(.conversation-pin:focus-visible, .conversation-archive:focus-visible) .conversation-attention-indicator,
-.conversation-row:has(.sidebar-menu) .conversation-attention-indicator {
-  opacity: 0;
-}
-
 .conversation-row:is(:hover, :focus-visible, :has(:focus-visible)) {
   background: color-mix(in srgb, gray 12%, transparent);
 }
@@ -567,9 +543,7 @@ body.sidebar-resizing .right-inspector {
 }
 
 .row-new-chat,
-.row-archive,
-.conversation-pin,
-.conversation-archive {
+.row-archive {
   flex: 0 0 auto;
   color: var(--sidebar-text-soft, var(--text-soft));
   width: 22px;
@@ -585,9 +559,7 @@ body.sidebar-resizing .right-inspector {
 }
 
 .row-new-chat,
-.row-archive,
-.conversation-pin,
-.conversation-archive {
+.row-archive {
   position: absolute;
   top: 0;
   bottom: 0;
@@ -611,34 +583,11 @@ body.sidebar-resizing .right-inspector {
 
 .project-row:hover .row-archive,
 .project-row:has(.row-archive:focus-visible) .row-archive,
-.project-row:has(.sidebar-menu) .row-archive,
-.conversation-row:hover .conversation-pin,
-.conversation-row:has(.conversation-pin:focus-visible, .conversation-archive:focus-visible) .conversation-pin,
-.conversation-row:has(.sidebar-menu) .conversation-pin,
-.conversation-row:hover .conversation-archive,
-.conversation-row:has(.conversation-pin:focus-visible, .conversation-archive:focus-visible) .conversation-archive,
-.conversation-row:has(.sidebar-menu) .conversation-archive {
+.project-row:has(.sidebar-menu) .row-archive {
   opacity: 1;
   pointer-events: auto;
 }
 
-.conversation-pin {
-  right: 27px;
-  z-index: 2;
-}
-
-.conversation-archive {
-  right: 3px;
-  margin-left: 0;
-  z-index: 2;
-}
-
-.conversation-pin, .conversation-archive { padding: 0; }
-.conversation-pin > svg, .conversation-archive > svg { width: 18px; height: 18px; flex: none; }
-
-.conversation-archive:hover,
-.conversation-pin:hover,
-.conversation-pin.is-pinned,
 .row-new-chat:hover,
 .row-archive:hover {
   color: var(--sidebar-text, var(--text));

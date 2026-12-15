@@ -17,23 +17,9 @@ const modulePath = path.join(
   'backend',
   'historyToolAssociation.ts',
 );
-const source = readSourceFile(modulePath, 'utf8');
-const transpiled = ts.transpileModule(source, {
-  compilerOptions: {
-    module: ts.ModuleKind.CommonJS,
-    target: ts.ScriptTarget.ES2022,
-  },
+const { attachHistoryToolExecutions } = await loadChatTranscript({
+  source: `export * from ${JSON.stringify(modulePath)};`,
 });
-const loaded = { exports: {} };
-vm.runInNewContext(transpiled.outputText, {
-  module: loaded,
-  exports: loaded.exports,
-  Date,
-  Map,
-  Set,
-  Number,
-});
-const { attachHistoryToolExecutions } = loaded.exports;
 
 const contextCompactionPresentationPath = path.join(
   process.cwd(),
@@ -700,8 +686,13 @@ assert.match(
 );
 assert.match(
   appSource,
-  /const openChangeReview = useCallback\(\(filePath\?: string\) => \{[\s\S]*?onOpenChangeReview\(filePath\);[\s\S]*?onOpenChangeReview=\{openChangeReview\}/,
-  'Chat messages must receive the guarded right-side review action',
+  /const openActiveConversationChangeReview = useCallback\(\(filePath\?: string\) => \{\s*if \(!chat\.activeConversationId\) return;\s*openChangeReviewInspector\(chat\.activeConversationId, typeof filePath === 'string' \? filePath\.trim\(\) : ''\);[\s\S]*?onOpenChangeReview=\{openActiveConversationChangeReview\}/,
+  'Chat must receive the review action guarded by the active conversation and scoped to its file',
+);
+assert.match(
+  appSource,
+  /<TurnChangeSummary\s+summary=\{currentTurnChangeSummary\}[\s\S]*?onOpen=\{filePath => onOpenChangeReview\(filePath, activeTurnId\)\}/,
+  'The current turn change summary must forward the selected file and turn to the guarded review action',
 );
 assert.match(
   readSourceFile(path.resolve('src/shared/localPaths.ts'), 'utf8'),

@@ -13,7 +13,7 @@ function readPosition(): Position {
 }
 
 /** Anchor the capsule, then fit the input independently so opening it never moves the capsule. */
-export function useInspectorCoverPosition(inputOpen: boolean, inert: boolean) {
+export function useInspectorCoverPosition(inputOpen: boolean) {
   const root = useRef<HTMLDivElement>(null), capsule = useRef<HTMLDivElement>(null);
   const position = useRef<Position | null>(null);
   position.current ??= readPosition();
@@ -77,7 +77,7 @@ export function useInspectorCoverPosition(inputOpen: boolean, inert: boolean) {
     }
     window.addEventListener('resize', layout);
     return () => { observer.disconnect(); window.removeEventListener('resize', layout); };
-  }, [layout, inputOpen, inert]);
+  }, [layout, inputOpen]);
   useEffect(() => {
     const cancel = () => finish(true);
     const pointerMove = (event: globalThis.PointerEvent) => {
@@ -108,11 +108,10 @@ export function useInspectorCoverPosition(inputOpen: boolean, inert: boolean) {
       window.removeEventListener('pointercancel', pointerCancel, true);
     };
   }, [finish, move]);
-  useEffect(() => { if (inert) finish(true); }, [inert, finish]);
 
   return { root, capsule, handlers: {
     onPointerDown(event: PointerEvent<HTMLDivElement>) {
-      if (!event.isPrimary || event.button !== 0 || inert || drag.current) return;
+      if (!event.isPrimary || event.button !== 0 || drag.current) return;
       suppressPointerClick.current = false;
       layout();
       const { left, top } = geometry.current;

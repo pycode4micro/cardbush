@@ -9,6 +9,9 @@ const api = await loadChatTranscript({ source: [
   ['src/backend/api.ts', 'runtimeHistoryToolExecution'],
   ['src/backend/historyToolAssociation.ts', 'attachHistoryToolExecutions'],
   ['src/features/chatMessages/transcript/toolExecutionMerge.ts', 'mergeToolExecutionUpdate'],
+  ['src/features/chatMessages/transcript/liveMessageUpdates.ts', 'appendToolExecution'],
+  ['src/features/chatMessages/assistantTranscriptPresentation.ts', 'coalesceAssistantTranscript'],
+  ['src/features/tools/ToolExecutionTree.tsx', 'executionBranches'],
   ['src/features/tools/toolExecutionState.ts', 'toolActionTitle, selectToolActivityExecution, toolActivityStatus, compareToolExecutionOrder'],
 ].map(([file, names]) => `export { ${names} } from ${JSON.stringify(path.resolve(file))};`).join('\n'),
   globals: { console, AbortController, DOMException, TextEncoder, TextDecoder, structuredClone, setTimeout, clearTimeout, process: { env: { NODE_ENV: 'test' } } },
@@ -36,6 +39,27 @@ test('late or duplicated events cannot rewind state or replace a title', () => {
   row = api.mergeToolExecutionUpdate(row, api.toolLifecycle(event(2, 'tool_running')));
   assert.equal(row.state, 'failed');
   assert.equal(api.toolActionTitle(row, 'zh'), '核对产品资料');
+});
+
+test('late lifecycle events cannot blank an enriched receipt, in either delivery order', () => {
+  const append = (state, row) => api.appendToolExecution(state, 's', 'a', row);
+  const start = api.toolLifecycle(event(1, 'tool_running', 'Verify inputs'));
+  const returned = api.toolLifecycle(event(3, 'tool_returned'));
+  const full = { ...returned, output: 'full result', durationMs: 45,
+    metadata: { ...returned.metadata, nativeResult: { result: 1 } } };
+  const oldFailure = { ...api.toolLifecycle(event(2, 'tool_failed')), output: 'old error' };
+  for (const rows of [[returned, full, start], [full, returned, oldFailure], [full, oldFailure, returned]]) {
+    const state = [start, ...rows].reduce(append, {});
+    const [row] = state.s[0].toolExecutions;
+    assert.equal(row.state, 'completed');
+    assert.equal(row.output, 'full result');
+    assert.equal(row.durationMs, 45);
+    assert.equal(row.metadata.nativeResult.result, 1);
+    assert.equal(row.metadata.lifecycleSequence, 3);
+    assert.equal(row.sequence, 1, 'a lifecycle update keeps the original slot');
+  }
+  assert.equal(api.mergeToolExecutionUpdate(full, api.toolLifecycle(event(4, 'tool_failed'))).state,
+    'failed', 'a genuinely newer failure is still visible');
 });
 
 test('terminal outcomes remain distinct from returned lifecycle in full and compact history', () => {
@@ -138,4 +162,69 @@ test('JSON-encoded legacy locale titles follow language switching; malformed JSO
 test('opaque IDs never reorder calls with equal ordering facts', () => {
   const calls = ['job-9', 'job-10', 'job-11'].map(id => ({ ...api.toolLifecycle(event(1, 'tool_returned')), id }));
   assert.deepEqual(calls.sort(api.compareToolExecutionOrder).map(row => row.id), ['job-9', 'job-10', 'job-11']);
+});
+
+test('reloaded tool-only rounds sort by round before ordinal and respect explicit top-level calls', () => {
+  const call = (id, name = 'read_file') => ({ ...record.toolCall, id, name });
+  const first = [call('a'), call('batch', 'run_tools'), call('batch:child:10')];
+  const second = [call('later')];
+  const messages = [first, second].map((toolCalls, i) => ({
+    id: 'message-' + i, role: 'assistant', content: '', turnId: 't', metadata: { toolCalls },
+  }));
+  const history = (toolCall, round, ordinal) => api.runtimeHistoryToolExecution({ ...record, toolCall, round, ordinal });
+  const receipts = [history(second[0], 58, 0), history(call('batch:child:0'), 6, 1001),
+    ...first.map((toolCall, i) => history(toolCall, 6, i))];
+  const merged = api.coalesceAssistantTranscript(api.attachHistoryToolExecutions(messages, receipts));
+  assert.equal(merged.length, 1);
+  const branches = api.executionBranches(merged[0].toolExecutions.sort(api.compareToolExecutionOrder));
+  assert.deepEqual(Array.from(branches, b => b.root.id), ['a', 'batch', 'batch:child:10', 'later']);
+  assert.deepEqual(Array.from(branches[1].steps, step => step.id), ['batch:child:0']);
+});
+
+test('shuffled parallel batches keep their own ordered steps even with incomplete legacy rows', () => {
+  const row = (id, sequence, extra = {}) => ({
+    ...api.toolLifecycle(event(sequence, 'tool_returned', 'Same purpose')), id, ...extra,
+  });
+  const rows = [row('a', 1, { name: 'run_tools' }), row('b', 2, { name: 'run_tools' }),
+    row('direct'), row('orphan:child:0'), row('a:child:98', undefined, { assistantMessageId: 'elsewhere' }),
+    row('a:child:99', undefined, { turnId: 'other' })];
+  for (let i = 0; i < 32; i++) {
+    rows.push(row('a:child:' + i, i * 2 + 3), row('b:child:' + i, i * 2 + 4));
+  }
+  let seed = 12468;
+  for (let n = 0; n < 1000; n++) {
+    const shuffled = [...rows];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const j = seed % (i + 1);
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    const branches = api.executionBranches(shuffled.sort(api.compareToolExecutionOrder));
+    assert.equal(branches.length, 6);
+    const ids = Array.from(branches).flatMap(b => [b.root.id, ...b.steps.map(e => e.id)]);
+    assert.equal(ids.length, rows.length);
+    assert.equal(new Set(ids).size, rows.length);
+    for (const root of ['a', 'b']) {
+      assert.deepEqual(Array.from(branches.find(b => b.root.id === root).steps, e => e.id),
+        Array.from({ length: 32 }, (_, i) => root + ':child:' + i));
+    }
+  }
+});
+
+test('a late script step attaches to its issuing message across a cold history load', () => {
+  const message = (id, turnId, toolCalls = []) => ({ id, turnId, role: 'assistant', metadata: { toolCalls } });
+  const script = { id: 'batch', name: 'run_tools' };
+  const messages = [message('other', 'other', [script]), message('dispatch', 't', [script]), message('later', 't')];
+  const row = (id, name) => api.runtimeHistoryToolExecution({ ...record, toolCall: { ...record.toolCall, id, name } });
+  const step = row('batch:child:0', 'read_file');
+  const result = api.attachHistoryToolExecutions(messages, [step, row('batch', 'run_tools'), row('unrelated', 'read_file')]);
+  assert.equal(result[0].toolExecutions, undefined);
+  assert.equal(result[1].toolExecutions.length, 2);
+  assert.equal(result[1].toolExecutions[0].id, step.id);
+  assert.equal(result[2].toolExecutions[0].id, 'unrelated');
+  const direct = api.attachHistoryToolExecutions([messages[1], message('direct', 't', [{ id: step.id, name: step.name }])], [step]);
+  assert.equal(direct[1].toolExecutions[0].id, step.id, 'an explicit tool-call owner wins over an ID suffix');
+  const orphan = api.attachHistoryToolExecutions([messages[0], messages[2]], [step]);
+  assert.equal(orphan[0].toolExecutions, undefined, 'a matching ID in a different turn cannot adopt a step');
+  assert.equal(orphan[1].toolExecutions[0].id, step.id, 'unmatched receipts stay accessible');
 });

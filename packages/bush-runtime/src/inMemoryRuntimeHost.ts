@@ -35,6 +35,8 @@ import { REALTIME_TASK_SUMMARY_COMMAND, realtimeTaskSummaryRequestSchema } from 
 import { summarizeRealtimeTask } from './realtimeTaskSummary.js';
 import { RealtimeAgentDispatcher } from './realtimeAgent.js';
 import { collectUnreferencedCache, sessionCacheKeys, blobCacheEntries, memoryCacheEntry } from './cacheMaintenance.js';
+import { SESSION_TRASH_COMMAND, sessionTrashRequestSchema } from '@cardbush/bush-protocol';
+import { SessionTrash } from './sessionTrash.js';
 import { RuntimeUiError } from './runtimeUiError.js';
 import { validateSourceMemoLinks } from "./sourceMemo.js";
 import { hasPendingUserSummary, registerIndividuationTools } from './individuationTools.js';
@@ -349,6 +351,8 @@ export interface InMemoryRuntimeHostOptions {
   additionalFeatures?: string[];
   environmentSources?: Record<string, EnvironmentSource>;
   dataRoot?: string;
+  /** Remove host-owned companion data on unattended expiry. Retried if cleanup fails. */
+  onSessionExpired?: (sessionId: string) => void | Promise<void>;
 }
 
 export interface RuntimeHostStreamRequest {
@@ -491,6 +495,8 @@ export class InMemoryRuntimeHost {
   });
   #activeAppCommands = 0;
 
+  readonly #trash: SessionTrash;
+  readonly #onSessionExpired: InMemoryRuntimeHostOptions['onSessionExpired'];
   readonly #workspaceRedo: WorkspaceRedoStore;
 
   constructor(options: InMemoryRuntimeHostOptions) {
@@ -509,6 +515,8 @@ export class InMemoryRuntimeHost {
     }, this.#agentExecutions);
     this.#remoteWorkspace = options.remoteWorkspace;
     this.#remoteAgents = options.remoteAgents;
+    this.#trash = new SessionTrash(options.dataRoot);
+    this.#onSessionExpired = options.onSessionExpired;
     this.#workspaceRedo = new WorkspaceRedoStore(options.dataRoot ? join(options.dataRoot, 'workspace-redo') : undefined);
     this.#provider = options.provider;
     this.#preferPreparedToolHandoffs = options.preferPreparedToolHandoffs === true;
@@ -1173,6 +1181,7 @@ export class InMemoryRuntimeHost {
         EXTRACT_RUNTIME_SESSION_COMMAND,
         FORK_RUNTIME_SESSION_COMMAND,
         DELETE_RUNTIME_SESSION_COMMAND,
+        SESSION_TRASH_COMMAND,
         CLEAR_RUNTIME_SESSIONS_COMMAND,
         COLLECT_RUNTIME_CACHE_COMMAND,
         LIST_RUNTIME_SESSIONS_COMMAND,
@@ -1497,9 +1506,10 @@ export class InMemoryRuntimeHost {
       case LIST_RUNTIME_USER_PROMPTS_COMMAND:
         return this.#sessions.listUserPrompts(runtimeUserPromptsRequestSchema.parse(command.payload));
       case LIST_RUNTIME_SESSION_SUMMARIES_COMMAND:
-        return this.#sessions.listSummaries(signal);
+        return (await this.#sessions.listSummaries(signal)).filter(item => !this.#trash.has(item.sessionId));
       case GET_RUNTIME_SESSION_HISTORY_COMMAND: {
         const input = sessionHistoryRequestSchema.parse(command.payload);
+        if (this.#trash.has(input.sessionId)) return null;
         const page = await this.#sessions.historyPage(input, signal);
         if (!page) return null;
         signal?.throwIfAborted();
@@ -1519,6 +1529,7 @@ export class InMemoryRuntimeHost {
       }
       case GET_RUNTIME_SESSION_COMMAND: {
         const input = runtimeSessionReadRequestSchema.parse(command.payload);
+        if (this.#trash.has(input.sessionId)) return null;
         if (input.webHistory) return this.#sessions.webHistoryPage(input.sessionId, input.webHistory);
         const snapshot = this.#sessions.snapshot(input.sessionId);
         // Read history and the live checkpoint synchronously, before yielding to
@@ -1535,12 +1546,15 @@ export class InMemoryRuntimeHost {
       }
       case EXTRACT_RUNTIME_SESSION_COMMAND: {
         const input = sessionExtractionRequestSchema.parse(command.payload);
+        this.#trash.assertAvailable(input.sessionId);
         const snapshot = this.#sessions.snapshot(input.sessionId);
         if (!snapshot) throw new Error('会话不存在。');
         return extractSessionSource(snapshot, input.keys);
       }
       case FORK_RUNTIME_SESSION_COMMAND: {
         const input = forkRuntimeSessionRequestSchema.parse(command.payload);
+        this.#trash.assertAvailable(input.sessionId);
+        this.#trash.assertAvailable(input.sourceSessionId);
         const snapshot = this.#sessions.fork(input.sourceSessionId, input.sessionId);
         try {
           this.#toolExecutions.fork(input.sourceSessionId, input.sessionId, new Set(snapshot.turns.map(turn => turn.turnId)));
@@ -1549,6 +1563,7 @@ export class InMemoryRuntimeHost {
       }
       case CREATE_RUNTIME_SESSION_COMMAND: {
         const input = createRuntimeSessionRequestSchema.parse(command.payload);
+        this.#trash.assertAvailable(input.sessionId);
         const existing = this.#sessions.snapshot(input.sessionId);
         if (existing) return existing;
         if (!input.workspace) return this.#sessions.create(input.sessionId, input.metadata);
@@ -1591,9 +1606,35 @@ export class InMemoryRuntimeHost {
           return workspace;
         });
       }
+      case SESSION_TRASH_COMMAND: {
+        const request = sessionTrashRequestSchema.parse(command.payload);
+        if (request.action === 'list') return this.#trash.list(await this.#sessions.listSummaries(signal));
+        const { sessionId } = request;
+        return this.#withCacheMaintenance(async () => {
+          const session = this.#sessions.snapshot(sessionId);
+          if (!session || sessionId === PERSONAL_ASSISTANT_SESSION || sessionId === FRIENDS_SESSION ||
+              session.metadata?.agentRole === 'child' || session.metadata?.hidden === true) {
+            throw new RuntimeUiError('sessionTrash.stale');
+          }
+          if (request.action === 'move') {
+            await this.#assertSessionDeletable(sessionId);
+            this.#trash.move(session);
+          } else {
+            this.#trash.verify(session, request.ticket);
+            if (request.action === 'restore') this.#trash.forget(sessionId);
+            else {
+              await this.#assertSessionDeletable(sessionId);
+              await this.#deleteSession(sessionId);
+              this.#cache.schedule();
+            }
+          }
+          return { sessionId, action: request.action };
+        }, { sessionId, signal });
+      }
       case DELETE_RUNTIME_SESSION_COMMAND: {
         const identity = runtimeSessionIdentitySchema.parse(command.payload);
         return this.#withCacheMaintenance(async () => {
+          this.#trash.assertAvailable(identity.sessionId);
           await this.#assertSessionDeletable(identity.sessionId);
           const deleted = await this.#deleteSession(identity.sessionId);
           if (deleted) this.#cache.schedule();
@@ -1618,9 +1659,10 @@ export class InMemoryRuntimeHost {
         });
       case LIST_RUNTIME_SESSIONS_COMMAND:
         runtimeSessionListRequestSchema.parse(command.payload);
-        return this.#sessions.list();
+        return this.#sessions.list().filter(item => !this.#trash.has(item.sessionId));
       case SWITCH_RUNTIME_WORKSPACE_COMMAND: {
         const input = workspaceSwitchSchema.parse(command.payload);
+        this.#trash.assertAvailable(input.sessionId);
         const lifetime = signal ? AbortSignal.any([signal, this.#shutdown.signal]) : this.#shutdown.signal;
         return this.#withWorkspaceSwitch(input.sessionId, lifetime, async () => {
           const current = this.#sessions.snapshot(input.sessionId);
@@ -1658,6 +1700,7 @@ export class InMemoryRuntimeHost {
       }
       case UPDATE_RUNTIME_SESSION_METADATA_COMMAND: {
         const input = updateRuntimeSessionMetadataRequestSchema.parse(command.payload);
+        this.#trash.assertAvailable(input.sessionId);
         if (this.#admissions.switching === input.sessionId) throw new RuntimeUiError('workspace.busy.metadata');
         const workspace = await this.#taskWorkspaces?.descriptor(input.sessionId);
         if (this.#admissions.switching === input.sessionId) throw new RuntimeUiError('workspace.busy.metadata');
@@ -5089,6 +5132,7 @@ export class InMemoryRuntimeHost {
       await this.#cache.active;
     }
     if (this.#shuttingDown) throw new Error("Runtime is shutting down.");
+    this.#trash.assertAvailable(sessionId);
     return this.#admissions.runTurn(sessionId, operation);
   }
 
@@ -5153,7 +5197,9 @@ export class InMemoryRuntimeHost {
     await this.#mcpApps.closeSession(sessionId);
     await this.#automation?.sessionDeleted(sessionId);
     this.#recovery.discardSession(sessionId);
-    return this.#sessions.delete(sessionId);
+    const deleted = this.#sessions.delete(sessionId);
+    this.#trash.forget(sessionId);
+    return deleted;
   }
 
   async #collectCacheAfterDeletion() {
@@ -5164,6 +5210,23 @@ export class InMemoryRuntimeHost {
   async #collectCaches(signal?: AbortSignal) {
     signal?.throwIfAborted();
     const retention = await this.#eventLog.maintain(signal);
+    // Same exclusive maintenance lease as restore/purge. An expired entry is
+    // already inaccessible even when the app was asleep or cleanup was deferred.
+    for (const item of this.#trash.expired()) {
+      signal?.throwIfAborted();
+      const session = this.#sessions.snapshot(item.sessionId);
+      if (session?.createdAt !== item.createdAt) {
+        this.#trash.forget(item.sessionId);
+        continue;
+      }
+      try {
+        await this.#assertSessionDeletable(item.sessionId);
+        await this.#onSessionExpired?.(item.sessionId);
+        await this.#deleteSession(item.sessionId);
+      } catch (error) {
+        retention.errors.push(error instanceof Error ? error.message : String(error));
+      }
+    }
     const sessions = this.#sessions.list();
     const children = sessions.filter(session => session.metadata?.agentRole === 'child' && typeof session.metadata.parentSessionId === 'string' && session.metadata.parentSessionId !== session.sessionId);
     const childIds = new Set(children.map(session => session.sessionId));

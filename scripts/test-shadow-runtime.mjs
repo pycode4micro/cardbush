@@ -1,3 +1,5 @@
+import { loadChatTranscript } from './helpers/load-chat-transcript.mjs';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -18,10 +20,9 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/backend/runtimeSessio
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { module: projectionModule, exports: projectionModule.exports,
   require: name => name === '@cardbush/bush-protocol' ? protocol : require(name) });
-const associationModule = { exports: {} };
-vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/backend/historyToolAssociation.ts', 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText, { module: associationModule, exports: associationModule.exports });
+const associationModule = await loadChatTranscript({
+  source: `export * from ${JSON.stringify(path.resolve('src/backend/historyToolAssociation.ts'))};`,
+});
 
 function fixture({ legacyRuntime = false } = {}) {
   const requests = [], executed = [], hooks = [], sessions = new Map();
@@ -75,7 +76,7 @@ function fixture({ legacyRuntime = false } = {}) {
     '../features/settings/individuation': { readIndividuation: () => undefined },
     './runtimeMessageVisibility': { isInternalRuntimeMessage: protocol.isInternalSessionMessage },
     './runtimeSessionMessageProjection': projectionModule.exports,
-    './historyToolAssociation': associationModule.exports,
+    './historyToolAssociation': associationModule,
     './runtimeHistoryToolExecution': { runtimeHistoryToolExecution: record => ({ id: record.toolCall.id, turnId: record.turnId, name: record.toolCall.name, state: 'completed' }) },
     '../runtime-client/ElectronRuntimeSession': { createDesktopRuntimeSession: () => ({ client, dispose() {} }) },
     './runtimeChat': { resolveProductModel: async () => ({ model: 'fixture' }) },

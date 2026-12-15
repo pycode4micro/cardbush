@@ -523,7 +523,7 @@ export class AgentService {
       this.#mutations = result.catch(() => undefined); return result;
     }
     const serialized = ['devices.command', 'web.configure', 'configuration.sync', 'product.command', 'conversation.catalog', 'instructions.get', 'instructions.save', 'plugins.install', 'plugins.uninstall', 'plugins.connections.save', 'plugins.configure', 'mcp.configure', 'mcp.remove', 'mcp.reconnect', 'files.upload', 'files.pasted-text', 'delegation.prepare', 'delegation.submit', 'chat.send', 'chat.queue', 'chat.stop', 'sessions.create', 'sessions.rename', 'sessions.update', 'sessions.fork', 'sessions.delete', 'sessions.bind', 'projects.save', 'projects.remove', 'projects.default'];
-    const workspaceMutation = operation === 'runtime.command' && /(?:revert|restore|update)_workspace|delete_session|clear_sessions|switch_workspace/.test(String((input as { kind?: string })?.kind));
+    const workspaceMutation = operation === 'runtime.command' && /(?:revert|restore|update)_workspace|delete_session|session_trash|clear_sessions|switch_workspace/.test(String((input as { kind?: string })?.kind));
     if (!serialized.includes(operation) && !workspaceMutation) return this.#call(operation, input, readSignal);
     const result = this.#mutations.then(() => this.#call(operation, input));
     this.#mutations = result.catch(() => undefined); return result;
@@ -945,7 +945,7 @@ export class AgentService {
         if (kind === 'runtime.answer_permission') return this.#command(kind, { ...runtimePermissionAnswerSchema.parse(data.payload), answeredBy: 'user' });
         // Execution always enters the service queue, not a transport-owned promise.
         if (/^runtime\.(run_|resume_|shutdown|observe_agent|upsert_provider|remove_provider|apply_mcp|prepare_plugin)/.test(kind)) throw new Error('Use the Agent service operation for this command.');
-        if (kind === 'runtime.delete_session') this.#idle(id.parse((data.payload as Record<string, unknown>)?.sessionId));
+        if (kind === 'runtime.delete_session' || (kind === 'runtime.session_trash' && (data.payload as Record<string, unknown>)?.action !== 'list')) this.#idle(id.parse((data.payload as Record<string, unknown>)?.sessionId));
         else if (/clear_sessions|switch_workspace|collect_cache|(?:revert|restore|update)_workspace/.test(kind)) this.#idle();
         if (kind === 'runtime.get_session_history') {
           const value = await this.#command(kind, data.payload ?? {});
@@ -954,7 +954,9 @@ export class AgentService {
           return { ...page, summary, snapshot: { ...page.snapshot, metadata: summary.metadata } };
         }
         const result = await this.#command(kind, data.payload ?? {});
-        if (kind === 'runtime.delete_session' || kind === 'runtime.clear_sessions') {
+        if (kind === 'runtime.session_trash' && (data.payload as Record<string, unknown>)?.action === 'purge') {
+          await this.#pruneSessionHistory(id.parse((data.payload as Record<string, unknown>).sessionId));
+        } else if (kind === 'runtime.delete_session' || kind === 'runtime.clear_sessions') {
           await this.#pruneSessionHistory(kind === 'runtime.delete_session' ? id.parse((data.payload as Record<string, unknown>)?.sessionId) : undefined);
         }
         return result;

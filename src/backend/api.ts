@@ -2,7 +2,7 @@ import { isDefaultConversationTitle } from '@cardbush/platform/i18n';
 import { uiText } from '../i18n';
 import { readUserPrompt, type PromptContext } from '@cardbush/bush-protocol';
 import { runtimeHistoryToolExecution } from './runtimeHistoryToolExecution';
-import { GET_RUNTIME_SESSION_HISTORY_COMMAND, SESSION_HISTORY_PAGE_SIZE, summarizeSession,
+import { GET_RUNTIME_SESSION_HISTORY_COMMAND, SESSION_HISTORY_PAGE_SIZE, SESSION_TRASH_COMMAND, trashedSessionsSchema, summarizeSession,
   type SessionSummary, type SessionHistoryCursor, type SessionHistoryPage } from '@cardbush/bush-protocol';
 export { runtimeHistoryToolExecution } from './runtimeHistoryToolExecution';
 import { sourcePreferenceText } from '@cardbush/bush-product-agent';
@@ -1608,11 +1608,36 @@ export async function updateConversation({
   }
 }
 
-export async function deleteConversationApi(sessionId: string) {
+export async function fetchTrashedConversations() {
+  const runtime = createDesktopRuntimeSession();
+  try {
+    const items = await runtime.client.command({ kind: SESSION_TRASH_COMMAND, payload: { action: 'list' } },
+      value => trashedSessionsSchema.parse(value));
+    return items.map(({ summary, ...receipt }) => ({ ...runtimeConversation(summary), ...receipt }));
+  } finally { runtime.dispose(); }
+}
+
+export type TrashedConversation = Awaited<ReturnType<typeof fetchTrashedConversations>>[number];
+
+export async function changeConversationTrash(request: { action: 'move'; sessionId: string } |
+  { action: 'restore' | 'purge'; sessionId: string; ticket: string }, runtimeOverride?: ConversationRuntime) {
+  const runtime = conversationRuntime(runtimeOverride);
+  try {
+    await runtime.client.command({ kind: SESSION_TRASH_COMMAND, payload: request }, value => {
+      const result = value as Record<string, unknown> | null;
+      if (result?.action !== request.action || result.sessionId !== request.sessionId) throw new Error(uiText()('sessionTrash.failed'));
+    });
+    if (request.action === 'purge') await window.cardbushDesktop?.voice?.realtime?.forgetHistory(request.sessionId);
+    return true;
+  } finally { runtime.dispose(); }
+}
+
+export async function deleteConversationApi(sessionId: string, mode: 'trash' | 'permanent') {
   const normalized = sessionId.trim();
   if (!normalized) {
     return false;
   }
+  if (mode !== 'permanent') return changeConversationTrash({ action: 'move', sessionId: normalized });
   const runtime = createDesktopRuntimeSession();
   try {
     const deleted=(await runtime.client.deleteSession(normalized)).deleted;

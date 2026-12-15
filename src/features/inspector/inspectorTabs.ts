@@ -34,6 +34,11 @@ export type InspectorConversationTab = { id: string; kind: 'conversation'; title
 export type InspectorTab = InspectorResourceTab | InspectorReviewTab | InspectorShadowTab
   | InspectorHistoryTab | InspectorSubagentTab | InspectorTeamRunTab | InspectorDefinitionTab | InspectorConversationTab | { id: string; kind: 'widgets' };
 
+/** Tabs with their own conversation never route input to the covered parent. */
+export function inspectorTabOwnsComposer(tab: InspectorTab | null) {
+  return tab?.kind === 'subagent' || tab?.kind === 'conversation' || tab?.kind === 'shadow';
+}
+
 export function workSummaryInspectorTab(detail: WorkSummaryInspectorDetail, language: AppLanguage): InspectorHistoryTab | InspectorSubagentTab | InspectorTeamRunTab | InspectorDefinitionTab {
   if (detail.kind === 'team-run') return {
     id: 'team-run:' + JSON.stringify([detail.sessionId, detail.runId]), kind: 'team-run', detail, title: detail.title,

@@ -48,6 +48,9 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
   })()`);
   assert.ok(point, 'the title itself is part of the summary trigger');
   win.webContents.sendInputEvent({ type: 'mouseMove', ...point });
+  await pause(400);
+  assert.equal(await read("!!document.querySelector('.conversation-summary-popup')"), false, 'hovering never opens the task manager');
+  await click(summary);
   await visible('.summary-thread-list button');
   await visible('.summary-graph button');
   await pause(300);
@@ -93,6 +96,41 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
   await visible('.right-inspector-tab-page.active .subagent-conversation');
   for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Escape' });
   await checkReturn();
+  const contextClick = selector => read(`document.querySelector('${selector}').dispatchEvent(
+    new MouseEvent('contextmenu',{clientX:innerWidth-4,clientY:innerHeight-4,bubbles:true,cancelable:true}))`);
+  const inputAction = '[data-sidebar-menu-item="inspector-input"]';
+  // A Team run has no composer of its own. Its menu addresses the covered parent.
+  await click(summary);
+  await click('.summary-graph button:nth-of-type(2)');
+  await visible('.right-inspector-tab-page.active .team-flow-run-caption');
+  await pause(350);
+  await contextClick('.right-inspector-tab-page.active .team-flow-run-caption');
+  await visible(inputAction);
+  assert.equal(await read(`document.querySelector('${inputAction}').textContent`), require('../../src/i18n/locales/zh.json').messages['inspectorCoverControls.input']);
+  fs.writeFileSync(path.join(root, 'task-input-menu.png'), (await win.webContents.capturePage()).toPNG());
+  assert.ok(await read(`(() => {const r=document.querySelector('${inputAction}').getBoundingClientRect();return r.right<=innerWidth && r.bottom<=innerHeight;})()`));
+  await click(inputAction);
+  await visible('.inspector-quick-input textarea');
+  assert.equal(await read("document.querySelector('.inspector-quick-input textarea').value"), '未发出的草稿', 'input targets the original parent');
+  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Escape' });
+  await wait(() => read("!document.querySelector('.inspector-quick-input')"), 'Escape closes only quick input');
+  await visible('.right-inspector-tab-page.active .team-flow-run-caption');
+  await click('[data-inspector-tab-id^=subagent] .right-inspector-tab-select');
+  const child = '.right-inspector-tab-page.active .subagent-conversation';
+  await visible(child+' .composer-stack textarea');
+  for (const selector of [child+' .subagent-conversation-heading', child+' .message-list', '.right-inspector-toolbar']) {
+    await contextClick(selector);
+    await pause(80);
+    assert.equal(await read(`!!document.querySelector('${inputAction}, .inspector-quick-input, .inspector-cover-capsule')`), false,
+      'a child with its own composer never offers a second input on '+selector);
+  }
+  assert.equal(await read(`document.querySelector('${child} .composer-stack textarea').value`), '', 'the child never adopts the parent draft');
+  fs.writeFileSync(path.join(root, 'child-input.png'), (await win.webContents.capturePage()).toPNG());
+  await click('.conversation-return-tab button');
+  await wait(() => read("!document.querySelector('.main-stage').inert"), 'conversation restored after quick input');
+  await pause(450);
+  assert.equal(await read(`document.querySelector('${panel} .composer-surface textarea').value`), '未发出的草稿');
+  assert.ok(await read(`taskParent===document.querySelector('${selector}') && Math.abs(taskParent.scrollTop-${before})<3`));
   console.log('Task workspace passed:', panel, 'draft, reading position, live update, task reuse, Team selection and return.');
 }
 

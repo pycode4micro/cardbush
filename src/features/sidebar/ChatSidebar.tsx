@@ -3,7 +3,7 @@ import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import { SidebarNavRow } from './SidebarNavRow';
 import { ProfileMenu } from '../profile/ProfileMenu';
 import { SidebarApplications } from './SidebarApplications';
-import { recentVisibleConversations, setConversationsArchived, useConversationArchives } from './conversationArchives';
+import { recentVisibleConversations } from './recentConversations';
 import { showUiError } from '../../shared/showUiError';
 import { ConversationExtractionContext, CONVERSATION_DRAG_TYPE, ExtractionMenuIcon } from '../chat/ConversationExtraction';
 import { useContext } from 'react';
@@ -97,7 +97,6 @@ export type ProjectAction =
   | 'archive'
   | 'remove';
 
-const pinnedConversationStorageKey = 'cardbush_pinned_conversation_ids';
 const conversationReadStateStorageKey = 'cardbush_conversation_read_state_v1';
 
 type ConversationReadReceipt = {
@@ -148,34 +147,16 @@ function conversationReadReceipt(
   };
 }
 
-function readPinnedConversationIds() {
-  try {
-    const value = JSON.parse(window.localStorage.getItem(pinnedConversationStorageKey) ?? '[]');
-    return new Set(
-      Array.isArray(value)
-        ? value.map((item) => String(item ?? '').trim()).filter(Boolean)
-        : [],
-    );
-  } catch {
-    return new Set<string>();
-  }
-}
-
 type ConversationMenuOptions = {
   changeCount: number;
-  pinned: boolean;
   unread: boolean;
-  onTogglePin: () => void;
   onToggleRead: () => void;
   onOpenChanges?: () => void;
   onRename: () => void;
-  onArchive: () => void;
   onDelete: () => void;
 };
 
 import { useSidebarContextMenu, type SidebarContextMenuItem, type SidebarMenuEvent } from './SidebarContextMenu';
-
-const inlineRecentPageSize = 6;
 
 export const ChatSidebar = memo(function ChatSidebar({
   language,
@@ -239,16 +220,11 @@ export const ChatSidebar = memo(function ChatSidebar({
     });
   });
   const searchLabel = uiText(language)('conversationSearchDialog.searchChats');
-  const archivedConversationIds = useConversationArchives();
   const { menu, openContextMenu, closeMenus } = useSidebarContextMenu();
   const extraction = useContext(ConversationExtractionContext);
   const shortcuts = useKeyboardShortcuts();
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(
     () => new Set(),
-  );
-  const [sidebarLimit, setSidebarLimit] = useState(inlineRecentPageSize);
-  const [pinnedConversationIds, setPinnedConversationIds] = useState<Set<string>>(
-    readPinnedConversationIds,
   );
   const [conversationReadState, setConversationReadState] = useState<ConversationReadState>(
     readConversationReadState,
@@ -304,16 +280,12 @@ export const ChatSidebar = memo(function ChatSidebar({
     [projectItems],
   );
   const visibleConversations = useMemo(
-    () => recentVisibleConversations(conversationItems, archivedConversationIds),
-    [archivedConversationIds, conversationItems],
+    () => recentVisibleConversations(conversationItems),
+    [conversationItems],
   );
   const pinnedProjects = useMemo(
     () => visibleProjects.filter((project) => project.pinned),
     [visibleProjects],
-  );
-  const pinnedConversations = useMemo(
-    () => visibleConversations.filter((conversation) => pinnedConversationIds.has(conversation.id)),
-    [pinnedConversationIds, visibleConversations],
   );
   const unreadConversationIds = useMemo(() => {
     if (!conversationReadState.initialized) return new Set<string>();
@@ -416,31 +388,6 @@ export const ChatSidebar = memo(function ChatSidebar({
     );
   }, [activeConversationId, visibleConversations, visibleProjects]);
 
-  useEffect(() => {
-    window.localStorage.setItem(
-      pinnedConversationStorageKey,
-      JSON.stringify([...pinnedConversationIds]),
-    );
-  }, [pinnedConversationIds]);
-
-  const toggleConversationPin = useCallback((conversationId: string) => {
-    setPinnedConversationIds((current) => {
-      const next = new Set(current);
-      if (next.has(conversationId)) next.delete(conversationId);
-      else next.add(conversationId);
-      return next;
-    });
-  }, []);
-
-  function toggleConversationArchive(conversationId: string) {
-    closeMenus();
-    try {
-      setConversationsArchived([conversationId], !archivedConversationIds.has(conversationId));
-    } catch (error) {
-      void showUiError(uiText(language)('chatSidebar.archiveFailed'), String(error));
-    }
-  }
-
   function toggleProject(projectId: string) {
     setExpandedProjectIds((current) => {
       const next = new Set(current);
@@ -524,14 +471,6 @@ export const ChatSidebar = memo(function ChatSidebar({
         onClick: () => open(conversation.id),
       },
       {
-        key: 'pin',
-        icon: options.pinned ? <PinOff/> : <Pin/>,
-        label: options.pinned
-          ? uiText(language)('chatSidebar.unpinChat')
-          : uiText(language)('chatSidebar.pinChat'),
-        onClick: options.onTogglePin,
-      },
-      {
         key: options.unread ? 'mark-read' : 'mark-unread',
         icon: options.unread ? <MailOpen size={15} /> : <Mail size={15} />,
         label: options.unread
@@ -585,13 +524,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         onClick: () => void copyText(conversation.id),
       },
       {
-        key: 'archive',
         separatorBefore: true,
-        icon: <Archive size={15} />,
-        label: uiText(language)('chatSidebar.archiveChat'),
-        onClick: options.onArchive,
-      },
-      {
         key: 'delete',
         icon: <Trash2 size={15} />,
         label: uiText(language)('chatSidebar.deleteChat'),
@@ -614,8 +547,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       <ProjectBlock
         key={project.id}
         project={project}
-        conversations={surface === 'navigation' ? projectConversations.filter(item => !pinnedConversationIds.has(item.id)) : projectConversations}
-        previewConversations={projectConversations}
+        conversations={projectConversations}
         surface={surface}
         activeConversationId={activeConversationId}
         runningConversationIds={runningConversationIds}
@@ -633,7 +565,6 @@ export const ChatSidebar = memo(function ChatSidebar({
         }}
         onRenameProject={title => onRenameProject(project, title)}
         onConversationChange={open}
-        onConversationArchive={toggleConversationArchive}
         onDeleteConversation={onDeleteConversation}
         onRenameConversation={onRenameConversation}
         onConversationContextMenu={(event, conversation, options) =>
@@ -643,8 +574,6 @@ export const ChatSidebar = memo(function ChatSidebar({
             conversationMenuItems(conversation, options, open),
           )
         }
-        pinnedConversationIds={pinnedConversationIds}
-        onToggleConversationPin={toggleConversationPin}
         onToggleConversationRead={(conversationId) =>
           setConversationUnread(conversationId, !unreadConversationIds.has(conversationId))
         }
@@ -667,14 +596,11 @@ export const ChatSidebar = memo(function ChatSidebar({
         running={runningConversationIds?.has(conversation.id) ?? false}
         attention={attentionByConversation?.[conversation.id]}
         unread={unreadConversationIds.has(conversation.id)}
-        pinned={pinnedConversationIds.has(conversation.id)}
         language={language}
         projectLabel={project?.title}
-        onTogglePin={() => toggleConversationPin(conversation.id)}
         onToggleRead={() =>
           setConversationUnread(conversation.id, !unreadConversationIds.has(conversation.id))
         }
-        onArchive={() => toggleConversationArchive(conversation.id)}
         onDelete={() => onDeleteConversation(conversation.id)}
         changeReports={changeReportsByConversation[conversation.id] ?? []}
         onOpenChanges={() => onOpenConversationChanges(conversation.id)}
@@ -697,14 +623,13 @@ export const ChatSidebar = memo(function ChatSidebar({
   function renderSessions() {
     const expandedProjects = visibleProjects.filter(project => expandedProjectIds.has(project.id));
     const unpinnedProjects = visibleProjects.filter(project => !project.pinned);
-    const recentConversations = visibleConversations.filter(item => !pinnedConversationIds.has(item.id) && !expandedProjects.some(project =>
+    const recentConversations = visibleConversations.filter(item => !expandedProjects.some(project =>
       conversationMatchesScope(item, { mode: 'project', projectId: project.id, projectDir: project.rootPath })));
     const t = uiText(language);
     return <div className="recent-session-rows" onDragStart={trackDrag} onDragEnd={endDrag}>
-      {(pinnedProjects.length > 0 || pinnedConversations.length > 0) && <section data-recent-group="pinned">
+      {pinnedProjects.length > 0 && <section data-recent-group="pinned">
         <h3>{t('chatSidebar.pinned')}</h3>
         {pinnedProjects.map(project => renderProjectBlock(project, 'navigation'))}
-        {pinnedConversations.map(renderConversation)}
       </section>}
       {unpinnedProjects.length > 0 && <section data-recent-group="projects">
         <h3>{t('archivedItemsPanel.projects')}</h3>
@@ -712,8 +637,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       </section>}
       <section data-workspace-drop="recent" className={workspaceDropTarget === 'recent' ? 'workspace-drop-active' : undefined} {...workspaceDropHandlers(null)}>
         {recentConversations.length > 0 && <h3>{t('recentBar.sessions')}</h3>}
-        {recentConversations.slice(0, sidebarLimit).map(renderConversation)}
-        {recentConversations.length > sidebarLimit && <button className="recent-turn-more" type="button" onClick={() => setSidebarLimit(value => value + inlineRecentPageSize)}>{t('recentBar.moreChats')}</button>}
+        {recentConversations.map(renderConversation)}
       </section>
     </div>;
   }
@@ -759,7 +683,6 @@ export const ChatSidebar = memo(function ChatSidebar({
 function ProjectBlock({
   project,
   conversations: projectConversations,
-  previewConversations,
   surface,
   activeConversationId,
   runningConversationIds,
@@ -772,19 +695,15 @@ function ProjectBlock({
   onProjectAction,
   onRenameProject,
   onConversationChange,
-  onConversationArchive,
   onDeleteConversation,
   onRenameConversation,
   onConversationContextMenu,
-  pinnedConversationIds,
-  onToggleConversationPin,
   onToggleConversationRead,
   changeReportsByConversation,
   onOpenConversationChanges,
 }: {
   project: ProjectItem;
   conversations: ConversationSummary[];
-  previewConversations: ConversationSummary[];
   surface: 'navigation' | 'projects';
   activeConversationId: string;
   runningConversationIds?: Set<string>;
@@ -797,7 +716,6 @@ function ProjectBlock({
   onProjectAction: (action: ProjectAction) => void;
   onRenameProject: (title: string) => Promise<string | null>;
   onConversationChange: (id: string) => void;
-  onConversationArchive: (conversationId: string) => void;
   onDeleteConversation: (conversationId: string) => void;
   onRenameConversation: (conversationId: string, title: string) => Promise<boolean>;
   onConversationContextMenu: (
@@ -805,8 +723,6 @@ function ProjectBlock({
     conversation: ConversationSummary,
     options: ConversationMenuOptions,
   ) => void;
-  pinnedConversationIds: ReadonlySet<string>;
-  onToggleConversationPin: (conversationId: string) => void;
   onToggleConversationRead: (conversationId: string) => void;
   changeReportsByConversation: Record<string, ConversationChangeReport[]>;
   onOpenConversationChanges: (conversationId: string) => void;
@@ -878,7 +794,7 @@ function ProjectBlock({
           <Archive size={15} />
         </button>
       </div>
-      {hoverPreview.anchor && <ProjectHoverPreview surface={surface} preview={hoverPreview} project={project} conversations={previewConversations}
+      {hoverPreview.anchor && <ProjectHoverPreview surface={surface} preview={hoverPreview} project={project} conversations={projectConversations}
         language={language} activeConversationId={activeConversationId} runningConversationIds={runningConversationIds}
         attentionByConversation={attentionByConversation} onRename={onRenameProject} onConversationChange={id => {
           if (unreadConversationIds.has(id)) onToggleConversationRead(id);
@@ -895,11 +811,8 @@ function ProjectBlock({
           nested
           showHoverPreview={surface === 'navigation'}
           projectLabel={project.title}
-          pinned={pinnedConversationIds.has(conversation.id)}
           language={language}
-          onTogglePin={() => onToggleConversationPin(conversation.id)}
           onToggleRead={() => onToggleConversationRead(conversation.id)}
-          onArchive={() => onConversationArchive(conversation.id)}
           onDelete={() => onDeleteConversation(conversation.id)}
           changeReports={changeReportsByConversation[conversation.id] ?? []}
           onOpenChanges={() => onOpenConversationChanges(conversation.id)}
@@ -927,15 +840,11 @@ function ConversationRow({
   unread,
   nested,
   remote = false,
-  quickActionsAvailable = true,
   showHoverPreview = true,
   projectLabel,
   hostLabel,
-  pinned,
   language,
-  onTogglePin,
   onToggleRead,
-  onArchive,
   onDelete,
   changeReports,
   onOpenChanges,
@@ -950,15 +859,11 @@ function ConversationRow({
   unread: boolean;
   nested?: boolean;
   remote?: boolean;
-  quickActionsAvailable?: boolean;
   showHoverPreview?: boolean;
   projectLabel?: string;
   hostLabel?: string;
-  pinned: boolean;
   language: AppLanguage;
-  onTogglePin: () => void;
   onToggleRead: () => void;
-  onArchive: () => void;
   onDelete: () => void;
   changeReports?: ConversationChangeReport[];
   onOpenChanges?: () => void;
@@ -1018,19 +923,16 @@ function ConversationRow({
 
   const menuOptions: ConversationMenuOptions = {
     changeCount,
-    pinned,
     unread,
-    onTogglePin,
     onToggleRead,
     onOpenChanges,
     onRename: beginRename,
-    onArchive,
     onDelete,
   };
   return (<>
     <div
       {...(showHoverPreview ? hoverPreview.triggerProps : undefined)}
-      className={`conversation-row ${nested ? 'nested' : ''} ${active ? 'active' : ''} ${running ? 'running' : ''} ${unread ? 'unread' : ''}${remote ? ' remote-conversation' : ''}${quickActionsAvailable ? '' : ' without-quick-actions'}`}
+      className={`conversation-row ${nested ? 'nested' : ''} ${active ? 'active' : ''} ${running ? 'running' : ''} ${unread ? 'unread' : ''}${remote ? ' remote-conversation' : ''}`}
       data-conversation-id={conversation.id}
       draggable={!remote && !editingTitle}
       onDragStart={event => { hoverPreview.close(); event.dataTransfer.effectAllowed = 'copyMove'; event.dataTransfer.setData(CONVERSATION_DRAG_TYPE, conversation.id); }}
@@ -1144,39 +1046,6 @@ function ConversationRow({
               : <CircleAlert size={15} />}
         </span>
       )}
-      {quickActionsAvailable && !editingTitle && <button
-        className={`conversation-pin${pinned ? ' is-pinned' : ''}`}
-        type="button"
-        aria-label={pinned
-          ? uiText(language)('chatSidebar.unpinChat_3999855')
-          : uiText(language)('chatSidebar.pinChat')}
-        title={pinned
-          ? uiText(language)('chatSidebar.unpin')
-          : uiText(language)('chatSidebar.pin')}
-        aria-pressed={pinned}
-        onClick={(event) => {
-          event.stopPropagation();
-          onTogglePin();
-          event.currentTarget.blur();
-        }}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
-        {pinned ? <PinOff/> : <Pin/>}
-      </button>}
-      {quickActionsAvailable && !editingTitle && <button
-        className="conversation-archive"
-        type="button"
-        aria-label={uiText(language)('chatSidebar.archiveChat')}
-        title={uiText(language)('chatSidebar.archiveChat')}
-        onClick={(event) => {
-          event.stopPropagation();
-          onArchive();
-          event.currentTarget.blur();
-        }}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
-        <Archive/>
-      </button>}
     </div>
     {showHoverPreview && <ConversationHoverPreview preview={hoverPreview} conversation={conversation} projectLabel={projectLabel} hostLabel={hostLabel} remote={remote} language={language} attention={running && attention?.kind === 'completed' ? undefined : attention} onRename={beginRename} />}
   </>);
@@ -1185,8 +1054,6 @@ function ConversationRow({
 function ScrollingConversationTitle({ title }: { title: string }) {
   const viewportRef = useRef<HTMLSpanElement>(null);
   const contentRef = useRef<HTMLSpanElement>(null);
-  const lastLayoutLogRef = useRef('');
-  const [restOverflowWidth, setRestOverflowWidth] = useState(0);
   const [overflowWidth, setOverflowWidth] = useState(0);
 
   useLayoutEffect(() => {
@@ -1200,48 +1067,8 @@ function ScrollingConversationTitle({ title }: { title: string }) {
         (Number.parseFloat(viewportStyle.paddingLeft) || 0) +
         (Number.parseFloat(viewportStyle.paddingRight) || 0);
       const viewportContentWidth = Math.max(0, viewport.clientWidth - inlinePadding);
-      const hoverActionsWidth =
-        Number.parseFloat(viewportStyle.getPropertyValue('--conversation-title-hover-actions')) || 0;
-      const hoverViewportContentWidth = Math.max(0, viewportContentWidth - hoverActionsWidth);
-      const restNext = Math.max(0, Math.ceil(content.scrollWidth - viewportContentWidth));
-      const next = Math.max(0, Math.ceil(content.scrollWidth - hoverViewportContentWidth));
-      setRestOverflowWidth((current) => current === restNext ? current : restNext);
-      setOverflowWidth((current) => current === next ? current : next);
-      const row = viewport.closest<HTMLElement>('.conversation-row');
-      const menu = row?.querySelector<HTMLElement>('.conversation-archive') ?? null;
-      if (row) {
-        const rowBounds = row.getBoundingClientRect();
-        const titleBounds = viewport.getBoundingClientRect();
-        const menuBounds = menu?.getBoundingClientRect();
-        const overlapsMenu = Boolean(
-          menuBounds && titleBounds.right > menuBounds.left,
-        );
-        const fingerprint = [
-          Math.round(rowBounds.width),
-          Math.round(viewportContentWidth),
-          Math.round(hoverViewportContentWidth),
-          content.scrollWidth,
-          restNext,
-          next,
-          menu ? Math.round(menu.getBoundingClientRect().width) : 0,
-          overlapsMenu,
-        ].join(':');
-        if (fingerprint !== lastLayoutLogRef.current && (next > 0 || overlapsMenu)) {
-          lastLayoutLogRef.current = fingerprint;
-          console.info('[cardbush:sidebar-title-layout]', {
-            titleLength: title.length,
-            rowWidth: Math.round(rowBounds.width),
-            titleViewportWidth: Math.round(viewportContentWidth),
-            titleHoverViewportWidth: Math.round(hoverViewportContentWidth),
-            titleContentWidth: content.scrollWidth,
-            restOverflowWidth: restNext,
-            overflowWidth: next,
-            menuWidth: menuBounds ? Math.round(menuBounds.width) : 0,
-            reservedRight: Math.round(rowBounds.right - titleBounds.right),
-            overlapsMenu,
-          });
-        }
-      }
+      const next = Math.max(0, Math.ceil(content.scrollWidth - viewportContentWidth));
+      setOverflowWidth(current => current === next ? current : next);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -1250,16 +1077,14 @@ function ScrollingConversationTitle({ title }: { title: string }) {
     return () => observer.disconnect();
   }, [title]);
 
-  // Move once at a readable pace, including the trailing fade lane so the
-  // final glyphs stop in the fully visible area instead of under the mask.
+  // Include the trailing fade so the final glyph stops inside the visible area.
   const travelWidth = overflowWidth > 0 ? overflowWidth + 6 : 0;
   const duration = Math.min(9, Math.max(2.6, travelWidth / 42 + 0.9));
   return (
     <span
       ref={viewportRef}
-      className={`conversation-title${restOverflowWidth > 0 ? ' is-overflowing' : ''}${overflowWidth > 0 ? ' is-hover-scrollable' : ''}`}
+      className={`conversation-title${overflowWidth > 0 ? ' is-overflowing' : ''}`}
       aria-label={title}
-      data-rest-overflow-width={restOverflowWidth}
       data-overflow-width={overflowWidth}
       style={{
         '--conversation-title-overflow': `${overflowWidth}px`,

@@ -3,25 +3,23 @@
   --window-frame-height: max(32px, env(titlebar-area-height, 0px));
   --rail-divider: color-mix(in srgb,var(--text) 11%,transparent);
   --header-rail-width: var(--sidebar-width);
-  --chrome-grain: url('../../styles/workspace-grain.png');
   --header-edge-fade: 8px;
   --header-glass: color-mix(in srgb, var(--surface) 96%, transparent);
-  --drawer-glass: color-mix(in srgb, var(--surface) 70%, transparent);
+  --sidebar-tint: color-mix(in srgb, var(--surface) 68%, transparent);
   --header-filter: blur(8px);
   --chrome-edge: color-mix(in srgb, var(--text) 14%, transparent);
   --chrome-control: color-mix(in srgb, var(--text) 5%, transparent);
   --chrome-control-hover: color-mix(in srgb, var(--text) 10%, transparent);
   --chrome-secondary: color-mix(in srgb, var(--text) 78%, var(--surface));
-  --material-layer-display: block;
-  --sidebar-wallpaper-opacity: .07;
-  --sidebar-glass-filter: blur(38px) saturate(1.55);
+  --sidebar-wallpaper-opacity: .055;
+  --sidebar-overlay-filter: blur(32px);
 }
 .app[data-desktop-workspace].theme-dark {
-  --drawer-glass: color-mix(in srgb, color-mix(in srgb, var(--surface) 84%, var(--text)) 45%, transparent);
+  --sidebar-tint: color-mix(in srgb, color-mix(in srgb, var(--surface) 95%, var(--text)) 58%, transparent);
   --chrome-control: color-mix(in srgb, var(--text) 7%, transparent);
   --chrome-control-hover: color-mix(in srgb, var(--text) 12%, transparent);
   --chrome-secondary: color-mix(in srgb, var(--text) 86%, var(--surface));
-  --sidebar-wallpaper-opacity: .09;
+  --sidebar-wallpaper-opacity: .075;
 }
 .app[data-desktop-workspace]:has(> .sidebar-is-collapsed) { --header-rail-width: 48px; }
 .app[data-desktop-workspace] .window-navigation {
@@ -36,26 +34,54 @@
   background:var(--header-glass); backdrop-filter:var(--header-filter);
   mask-image:linear-gradient(to bottom, black var(--window-frame-height), transparent);
 }
-html[data-window-material="mica"] .app[data-desktop-workspace]:not([data-translucent-sidebar="false"]) .desktop-shell[data-sidebar-layout="drawer"]:not(.sidebar-is-collapsed) > .sidebar::before {
-  content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
-  display:var(--material-layer-display);
-  background:var(--chrome-grain) repeat, var(--sidebar-wallpaper-field,none) center / 100% 100% no-repeat;
-  mask-image:linear-gradient(170deg, #000 12%, rgb(0 0 0 / .85) 30%, rgb(0 0 0 / .28) 62%, rgb(0 0 0 / .26) 80%, rgb(0 0 0 / .65));
-  opacity:var(--sidebar-wallpaper-opacity); filter:saturate(1.45);
+/* Only expose the native backing after the window has acknowledged Mica.
+   The rail, docked sidebar and drawer share one tint and one wallpaper layer. */
+@media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+  html[data-window-material="mica"] .app[data-desktop-workspace]:not([data-translucent-sidebar="false"], [data-window-material-preference="solid"], .has-custom-background) {
+    & > .desktop-shell > .sidebar {
+      background:var(--sidebar-tint);
+      border-inline-end-color:var(--chrome-edge);
+      --sidebar-text-mid:var(--chrome-secondary);
+      --sidebar-text-soft:var(--chrome-secondary);
+    }
+    /* The cards float above page content. Keep a little more tint behind
+       their text and leave ::before free for the interactive hover bridge. */
+    & > .hover-preview:is(.conversation-hover-preview, .project-hover-preview, .sidebar-app-flyout) {
+      background:color-mix(in srgb, var(--sidebar-tint) 60%, var(--surface));
+      backdrop-filter:var(--sidebar-overlay-filter);
+      border-color:var(--chrome-edge);
+    }
+    & > .desktop-shell > .sidebar::before,
+    & > .hover-preview:is(.conversation-hover-preview, .project-hover-preview, .sidebar-app-flyout)::after {
+      content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+      border-radius:inherit;
+      background:url('../../styles/workspace-grain.png') repeat, var(--sidebar-wallpaper-field,none) center / 100% 100% no-repeat;
+      opacity:var(--sidebar-wallpaper-opacity);
+    }
+    & > .desktop-shell[data-sidebar-layout="drawer"]:not(.sidebar-is-collapsed) {
+      /* Blur page content only when the drawer can overlap it. */
+      & > .sidebar { backdrop-filter:var(--sidebar-overlay-filter); }
+      @media (min-width: 761px) {
+        /* The chat already moves aside. Keep its empty gutter open to DWM. */
+        &:is([data-page="chat"], [data-page="assistant"]) > .main-stage {
+          background:transparent; box-shadow:none;
+          & > .chat-panel { background-color:var(--surface); }
+        }
+      }
+    }
+  }
 }
 .app[data-desktop-workspace][data-window-material-preference="solid"] .desktop-shell > .sidebar {
   background:var(--surface); backdrop-filter:none;
 }
 .app[data-desktop-workspace][data-window-material-preference="solid"] {
-  --header-glass:var(--surface); --drawer-glass:var(--surface);
-  --chrome-grain:none; --header-filter:none; --sidebar-glass-filter:none; --material-layer-display:none;
+  --header-glass:var(--surface); --header-filter:none;
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   .app[data-desktop-workspace] > .window-frame::before { height:100%; mask-image:none; }
   :root .app[data-desktop-workspace] .desktop-shell > .sidebar { background:var(--surface); backdrop-filter:none; }
   :root .app[data-desktop-workspace] {
-    --header-glass:var(--surface); --drawer-glass:var(--surface);
-    --chrome-grain:none; --header-filter:none; --sidebar-glass-filter:none; --material-layer-display:none;
+    --header-glass:var(--surface); --header-filter:none;
   }
 }
 @media (max-width: 700px) {
@@ -72,8 +98,6 @@ html[data-window-material="mica"] .app[data-desktop-workspace]:not([data-translu
 }
 .app[data-desktop-workspace] .desktop-shell > .sidebar { box-sizing:border-box; padding-top:var(--window-frame-height); border-inline-end:1px solid var(--rail-divider); border-radius:0; }
 html[data-window-material="mica"] .app[data-desktop-workspace] > .desktop-shell { background:transparent; }
-/* Give the overlay an opaque backdrop across the rail so Chromium blurs the page only once. */
-.app[data-desktop-workspace] > .desktop-shell[data-sidebar-layout="drawer"]:not(.sidebar-is-collapsed) { background-color:var(--surface); }
 html[data-window-material] .app[data-desktop-workspace] > .window-frame { border:0; background:transparent; box-shadow:none; }
 .app[data-desktop-workspace] .desktop-shell > .main-stage:has(> .desktop-library:not([data-page-visible="false"])) { margin-top:0; }
 .app[data-desktop-workspace] .main-stage > .desktop-library { padding-block-start:calc(var(--window-frame-height) + var(--library-inset)); scroll-padding-top:var(--window-frame-height); }

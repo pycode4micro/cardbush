@@ -273,7 +273,11 @@ export function createAgentConversationBackend(call: AgentCall, connectionId: st
     switchConversationWorkspace: async (sessionId, _projectDir, projectId) => {
       await call('sessions.bind', { sessionId, projectId }); return shared.runtimeConversation(await readSession(sessionId));
     },
-    deleteConversationApi: async sessionId => { await call('sessions.delete', { sessionId }); return true; },
+    deleteConversationApi: async (sessionId, mode) => {
+      if (mode !== 'permanent') return shared.changeConversationTrash({ action: 'move', sessionId }, runtime);
+      await call('sessions.delete', { sessionId });
+      return true;
+    },
     queue: {
       enqueue: async request => { await submit(request, { queueOnly: true }); },
       remove: async id => { await call('chat.queue', { action: 'remove', id }); },

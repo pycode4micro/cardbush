@@ -359,7 +359,7 @@
 .subagent-inspector-section code,
 .user-bubble code {
   font-family: Consolas, "Courier New", monospace;
-  font-size: 0.92em;
+  font-size: calc(13em / 14);
 }
 
 .assistant-bubble :not(pre) > code,
@@ -591,6 +591,8 @@
 .local-file-type-icon.terminal { --file-icon-color: #79bd72; }
 .local-file-type-icon.database { --file-icon-color: #b98ad8; }
 .local-file-type-icon.image { --file-icon-color: #b17bc9; }
+.local-file-type-icon.video { --file-icon-color: #a179cf; }
+.local-file-type-icon.audio { --file-icon-color: #389b99; }
 .local-file-type-icon.sheet { --file-icon-color: #3aa66b; }
 .local-file-type-icon.slides { --file-icon-color: #dd6a42; }
 .local-file-type-icon.archive { --file-icon-color: #c29a48; }

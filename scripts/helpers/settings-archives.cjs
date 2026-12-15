@@ -16,51 +16,78 @@ module.exports = async ({ run, until, window: win, root, click, edit }) => {
       }
     };
     settingsProps.projects = [{ id:'archived-project', title:'归档项目', rootPath:'C:/fixture/project', archived:true }];
-    settingsProps.conversations = [
-      { id:'archive-a', title:'待归档会话', preview:'', updatedAt:'2026-09-19T10:00:00Z' },
-      { id:'archive-b', title:'项目里的归档会话', preview:'', updatedAt:'2026-09-18T10:00:00Z', projectId:'archived-project', projectDir:'C:/fixture/project' },
-      { id:'archive-c', title:'保留归档', preview:'', updatedAt:'2026-09-17T10:00:00Z' },
+    settingsProps.conversations = [{ id:'old', title:'历史会话', preview:'', updatedAt:'2026-09-20T10:00:00Z' }];
+    localStorage.setItem('cardbush_archived_conversation_ids', JSON.stringify(['old']));
+    localStorage.setItem('cardbush_pinned_conversation_ids', JSON.stringify(['old']));
+    window.trashRow = (sessionId,title,metadata = {}) => ({
+      summary: { sessionId, revision:1, turnCount:1, firstUserText:'', preview:'', metadata:{...metadata,title},
+        createdAt:'2026-09-19T10:00:00Z',updatedAt:'2026-09-19T10:00:00Z' },
+      expiresAt: Date.now()+30*86400000, ticket:crypto.randomUUID()
+    });
+    window.trashRows = [
+      trashRow('archive-a','误删会话'),
+      trashRow('archive-b','项目里的会话',{projectId:'archived-project',projectDir:'C:/fixture/project'}),
+      trashRow('archive-c','保留会话'),
+      trashRow('discard','永久删除测试'),
     ];
+    window.failRestore = false;
+    cardbushDesktop.runtime = { command: async ({protocol,operationId,command}) => {
+      if(command.kind !== 'runtime.session_trash') throw Error('Unexpected command '+command.kind);
+      const {action,sessionId,ticket} = command.payload;
+      if(action !== 'list') {
+        if(failRestore) throw Error('fixture storage full');
+        const row = trashRows.find(item=>item.summary.sessionId === sessionId && item.ticket === ticket);
+        if(!row || !['restore','purge'].includes(action)) throw Error('invalid request');
+        trashRows = trashRows.filter(item => item !== row);
+        if(action==='restore') settingsProps.conversations = [...settingsProps.conversations,
+          {id:sessionId,...row.summary.metadata,preview:'',updatedAt:row.summary.updatedAt}];
+      }
+      return {protocol,type:'command_response',operationId,ok:true,result:action==='list'?structuredClone(trashRows):{action,sessionId}};
+    }};
+    settingsProps.onConversationHistoryChanged = () => renderSettings();
     settingsProps.onRestoreProjects = ids => {
       archiveRestores.push(ids);
       settingsProps.projects = settingsProps.projects.map(item => ids.includes(item.id) ? { ...item, archived:false } : item);
       renderSettings();
     };
-    archiveFixture.setArchived(['archive-b','archive-c','deleted-id'], true);
     renderSettings(); setSettingsActive(false);
   `);
-  await until("!!Array.from(document.querySelectorAll('.conversation-row')).find(row => row.textContent.includes('待归档会话'))");
-  await run(`Array.from(document.querySelectorAll('.conversation-row')).find(row => row.textContent.includes('待归档会话'))
-    .querySelector('.conversation-archive').click();`);
-  await until("!Array.from(document.querySelectorAll('.conversation-row')).some(row => row.textContent.includes('待归档会话'))");
-  assert.deepEqual(await run('JSON.parse(localStorage.getItem(archiveFixture.storageKey))'), ['archive-b','archive-c','deleted-id','archive-a']);
-  assert.deepEqual(await run('sidebarOpenedConversations'), [], 'direct archive must not open the conversation');
-  assert.equal(await run("!!document.querySelector('.sidebar-context-menu,.conversation-more')"), false, 'archive is a direct action without a menu');
+  await until("!!document.querySelector('.conversation-row[data-conversation-id=old]')");
+  assert.equal(await run("document.querySelectorAll('.conversation-pin,.conversation-archive').length"), 0);
+  assert.deepEqual(await run('sidebarOpenedConversations'), []);
   await run('setSettingsActive(true)');
   await click('数据与维护');
-  await until("document.querySelectorAll('.archive-manager-row').length === 3");
-  assert.equal(await run("document.querySelectorAll('[data-archive-id=deleted-id]').length"), 0);
-
-  await edit('.archive-manager-search input', '待归档');
+  await until("document.querySelectorAll('.archive-manager-row').length === 4");
+  assert.equal(await run("!!document.querySelector('[data-archive-id=discard] .trash-purge')"), true);
+  await run("document.querySelector('[data-archive-id=discard] .trash-purge').click()");
+  await until("!!document.querySelector('.confirm-action-dialog[open]')");
+  await run("document.querySelector('.confirm-action-dialog .secondary-button').click()");
+  await until("!document.querySelector('.confirm-action-dialog')");
+  assert.equal(await run("trashRows.length"), 4);
+  await run("document.querySelector('[data-archive-id=discard] .trash-purge').click()");
+  await until("!!document.querySelector('.confirm-action-dialog[open]')");
+  await run("document.querySelector('.confirm-action-dialog .danger').click()");
+  await until("!document.querySelector('[data-archive-id=discard]')");
+  assert.equal(await run("settingsProps.conversations.some(item=>item.id==='discard')"), false);
+  await edit('.archive-manager-search input', '误删');
   await until("document.querySelectorAll('.archive-manager-row').length === 1");
   await run("document.querySelector('[data-archive-id=archive-a] button').click()");
   await until("document.querySelector('.archive-manager-empty')?.textContent.includes('没有匹配')");
-  assert.equal(await run('JSON.parse(localStorage.getItem(archiveFixture.storageKey)).includes("archive-a")'), false);
-  assert.equal(await run("Array.from(document.querySelectorAll('.conversation-row')).some(row => row.textContent.includes('待归档会话'))"), true, 'restoration immediately reaches the mounted sidebar');
+  assert.equal(await run('trashRows.some(item=>item.summary.sessionId==="archive-a")'), false);
+  assert.equal(await run("Array.from(document.querySelectorAll('.conversation-row')).some(row => row.textContent.includes('误删会话'))"), true, 'restoration immediately reaches the mounted sidebar');
   await edit('.archive-manager-search input', '');
 
   // Failed persistence must leave the item available and display a useful error.
-  await run(`window.archiveSetItem = localStorage.setItem;
-    localStorage.setItem = (key,value) => { if(key === archiveFixture.storageKey) throw Error('fixture storage full'); archiveSetItem(key,value); };
+  await run(`failRestore = true;
     document.querySelector('[data-archive-id=archive-c] button').click();`);
   await until("document.querySelector('.archive-manager [role=alert]')?.textContent.includes('storage full')");
   assert.equal(await run("!!document.querySelector('[data-archive-id=archive-c]')"), true);
-  await run('localStorage.setItem = archiveSetItem; void 0');
+  await run('failRestore = false; void 0');
   await run("document.querySelector('[data-archive-id=archive-b] button').click()");
   await until("!document.querySelector('[data-archive-id=archive-b]')");
   assert.deepEqual(await run('archiveRestores'), [['archived-project']], 'restoring a chat also makes its archived parent visible');
   assert.equal(await run('settingsProps.projects[0].archived'), false);
-  assert.equal(await run('JSON.parse(localStorage.getItem(archiveFixture.storageKey)).includes("archive-c")'), true, 'other archived chats stay archived');
+  assert.equal(await run('trashRows.some(item=>item.summary.sessionId==="archive-c")'), true, 'other deleted conversations remain in trash');
 
   await run('setSettingsActive(false)');
   await until("!!document.querySelector('.project-row .row-archive')");
@@ -71,32 +98,33 @@ module.exports = async ({ run, until, window: win, root, click, edit }) => {
   await until("!document.querySelector('.project-row')");
   assert.deepEqual(await run('sidebarProjectActions'), [{action:'archive',id:'archived-project'}], 'direct project archive dispatches exactly once');
   assert.equal(await run("!!document.querySelector('.sidebar-context-menu,.sidebar-menu,.row-more')"), false, 'project archive closes menus and removes the old dots');
-  await run("archiveFixture.setArchived(['archive-a','archive-b'], true); setSettingsActive(true)");
+  await run("setSettingsActive(true)");
   await click('数据与维护');
   await until("document.querySelectorAll('.archive-manager-tabs button').length === 2");
   await run("document.querySelectorAll('.archive-manager-tabs button')[1].click()");
   await until("!!document.querySelector('[data-archive-id=archived-project]')");
   await run("document.querySelector('[data-archive-id=archived-project] button').click()");
   await until("document.querySelector('.archive-manager-empty')?.textContent.includes('暂无已归档项目')");
-  assert.equal(await run('JSON.parse(localStorage.getItem(archiveFixture.storageKey)).includes("archive-b")'), true, 'project restoration preserves individually archived chats');
+  assert.equal(await run('trashRows.length'), 1, 'project restoration preserves deleted chats');
   await run("document.querySelectorAll('.archive-manager-tabs button')[0].click()");
 
-  // Unmount/remount settings and sidebar. Only persisted archive metadata survives.
+  // Unmount/remount settings and sidebar. Only Runtime trash data survives.
   await run('renderComposer()');
   await until("!document.querySelector('.archive-manager')");
   await run("settingsProps.initialSection = 'cache'; renderSettings()");
-  await until("document.querySelectorAll('.archive-manager-row').length === 3");
-  await edit('.archive-manager-search input', '归档');
+  await until("document.querySelectorAll('.archive-manager-row').length === 1");
+  await edit('.archive-manager-search input', '保留');
   await click('恢复搜索结果');
   await until("document.querySelectorAll('.archive-manager-row').length === 0");
-  assert.deepEqual(await run('JSON.parse(localStorage.getItem(archiveFixture.storageKey))'), ['deleted-id']);
+  assert.equal(await run('trashRows.length'), 0);
   await edit('.archive-manager-search input', '');
   assert.equal(await run("document.querySelector('.archive-manager-toolbar > button').disabled"), true);
 
   // Bound the list and restore all matching entries, including subsequent pages.
-  await run(`settingsProps.conversations = Array.from({length:25}, (_,i) => ({id:'paged-'+i,
-    title:'归档测试 '+i+'：很长的标题用于检查窄窗口布局', preview:'', updatedAt:'2026-09-19T10:00:00Z'}));
-    archiveFixture.setArchived(settingsProps.conversations.map(item=>item.id),true); renderSettings();`);
+  await run("renderComposer()");
+  await until("!document.querySelector('.archive-manager')");
+  await run(`trashRows = Array.from({length:25}, (_,i) => trashRow('paged-'+i,'会话测试 '+i+'：很长的标题用于检查窄窗口布局'));
+    renderSettings();`);
   await until("document.querySelectorAll('.archive-manager-row').length === 20");
   await click('下一页');
   await until("document.querySelectorAll('.archive-manager-row').length === 5");
@@ -105,12 +133,14 @@ module.exports = async ({ run, until, window: win, root, click, edit }) => {
   fs.writeFileSync(path.join(root,'tmp/settings-archives-dark.png'), (await win.webContents.capturePage()).toPNG());
   await run("settingsProps.language='en'; settingsTheme='bright'; renderSettings()");
   win.setContentSize(760,850);
+  await run("document.querySelector('.window-sidebar-toggle').click()");
+  await until("!!document.querySelector('.desktop-shell.sidebar-is-collapsed') && !document.querySelector('.sidebar').getAnimations().length");
   await until("document.querySelector('.archive-manager-toolbar > button')?.textContent.includes('Restore all')");
   assert.equal(await run("Array.from(document.querySelectorAll('.archive-manager,.archive-manager-row')).every(el=>el.scrollWidth<=el.clientWidth+1)"), true);
   await new Promise(resolve => setTimeout(resolve, 100));
   fs.writeFileSync(path.join(root,'tmp/settings-archives-light.png'), (await win.webContents.capturePage()).toPNG());
   await click('Restore all');
-  await until("document.querySelector('.archive-manager-empty')?.textContent.includes('No archived chats')");
-  assert.deepEqual(await run('JSON.parse(localStorage.getItem(archiveFixture.storageKey))'), ['deleted-id']);
-  console.log('Archives passed: real sidebar archive, persisted remount, search, single/bulk restoration, parent projects, write failure, pagination and responsive bilingual settings.');
+  await until("document.querySelector('.archive-manager-empty')?.textContent.includes('Trash is empty')");
+  assert.equal(await run('trashRows.length'), 0);
+  console.log('Trash passed: permanent delete/cancel, remount, search, single/bulk restoration, parent projects, write failure, pagination and responsive bilingual settings.');
 };

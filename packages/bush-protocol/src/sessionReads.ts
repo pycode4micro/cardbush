@@ -26,6 +26,18 @@ export const sessionSummarySchema = z.object({
 });
 export type SessionSummary = z.infer<typeof sessionSummarySchema>;
 
+// A separate command prevents older hosts from treating a trash request as a permanent deletion.
+export const SESSION_TRASH_COMMAND = 'runtime.session_trash' as const;
+export const SESSION_RETENTION_DAYS = 30;
+export const sessionTrashRequestSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('list') }).strict(),
+  z.object({ action: z.literal('move'), sessionId: z.string().trim().min(1) }).strict(),
+  z.object({ action: z.enum(['restore', 'purge']), sessionId: z.string().trim().min(1), ticket: z.string().uuid() }).strict(),
+]);
+export const trashedSessionsSchema = z.array(z.object({
+  summary: sessionSummarySchema, ticket: z.string().uuid(), expiresAt: z.number().int().positive(),
+}));
+
 export const sessionHistoryCursorSchema = z.object({
   beforeTurnSequence: z.number().int().positive(), historyRevision: z.number().int().nonnegative(),
 });

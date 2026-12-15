@@ -101,6 +101,8 @@ async function buildViews() {
       'src/features/inspector/InspectorTileFrame.tsx', 'src/features/inspector/panelLayout.ts',
       'src/components/CompactSidebarBackdrop.tsx',
       'src/features/inspector/InspectorCoverControls.tsx',
+      'src/features/inspector/useInspectorCoverMenu.tsx',
+      'src/features/navigation/WindowBackTarget.tsx',
       'src/features/chatMessages/ImagePreviewDialog.tsx',
     ] : []),
     ...(process.env.CARDBUSH_APP_VIEWS_CASE === 'html-components' ? [

@@ -3,7 +3,7 @@ import { Archive, FileText, Pause, Play, Square, Trash2 } from 'lucide-react';
 import type { FriendsWorkEvent } from '@cardbush/bush-protocol';
 import type { AppLanguage, AppSection, ConversationSummary, ProjectItem } from '../../types';
 import { uiText } from '../../i18n';
-import { recentVisibleConversations, useConversationArchives } from '../sidebar/conversationArchives';
+import { recentVisibleConversations } from '../sidebar/recentConversations';
 import { useComponents } from '../components/componentStore';
 import { useAssistantProfile } from '../assistant/assistantProfile';
 import { useEventExecution } from '../assistant/events/useEventExecution';
@@ -63,12 +63,11 @@ function DesktopHome(props: Props & {execution: ReturnType<typeof useEventExecut
     add('delete', <Trash2/>);
     openContextMenu(trigger, event.id, items);
   }
-  const archived = useConversationArchives();
   const collection = useComponents();
   const components = collection.items;
   const profile = useAssistantProfile();
   const projects = useMemo(() => props.projects.filter(project => !project.archived), [props.projects]);
-  const conversations = useMemo(() => recentVisibleConversations(props.conversations, archived), [props.conversations, archived]);
+  const conversations = useMemo(() => recentVisibleConversations(props.conversations), [props.conversations]);
   const events = useMemo(() => (snapshot?.events ?? []).filter(event => !event.archived)
     .sort((a, b) => Number(b.status === 'waiting_user') - Number(a.status === 'waiting_user') || b.updatedAt.localeCompare(a.updatedAt)), [snapshot?.events]);
   return <><DesktopHomeView {...props} assistantName={profile.name} projects={projects} conversations={conversations}

@@ -197,17 +197,18 @@ export function SubagentConversationView({ task, language, active, refresh, refr
         <span className={`subagent-inspector-state ${status.tone}`}>
           {displayedStatus === 'running' ? <LoaderCircle className="subagent-activity-spinner"/> : displayedStatus === 'failed' ? <TriangleAlert/> : displayedStatus === 'stopped' ? <CircleStop/> : <CheckCircle2/>}
         </span>
-        <div><strong title={title}>{title}</strong><small>{t('subagentConversation.threadStatus', { status: status.label })}</small>
+        <div className="subagent-heading-copy">
+          <div className="subagent-heading-label"><strong title={title}>{title}</strong><small>{t('subagentConversation.threadStatus', { status: status.label })}</small></div>
           <dl className="subagent-thread-facts">
-            {configuration && <div><dt>{t('teamWorkspace.agents')}</dt><dd>{configuration}</dd></div>}
-            {executionModel && <div><dt>{t('subagentConversation.executionModel')}</dt><dd>{executionModel.model}</dd></div>}
-            <div><dt>{t('remoteWorkers.execution')}</dt><dd>{location}</dd></div>
+            {configuration && <div><dt>{t('teamWorkspace.agents')}</dt><dd title={configuration}>{configuration}</dd></div>}
+            {executionModel && <div><dt>{t('subagentConversation.executionModel')}</dt><dd title={executionModel.model}>{executionModel.model}</dd></div>}
+            <div><dt>{t('remoteWorkers.execution')}</dt><dd title={location}>{location}</dd></div>
           </dl>
         </div>
         <button type="button" disabled={refreshing} title={uiText(language)('subagentConversation.refreshConversation')} onClick={() => void refreshAll().catch(error => setError(String(error)))}><RefreshCw className={refreshing ? 'subagent-activity-spinner' : undefined}/></button>
       </header>
       <ChatPanel embedded welcomeEnabled={false} workSummaryAvailable={false}
-        language={language} theme={theme} title={title} sidebarCollapsed windowMaximized={false} inspectorOpen={false} onToggleInspector={() => openReview()}
+        language={language} theme={theme} title={title} composerRecipient={title} sidebarCollapsed windowMaximized={false} inspectorOpen={false} onToggleInspector={() => openReview()}
         activeConversationId={host?.id ?? sessionId} activeProjectDir={workspaceRoot}
         projectPathAliases={[]} selectedProjectDir="" availableProjects={[]} onWelcomeProjectChange={nothingAsync}
         messages={messages} changeReports={reports} activeTurnId={chat.activeTurnId}

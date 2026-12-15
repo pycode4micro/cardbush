@@ -278,9 +278,10 @@ body.right-inspector-resizing .right-inspector-resizer {
 }
 
 .right-inspector-tab.conversation-return-tab {
-  flex: 0 1 clamp(40px, 16%, 180px);
+  flex: 0 1 clamp(40px, 18%, 124px);
   min-width: 36px;
 }
+.conversation-return-tab .right-inspector-tab-select svg { width: 16px; height: 16px; }
 .conversation-return-tab .right-inspector-tab-select { color: var(--text-mid); }
 .conversation-return-tab .right-inspector-tab-select:hover { color: var(--text); }
 

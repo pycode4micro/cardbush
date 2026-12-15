@@ -18,7 +18,7 @@ import { SshConnectionsPanel } from './ssh/SshConnectionsPanel';
 import { BrowserConnectionSettings } from './browser/BrowserConnectionSettings';
 import { ComputerUseSettings, ComputerUseSettingsPanel } from './computerUse/ComputerUseSettings';
 import { SettingsKeyboardPanel } from './settings/SettingsKeyboardPanel';
-import { ArchivedItemsPanel } from './settings/ArchivedItemsPanel';
+import { ConversationTrashPanel } from './settings/ArchivedItemsPanel';
 import { AgentDataSettings } from './settings/AgentDataSettings';
 import { StorageInventoryPanel } from './settings/StorageInventoryPanel';
 import type { StorageInventory } from '@cardbush/bush-protocol';
@@ -96,7 +96,6 @@ import type {
   BackendCapabilities,
   CardbushAppsConfiguration,
   CardbushAppPlugin,
-  ConversationSummary,
   ManagedModelConfig,
   ProjectItem,
   McpServerConfig,
@@ -134,7 +133,6 @@ export function SettingsView({
   defaultModelId = selectedModel,
   backendCapabilities,
   runtimeBusy,
-  conversations,
   projects,
   onRestoreProjects,
   agentConnections = [],
@@ -147,7 +145,7 @@ export function SettingsView({
   onLanguageModeChange,
   onSettingsChange,
   onUseModel,
-  onConversationHistoryCleared,
+  onConversationHistoryChanged,
   onRuntimeAssetsReloaded,
   onToggleSkill,
   onReloadSkills,
@@ -172,7 +170,6 @@ export function SettingsView({
   availableModels: ManagedModelConfig[];
   backendCapabilities: BackendCapabilities;
   runtimeBusy: boolean;
-  conversations: ConversationSummary[];
   projects?: ProjectItem[];
   onRestoreProjects?: (ids: string[]) => void;
   agentConnections?: AgentConnection[];
@@ -185,7 +182,7 @@ export function SettingsView({
   onLanguageModeChange: (value: AppLanguageMode) => void;
   onSettingsChange: (updater: (current: AppSettingsState) => AppSettingsState) => void;
   onUseModel: (model: string) => void;
-  onConversationHistoryCleared?: () => void | Promise<void>;
+  onConversationHistoryChanged?: () => void | Promise<void>;
   onRuntimeAssetsReloaded?: (categories: RuntimeAssetCategory[]) => Promise<void>;
   onToggleSkill: (skillName: string, enabled: boolean) => void;
   onReloadSkills: () => Promise<SkillSummary[]>;
@@ -204,6 +201,7 @@ export function SettingsView({
   const page = onSectionChange ? initialSection : localPage;
   const setSection = onSectionChange ?? setLocalPage;
   const [networkTab, setNetworkTab] = usePageState<'models' | 'plugins'>('network-tab', 'models');
+  const [trashRevision, setTrashRevision] = useState(0);
   const [toast, setToast] = useState('');
   const [pluginMcpTarget, setPluginMcpTarget, returnToMcpTarget] = usePageState<{ serverId?: string } | null>('mcp-target', null);
   useLayoutEffect(() => {
@@ -404,13 +402,13 @@ export function SettingsView({
     if (effectiveSection === 'cache') {
       return (
         <div className="settings-stack">
-        <ArchivedItemsPanel language={language} conversations={conversations} projects={projects}
+        <ConversationTrashPanel key={trashRevision} active={active} language={language} projects={projects} onChanged={onConversationHistoryChanged}
           onRestoreProjects={onRestoreProjects} onNotify={notify} />
         <CacheMaintenancePanel
           language={language}
           capabilities={backendCapabilities}
           onNotify={notify}
-          onConversationHistoryCleared={onConversationHistoryCleared}
+          onConversationHistoryCleared={() => { setTrashRevision(value => value + 1); return onConversationHistoryChanged?.(); }}
           runtimeBusy={runtimeBusy}
           onRuntimeAssetsReloaded={onRuntimeAssetsReloaded}
         />

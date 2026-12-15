@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 
-module.exports = async ({ run, until, pause, window, guest, guestId }) => {
+module.exports = async ({ run, until, pause, window, guest, guestId, openInput }) => {
   const click = async selector => {
     const point = await run(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`);
     window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...point });
@@ -8,7 +8,7 @@ module.exports = async ({ run, until, pause, window, guest, guestId }) => {
     await pause();
   };
   const reopen = async () => {
-    await click('.inspector-cover-input-toggle');
+    await openInput();
     await until('!!document.querySelector(".inspector-quick-input textarea")', 'quick input reopens');
     await until('document.activeElement===document.querySelector(".inspector-quick-input textarea")', 'reopening focuses the draft');
   };
@@ -75,8 +75,9 @@ module.exports = async ({ run, until, pause, window, guest, guestId }) => {
   assert.equal(await run('document.querySelector(".main-stage textarea").value'), 'outside click draft', 'outside click preserves the draft');
   assert.equal(await run('coverStops'), 0, 'outside click does not stop the running turn');
   await reopen();
-  await click('.inspector-cover-input-toggle');
-  await until('!coverWorkspace.quickInputOpen', 'Input toggle closes once instead of reopening');
+  for (const type of ['keyDown','keyUp']) window.webContents.sendInputEvent({type,keyCode:'Escape'});
+  await until('!coverWorkspace.quickInputOpen', 'Escape closes input');
+  assert.equal(await run('coverWorkspace.inspectorCover'), true, 'Escape closes only the input');
   await reopen();
   const point = await guest.executeJavaScript('(()=>{const r=document.querySelector("button").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()');
   // Offscreen input does not perform cross-process hit testing. Transfer native
@@ -92,5 +93,5 @@ module.exports = async ({ run, until, pause, window, guest, guestId }) => {
   await reopen();
   assert.equal(await run('document.querySelector(".inspector-quick-input textarea").value'), 'outside click draft', 'reopening restores the draft');
   await run('coverUpdate({draft:""});void 0');
-  console.log('Quick input dismissal passed: image preview close/backdrop/Escape isolation, internal clicks, host and native guest clicks, draft/task preservation, toggle and reopening.');
+  console.log('Quick input dismissal passed: image preview close/backdrop/Escape isolation, internal clicks, host and native guest clicks, draft/task preservation, Escape and reopening.');
 };

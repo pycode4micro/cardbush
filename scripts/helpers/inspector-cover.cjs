@@ -30,6 +30,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
       const [section,setSection]=React.useState('chat'),[inspectorOpen,setInspectorOpen]=React.useState(true);
       const [windowMaximized,setWindowMaximized]=React.useState(false);
       const [preview,setPreview]=React.useState(false);
+      const [localLauncher,setLocalLauncher]=React.useState(false);
+      window.coverLocalLauncher=setLocalLauncher;
       window.coverPreview=setPreview;
       const [tiled,setTiled]=React.useState(true);
       const [tabs]=React.useState([{id:'first',kind:'resource',detail:{target:'https://first.example/'}},{id:'second',kind:'resource',detail:{target:'https://second.example/'}}]);
@@ -37,6 +39,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
         section,setSection,sidebarCollapsed,sidebarWidth:280,setSidebarCollapsed,inspectorOpen,setInspectorOpen,
         inspectorTabs:tabs,activeInspectorTab:tabs[0],openInspectorTab:()=>{},setInspectorAddMenuOpen:()=>{}});
       const {inspectorCover:covered,inspectorControlsVisible,conversationCovered,mainStageRef,inspectorWidth:width,setInspectorWidth:setWidth,quickInputOpen:input,setQuickInputOpen:setInput}=workspace;
+      const actions=views.useInspectorCoverMenu({language:'zh',scope:'cover',onBack:workspace.returnFromInspector,
+        onInput:workspace.canOpenQuickInput&&!localLauncher&&(!covered||sidebarCollapsed)?()=>setInput(true):undefined});
       const presence=views.useSoftPanelPresence(inspectorOpen,240,{keepMounted:true});
       window.coverWorkspace={...workspace,setSidebarCollapsed,setInspectorOpen,inspectorOpen,setSection,section,setWindowMaximized};
       window.coverLayout=setTiled;
@@ -52,15 +56,17 @@ module.exports = async ({ run, until, pause, window, root }) => {
           !sidebarCollapsed&&h('div',{className:'sidebar-resizer'}),
           h('section',{className:'main-stage',ref:mainStageRef,inert:inspectorControlsVisible},h(views.ComposerPortalContext.Provider,{value:input?target:null},h(views.ChatPanel,{...props,
             onDraftChange:draft=>setProps(current=>({...current,draft})),onSend:async text=>{coverSent.push(text);setProps(current=>({...current,draft:'',sending:true,activeTurnId:'cover-turn',messages:[...current.messages,{id:'sent',role:'user',content:text,turnId:'cover-turn',createdAt:new Date().toISOString()}]}));},onCancel:async()=>{coverStops++;setProps(current=>({...current,sending:false,activeTurnId:''}));}}))),
-          presence.mounted&&h('aside',{className:'right-inspector soft-panel-motion'+(presence.visible?' soft-panel-visible':' soft-panel-hidden'),inert:!presence.visible||covered&&!sidebarCollapsed,style:{'--right-inspector-width':width+'px'}},
+          presence.mounted&&h('aside',{onContextMenu:actions.onContextMenu,className:'right-inspector soft-panel-motion'+(presence.visible?' soft-panel-visible':' soft-panel-hidden'),inert:!presence.visible||covered&&!sidebarCollapsed,style:{'--right-inspector-width':width+'px'}},
             h(views.RightInspectorResizer,{width,windowMaximized,onWidthChange:setWidth,onExpand:workspace.enterInspectorCover,softVisible:presence.visible,label:'Expand workspace'}),
             h('div',{className:'right-inspector-viewport'},h('div',{className:'right-inspector-content'},
-              h('header',{className:'right-inspector-toolbar'},'Browser tabs'),
+              h('header',{className:'right-inspector-toolbar with-tabs'},
+                inspectorControlsVisible&&h(views.InspectorReturn,{language:'zh',returnTo:{onClick:workspace.returnFromInspector}}),'Browser tabs'),
               h('div',{className:'right-inspector-body'},h(views.InspectorTabPages,{tabs,activeId:'first',layout:tiled?views.addPanel(views.addPanel(null,'first'),'second'):null,
                 renderFrame:tab=>h(views.InspectorTileFrame,{tab,language:'zh',onSwap:()=>{}})},tab=>h('webview',{src:${JSON.stringify(browserPreview)},
-                  style:{width:'100%',height:'100%'},webpreferences:'contextIsolation=yes,nodeIntegration=no,sandbox=yes'})))))),
-          inspectorControlsVisible&&h(views.InspectorCoverControls,{language:'zh',inputOpen:input,inert:covered&&!sidebarCollapsed,
-            onTargetChange:setTarget,onBack:workspace.returnFromInspector,ownsWindowBack:!exitPage,onToggleInput:()=>setInput(value=>!value)})));
+                  style:{width:'100%',height:'100%'},webpreferences:'contextIsolation=yes,nodeIntegration=no,sandbox=yes'}))))),
+            inspectorControlsVisible&&input&&!localLauncher&&h(views.InspectorQuickInput,{language:'zh',onTargetChange:setTarget})),
+          actions.menu,inspectorControlsVisible&&!exitPage&&h(views.WindowBackTarget,{onBack:workspace.returnFromInspector}),
+          localLauncher&&h(views.InspectorCoverControls,{language:'zh',inputOpen:input,onTargetChange:setTarget,onToggleInput:()=>setInput(value=>!value)})));
     };
     renderView(h(CoverFixture));
   `);
@@ -69,7 +75,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run('coverWorkspace.setInspectorWidth(document.querySelector(".desktop-shell").clientWidth-160)');
   await until('coverWorkspace.conversationCovered && document.querySelector(".main-stage").clientWidth===0','a 160px conversation collapses completely');
   await run('coverWorkspace.setInspectorWidth(document.querySelector(".desktop-shell").clientWidth-330)'); await pause(300);
-  assert.equal(await run('coverWorkspace.conversationCovered'),true,'small boundary changes do not toggle the capsule');
+  assert.equal(await run('coverWorkspace.conversationCovered'),true,'small boundary changes do not toggle recovery');
   await run('coverWorkspace.setInspectorWidth(document.querySelector(".desktop-shell").clientWidth-360)');
   await until('!coverWorkspace.conversationCovered && document.querySelector(".main-stage").clientWidth>=340','usable width restores chat');
   await run('coverWorkspace.setInspectorWidth(500)'); await pause(300);
@@ -90,15 +96,16 @@ module.exports = async ({ run, until, pause, window, root }) => {
   };
   await assertContentWidth(true);
   await run('coverLayout(false)'); await pause(); await assertContentWidth(false);
-  const floating = await run(`(()=>{
-    const capsule=document.querySelector('.inspector-cover-capsule'),page=document.querySelector('.right-inspector-tab-pages');
-    const c=capsule.getBoundingClientRect(),p=page.getBoundingClientRect(),panel=document.querySelector('.right-inspector').getBoundingClientRect();
-    return {capsuleWidth:c.width,blur:getComputedStyle(capsule).backdropFilter,pageBottom:p.bottom,panelBottom:panel.bottom,
-      below:document.elementFromPoint(c.left-60,c.top+c.height/2)?.tagName};
+  const layout = await run(`(()=>{
+    const back=document.querySelector('.conversation-return-tab button').getBoundingClientRect();
+    const page=document.querySelector('.right-inspector-tab-pages').getBoundingClientRect(),panel=document.querySelector('.right-inspector').getBoundingClientRect();
+    return {capsule:!!document.querySelector('.inspector-cover-capsule'),dx:back.left-panel.left,dy:back.top-panel.top,
+      pageBottom:page.bottom,panelBottom:panel.bottom,below:document.elementFromPoint(page.right-70,page.bottom-26)?.tagName};
   })()`);
-  assert.ok(floating.capsuleWidth<240 && floating.blur.includes('blur('),'only the compact capsule receives glass styling');
-  assert.ok(Math.abs(floating.pageBottom-floating.panelBottom)<3,'web page reaches the bottom without a reserved footer row');
-  assert.equal(floating.below,'WEBVIEW','space alongside the capsule stays interactive');
+  assert.equal(layout.capsule,false,'no floating controls over the page');
+  assert.ok(layout.dx>=0 && layout.dx<24 && layout.dy>=0 && layout.dy<24,'Back stays in the upper left');
+  assert.ok(Math.abs(layout.pageBottom-layout.panelBottom)<3,'web page reaches the bottom without a reserved footer row');
+  assert.equal(layout.below,'WEBVIEW','the bottom right remains interactive');
   const guestId=await run('document.querySelector(".right-inspector-tab-page.active webview").getWebContentsId()');
   const guest=require('electron').webContents.fromId(guestId);
   // The title-bar toggle opens a real drawer above the covering WebContents.
@@ -109,7 +116,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   };
   await clickSidebar();await until('!!document.querySelector(".compact-sidebar-backdrop[data-visible=true]")','cover sidebar backdrop');await pause(300);
   assert.ok(await run('(()=>{const sidebar=document.querySelector(".sidebar"),r=sidebar.getBoundingClientRect();return r.width>200&&getComputedStyle(sidebar).visibility==="visible"&&sidebar.contains(document.elementFromPoint(r.left+40,r.top+20));})()'),'sidebar receives pointer input above the browser');
-  assert.equal(await run('document.querySelector(".right-inspector").inert && document.querySelector(".inspector-cover-controls").inert'),true,'drawer isolates the covered content');
+  assert.equal(await run('document.querySelector(".right-inspector").inert && !!document.querySelector(".conversation-return-tab").closest("[inert]") && !document.querySelector(".inspector-quick-input")'),true,'drawer isolates the covered content');
   fs.writeFileSync(path.join(root,'tmp','inspector-cover-sidebar.png'),(await window.webContents.capturePage()).toPNG());
   await run('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))');
   await until('!document.querySelector(".compact-sidebar-backdrop[data-visible=true]")','Escape closes the drawer first');
@@ -135,7 +142,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   guest.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...guestPoint});
   guest.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...guestPoint});
   await pause();
-  assert.equal(await guest.executeJavaScript('window.pageClicks'),1,'native webview still receives bottom-page input beside the capsule');
+  assert.equal(await guest.executeJavaScript('window.pageClicks'),1,'native webview still receives bottom-page input without obstruction');
   const appClass=await run('document.querySelector(".app").className');
   await run('document.querySelector(".app").className="app theme-dark"');await pause();
   fs.writeFileSync(path.join(root,'tmp','inspector-cover-glass-dark.png'),(await window.webContents.capturePage()).toPNG());
@@ -152,10 +159,15 @@ module.exports = async ({ run, until, pause, window, root }) => {
   window.webContents.setZoomFactor(1); window.setSize(640,800); await pause(); await assertContentWidth(true);
   assert.equal(await run('Array.from(document.querySelectorAll(".inspector-tile-drag")).every(handle=>handle.getBoundingClientRect().width>0)'),true,'narrow layouts keep drag handles visible');
   window.setSize(...originalSize); await pause();
-  const inputPoint=await run('(()=>{const r=document.querySelector(".inspector-cover-input-toggle").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()');
-  window.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...inputPoint});
-  window.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...inputPoint});
-  await until('!!document.querySelector(".inspector-quick-input textarea[data-composer-input]")','real composer portalled into capsule');
+  const openInput=async()=>{
+    await run(`document.querySelector('.right-inspector-toolbar').dispatchEvent(new MouseEvent('contextmenu',
+      {clientX:innerWidth-10,clientY:innerHeight-10,bubbles:true,cancelable:true}))`);
+    await until('!!document.querySelector("[data-sidebar-menu-item=inspector-input]")','context menu shows Input');
+    const point=await run('(()=>{const r=document.querySelector("[data-sidebar-menu-item=inspector-input]").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()');
+    for(const type of ['mouseDown','mouseUp'])window.webContents.sendInputEvent({type,button:'left',clickCount:1,...point});
+  };
+  await openInput();
+  await until('!!document.querySelector(".inspector-quick-input textarea[data-composer-input]")','real composer opened via context menu');
   await until('document.activeElement===document.querySelector(".inspector-quick-input textarea")','quick input receives focus');
   assert.equal(await run('document.querySelectorAll("[data-composer-input]").length'),1,'single composer');
   assert.equal(await run('document.querySelector(".inspector-quick-input textarea").value'),'keep draft');
@@ -170,7 +182,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until('!!document.querySelector(".inspector-quick-input .send-button svg.lucide-square")','running turn shows stop');
   await until('document.querySelector(".quick-input-status")?.textContent.includes("正在处理")','quick input reports the live turn');
   assert.ok(await run('document.querySelector(".inspector-quick-input").getBoundingClientRect().height<100'),'collapsed status and single-line input share a compact surface');
-  await require('./quick-input-dismiss.cjs')({run,until,pause,window,guest,guestId});
+  await require('./quick-input-dismiss.cjs')({run,until,pause,window,guest,guestId,openInput});
   await run('window.retainedQuickComposer=document.querySelector(".inspector-quick-input textarea");void 0');
   await pause(250);fs.writeFileSync(path.join(root,'tmp','inspector-quick-input-working.png'),(await window.webContents.capturePage()).toPNG());
   await run('document.querySelector(".quick-input-status").click()');
@@ -193,9 +205,15 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until('document.querySelector(".quick-input-transcript")?.textContent.includes("检查完成，这是本次回复。")','preview follows the same live response');
   fs.writeFileSync(path.join(root,'tmp','inspector-cover-quick-input.png'),(await window.webContents.capturePage()).toPNG());
   await require('./quick-input-preview.cjs')({run,until,pause,window,root});
+  // Only the standalone Team and canvas editors retain the draggable launcher.
+  await run('coverLocalLauncher(true)');
+  await until('!!document.querySelector(".inspector-cover-capsule") && !!document.querySelector(".inspector-quick-input textarea")','standalone launcher');
+  await run('if(document.querySelector(".quick-input-transcript").hidden)document.querySelector(".quick-input-status").click()');
   await require('./quick-input-drag.cjs')({run,until,pause,window,root,guestId});
+  await run('coverLocalLauncher(false)');
+  await until('!document.querySelector(".inspector-cover-capsule") && !!document.querySelector(".inspector-quick-input textarea")','inspector input restored');
   await run('coverUpdate({draft:"return draft"})');
-  const backPoint=await run('(()=>{const r=document.querySelector(".inspector-cover-back svg").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()');
+  const backPoint=await run('(()=>{const r=document.querySelector(".conversation-return-tab button svg").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()');
   window.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...backPoint});
   window.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...backPoint});
   await until('!document.querySelector(".inspector-covered") && !!document.querySelector(".main-stage textarea[data-composer-input]")','Back returns composer to conversation');
@@ -206,15 +224,15 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until('localStorage.getItem("cardbush.inspector_split_width")==="500"','restored usable split is observed before covering it again');
   await showWideSplit();
   await run('coverWorkspace.setSidebarCollapsed(false);coverWorkspace.setInspectorWidth(innerWidth)');
-  await until('coverWorkspace.conversationCovered && !!document.querySelector("[data-history-action=back]:enabled")','oversized docked width exposes recovery capsule');
+  await until('coverWorkspace.conversationCovered && !!document.querySelector("[data-history-action=back]:enabled")','oversized docked width exposes recovery controls');
   assert.equal(await run('coverWorkspace.inspectorCover'),false,'recovery also works without explicit cover mode');
   assert.equal(await run('getComputedStyle(document.querySelector(".right-inspector-resizer")).display'),'none','a hidden conversation has no second nonfunctional divider');
   assert.equal(await run('getComputedStyle(document.querySelector(".right-inspector")).borderLeftWidth'),'0px','no duplicate line next to the sidebar');
-  await until(`(()=>{const p=document.querySelector('.right-inspector').getBoundingClientRect(),c=document.querySelector('.inspector-cover-capsule').getBoundingClientRect();return Math.abs((p.left+p.right-c.left-c.right)/2)<3;})()`,'capsule centered in pane, excluding sidebar');
-  await run('document.querySelector(".inspector-cover-input-toggle").click()');
+  await openInput();
   await until('!!document.querySelector(".inspector-quick-input textarea")','recovered quick input');
   assert.equal(await run('document.querySelector(".inspector-quick-input textarea").value'),'return draft','recovery keeps conversation draft');
-  fs.writeFileSync(path.join(root,'tmp','inspector-recovery-capsule.png'),(await window.webContents.capturePage()).toPNG());
+  await until(`(()=>{const p=document.querySelector('.right-inspector').getBoundingClientRect(),c=document.querySelector('.inspector-quick-input').getBoundingClientRect();return Math.abs((p.left+p.right-c.left-c.right)/2)<3;})()`,'input centered in pane, excluding sidebar');
+  fs.writeFileSync(path.join(root,'tmp','inspector-recovery-input.png'),(await window.webContents.capturePage()).toPNG());
   await run('document.querySelector("[data-history-action=back]:enabled").click()');
   await until('document.querySelector(".main-stage").clientWidth>=340 && !document.querySelector("[data-history-action=back]:enabled")','Back restores usable split');
   await pause(300);
@@ -223,7 +241,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run('coverWorkspace.setInspectorWidth(innerWidth)');
   await until('!!document.querySelector("[data-history-action=back]:enabled")','cover again');
   await run('coverWorkspace.setInspectorOpen(false)');
-  await until('!document.querySelector("[data-history-action=back]:enabled")','closed inspector has no stale capsule');
+  await until('!document.querySelector("[data-history-action=back]:enabled")','closed inspector has no stale controls');
   await pause(320);
   assert.equal(await run('document.querySelector(".right-inspector").inert'),true,'closed inspector cannot receive input');
   assert.equal(await run('document.querySelector(".right-inspector").getBoundingClientRect().width'),0,'closed inspector releases its layout space');
@@ -259,9 +277,9 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await run('coverWorkspace.inspectorOpen && coverWorkspace.inspectorWidth===500'),true,'wide navigation preserves a usable split');
   await require('./inspector-window-layout.cjs')({run,until,pause,window,root});
   await run('window.pageReturns=0; renderView(h(CoverFixture,{key:"standalone",exitPage:()=>{pageReturns++;}}))');
-  await until('!!document.querySelector(".inspector-cover-back")','standalone tabs expose floating Back');
-  assert.equal(await run('!!document.querySelector("[data-history-action=back]:enabled")'),false,'the floating control leaves standalone window history to the router');
-  await run('document.querySelector(".inspector-cover-back").click()');
+  await until('!!document.querySelector(".conversation-return-tab button")','standalone tabs expose toolbar Back');
+  assert.equal(await run('!!document.querySelector("[data-history-action=back]:enabled")'),false,'the toolbar control leaves standalone window history to the router');
+  await run('document.querySelector(".conversation-return-tab button").click()');
   assert.equal(await run('pageReturns'),1,'standalone Back delegates to the page router once');
   console.log('Inspector recovery passed: persisted/clamped widths, real composer, sidebar hit testing, drag recovery, reopen, safe split restore and narrow-window return.');
   console.log('Inspector cover passed: real pointer drag, full inner/tile widths, single/multi-page, window resize and 125% renderer zoom, narrow drag handles, native bar retained, Composer and original-width restoration.');

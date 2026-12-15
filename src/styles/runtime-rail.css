@@ -971,8 +971,6 @@ body.queue-reordering :is(webview, iframe) { pointer-events: none !important; }
 
 .work-summary-execution-states li { overflow-wrap: anywhere; }
 
-.local-file-type-icon.video { --file-icon-color: #a179cf; }
-.local-file-type-icon.audio { --file-icon-color: #389b99; }
 
 .work-summary-empty {
   color: color-mix(in srgb, var(--text) 75%, var(--text-mid));

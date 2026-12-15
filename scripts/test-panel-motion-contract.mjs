@@ -191,7 +191,9 @@ assert.doesNotMatch(
   /window\.innerWidth\s*<\s*1220[\s\S]{0,120}setSidebarCollapsed\(true\)/,
   'Opening or resizing the inspector must squeeze the chat stage without automatically hiding the left sidebar',
 );
-assert.match(title, /useHoverPreview\(!summary, \{ interactive: true \}\)/);
+assert.match(title, /<HoverPreview preview=\{preview\} clickOnly/);
+assert.match(title, /<ListTodo aria-hidden="true"/);
+assert.doesNotMatch(title, /preview\.triggerProps|onPointerEnter|onPointerMove/);
 assert.match(title, /data-work-summary-toggle/);
 assert.match(title, /aria-expanded=\{open\}/);
 assert.match(title, /keepOpenUntil=\{preview.keepOpenUntil\}/);
@@ -204,9 +206,13 @@ assert.doesNotMatch(
 );
 assert.doesNotMatch(app, /onToggleTerminal|ConsoleDock|consoleMode|终端控制台|Terminal console/);
 assert.match(app, /openWorkSummaryTab\(detail\);[\s\S]*?enterInspectorCover\(\)/);
-assert.match(app, /returnTo=\{taskWorkspace .*onClick: returnFromInspector/);
+assert.match(app, /const coverReturn = coverActive \? .*onClick: returnFromInspector/);
+assert.match(app, /returnTo=\{coverReturn\}/);
 assert.match(app, /conversation-return-tab[\s\S]*?onClick=\{returnTo.onClick\}/);
-assert.match(app, /inspectorControlsVisible && !taskPage && <InspectorCoverControls/);
+assert.match(app, /coverActive && quickInputOpen && <InspectorQuickInput/);
+assert.match(app, /const coverInput = canOpenQuickInput && !settingsVisible/);
+assert.match(app, /onContextMenu=\{coverMenu\.onContextMenu\}/);
+assert.doesNotMatch(read('src','App.tsx'), /<InspectorCoverControls/);
 assert.match(summary, /onNavigate\?\.\(\); onOpenChangeReview\(\)/);
 assert.doesNotMatch(app, /workSummaryDocked|work-summary-content-inset/);
 assert.doesNotMatch(

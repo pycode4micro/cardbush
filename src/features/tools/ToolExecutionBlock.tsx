@@ -12,6 +12,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useMemo,
   useId,
   useState,
@@ -42,8 +43,10 @@ import {
   isToolRunningInContext,
   toolActionTitle,
   toolActivityStatus,
+  toolOperationLabel,
   toolTerminalOutcome,
 } from './toolExecutionState';
+import { batchStepsLabel, executionBranches, executionFailed, ToolExecutionTree, type ToolRowKind } from './ToolExecutionTree';
 import { useToolActivity } from './useToolActivity';
 import {
   defaultToolExecutionExpanded,
@@ -58,15 +61,8 @@ import { GoalUpdateNotice } from './GoalUpdateNotice';
 import { ToolImageArtifactViewer } from './ToolImageArtifactViewer';
 import { ToolLogo } from './ToolLogo';
 import { isContextCompactionPresentationExecution } from '../../backend/contextCompactionPresentation';
-export function ToolExecutionBlock({
-  executions,
-  language,
-  message,
-  active,
-  historyLabel = !active,
-  showImagePreviews = true,
-  onRevertChangeReport,
-}: {
+
+type ToolExecutionBlockProps = {
   executions: ChatToolExecution[];
   language: AppLanguage;
   message: ChatMessage;
@@ -77,27 +73,41 @@ export function ToolExecutionBlock({
     report: ConversationChangeReport,
     message: ChatMessage,
   ) => Promise<void>;
-}) {
+};
+
+export function ToolExecutionBlock(props: ToolExecutionBlockProps) {
+  const host = useContext(ConversationHostContext);
+  const disclosureId = (host ? host.id + ':' : '') + toolExecutionDisclosureId(props.message, props.executions);
+  // Reset selections before rendering a different conversation, even when
+  // its call IDs match. An effect would run after the next detail request.
+  return <ExecutionDisclosure key={disclosureId} disclosureId={disclosureId} {...props} />;
+}
+
+function ExecutionDisclosure({
+  disclosureId,
+  executions,
+  language,
+  message,
+  active,
+  historyLabel = !active,
+  showImagePreviews = true,
+  onRevertChangeReport,
+}: ToolExecutionBlockProps & { disclosureId: string }) {
   const canRevertWorkspace = useContext(WorkspaceRevertAvailability);
   const host = useContext(ConversationHostContext);
-  const disclosureId = useMemo(
-    () => `${host ? host.id + ':' : ''}${toolExecutionDisclosureId(message, executions)}`,
-    [executions, message, host?.id],
-  );
   const storedDisclosure = () =>
     readToolExecutionDisclosure(browserStorage(), disclosureId);
   const [expanded, setExpanded] = useState(() =>
     defaultToolExecutionExpanded(active, storedDisclosure()),
   );
   const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(null);
-  const [changeDetailsRequested, setChangeDetailsRequested] = useState(false);
+  const [requestedChanges, setRequestedChanges] = useState<Set<string>>(() => new Set());
   const [hydratedExecutions, setHydratedExecutions] = useState<
     Map<string, ChatToolExecution>
   >(() => new Map());
-  const [detailRequests, setDetailRequests] = useState<
-    Map<string, 'loading' | 'loaded' | 'failed'>
-  >(() => new Map());
-  const [detailRetryRevision, setDetailRetryRevision] = useState(0);
+  const [detailRequest, setDetailRequest] = useState<{
+    key: string; status: 'loading' | 'loaded' | 'failed';
+  }>();
   const detailViewMountedRef = useRef(true);
   const detailRequestsInFlightRef = useRef(new Set<string>());
   useEffect(() => {
@@ -107,16 +117,15 @@ export function ToolExecutionBlock({
     };
   }, []);
   const blockRef = useRef<HTMLDivElement>(null);
-  const detailScope = JSON.stringify([host?.id ?? 'local', message.conversationId, message.turnId]);
   const renderedExecutions = useMemo(
     () => executions.map((execution) => {
-      const detail = hydratedExecutions.get(`${detailScope}\u0000${execution.id}`);
-      return detail ? { ...detail, ...execution, output: detail.output || execution.output,
+      const detail = hasDeferredExecutionDetails(execution) && hydratedExecutions.get(execution.id);
+      return detail ? { ...detail, ...execution, output: execution.output || detail.output,
         artifacts: detail.artifacts ?? execution.artifacts,
         metadata: { ...detail.metadata, ...execution.metadata,
           displayTitle: execution.metadata.displayTitle ?? detail.metadata.displayTitle,
           displayTitles: execution.metadata.displayTitles ?? detail.metadata.displayTitles,
-          nativeResult: detail.metadata.nativeResult ?? execution.metadata.nativeResult,
+          nativeResult: execution.metadata.nativeResult ?? detail.metadata.nativeResult,
           nativeResultDeferred: false,
           workspaceChangeDetailsDeferred: false,
           workspaceChanges: detail.metadata.workspaceChanges ?? execution.metadata.workspaceChanges,
@@ -124,12 +133,13 @@ export function ToolExecutionBlock({
           revert_status: execution.metadata.revert_status ?? detail.metadata.revert_status,
       } } : execution;
     }),
-    [detailScope, executions, hydratedExecutions],
+    [executions, hydratedExecutions],
   );
   const running = renderedExecutions.some((execution) =>
     isToolRunningInContext(execution, active),
   );
   const activity = useToolActivity(renderedExecutions, disclosureId);
+  const branches = useMemo(() => executionBranches(renderedExecutions), [renderedExecutions]);
   const changeReport = useMemo(
     () => toolChangeReportFromExecutions(renderedExecutions),
     [renderedExecutions],
@@ -144,97 +154,69 @@ export function ToolExecutionBlock({
         createdAt: message.createdAt,
       }
     : null;
-  useEffect(() => {
-    setExpanded(defaultToolExecutionExpanded(active, storedDisclosure()));
-  }, [active, disclosureId]);
-  useEffect(() => {
-    setSelectedExecutionId(null);
-    setChangeDetailsRequested(false);
-  }, [disclosureId]);
 
-  const deferredExecutionKey = executions
-    .filter(hasDeferredExecutionDetails)
-    .map((execution) => execution.id)
-    .join('\u0000');
-  const deferredDetailSessionId = message.conversationId?.trim() ?? '';
-  const deferredDetailTurnId = executions.find(hasDeferredExecutionDetails)
-    ?.turnId?.trim() || message.turnId?.trim() || '';
-  const deferredDetailRequestKey = deferredExecutionKey &&
-    deferredDetailSessionId &&
-    deferredDetailTurnId
-    ? `${detailScope}\u0000${deferredDetailSessionId}\u0000${deferredDetailTurnId}\u0000${deferredExecutionKey}`
-    : '';
-  const deferredDetailStatus = deferredDetailRequestKey
-    ? detailRequests.get(deferredDetailRequestKey)
-    : undefined;
-  const detailsDeferred = executions.some((execution) =>
-    hasDeferredExecutionDetails(execution) &&
-    !hydratedExecutions.has(`${detailScope}\u0000${execution.id}`));
+  const detailsDeferred = renderedExecutions.some(row => row.metadata.workspaceChangeDetailsDeferred === true);
   const requestDeferredDetails = useCallback(() => {
-    setChangeDetailsRequested(true);
-    setExpanded(true);
-  }, []);
+    setRequestedChanges(new Set(renderedExecutions
+      .filter(row => row.metadata.workspaceChangeDetailsDeferred === true)
+      .map(row => row.id)));
+  }, [renderedExecutions]);
+  // One read returns the whole turn. Only an opened, unresolved row or an
+  // explicitly requested diff may trigger it. Sibling arrivals are irrelevant.
+  const requested = renderedExecutions.filter(row =>
+    (row.id === selectedExecutionId && hasDeferredExecutionDetails(row)) ||
+    (requestedChanges.has(row.id) && row.metadata.workspaceChangeDetailsDeferred === true));
+  const deferredDetailSessionId = message.conversationId?.trim() ?? '';
+  const deferredDetailTurnId = requested[0]?.turnId?.trim() || message.turnId?.trim() || '';
+  const deferredDetailRequestKey = requested.length && deferredDetailSessionId && deferredDetailTurnId
+    ? JSON.stringify([deferredDetailSessionId, deferredDetailTurnId, requested.map(row => row.id)]) : '';
+  const deferredDetailStatus = detailRequest?.status === 'loading' || detailRequest?.key === deferredDetailRequestKey
+    ? detailRequest.status : undefined;
+  // The API returns every result in the turn, including other groups. Retain
+  // only this group's missing details without subscribing to sibling changes.
+  const missingDetailIds = useEffectEvent(() =>
+    new Set(renderedExecutions.filter(hasDeferredExecutionDetails).map(row => row.id)));
   useEffect(() => {
     if (
       !expanded ||
-      (!selectedExecutionId && !changeDetailsRequested) ||
       !deferredDetailRequestKey ||
       deferredDetailStatus ||
       detailRequestsInFlightRef.current.has(deferredDetailRequestKey)
     ) return;
-    const visibleIds = new Set(deferredExecutionKey.split('\u0000').filter(Boolean));
     detailRequestsInFlightRef.current.add(deferredDetailRequestKey);
-    setDetailRequests((current) =>
-      new Map(current).set(deferredDetailRequestKey, 'loading'));
+    setDetailRequest({ key: deferredDetailRequestKey, status: 'loading' });
     void (host ? host.toolDetails(deferredDetailSessionId, deferredDetailTurnId) : fetchRuntimeTurnToolExecutionDetails({
       sessionId: deferredDetailSessionId,
       turnId: deferredDetailTurnId,
     }))
       .then((details) => {
         if (!detailViewMountedRef.current) return;
-        const next = new Map<string, ChatToolExecution>();
-        for (const detail of details) {
-          if (visibleIds.has(detail.id)) next.set(`${detailScope}\u0000${detail.id}`, detail);
-        }
-        if (next.size > 0) {
-          setHydratedExecutions((current) => new Map([
-            ...current,
-            ...next,
-          ]));
-        }
-        setDetailRequests((current) =>
-          new Map(current).set(deferredDetailRequestKey, 'loaded'));
+        const missing = missingDetailIds();
+        setHydratedExecutions(current => {
+          const next = new Map(current);
+          for (const detail of details) {
+            if (detail.turnId && detail.turnId !== deferredDetailTurnId) continue;
+            if (missing.has(detail.id) && !next.has(detail.id)) next.set(detail.id, detail);
+          }
+          return next;
+        });
+        setDetailRequest({ key: deferredDetailRequestKey, status: 'loaded' });
       })
       .catch(() => {
-        if (!detailViewMountedRef.current) return;
-        setDetailRequests((current) =>
-          new Map(current).set(deferredDetailRequestKey, 'failed'));
+        if (detailViewMountedRef.current) setDetailRequest({ key: deferredDetailRequestKey, status: 'failed' });
       })
       .finally(() => {
         detailRequestsInFlightRef.current.delete(deferredDetailRequestKey);
       });
   }, [
     host,
-    detailScope,
     deferredDetailRequestKey,
     deferredDetailSessionId,
     deferredDetailStatus,
     deferredDetailTurnId,
-    deferredExecutionKey,
-    detailRetryRevision,
     expanded,
-    selectedExecutionId,
-    changeDetailsRequested,
   ]);
-  const retryDeferredDetails = useCallback(() => {
-    if (!deferredDetailRequestKey) return;
-    setDetailRequests((current) => {
-      const next = new Map(current);
-      next.delete(deferredDetailRequestKey);
-      return next;
-    });
-    setDetailRetryRevision((current) => current + 1);
-  }, [deferredDetailRequestKey]);
+  const retryDeferredDetails = useCallback(() => setDetailRequest(undefined), []);
 
   const toggleExpanded = useCallback(() => {
     preserveScrollPositionForToggle(blockRef.current, () => {
@@ -281,15 +263,26 @@ export function ToolExecutionBlock({
     />
   ) : null;
 
-  const runSummary = activity ? toolActionTitle(activity, language) : uiText(language)('toolExecutionBlock.activity');
-  const status = activity ? toolActivityStatus(activity, language, active) : '';
+  const batch = activity && branches.find(branch => branch.root.name === 'run_tools' &&
+    (branch.root === activity || branch.steps.includes(activity)));
+  const mixedTree = branches.length > 1 && branches.some(branch => branch.steps.length);
+  const failed = (batch || mixedTree) && renderedExecutions.some(executionFailed);
+  const groupSummary = mixedTree && (expanded || (failed && !running));
+  const logoExecution = batch?.root ?? activity;
+  const runSummary = logoExecution && !groupSummary
+    ? toolActionTitle(logoExecution, language) : uiText(language)('toolExecutionBlock.activity');
+  const t = uiText(language);
+  const activityStatus = activity ? toolActivityStatus(activity, language, active) : '';
   const showStatus = active &&
     (activity?.state === 'awaiting_permission' || activity?.state === 'awaiting_solution');
+  const note = mixedTree && failed
+    ? t('toolExecutionBlock.includesFailures')
+    : batch?.steps.length && !groupSummary ? batchStepsLabel(batch, language) : '';
+  const status = !note ? activityStatus : failed && !running ? note
+    : t('toolExecutionBlock.stepStatus', { steps: note, status: activityStatus });
   const historySummary = historyLabel && !running
     ? uiText(language)('toolExecutionBlock.executionHistory', { runSummary, status })
     : `${runSummary} · ${status}`;
-  const summary = runSummary;
-  const logoExecution = activity;
 
   return (
     <div
@@ -304,27 +297,37 @@ export function ToolExecutionBlock({
         onClick={toggleExpanded}
       >
         <ToolLogo name={logoExecution?.name ?? ''} size={16} />
-        <span className="tool-execution-label">{summary}</span>
-        {showStatus && <span className="tool-execution-status">{status}</span>}
+        <span className="tool-execution-caption">
+          <span className="tool-execution-label">{runSummary}</span>
+          {note && <span className="tool-batch-count">{note}</span>}
+          {showStatus && <span className="tool-execution-status">{activityStatus}</span>}
+        </span>
         <ChevronDown size={16} className={expanded ? 'expanded' : ''} />
       </button>
       {expanded && (
         <div className="tool-execution-details">
-          {renderedExecutions.map((execution) => (
-            <ToolExecutionRow
-              key={execution.id}
-              execution={execution}
-              expanded={selectedExecutionId === execution.id}
-              onToggle={() => setSelectedExecutionId(current => current === execution.id ? null : execution.id)}
-              detailsDeferred={hasDeferredExecutionDetails(execution) && !hydratedExecutions.has(`${detailScope}\u0000${execution.id}`)}
-              detailsStatus={deferredDetailStatus}
-              onRetryDetails={retryDeferredDetails}
-              message={message}
-              language={language}
-              active={active}
-              showImagePreviews={showImagePreviews}
-            />
-          ))}
+          <ToolExecutionTree
+            selectedExecutionId={selectedExecutionId}
+            branches={branches}
+            active={active}
+            language={language}
+            renderRow={(execution, kind) => (
+              <ToolExecutionRow
+                key={execution.id}
+                execution={execution}
+                kind={kind}
+                expanded={selectedExecutionId === execution.id}
+                onToggle={() => setSelectedExecutionId(current => current === execution.id ? null : execution.id)}
+                detailsDeferred={hasDeferredExecutionDetails(execution)}
+                detailsStatus={deferredDetailStatus}
+                onRetryDetails={retryDeferredDetails}
+                message={message}
+                language={language}
+                active={active}
+                showImagePreviews={showImagePreviews}
+              />
+            )}
+          />
           {changes}
         </div>
       )}
@@ -695,11 +698,12 @@ function stringArray(value: unknown) {
 }
 
 function ToolExecutionRow({
-  execution, message, language, active, expanded, onToggle,
+  execution, kind, message, language, active, expanded, onToggle,
   detailsDeferred, detailsStatus, onRetryDetails,
   showImagePreviews,
 }: {
   execution: ChatToolExecution;
+  kind: ToolRowKind;
   message: ChatMessage;
   language: AppLanguage;
   active: boolean;
@@ -715,7 +719,10 @@ function ToolExecutionRow({
   const waiting = active && (execution.state === 'awaiting_permission' || execution.state === 'awaiting_solution');
   const status = toolActivityStatus(execution, language, active);
   const terminalOutcome = toolTerminalOutcome(execution);
-  const label = toolActionTitle(execution, language);
+  const label = kind === 'dispatch' ? uiText(language)('toolExecutionBlock.dispatchReceipt')
+    : kind === 'step' ? toolOperationLabel(execution.name, language) : toolActionTitle(execution, language);
+  const showStatus = waiting || terminalOutcome === 'failed' || terminalOutcome === 'stopped' ||
+    (kind !== 'direct' && (execution.state !== 'completed' || terminalOutcome === 'running'));
   return (
     <section ref={rowRef} className={`tool-execution-detail ${expanded ? 'expanded' : ''}`} data-execution-id={execution.id}>
       <button className="tool-execution-row"
@@ -723,8 +730,10 @@ function ToolExecutionRow({
         aria-label={`${label} · ${status}`}
         onClick={() => preserveScrollPositionForToggle(rowRef.current, onToggle)}>
         <ToolLogo name={execution.name} size={14} />
-        {(waiting || terminalOutcome === 'failed' || terminalOutcome === 'stopped') && <span className="tool-execution-row-status">{status}</span>}
-        <span className="tool-execution-row-label">{label}</span>
+        <span className="tool-execution-caption">
+          <span className="tool-execution-row-label">{label}</span>
+          {showStatus && <span className="tool-execution-row-status">{status}</span>}
+        </span>
         <ChevronDown size={13} className={expanded ? 'expanded' : ''} />
       </button>
       {expanded && (
@@ -761,7 +770,8 @@ function ToolExecutionDetail({
   const host = useContext(ConversationHostContext);
   const [outputWrapped, setOutputWrapped] = useState(false);
   const summary = execution.summary.trim();
-  const hasSummary = summary && summary !== execution.name && summary !== displayToolName(execution.name, language);
+  const hasSummary = summary && summary !== execution.name && summary !== displayToolName(execution.name, language) &&
+    summary !== execution.metadata.displayTitle;
   const error = asRecord(execution.metadata.error);
   const failureMessage = typeof error.message === 'string' ? error.message : '';
   const goalUpdate = goalToolUpdateFromExecution(execution);

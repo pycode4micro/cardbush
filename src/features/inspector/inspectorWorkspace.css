@@ -72,10 +72,8 @@ body.right-inspector-resizing .inspector-conversation-covered > .right-inspector
   pointer-events: auto; user-select: none; touch-action: none; cursor: grab;
 }
 .inspector-cover-capsule button { position: relative; border: 0; border-radius: 999px; padding: 8px 16px; display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; background: transparent; color: var(--text); font: inherit; line-height: 1.2; white-space: nowrap; }
-.inspector-cover-capsule button + button::before { content: ''; position: absolute; left: -2px; top: 25%; height: 50%; width: 1px; background: color-mix(in srgb, var(--text) 14%, transparent); }
 .inspector-cover-capsule button:hover, .inspector-cover-capsule button[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 8%, transparent); }
 .inspector-cover-capsule button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.inspector-cover-back > svg { width: 15px; height: 15px; }
 body.inspector-cover-dragging, body.inspector-cover-dragging * { cursor: grabbing !important; user-select: none !important; }
 body.inspector-cover-pointer-active :is(webview, iframe) { pointer-events: none !important; }
 .inspector-quick-input {
@@ -107,7 +105,12 @@ body.inspector-cover-pointer-active :is(webview, iframe) { pointer-events: none 
 .quick-input-transcript :is(pre, table) { max-width: 100%; overflow-x: auto; }
 .quick-input-transcript .interaction-card { margin: 8px 0 0; }
 .quick-input-empty, .quick-input-error { margin: 4px 0; color: var(--text-soft); font-size: 12px; }
-.quick-input-loading { margin: 0; padding: 14px; color: var(--text-mid); font-size: 12px; }
+.right-inspector > .inspector-quick-input {
+  --quick-input-width: min(680px, 100% - 32px);
+  --quick-input-left: calc((100% - var(--quick-input-width)) / 2);
+  --quick-input-bottom: 20px;
+  z-index: 40;
+}
 .quick-input-error { color: var(--danger); white-space: pre-wrap; }
 @media (prefers-reduced-motion: reduce) { .quick-input-status[data-state="working"] > svg { animation: none; } }
 .composer-stack.input-only .composer-tools, .composer-stack.input-only .model-select, .composer-stack.input-only .composer-note { display: none; }

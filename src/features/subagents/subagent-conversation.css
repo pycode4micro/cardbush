@@ -1,16 +1,24 @@
 .subagent-conversation { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
-.subagent-conversation-heading { display: flex; align-items: center; gap: 9px; flex: none; padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.subagent-conversation-heading > .subagent-inspector-state { --subagent-heading-icon-size:16px; display:grid; place-items:center; flex:0 0 28px; width:28px; height:28px; border-radius:8px; }
+.subagent-conversation-heading { container: thread-heading / inline-size; display: flex; align-items: center; gap: 8px; flex: none; padding: 5px 12px; border-bottom: 1px solid var(--border); }
+.subagent-conversation-heading > .subagent-inspector-state { --subagent-heading-icon-size:14px; display:grid; place-items:center; flex:none; width:var(--subagent-heading-icon-size); height:var(--subagent-heading-icon-size); background:transparent; }
 .subagent-conversation-heading > .subagent-inspector-state svg { width:var(--subagent-heading-icon-size); height:var(--subagent-heading-icon-size); }
 .subagent-conversation-heading > button svg { width:15px; height:15px; }
-.subagent-conversation-heading > div { flex: 1; min-width: 0; display: grid; gap: 3px; }
-.subagent-conversation-heading strong { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.subagent-conversation-heading small { color: var(--text-soft); font-size: 11px; }
-.subagent-thread-facts { display: flex; flex-wrap: wrap; gap: 3px 12px; margin: 0; color: var(--text-soft); font-size: 11px; }
+.subagent-heading-copy { display: flex; flex: 1; min-width: 0; gap: 2px 16px; align-items: center; color: var(--text-soft); font-size: calc(11px * var(--ui-font-scale, 1)); line-height: 1.5; }
+.subagent-heading-label { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.subagent-heading-label strong { font-size: calc(12px * var(--ui-font-scale, 1)); font-weight: 600; color: var(--text); }
+.subagent-heading-label small { flex: none; font: inherit; }
+.subagent-thread-facts { display: flex; gap: 12px; margin: 0; min-width: 0; }
 .subagent-thread-facts div { display: flex; gap: 4px; min-width: 0; }
-.subagent-thread-facts dt { flex: none; }
-.subagent-thread-facts dd { min-width: 0; margin: 0; color: var(--text); overflow-wrap: anywhere; }
-.subagent-conversation-heading button { display: grid; place-items: center; width: 28px; height: 28px; background: transparent; color: var(--text-soft); border: 0; border-radius: 6px; }
+.subagent-thread-facts dd { margin: 0; color: var(--text-mid); }
+.subagent-heading-label strong, .subagent-thread-facts :is(dt, dd) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container thread-heading (width < 660px) {
+  .subagent-heading-copy { flex-direction: column; align-items: stretch; }
+  .subagent-thread-facts { gap: 8px; }
+}
+@container thread-heading (width < 440px) {
+  .subagent-thread-facts dt { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; }
+}
+.subagent-conversation-heading button { display: grid; flex: none; place-items: center; width: 28px; height: 28px; background: transparent; color: var(--text-soft); border: 0; border-radius: 6px; }
 .subagent-conversation-heading button:hover { background: var(--surface-strong); }
 .subagent-conversation > .chat-panel { flex: 1; min-width: 0; min-height: 0; width: 100%; border: 0; border-radius: 0; --chat-track-width: 704px; --chat-table-width: 908px; --chat-inline-gutter: 16px; }
 .subagent-message-author { color: var(--text-soft); font-size: 11px; line-height: 1.5; margin-bottom: 6px; }

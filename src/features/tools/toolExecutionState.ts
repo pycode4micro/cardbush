@@ -43,7 +43,11 @@ export function toolActionTitle(execution: ChatToolExecution, language: AppLangu
   // A single model-authored title follows the conversation language, which may
   // differ from the interface language. Keep that text like other conversation data.
   if (typeof supplied === 'string' && supplied.trim()) return compactActionTitle(supplied);
-  const name = execution.name.toLowerCase();
+  return toolOperationLabel(execution.name, language);
+}
+
+export function toolOperationLabel(toolName: string, language: AppLanguage): string {
+  const name = toolName.toLowerCase();
   const labels: Record<string, MessageKey> = {
     terminal_exec: 'toolExecutionState.run_command' as const, shell_command: 'toolExecutionState.run_command' as const,
     open_external_url: 'toolExecutionState.open_webpage' as const,
@@ -67,7 +71,7 @@ export function toolActionTitle(execution: ChatToolExecution, language: AppLangu
     request_user_input_async: 'toolExecutionState.ask_user' as const,
     runtime_context_compaction: 'toolExecutionState.organize_context' as const,
   };
-  return (labels[name] && uiText(language)(labels[name])) ?? displayToolName(execution.name, language);
+  return (labels[name] && uiText(language)(labels[name])) ?? displayToolName(toolName, language);
 }
 
 function compactActionTitle(value: string) {
@@ -137,29 +141,7 @@ export function displayToolName(value: string, language?: AppLanguage) {
   return text;
 }
 
-export function compareToolExecutionOrder(
-  left: ChatToolExecution,
-  right: ChatToolExecution,
-) {
-  const sequenceDelta = compareOptionalNumber(left.sequence, right.sequence);
-  if (sequenceDelta !== 0) {
-    return sequenceDelta;
-  }
-  const loopDelta = compareOptionalNumber(left.loopIndex, right.loopIndex);
-  if (loopDelta !== 0) {
-    return loopDelta;
-  }
-  const dateDelta = compareOptionalNumber(
-    dateTimestamp(left.createdAt),
-    dateTimestamp(right.createdAt),
-  );
-  if (dateDelta !== 0) {
-    return dateDelta;
-  }
-  // Equal/missing ordering facts preserve delivery order. Sorting opaque IDs
-  // alphabetically can put a newer call before an older one (e.g. 11 before 9).
-  return 0;
-}
+export { compareToolExecutionOrder } from '../../backend/toolExecutionProjection';
 
 export function toolExecutionFinishedAt(execution: ChatToolExecution) {
   const startedAt = parseTimestamp(execution.createdAt);
@@ -167,20 +149,6 @@ export function toolExecutionFinishedAt(execution: ChatToolExecution) {
     return undefined;
   }
   return startedAt + Math.max(0, execution.durationMs);
-}
-
-function compareOptionalNumber(left: number | undefined, right: number | undefined) {
-  if (left == null || right == null) {
-    return 0;
-  }
-  return left - right;
-}
-
-function dateTimestamp(value: string | undefined) {
-  if (!value) {
-    return undefined;
-  }
-  return parseTimestamp(value);
 }
 
 function parseTimestamp(value: unknown) {

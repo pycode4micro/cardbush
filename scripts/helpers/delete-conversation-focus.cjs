@@ -15,7 +15,6 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await window.webContents.insertCSS(fs.readFileSync(path.join(root, 'src/components/confirm-action.css'), 'utf8') +
     '\n.app{width:100% !important}.delete-focus-layout{display:flex;height:100vh}.delete-focus-layout>.chat-panel{flex:1;min-width:0}');
   await run(`
-    localStorage.setItem('cardbush_pinned_conversation_ids', JSON.stringify(['s','other']));
     window.deleteState={active:'s',conversations:[
       {id:'s',title:'当前会话',updatedAt:'2026-09-27T00:00:00Z',preview:''},
       {id:'other',title:'其他会话',updatedAt:'2026-09-27T00:00:00Z',preview:''},
@@ -35,7 +34,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
         onAddProject:()=>{},onProjectAction:()=>{},onRenameConversation:async()=>true,onOpenConversationChanges:()=>{},onOpenSettings:()=>{},
       }),h(views.ChatPanel,chatProps)));
     };
-    const bindings={useCallback:fn=>fn,confirmAction:views.confirmAction,conversationsRef,uiText:views.uiText,languageRef:{current:'zh'},
+    const bindings={useCallback:fn=>fn,confirmWithOption:views.confirmWithOption,SESSION_RETENTION_DAYS:30,conversationsRef,uiText:views.uiText,languageRef:{current:'zh'},
       backend:{scope:'fixture'},selectConversationModel:views.selectConversationModel,notifyConversationDeleted:views.notifyConversationDeleted,transcriptVisitsRef:{current:new Map()},
       historyReadsRef:{current:{invalidate:()=>{}}},contextUsageReadsRef:{current:{invalidate:()=>{}}},
       clearSessionAttention:()=>{},setMessageHistoryLoading:()=>{},errorMessage:error=>error.message,
@@ -43,7 +42,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       setConversations:update=>{deleteState.conversations=update(deleteState.conversations);drawDelete();},
       setMessagesByConversation:update=>{deleteState.messages=update(deleteState.messages);drawDelete();},
       setActiveConversationId:update=>{deleteState.active=update(deleteState.active);drawDelete();},
-      deleteConversationApi:id=>new Promise((resolve,reject)=>{deleteState.calls.push(id);deleteState.settle=error=>error?reject(Error(error)):resolve(true);}),
+      deleteConversationApi:(id,mode)=>new Promise((resolve,reject)=>{deleteState.calls.push([id,mode]);deleteState.settle=error=>error?reject(Error(error)):resolve(true);}),
     };
     window.deleteUnderTest=new Function(...Object.keys(bindings),${JSON.stringify(deletion)})(...Object.values(bindings));
     drawDelete();
@@ -71,10 +70,19 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await click('[data-sidebar-menu-item=delete]');
     await until('!!document.querySelector(".confirm-action-dialog:modal")', 'asynchronous confirmation');
     assert.equal(await run('!!document.querySelector(".sidebar-context-menu")'), false, 'menu unmounts before confirmation');
+    assert.equal(await run('document.querySelector(".confirm-action-dialog input[type=checkbox]").checked'),true,'every new delete starts with retention');
+    assert.equal(await run('document.querySelector(".confirm-action-dialog .danger").textContent'),'移入回收站');
+    assert.equal(await run('document.querySelector(".confirm-action-option").textContent.trim()'), '移入回收站，保留 30 天');
+    assert.equal(await run('document.querySelector(".confirm-action-option").nextElementSibling.tagName'), 'FOOTER');
     assert.equal(await run('document.activeElement.textContent'), '取消', 'cancel is the safe initial focus');
   };
-  const confirm = async title => {
+  const confirm = async (title, permanent=false) => {
     await open(title);
+    if (permanent) {
+      await click('.confirm-action-dialog input[type=checkbox]');
+      assert.equal(await run('document.querySelector(".confirm-action-dialog .danger").textContent'),'永久删除');
+      assert.ok(await run('document.querySelector(".confirm-action-dialog p").textContent.includes("无法撤销")'));
+    }
     await click('.confirm-action-dialog .danger');
     await until('!document.querySelector(".confirm-action-dialog")', 'confirmation closes');
   };
@@ -107,7 +115,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await type('失败后输入');
   assert.equal(await run('deleteState.conversations.length'), 2, 'failure preserves the session and draft');
 
-  await confirm('其他会话');
+  await confirm('其他会话',true);
   await until('deleteState.calls.length===2', 'inactive deletion starts');
   await run('deleteState.settle()');
   await until('deleteState.conversations.length===1', 'inactive deletion completes');
@@ -119,6 +127,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run('deleteState.settle()');
   await until('deleteState.active==="" && !!document.querySelector(".welcome-composer")', 'current deletion opens the existing welcome page');
   await click('textarea[data-composer-input]');
+  assert.deepEqual(await run('deleteState.calls'), [['s','trash'],['other','permanent'],['s','trash']]);
   await type('删除后中英文C');
   assert.equal(await run('document.hasFocus()'), true, 'keyboard stays in the renderer without switching apps');
   assert.equal(window.isVisible(), false, 'test never takes over the desktop');

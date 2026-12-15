@@ -20,7 +20,7 @@ const adapters = new Set([
   '../assistantTurnTiming', '../../../shared/goalState',
   '../../../shared/motionPreference',
   '../../../shared/windowVisibility',
-  '../../../backend/toolArtifacts', '../../../backend/historyToolAssociation',
+  '../../../backend/toolExecutionProjection', '../../../backend/historyToolAssociation',
 ]);
 const ownedFunctions = new Set();
 for (const name of transcriptModules) {

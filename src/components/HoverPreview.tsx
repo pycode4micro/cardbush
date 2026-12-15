@@ -48,6 +48,8 @@ export function useHoverPreview(disabled = false, { interactive = false }: {
       dismissed.current = null;
       if (document.visibilityState === 'hidden') { close(); return; }
       const card = document.getElementById(id);
+      // Closing a native menu can leave the pointer outside a click-opened panel.
+      if (card?.dataset.clickOnly) return;
       if (!anchor.matches(':hover') && !card?.matches(':hover') && !card?.contains(document.activeElement)) leave();
     };
     void completion.then(release, release);
@@ -210,7 +212,7 @@ export function HoverPreview({ preview, className = '', boundarySelector, alignS
     },
   };
   return createPortal(<div ref={node} id={preview.id} popover="manual" role={interactiveLabel ? 'dialog' : 'tooltip'} aria-label={interactiveLabel}
-    className={`hover-preview ${className}`} data-interactive={!!interactiveLabel && !clickOnly} {...hoverEvents}>
+    className={`hover-preview ${className}`} data-click-only={clickOnly || undefined} data-interactive={!!interactiveLabel && !clickOnly} {...hoverEvents}>
     {children}
   </div>, anchor.closest(':popover-open') ?? anchor.closest('.app') ?? document.body);
 }

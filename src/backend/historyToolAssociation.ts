@@ -1,4 +1,11 @@
 import type { ChatMessage, ChatToolExecution } from '../types';
+import { compareToolExecutionOrder, mergeToolExecutionUpdate } from './toolExecutionProjection';
+
+// ToolExecutionCoordinator assigns this suffix to each nested invocation.
+// Require a real run_tools parent before using it, never an activity title.
+export function nestedToolParentId(id: string) {
+  return /^(.+):child:(?:0|[1-9]\d*)$/.exec(id)?.[1];
+}
 
 export function attachHistoryToolExecutions(
   messages: ChatMessage[],
@@ -13,7 +20,7 @@ export function attachHistoryToolExecutions(
     if (targetIndex < 0) continue;
     const current = byMessageIndex.get(targetIndex) ?? [];
     const existingIndex = current.findIndex((item) => item.id === execution.id);
-    if (existingIndex >= 0) current[existingIndex] = execution;
+    if (existingIndex >= 0) current[existingIndex] = mergeToolExecutionUpdate(current[existingIndex], execution);
     else current.push(execution);
     byMessageIndex.set(targetIndex, current);
   }
@@ -23,17 +30,18 @@ export function attachHistoryToolExecutions(
     const byId = new Map(
       (message.toolExecutions ?? []).map((execution) => [execution.id, execution]),
     );
+    const direct = messageToolCallIds(message);
     for (const execution of attached) {
       const current = byId.get(execution.id);
-      byId.set(execution.id, { ...current, ...execution, metadata: {
-        ...current?.metadata, ...execution.metadata,
-        ...(current?.metadata?.displayTitle ? { displayTitle: current.metadata.displayTitle } : {}),
-        ...(current?.metadata?.displayTitles ? { displayTitles: current.metadata.displayTitles } : {}),
-      } });
+      const row = current ? mergeToolExecutionUpdate(current, execution) : execution;
+      // Preserve explicit model ownership when later presentation groups
+      // coalesce messages and the original toolCalls list is no longer visible.
+      byId.set(row.id, direct.has(row.id) && nestedToolParentId(row.id)
+        ? { ...row, metadata: { ...row.metadata, explicitToolCall: true } } : row);
     }
     return {
       ...message,
-      toolExecutions: [...byId.values()].sort(compareHistoryToolOrder),
+      toolExecutions: [...byId.values()].sort(compareToolExecutionOrder),
     };
   });
 }
@@ -58,6 +66,17 @@ function historyToolTargetIndex(
     messageToolCallIds(message).has(execution.id),
   );
   if (toolCallIndex >= 0) return toolCallIndex;
+
+  // Only the outer call is present in model history. A delayed script step
+  // belongs to its dispatch message even after other rounds have completed.
+  const parentId = nestedToolParentId(execution.id);
+  if (parentId && turnId) {
+    const parentIndex = messages.findIndex(message =>
+      message.role === 'assistant' && messageTurnId(message) === turnId &&
+      Array.isArray(message.metadata?.toolCalls) &&
+      message.metadata.toolCalls.some(call => call?.id === parentId && call.name === 'run_tools'));
+    if (parentIndex >= 0) return parentIndex;
+  }
 
   const segmentIndex =
     execution.assistantSegmentIndex ?? finiteNumber(execution.metadata.assistant_segment_index);
@@ -120,17 +139,4 @@ function toolTurnId(execution: ChatToolExecution) {
 function finiteNumber(value: unknown) {
   const number = Number(value);
   return Number.isFinite(number) ? number : undefined;
-}
-
-function compareHistoryToolOrder(left: ChatToolExecution, right: ChatToolExecution) {
-  return (
-    (left.sequence ?? Number.MAX_SAFE_INTEGER) -
-      (right.sequence ?? Number.MAX_SAFE_INTEGER) ||
-    safeTimestamp(left.createdAt) - safeTimestamp(right.createdAt)
-  );
-}
-
-function safeTimestamp(value: string) {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : Number.MAX_SAFE_INTEGER;
 }

@@ -9,6 +9,11 @@ app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false, width: 1160, height: 840, webPreferences: { webviewTag: true, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true } });
   const errors=[]; window.webContents.on('console-message',event=>{if(event.level==='error')errors.push(event.message);});
   const read=script=>window.webContents.executeJavaScript(script);
+  const checkRecipient = async language => {
+    const name = await read(`document.querySelector('.subagent-heading-label strong').textContent`);
+    const prompt = require(`../src/i18n/locales/${language}.json`).messages['composer.replyTo'].replace('{value1}',()=>name);
+    assert.equal(await read(`document.querySelector('[data-composer-input]').placeholder`),prompt);
+  };
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const until=async script=>{const end=Date.now()+8000;while(!await read(script)){if(Date.now()>end)throw Error('Timeout: '+script+'\n'+await read('document.body.innerText'));await wait(30);}};
   const type=async text=>{await until(`!!document.querySelector('[data-composer-input]')`);await read(`document.querySelector('[data-composer-input]').focus()`);window.webContents.insertText(text);await wait(70);};
@@ -19,6 +24,7 @@ app.whenReady().then(async () => {
     await until(`document.querySelector('.model-select')?.textContent.includes('gpt-6-astra')`);
     assert.equal(await read(`localStorage.getItem('cardbush.conversation_model:'+JSON.stringify(['subagent:a','a']))`),'gpt','repair the old child UI default from the actual inherited binding');
     assert.equal(await read(`document.querySelectorAll('.subagent-conversation .chat-panel').length`),1);
+    await checkRecipient('zh');
     await until(`document.querySelector('.send-button svg.lucide-square') !== null`);
     await until(`document.querySelector('.tool-execution-block')?.textContent.includes('读取布局文件')`);
     await read("window.approvalWait('parent_delegate')");
@@ -34,6 +40,20 @@ app.whenReady().then(async () => {
     assert.deepEqual(await read(`[...document.querySelectorAll('.subagent-thread-facts dd')].map(item => item.textContent)`),
       ['Fixture config · v3', 'gpt-6-astra', '此计算机']);
     assert.match(await read(`document.querySelector('.subagent-conversation-heading small').textContent`), /子线程/);
+    for (const width of [900, 350]) {
+      const metrics = await read(`(() => {
+        const panel=document.querySelector('.subagent-conversation'), header=panel.querySelector('.subagent-conversation-heading');
+        panel.style.width='${width}px';
+        const facts=header.querySelector('.subagent-thread-facts'), name=header.querySelector('strong');
+        return {height:header.offsetHeight, width:header.clientWidth, overflow:header.scrollWidth-header.clientWidth,
+          singleLine:facts.getBoundingClientRect().top<name.getBoundingClientRect().bottom,
+          details:[...facts.querySelectorAll('dd')].every(value=>value.clientWidth>0 && value.title===value.textContent)};
+      })()`);
+      assert.equal(metrics.width, width);
+      assert.equal(metrics.singleLine, width===900);
+      assert.ok(metrics.height <= (width===900?42:52) && metrics.overflow===0 && metrics.details, JSON.stringify(metrics));
+    }
+    await read("document.querySelector('.subagent-conversation').style.removeProperty('width')");
     assert.equal(await read(`document.querySelector('.subagent-inspector-state .subagent-activity-spinner').getAnimations().some(animation=>animation.animationName==='subagent-activity-turn')`),true,'saved configurations show the same running animation');
     await read("window.setAgentConfiguration('legacy')");
     await until(`document.querySelector('.subagent-thread-facts dd')?.textContent==='Saved fixture · v2'`);
@@ -174,6 +194,7 @@ app.whenReady().then(async () => {
     assert.ok(await read(`window.reads.every(id=>['a','b','q'].includes(id))`));
     await wait(300);writeFileSync(resolve('tmp/subagent-conversation-dark.png'),(await window.webContents.capturePage()).toPNG());
     await read(`window.show('a','en','bright')`);await until(`document.body.innerText.includes('Parent Agent')`);
+    await checkRecipient('en');
     window.setSize(700,650);await read(`Object.assign(document.querySelector('aside').style,{width:'360px',flex:'0 0 360px'})`);await wait(300);
     assert.ok(await read(`(()=>{const input=document.querySelector('[data-composer-input]').getBoundingClientRect(), panel=document.querySelector('aside').getBoundingClientRect();return input.width>0&&input.left>=panel.left&&input.right<=panel.right&&input.bottom<=innerHeight})()`),'composer stays inside narrow inspector');
     writeFileSync(resolve('tmp/subagent-conversation-bright.png'),(await window.webContents.capturePage()).toPNG());

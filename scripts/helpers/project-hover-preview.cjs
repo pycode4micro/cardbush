@@ -25,7 +25,7 @@ module.exports = async function testProjectHoverPreview({ run, until, pause, win
           title: i === 6 ? 'A long recent conversation title that wraps across the project card without overflowing' : 'Conversation ' + i,
           preview: 'Summary only', updatedAt: new Date(Date.UTC(2026, 9, 25 + i)).toISOString(),
           projectId: 'hover-project', projectDir: 'D:/fixture/cardbush' })),
-          { id: 'project-archived', title: 'Archived conversation', preview: '', updatedAt: '2026-11-01T00:00:00Z', projectId: 'hover-project' },
+          { id: 'project-archived', title: 'Archived conversation', preview: '', updatedAt: '2026-10-01T00:00:00Z', projectId: 'hover-project', projectDir: 'D:/fixture/cardbush' },
           { id: 'outside-project', title: 'Unrelated conversation', preview: '', updatedAt: '2026-11-02T00:00:00Z' }],
         changeReportsByConversation: {}, onSectionChange: () => {},
         onConversationChange: id => projectSelections.push(id), onCreateConversation: () => {},
@@ -67,7 +67,7 @@ module.exports = async function testProjectHoverPreview({ run, until, pause, win
     await pause(350);
     assert.equal(await run("!!document.querySelector('.conversation-hover-preview')"), false, 'Projects page conversations do not open metadata cards');
     assert.deepEqual(await run(`Array.from(${chatRow}.querySelectorAll('.conversation-pin, .conversation-archive'),
-      button => getComputedStyle(button).opacity)`), ['1', '1'], 'pin and archive stay available on hover');
+      button => getComputedStyle(button).opacity)`), [], 'retired actions are absent on hover');
     await run("projectRow('hover-project').click()");
     const hoverProject = async (id = 'hover-project') => {
       await moveOutsideList();
@@ -80,8 +80,8 @@ module.exports = async function testProjectHoverPreview({ run, until, pause, win
       await pause(80);
     };
     await hoverProject();
-    assert.equal(await run("document.querySelector('.project-hover-count').textContent"), '7 次聊天', 'count includes pinned chats and excludes archives and other projects');
-    assert.deepEqual(await run("[...document.querySelectorAll('.project-hover-conversation')].map(el => el.dataset.conversationId)"), ['project-chat-6', 'project-chat-5', 'project-chat-4'], 'only the three latest summaries appear, including the pinned chat');
+    assert.equal(await run("document.querySelector('.project-hover-count').textContent"), '8 次聊天', 'legacy archive and pin flags no longer remove chats from their project');
+    assert.deepEqual(await run("[...document.querySelectorAll('.project-hover-conversation')].map(el => el.dataset.conversationId)"), ['project-chat-6', 'project-chat-5', 'project-chat-4'], 'only the three latest summaries appear, including the formerly pinned chat');
     assert.match(await run("document.querySelector('[data-conversation-id=project-chat-5] .project-hover-conversation-meta').textContent"), /运行中/);
     assert.equal(await run("document.querySelector('.project-hover-preview').textContent.includes('D:/fixture')"), false, 'no unrelated paths or settings in the card');
     assert.ok(await run("(() => {const a=projectRow('hover-project').getBoundingClientRect(), p=document.querySelector('.project-hover-preview').getBoundingClientRect(); return p.top>=a.bottom && Math.abs(p.left-Math.max(12,a.left))<=1;})()"), 'a full-width project row anchors its card below the project name');
@@ -92,7 +92,7 @@ module.exports = async function testProjectHoverPreview({ run, until, pause, win
     await run("document.querySelector('.project-hover-more').click()");
     await until("document.querySelectorAll('.project-hover-conversation').length === 6", 'more progressively reveals another three');
     await run("document.querySelector('.project-hover-more').click()");
-    await until("document.querySelectorAll('.project-hover-conversation').length === 7 && !document.querySelector('.project-hover-more')", 'last page removes the more button');
+    await until("document.querySelectorAll('.project-hover-conversation').length === 8 && !document.querySelector('.project-hover-more')", 'last page removes the more button');
     await run("document.querySelector('[data-conversation-id=project-chat-4]').click()");
     await until("!document.querySelector('.project-hover-preview')", 'opening a conversation dismisses the card');
     assert.deepEqual(await run('projectSelections'), ['project-chat-4']);
@@ -134,7 +134,7 @@ module.exports = async function testProjectHoverPreview({ run, until, pause, win
     await until("document.querySelector('.project-hover-name strong')?.textContent === 'Saved on blur'", 'blur saves without a separate dialog');
     for (const theme of ['theme-dark', 'theme-light']) {
       await run(`document.querySelector('.app').className = 'app ${theme}'; showProjectFixture({language: 'en'});`);
-      await until("document.querySelector('.project-hover-count')?.textContent === '7 chats'", 'mounted card follows language changes');
+      await until("document.querySelector('.project-hover-count')?.textContent === '8 chats'", 'mounted card follows language changes');
       await run("document.querySelector('.app').className = 'app ' + '" + theme + "'");
       await pause(320);
       assert.equal(await run("getComputedStyle(document.querySelector('.project-hover-name')).color"),
@@ -165,7 +165,7 @@ module.exports = async function testProjectHoverPreview({ run, until, pause, win
     await pause(100);
     assert.equal(await run("!!document.querySelector('.project-hover-preview:popover-open')"), true, 'internal scrolling preserves the card');
     await escape();
-    console.log('Project hover passed: recent three, incremental pages, scoped counts, pinned chats, navigation, inline rename/cancel/blur/errors, themes, language and narrow scrolling.');
+    console.log('Project hover passed: recent three, incremental pages, scoped counts, retired chat preferences, navigation, inline rename/cancel/blur/errors, themes, language and narrow scrolling.');
   } finally {
     await run("renderView(null); localStorage.removeItem('cardbush_pinned_conversation_ids'); localStorage.removeItem('cardbush_archived_conversation_ids')");
     await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });

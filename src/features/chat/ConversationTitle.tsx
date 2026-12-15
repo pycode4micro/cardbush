@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ListTodo } from 'lucide-react';
 import { HoverPreview, useHoverPreview } from '../../components/HoverPreview';
 import { uiText } from '../../i18n';
 import { ConversationWorkSummary } from './ConversationWorkSummary';
@@ -11,7 +11,8 @@ export function ConversationTitle({ title, status, activity = 'idle', language, 
   title: string; language: string; status?: string; activity?: string; summary?: TitleSummary;
 }) {
   const t = uiText(language);
-  const preview = useHoverPreview(!summary, { interactive: true });
+  const taskManager = t('conversationWorkSummary.taskManager');
+  const preview = useHoverPreview(!summary);
   const open = !!preview.anchor;
   const focusSummary = () => requestAnimationFrame(() => {
     document.getElementById(preview.id)?.querySelector<HTMLElement>('.work-summary-overview')?.focus({ preventScroll: true });
@@ -22,8 +23,7 @@ export function ConversationTitle({ title, status, activity = 'idle', language, 
   return <div className="window-conversation-identity" data-summary={!!summary}>
     <h1 className="window-conversation-name" title={title}>{title}</h1>
     {summary ? <button type="button" className="conversation-summary-trigger no-drag" data-work-summary-toggle
-      {...preview.triggerProps} aria-describedby={undefined} onPointerDown={undefined} onFocus={undefined}
-      aria-label={t('topBar.showOrHideWorkSummary')} aria-haspopup="dialog" aria-expanded={open}
+      aria-label={taskManager} title={taskManager} aria-haspopup="dialog" aria-expanded={open}
       aria-controls={open ? preview.id : undefined}
       onKeyDown={event => {
         if (event.key !== 'ArrowDown') return;
@@ -34,10 +34,10 @@ export function ConversationTitle({ title, status, activity = 'idle', language, 
         preview.open(event.currentTarget);
         if (!event.detail) focusSummary();
       }}>
-      {state}<ChevronDown aria-hidden="true"/>
+      {state}<ListTodo aria-hidden="true"/>
     </button> : state}
-    {summary && <HoverPreview preview={preview} placement="bottom-start" className="conversation-summary-popup"
-      alignSelector=".window-conversation-identity" interactiveLabel={t('conversationWorkSummary.workSummary')}>
+    {summary && <HoverPreview preview={preview} clickOnly placement="bottom-start" className="conversation-summary-popup"
+      alignSelector=".window-conversation-identity" interactiveLabel={taskManager}>
       <ConversationWorkSummary {...summary} language={language} onNavigate={preview.close} keepOpenUntil={preview.keepOpenUntil}/>
     </HoverPreview>}
   </div>;

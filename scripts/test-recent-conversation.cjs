@@ -31,7 +31,7 @@ async function run() {
   const journal = new FileSessionEventPersistence({ root: path.join(root, 'runtime-state', 'sessions') });
   const store = new SessionStore({ persistence: journal });
   const { ConversationJournal } = await import('../packages/bush-runtime/dist/conversationJournal.js');
-  const { ASSISTANT_CONVERSATION_COMMAND, PERSONAL_ASSISTANT_SESSION } = await import('@cardbush/bush-protocol');
+  const { ASSISTANT_CONVERSATION_COMMAND, PERSONAL_ASSISTANT_SESSION, BUSH_RUNTIME_IPC_PROTOCOL } = await import('@cardbush/bush-protocol');
   const titlebarTest = process.argv.includes('--conversation-titlebars');
   const scrollInputTest = process.argv.includes('--scroll-input');
   let assistantActivity = 'idle';
@@ -64,6 +64,15 @@ async function run() {
     [41, ['对比一下这张参考图','这版主体更突出，适合窄窗口。','fold.jpg']],
     [40, ['还有哪些细节要确认？','需要确认字号和图片裁切范围。']],
   ]);
+  if (materialTest) examples.set(45, ['现在库里已经有数据了么', [
+    '是的，11 月和 12 月的数据已经补齐。以下是本次核对的结果。',
+    '',
+    '- 讲解状态表 `public.live_room_status` 已更新，**全部为成功状态**。',
+    '- 讲解明细表 `public.live_room_rows` 共 5,822 行，包含商品编号和直播间 ID。',
+    '- 最近一次更新时间为 09:35，历史记录保留在 `run_history`。',
+    '',
+    '**注意**，历史任务的状态仍显示为 `failed`，可以在运行记录中查看详情。',
+  ].join('\n')]);
   for (let i = 1; i <= 45; i++) {
     const stamp = new Date(Date.now() - (46 - i) * 60000).toISOString();
     const turnId = 'turn-' + i;
@@ -74,7 +83,7 @@ async function run() {
     ].map((message, index) => ({ messageId: turnId + '-' + index, turnId, turnSequence: i, messageIndex: index, createdAt: stamp, message,
       ...(index === 0 && image ? { metadata: { attachments: [{ id: 'cover-' + i, name: image, type: 'image',
         path: path.join(project, 'src/features/desktop/art', image) }] } } : {}) }));
-    if (i === 45) messages.push({messageId:'tool-call',turnId,turnSequence:i,messageIndex:2,createdAt:stamp,
+    if (i === 45 && !materialTest) messages.push({messageId:'tool-call',turnId,turnSequence:i,messageIndex:2,createdAt:stamp,
       message:{role:'assistant',content:'',toolCalls:[{id:'receipt',name:'fixture',argumentsText:'{}'}]}},
       {messageId:'tool-receipt',turnId,turnSequence:i,messageIndex:3,createdAt:stamp,
       message:{role:'tool',name:'fixture',toolCallId:'receipt',content:'Internal tool receipt'}});
@@ -83,6 +92,14 @@ async function run() {
   store.ensureSession('local-hidden', { title: 'Hidden session', hidden: true });
   const inboxTest = process.argv.includes('--notifications');
   if (inboxTest) require('./helpers/workspace-inbox.cjs').seed(root, sessionId);
+  const voiceFile = id => path.join(root, 'voice-history', require('node:crypto').createHash('sha256').update(id).digest('hex') + '.jsonl');
+  const expiredId = 'local-expired';
+  store.ensureSession(expiredId, {title:'Expired'});
+  fs.writeFileSync(path.join(root, 'runtime-state', 'session-trash.json'), JSON.stringify([{
+    sessionId:expiredId, createdAt:store.snapshot(expiredId).createdAt, deletedAt:Date.now()-31*86400000, ticket:require('node:crypto').randomUUID(),
+  }]));
+  fs.mkdirSync(path.dirname(voiceFile(expiredId)), {recursive:true});
+  for (const id of [expiredId, sessionId]) fs.writeFileSync(voiceFile(id), '');
   journal.close();
   const eventsDir = path.join(root, 'runtime-state', 'friends');
   fs.mkdirSync(eventsDir, {recursive:true});
@@ -730,9 +747,16 @@ async function run() {
     const continuous = await read(`(() => {
       const color = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
       const stage = color('.main-stage'), library = color('.desktop-library');
-      return stage === color('.desktop-shell') && (library === stage || library === 'rgba(0, 0, 0, 0)');
+      return {stage, library, shell:color('.desktop-shell'), material: document.documentElement.dataset.windowMaterial};
     })()`);
-    assert.ok(continuous, 'drawer blur has a continuous backing across the rail');
+    const transparent = 'rgba(0, 0, 0, 0)';
+    if (continuous.material === 'mica') {
+      assert.equal(continuous.shell, transparent, 'the native Mica backdrop extends under the entire rail');
+      assert.notEqual(continuous.stage, transparent, 'page content has a solid reading surface');
+    } else {
+      assert.equal(continuous.shell, continuous.stage, 'solid drawers have continuous backing across the rail');
+    }
+    assert.ok([transparent, continuous.stage].includes(continuous.library), 'page backing matches the stage ' + JSON.stringify(continuous));
     assert.equal(await read("!!document.querySelector('.recent-art-tint')"), false, 'only page content contributes to the header backdrop');
   }
   win.webContents.debugger.attach('1.3');
@@ -766,6 +790,9 @@ async function run() {
     return {x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};})()`);
   move(summaryPoint);
   const preview = '.conversation-summary-popup .conversation-work-summary';
+  await pause(400);
+  assert.equal(await read(`!!document.querySelector('${preview}')`), false, 'hover alone keeps the task manager closed');
+  await toggleTool(summary);
   await visible(preview);
   await wait(()=>read(`!document.querySelector('${preview}')?.getAnimations().length`),'work summary reveal settles');
   const previewPoint = await read(`(() => {
@@ -889,7 +916,7 @@ async function run() {
   const earlierRow = '.conversation-row[data-conversation-id=local-earlier]';
   await visible(earlierRow);
   await require('./helpers/recent-session-menu.cjs')({win, read, wait, visible, click, showSidebarSessions, row: earlierRow});
-  await visible('[data-recent-group=pinned] ' + earlierRow);
+  await visible('[data-workspace-drop=recent] ' + earlierRow);
   await visible('[data-workspace-drop=recent] .conversation-row[data-conversation-id=local-navigation-test]');
   assert.equal(await read("document.querySelectorAll('.conversation-row[data-conversation-id=local-earlier]').length"), 1);
   assert.equal(await read("[...document.querySelectorAll('.sidebar .conversation-row')].every(row => row.closest('.sidebar-session-groups'))"), true);
@@ -897,7 +924,7 @@ async function run() {
   assert.notEqual(latestTitle, 'Earlier conversation');
   await wait(() => read("innerWidth === 1400 && document.querySelector('.desktop-shell').dataset.sidebarLayout === 'docked' && !document.querySelector('.sidebar').getAnimations().length"), 'inbox settles after resizing');
   await click('.sidebar-session-groups [data-workspace-drop=recent] .conversation-row[data-conversation-id=local-navigation-test]');
-  await wait(async () => await titleText() === latestTitle && !await isOpen(), 'the recent list opens its newest unpinned chat');
+  await wait(async () => await titleText() === latestTitle && !await isOpen(), 'the recent list opens its newest chat');
   move(away);
   await showSidebarSessions();
   await click(earlierRow);
@@ -911,6 +938,7 @@ async function run() {
   await visible('[data-page=chat] [data-message-id=other-user]');
   await click('[data-nav-section=projects]');
   await read("localStorage.setItem('cardbush_projects',JSON.stringify([{id:'fixture-project', rootPath:"+JSON.stringify(root)+",title:'Pinned project',pinned:true}]));void 0");
+  await read("localStorage.setItem('cardbush_archived_conversation_ids',JSON.stringify(['local-earlier']));void 0");
   win.webContents.reload();
   await visible('[data-page=assistant]');
   await click('[data-nav-section=projects]');
@@ -927,9 +955,8 @@ async function run() {
   await wait(() => read("(() => {const p=document.querySelector('.recent-turn-drawer').getBoundingClientRect();const close=document.querySelector('.recent-panel-close').getBoundingClientRect();return p.left>=0 && p.right<=innerWidth && close.width>0 && close.right<=p.right})()"), 'the open drawer settles within the narrow viewport');
   await enterChatFromList('local-earlier'); await visible('[data-message-id=other-user]');
   await click('[data-nav-section=projects]');
-  await read("localStorage.setItem('cardbush_archived_conversation_ids',JSON.stringify(['local-earlier']));window.dispatchEvent(new Event('cardbush-conversation-archives-changed'));void 0");
   await showSidebarSessions();
-  await wait(() => read("!!document.querySelector('.conversation-row[data-conversation-id=local-navigation-test]') && !document.querySelector('.conversation-row[data-conversation-id=local-earlier],.conversation-row[data-conversation-id=local-hidden]')"), 'archived and hidden sessions are excluded');
+  await wait(() => read("!!document.querySelector('.conversation-row[data-conversation-id=local-navigation-test]') && !!document.querySelector('.conversation-row[data-conversation-id=local-earlier]') && !document.querySelector('.conversation-row[data-conversation-id=local-hidden]')"), 'retired archive preferences do not hide chats and internal sessions stay hidden');
   win.setContentSize(1084, 760);
   await pause(300);
   await read("window.pageEntrances=[];document.addEventListener('animationstart',event=>{if(event.animationName==='workspace-page-entrance') pageEntrances.push(event.target.className)});void 0");
@@ -967,7 +994,16 @@ async function run() {
     await click('[data-nav-section=projects]'); await visible('[data-desktop-page=projects]'); await pause(300);
     assert.deepEqual(await read('pageEntrances'),[], 'reduced motion skips the transition');
   } finally { win.webContents.debugger.detach(); }
-  await read("localStorage.setItem('cardbush_archived_conversation_ids',JSON.stringify(['local-navigation-test','local-earlier','local-empty']));window.dispatchEvent(new Event('cardbush-conversation-archives-changed'));void 0");
+  for (const id of ['local-navigation-test','local-earlier','local-empty']) {
+    await showSidebarSessions();
+    const selector = '.conversation-row[data-conversation-id="' + id + '"]';
+    await visible(selector);
+    await read(`document.querySelector('${selector}').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:60,clientY:360}));void 0`);
+    await click('[data-sidebar-menu-item=delete]');
+    await visible('.confirm-action-dialog input[type=checkbox]:checked');
+    await click('.confirm-action-dialog .danger');
+    await wait(() => read(`!document.querySelector('${selector}')`), 'moved to trash: ' + id);
+  }
   await click('[data-nav-section=chat]');
   await visible(inspector);
   assert.equal(await titleStatus(), null, 'empty history has no running status and the inspector remains available');
@@ -1009,12 +1045,31 @@ async function run() {
   await visible('[data-page=tabs] .right-inspector-tab-page.active');
   assert.equal(await read("document.querySelector('.right-inspector-tab-page.active').getAttribute('data-inspector-page-id')"), tab);
   console.log('Workspace navigation passed: compact rail, local conversation title actions, section/category entrance and reduced motion.');
-  console.log('Recent conversation navigation passed: hover categories, direct chat entry, resume, Escape, reload, empty state, archive and narrow layout.');
+  console.log('Recent conversation navigation passed: hover categories, direct chat entry, resume, Escape, reload, empty state, trash and narrow layout.');
   await checkWorkspaceNavigation();
-  // The empty-history case archived the ordinary chat needed by this next scenario.
-  await read(`localStorage.setItem('cardbush_archived_conversation_ids',JSON.stringify(
-    JSON.parse(localStorage.getItem('cardbush_archived_conversation_ids')).filter(id=>id!==${JSON.stringify(sessionId)})));
-    window.dispatchEvent(new Event('cardbush-conversation-archives-changed'));void 0`);
+  const maintenance = await read(`window.cardbushDesktop.runtime.command({
+    protocol:${JSON.stringify(BUSH_RUNTIME_IPC_PROTOCOL)},type:'command',operationId:crypto.randomUUID(),
+    command:{kind:'runtime.collect_cache',payload:{}}
+  })`);
+  assert.ok(maintenance.ok, JSON.stringify(maintenance.error));
+  assert.equal(fs.existsSync(voiceFile(expiredId)), false, 'expiry removes the companion voice history');
+  assert.equal(fs.existsSync(voiceFile(sessionId)), true, 'recoverable chats keep their companion voice history');
+  // Reload with the three conversations in trash, then restore the original through Settings.
+  win.webContents.reload();
+  await visible('[data-page=assistant]');
+  if (await read("!!document.querySelector('.desktop-shell.sidebar-is-collapsed')")) await click('.window-sidebar-toggle');
+  await click('.sidebar-footer .profile-trigger');
+  await click('.profile-popover:popover-open [data-profile-action=settings]');
+  await click('[data-settings-target=data]');
+  await click('[data-settings-section=cache]');
+  await wait(() => read("document.querySelectorAll('.archive-manager-row').length === 3"), 'all three sessions retained after reload');
+  await click('[data-archive-id=local-navigation-test] .secondary-button');
+  await wait(() => read("document.querySelectorAll('.archive-manager-row').length === 2"), 'one conversation restored');
+  await click('.sidebar-nav [data-nav-section=projects]');
+  await enterChatFromList(sessionId);
+  await visible('[data-message-id=turn-45-0]');
+  assert.equal(await read("!!document.querySelector('.conversation-row[data-conversation-id=local-earlier]')"), false);
+  await click('.sidebar-nav [data-nav-section=assistant]');
   await checkPersonalTabIsolation();
   app.quit();
 }

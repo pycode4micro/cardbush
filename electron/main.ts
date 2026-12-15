@@ -3305,6 +3305,7 @@ ipcMain.handle('browser:settings-update', async (event, input: { startPage: stri
 
 ipcMain.handle('clipboard:show-inspector-context-menu', async (event, payload: {
   guestWebContentsId?: number;
+  offerQuickInput?: boolean;
   target?: string;
   mediaType?: string;
   srcURL?: string;
@@ -3355,10 +3356,14 @@ ipcMain.handle('clipboard:show-inspector-context-menu', async (event, payload: {
       onError: error => { void showWindowError(owner, nativeText()('main.file_operation_failed'), error instanceof Error ? error.message : String(error)); },
     }));
   }
-  if (template.length === 0) {
-    return;
+  let inputSelected = false;
+  if (payload.offerQuickInput === true) {
+    if (template.length) template.push({ type: 'separator' });
+    template.push({ label: nativeText()('inspectorCoverControls.input'), click: () => { inputSelected = true; } });
   }
-  if (mainWindow && !guest.isDestroyed()) showWindowPopupMenu(mainWindow, Menu.buildFromTemplate(template));
+  if (!template.length || !owner || guest.isDestroyed()) return;
+  await showWindowPopupMenu(owner, Menu.buildFromTemplate(template));
+  if (inputSelected && !guest.isDestroyed() && guest.hostWebContents === event.sender) return 'input';
 });
 
 ipcMain.handle('shell:open-path', (event, targetPath: string) => {

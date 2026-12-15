@@ -10,6 +10,9 @@ const read = (path) => readSourceFile(resolve(root, path), 'utf8');
 const app = readAppViewSources();
 const chat = read('src/hooks/useCardbushChat.ts');
 const chatPanel = read('src/features/chat/ChatPanel.tsx');
+const chatStatus = read('src/features/chat/ChatStatusViews.tsx');
+const conversationTitle = read('src/features/chat/ConversationTitle.tsx');
+const windowConversationBar = read('src/features/desktop/WindowConversationBar.tsx');
 const composer = read('src/features/composer/Composer.tsx');
 const topBar = read('src/components/TopBar.tsx');
 const windowFrame = read('src/components/WindowFrame.tsx');
@@ -49,11 +52,12 @@ assert(
   'scroll diagnostics must require an explicit process-scoped opt-in',
 );
 assert(
-  app.includes("<BackendLoading language={language} history={historyLoading} />") &&
-    app.includes("uiText(language)('chatStatusViews.connectingToTheRuntime')"),
+  /<BackendLoading language=\{language\} history=\{historyLoading\}>\s*\{failureNotice\}\s*\{connectionNotice\}\s*<\/BackendLoading>/.test(chatPanel) &&
+    /history\s*\? uiText\(language\)\('chatStatusViews.loadingConversation'\)\s*: uiText\(language\)\('chatStatusViews.connectingToTheRuntime'\)/.test(chatStatus),
   'runtime loading state must support both UI languages',
 );
-assertUiMessage(app, 'chatStatusViews.connectingToTheRuntime', { zh: '正在连接运行服务...', en: 'Connecting to the runtime...' });
+assertUiMessage(chatStatus, 'chatStatusViews.connectingToTheRuntime', { zh: '正在连接运行服务...', en: 'Connecting to the runtime...' });
+assertUiMessage(chatStatus, 'chatStatusViews.loadingConversation', { zh: '正在加载会话...', en: 'Loading conversation...' });
 assert(
   app.includes('function RuntimeStatusBanner(') &&
     app.includes("actionLabel={uiText(language)('common.retry')}") &&
@@ -61,12 +65,21 @@ assert(
   'runtime errors must expose an inline localized retry action',
 );
 assert(
-  chatPanel.includes('const summaryAvailable = workSummaryAvailable && !embedded && !progressive && !loading && !showWelcome && renderMessages.length > 0;') &&
-    chatPanel.includes('conversationContentAvailable={renderMessages.length > 0}') &&
-    chatPanel.includes('onToggleWorkSummary={summaryAvailable ? toggleWorkSummary : undefined}') &&
-    topBar.includes('{conversationContentAvailable && onToggleWorkSummary && ('),
-  'the work summary requires an eligible, loaded conversation with messages',
+  chatPanel.includes('const showWelcome = welcomeEnabled && !loading && renderMessages.length === 0;') &&
+    chatPanel.includes('{!embedded && <TopBar') &&
+    chatPanel.includes('summary={headerActionsTarget === undefined && workSummaryAvailable && !loading && !showWelcome ? {') &&
+    topBar.includes('summary ? <ConversationTitle key={summary.sessionId} language={language} title={displayTitle} summary={summary}') &&
+    app.includes("destination === 'chat' && Boolean(chat.activeConversation) && !chat.preparedConversations.some(item => item.id === chat.activeConversationId)") &&
+    app.includes("conversationTitlebar === 'chat' && viewingConversation && !chat.messagesLoading ? {") &&
+    app.includes("const titleSummary = conversationTitlebar === 'assistant' ? {") &&
+    app.includes('summary={titleSummary} viewingConversation={viewingConversation}') &&
+    windowConversationBar.includes('<ConversationTitle key={props.conversation.id} language={props.language} summary={props.summary}') &&
+    windowConversationBar.includes('<ConversationTitle language={language} summary={summary} title={assistantName}') &&
+    conversationTitle.includes('{summary ? <button') && conversationTitle.includes('<HoverPreview preview={preview} clickOnly'),
+  'task manager must follow the active Assistant or loaded chat, outside embedded and welcome surfaces',
 );
+assertUiMessage(conversationTitle, 'conversationWorkSummary.taskManager', { zh: '任务管理器', en: 'Task manager' });
+assertUiMessage(read('src/features/inspector/useInspectorCoverMenu.tsx'), 'inspectorCoverControls.input', { zh: '输入', en: 'Input' });
 assert(
   chatPanel.includes('onToggleInspector={onToggleInspector}') &&
     topBar.includes('{onToggleInspector && <button') &&
@@ -76,7 +89,10 @@ assert(
 assert(
   app.includes('const [refreshError, setRefreshError]') &&
     app.includes('await refreshBackendWithFeedback({ silent: false })') &&
-    app.includes('{(error || refreshError) && ('),
+    chatPanel.includes('const failure = error || refreshError;') &&
+    chatPanel.includes('const failureNotice = failure && <RuntimeStatusBanner language={language} tone="error"') &&
+    chatPanel.includes('message={failure}') && chatPanel.includes('errorContent={failureNotice}') &&
+    (chatPanel.match(/\{failureNotice\}/g) ?? []).length === 4,
   'runtime refresh failures must use the shared retryable status banner',
 );
 assert(

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { AppLanguage, AppSection } from '../../types';
 import { fitInspectorSplit, inspectorMaximum, minimumConversationWidth, minimumInspectorWidth } from '../../components/rightInspectorSizing';
 import { useInspectorRecovery } from './useInspectorRecovery';
-import type { InspectorTab, InspectorResourceTab } from './inspectorTabs';
+import { inspectorTabOwnsComposer, type InspectorTab, type InspectorResourceTab } from './inspectorTabs';
 import { addPanel, panelIds, retainPanels, type PanelLayout } from './panelLayout';
 import { useInspectorSessionRef, useInspectorSessionState } from './useInspectorSessionState';
 import { hasOpenModal, useQuickInputDismiss } from './useQuickInputDismiss';
@@ -53,12 +53,14 @@ export function useInspectorWorkspace({
   const conversationCoverRequested = useInspectorSessionRef(geometryId, false);
   const [inspectorLayout, setInspectorLayout] = useInspectorSessionState<PanelLayout | null>(workspaceId, null);
   const [splitCover, setInspectorCover] = useInspectorSessionState(geometryId, false);
-  const [quickInputOpen, setQuickInputOpen] = useInspectorSessionState(workspaceId, false);
+  const [quickInputRequested, setQuickInputOpen] = useInspectorSessionState(workspaceId, false);
   const standalone = Boolean(exitPage);
   const inspectorCover = !standalone && splitCover;
   const { mainStageRef, conversationCovered, splitWidthRef } = useInspectorRecovery({ workspaceId: geometryId, open: inspectorOpen,
     covered: standalone || inspectorCover, width: inspectorWidth, coverRequested: conversationCoverRequested });
   const inspectorControlsVisible = inspectorOpen && (standalone || inspectorCover || conversationCovered);
+  const canOpenQuickInput = inspectorControlsVisible && !standalone && !inspectorTabOwnsComposer(activeInspectorTab);
+  const quickInputOpen = canOpenQuickInput && quickInputRequested;
   const multiPageRestore = useInspectorSessionRef<{ width: number; sidebar: boolean } | null>(geometryId, null);
   const coverRestore = useInspectorSessionRef<{ section: AppSection; sidebar: boolean; width: number; open: boolean } | null>(geometryId, null);
   const windowResize = useRef<{ startWidth: number; inspectorWidth: number; preferredWidth: number } | null>(null);
@@ -209,8 +211,8 @@ export function useInspectorWorkspace({
   }, [inspectorTabs, activeInspectorTab, inspectorLayout, leaveMultiPage, setInspectorLayout]);
   useEffect(() => { if (!inspectorOpen && inspectorCover) leaveInspectorCover(); }, [inspectorOpen, inspectorCover, leaveInspectorCover]);
   useEffect(() => {
-    if (!inspectorControlsVisible) { setQuickInputOpen(false); return; }
-    if (!interactive) return;
+    if (!canOpenQuickInput && quickInputRequested) setQuickInputOpen(false);
+    if (!inspectorControlsVisible || !interactive) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || hasOpenModal()) return;
       event.preventDefault();
@@ -219,7 +221,7 @@ export function useInspectorWorkspace({
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [inspectorControlsVisible, quickInputOpen, returnFromInspector, interactive, inspectorCover, sidebarCollapsed, setSidebarCollapsed, setQuickInputOpen]);
+  }, [inspectorControlsVisible, canOpenQuickInput, quickInputRequested, quickInputOpen, returnFromInspector, interactive, inspectorCover, sidebarCollapsed, setSidebarCollapsed, setQuickInputOpen]);
 
   const dismissQuickInput = useCallback(() => setQuickInputOpen(false), [setQuickInputOpen]);
   useQuickInputDismiss(inspectorControlsVisible && quickInputOpen, dismissQuickInput);
@@ -257,6 +259,6 @@ export function useInspectorWorkspace({
     inspectorWidth, setInspectorWidth, inspectorLayout, setInspectorLayout,
     inspectorCover, enterInspectorCover, returnFromInspector, revealConversation,
     mainStageRef, conversationCovered, inspectorControlsVisible,
-    quickInputOpen, setQuickInputOpen, toggleMultiPage, openMultiPage,
+    canOpenQuickInput, quickInputOpen, setQuickInputOpen, toggleMultiPage, openMultiPage,
   };
 }

@@ -1,5 +1,5 @@
 import { dialogEventHandler } from '../shared/dialogEvents';
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { focusEditor } from '../shared/editorFocus';
 import './confirm-action.css';
@@ -9,12 +9,18 @@ type Confirmation = {
   message: string;
   confirmLabel: string;
   cancelLabel: string;
+  option?: { label: string; uncheckedMessage: string; uncheckedConfirmLabel: string };
 };
 
+type Decision = false | 'checked' | 'unchecked';
 let open = false;
 
 /** Keep confirmation and keyboard focus in the renderer, including on Windows. */
-export function confirmAction(options: Confirmation): Promise<boolean> {
+export async function confirmAction(options: Omit<Confirmation, 'option'>): Promise<boolean> {
+  return Boolean(await confirmWithOption(options));
+}
+
+export function confirmWithOption(options: Confirmation): Promise<Decision> {
   // One confirmation must never authorize a second, different action.
   if (open) return Promise.resolve(false);
   open = true;
@@ -26,7 +32,7 @@ export function confirmAction(options: Confirmation): Promise<boolean> {
   const root = createRoot(container);
   return new Promise(resolve => {
     let finished = false;
-    const finish = (confirmed: boolean) => {
+    const finish = (confirmed: Decision) => {
       if (finished) return;
       finished = true;
       // Unmount outside React's event/commit stack, before resuming the action.
@@ -41,8 +47,9 @@ export function confirmAction(options: Confirmation): Promise<boolean> {
   });
 }
 
-function ConfirmationDialog({ title, message, confirmLabel, cancelLabel, previous, onFinish }:
-  Confirmation & { previous: HTMLElement | null; onFinish(confirmed: boolean): void }) {
+function ConfirmationDialog({ title, message, confirmLabel, cancelLabel, option, previous, onFinish }:
+  Confirmation & { previous: HTMLElement | null; onFinish(confirmed: Decision): void }) {
+  const [checked, setChecked] = useState(true);
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -66,10 +73,16 @@ function ConfirmationDialog({ title, message, confirmLabel, cancelLabel, previou
     aria-describedby="confirm-action-message" onCancel={dialogEventHandler(event => { event.preventDefault(); onFinish(false); })}
     onClose={dialogEventHandler(() => onFinish(false))} onKeyDown={event => event.stopPropagation()}>
     <h2 id="confirm-action-title">{title}</h2>
-    <p id="confirm-action-message">{message}</p>
+    <p id="confirm-action-message" aria-live="polite">{option && !checked ? option.uncheckedMessage : message}</p>
+    {option && <label className="confirm-action-option">
+      <input type="checkbox" checked={checked} onChange={event => setChecked(event.target.checked)} />
+      {option.label}
+    </label>}
     <footer>
       <button ref={cancel} type="button" className="secondary-button" onClick={() => onFinish(false)}>{cancelLabel}</button>
-      <button type="button" className="danger" onClick={() => onFinish(true)}>{confirmLabel}</button>
+      <button type="button" className="danger" onClick={() => onFinish(checked ? 'checked' : 'unchecked')}>
+        {option && !checked ? option.uncheckedConfirmLabel : confirmLabel}
+      </button>
     </footer>
   </dialog>;
 }

@@ -165,6 +165,7 @@ test('deleting an idle conversation preserves another conversation running its l
   try {
     await entered.promise;
     await assert.rejects(f.runtime.sendCommand({ kind: 'runtime.delete_session', payload: { sessionId: 'running' } }), /Wait for this conversation/);
+    await assert.rejects(trash(f, 'move', 'running'), /Wait for this conversation/);
     assert.equal((await f.runtime.sendCommand({ kind: 'runtime.delete_session', payload: { sessionId: 'idle' } })).deleted, true);
     assert.equal(f.runtime.hasActiveSession('running'), true);
     assert.equal(f.sessionStore.snapshot('idle'), undefined);
@@ -574,4 +575,83 @@ test('large orphan journals are identified with bounded reads without materializ
   finally { clearInterval(timer); }
   assert.deepEqual(result.errors, []); assert.equal(await exists(file), false); assert.equal(result.counts.bytes, size);
   assert.ok(peak - baseline < 24 * 1024 * 1024, `Unexpected allocation while cleaning an orphan: ${peak - baseline}`);
+});
+
+function trash(host, action, sessionId, ticket) {
+  return host.runtime.sendCommand({ kind: 'runtime.session_trash', payload: {
+    action, ...(sessionId ? { sessionId } : {}), ...(ticket ? { ticket } : {}),
+  } });
+}
+
+test('trash retains original history across restart, guards stale actions and purges only the matching entry', async t => {
+  const f = await fixture(t);
+  const id = 'project-chat';
+  f.sessionStore.ensureSession(id, { title: 'Original', projectId: 'p1' });
+  await f.runtime.runSessionTurn(request(id));
+  const before = JSON.parse(JSON.stringify(f.sessionStore.snapshot(id)));
+  await trash(f, 'move', id);
+  await assert.rejects(trash(f, 'move', id));
+  await assert.rejects(f.runtime.sendCommand({ kind: 'runtime.delete_session', payload: { sessionId: id } }));
+  for (const kind of ['runtime.list_session_summaries', 'runtime.list_sessions']) {
+    assert.deepEqual(await f.runtime.sendCommand({ kind, payload: {} }), []);
+  }
+  for (const kind of ['runtime.get_session_history', 'runtime.get_session']) {
+    assert.equal(await f.runtime.sendCommand({ kind, payload: { sessionId: id } }), null);
+  }
+  await assert.rejects(f.runtime.runSessionTurn(request(id, 'Blocked', 'another-turn')));
+  const [receipt] = await trash(f, 'list');
+  assert.equal(receipt.summary.metadata.title, 'Original');
+  await f.runtime.sendCommand({ kind: 'runtime.collect_cache', payload: {} });
+  await f.runtime.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+  const restarted = f.reopen();
+  assert.deepEqual(await trash(restarted, 'list'), [receipt]);
+  await trash(restarted, 'restore', id, receipt.ticket);
+  assert.deepEqual(restarted.sessionStore.snapshot(id), before);
+  assert.deepEqual(await trash(restarted, 'list'), []);
+  await trash(restarted, 'move', id);
+  const [newReceipt] = await trash(restarted, 'list');
+  assert.notEqual(newReceipt.ticket, receipt.ticket);
+  for (const action of ['purge', 'restore']) await assert.rejects(trash(restarted, action, id, receipt.ticket));
+  assert.deepEqual(restarted.sessionStore.snapshot(id), before);
+  await trash(restarted, 'purge', id, newReceipt.ticket);
+  assert.ok(!restarted.sessionStore.snapshot(id));
+  assert.deepEqual(await trash(restarted, 'list'), []);
+});
+
+test('retention lasts exactly 30 days and idle maintenance excludes restored and active history', async t => {
+  const f = await fixture(t);
+  for (const id of ['never-deleted', 'restore', 'expire']) await f.runtime.runSessionTurn(request(id));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const id of ['restore', 'expire']) await trash(f, 'move', id);
+  const [first, second] = await trash(f, 'list');
+  assert.equal(first.expiresAt, now + 30 * 86_400_000);
+  now = first.expiresAt - 1;
+  assert.equal((await trash(f, 'list')).length, 2);
+  await trash(f, 'restore', first.summary.sessionId, first.ticket);
+  now++;
+  assert.deepEqual(await trash(f, 'list'), []);
+  await assert.rejects(trash(f, 'restore', second.summary.sessionId, second.ticket));
+  assert.ok(f.sessionStore.snapshot(second.summary.sessionId));
+  const result = await f.runtime.sendCommand({ kind: 'runtime.collect_cache', payload: {} });
+  assert.deepEqual(result.errors, []);
+  assert.ok(!f.sessionStore.snapshot(second.summary.sessionId));
+  assert.ok(f.sessionStore.snapshot(first.summary.sessionId));
+  assert.ok(f.sessionStore.snapshot('never-deleted'));
+});
+
+test('failed trash writes and damaged indexes never destroy history or take down startup', async t => {
+  const f = await fixture(t);
+  await f.runtime.runSessionTurn(request('keep'));
+  const index = join(f.root, 'session-trash.json');
+  await mkdir(index);
+  await assert.rejects(trash(f, 'move', 'keep'));
+  assert.deepEqual(await trash(f, 'list'), []);
+  await f.runtime.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+  const restarted = f.reopen();
+  await assert.rejects(trash(restarted, 'list'));
+  await assert.rejects(trash(restarted, 'move', 'keep'));
+  await restarted.runtime.sendCommand({ kind: 'runtime.collect_cache', payload: {} });
+  assert.ok(restarted.sessionStore.snapshot('keep'));
+  assert.ok((await stat(index)).isDirectory());
 });

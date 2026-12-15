@@ -49,12 +49,12 @@ module.exports = async ({ run, until, pause, window, root, guestId }) => {
     await until('dragGuidance.length===1', 'quick input can send queued guidance');
     assert.deepEqual(await run('dragGuidance'), [{id:'queued-one',mode:'interrupt_and_continue'}]);
     assert.deepEqual(await run(`Array.from(document.querySelector('.inspector-cover-capsule').children,button=>button.className)`),
-      ['inspector-cover-back','inspector-cover-input-toggle'], 'the capsule offers Back and Input without a separate drag control');
+      ['inspector-cover-input-toggle'], 'the standalone launcher only offers Input');
     await pause(100);
     const viewport = await run('({width:innerWidth,height:innerHeight,top:document.querySelector(".desktop-shell").getBoundingClientRect().top})');
     for (const [label,x,y] of [['top-left',20,viewport.top+20],['top-right',viewport.width-20,viewport.top+20],
       ['bottom-right',viewport.width-20,viewport.height-20],['bottom-left',20,viewport.height-20]]) {
-      await dragTo(x,y,false,label.endsWith('right') ? '.inspector-cover-back svg' : '.inspector-cover-input-toggle');
+      await dragTo(x,y);
       await assertFits(label);
       if (label==='top-left') fs.writeFileSync(path.join(root,'tmp','quick-input-drag-top.png'),(await window.capturePage()).toPNG());
     }

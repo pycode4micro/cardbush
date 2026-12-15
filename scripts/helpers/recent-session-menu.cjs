@@ -15,7 +15,7 @@ module.exports = async ({win, read, wait, visible, click, showSidebarSessions, r
     await visible(selector);
     const point = await read(`(() => {
       const node = document.querySelector(${JSON.stringify(selector)}), r = node.getBoundingClientRect();
-      const x = Math.round(r.left + r.width/2), y = Math.round(r.top + r.height/2);
+      const x = Math.round(r.left + (${button === 'right'} ? 24 : r.width/2)), y = Math.round(r.top + r.height/2);
       return {x,y};
     })()`);
     win.webContents.sendInputEvent({type:'mouseMove', ...point});
@@ -38,19 +38,21 @@ module.exports = async ({win, read, wait, visible, click, showSidebarSessions, r
     await wait(() => read(`document.querySelector('${drawer}').getAnimations().every(a => a.playState !== 'running') && document.querySelector('${drawer}').getBoundingClientRect().right<=innerWidth`), 'drawer has settled');
     const original = await rects();
     await pointer(row);
-    const target = width === 1400 ? row : pin;
-    await pointer(target, 'right');
-    await visible(item('pin'));
+    await pointer(row, 'right');
+    await visible(item('delete'));
+    for (const selector of [pin, archive, item('pin'), item('archive')]) {
+      assert.equal(await read(`!!document.querySelector('${selector}')`), false, 'retired menu or inline action ' + selector);
+    }
     assert.deepEqual(await rects(), original, 'right-click preserves drawer, rows and scroll extent at width ' + width);
     await pointer(item('workspace'), 'left');
     await visible(item('workspace:none'));
     await pointer(item('workspace:none'));
     assert.deepEqual(await rects(), original, 'submenu stays outside scroll layout');
-    await pointer(item('pin'), 'left');
-    const pinned = width === 1400;
-    await wait(() => read(`document.querySelector('${pin}').getAttribute('aria-pressed') === '${pinned}'`), 'menu updates pin state');
-    assert.equal(await read(`!!document.querySelector('${pin} .lucide-pin-off')`), pinned, 'pin artwork reflects the available action');
-    for (const selector of [pin, archive]) assert.ok(await read(`document.querySelector('${selector} svg').getBoundingClientRect().width >= 18`));
+    await pointer(item('rename'), 'left');
+    await visible(row + ' input');
+    for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Escape' });
+    await wait(() => read(`!document.querySelector('${row} input')`), 'Escape cancels rename');
+    await wait(() => read(`!document.querySelector('${menu}')`), 'action closes menu');
     assert.ok(await read(`document.querySelector('${row}').querySelector('.conversation-title-text') !== null && !document.querySelector('${row} small')`));
   }
   await read(`document.querySelector('${row}').focus();void 0`);
@@ -62,8 +64,6 @@ module.exports = async ({win, read, wait, visible, click, showSidebarSessions, r
   key('Escape');
   await wait(() => read(`!document.querySelector('${menu}') && document.activeElement.matches('${row}') && !!document.querySelector('${drawer}')`), 'Escape returns keyboard focus to the row');
   await pointer(row);
-  await pointer(pin, 'left');
-  await wait(() => read(`!!document.querySelector('${pin} .lucide-pin-off')`), 'inline pin updates immediately');
   win.setContentSize(1400, 800);
   await visible(row);
 };

@@ -7,6 +7,7 @@ import { resolveUiLanguage, uiText, type MessageKey } from '../../i18n';
 import type { AppLanguage } from '../../types';
 import type { ConversationChangeSummary } from '../tools/toolChangeReports';
 import type { WorkSummaryOutput } from './workSummaryOutputs';
+import { FileTypeIcon } from '../chatMessages/FileTypeIcon';
 
 function SummaryItems<T>({ items, limit, language, children }: {
   items: T[]; limit: number; language: AppLanguage; children(items: T[]): ReactNode;
@@ -98,6 +99,7 @@ export function ConversationWorkSummarySections({
           title={output.path.startsWith('data:') ? output.name : output.path}
           onClick={() => onOpenOutput(output)}
           onContextMenu={onOutputContextMenu && (event => onOutputContextMenu(event, output))}>
+          <FileTypeIcon path={output.path} fileName={output.name} mediaType={output.type === 'document' ? undefined : output.type}/>
           <span className="work-summary-file-name">{output.name}</span>
           <small>{t(`output.type.${output.type}`)}</small>
         </button>)}</div>}

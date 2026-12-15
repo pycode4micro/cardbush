@@ -36,7 +36,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until('!document.querySelector(".welcome-composer") && !!document.querySelector(".composer-dock .composer-stack.simple")','sending preserves simple style in actual ChatPanel');
   await until('!!document.querySelector(".send-button .lucide-square")','running turn exposes stop');
   assert.deepEqual(await run('presentationSends'),['第一条消息']);
-  assert.equal(await run('document.querySelector("[data-composer-input]").placeholder'),"let's talk");
+  for (const language of ['zh','en','zh']) {
+    await run(`updateChat({language:'${language}'})`);
+    const label = require(`../../src/i18n/locales/${language}.json`).messages['composer.simplePrompt'];
+    await until(`document.querySelector("[data-composer-input]").placeholder===${JSON.stringify(label)}`,language+' simple prompt after language switch');
+  }
   assert.equal(await run('getComputedStyle(document.querySelector(".composer-surface")).display'),'grid');
   assert.ok(await run('document.querySelector(".composer-surface").getBoundingClientRect().height<85'),'continuing composer retains capsule height');
   assert.equal(await run('chatProps.permissionMode'),'ask_for_approval','conversation transition preserves explicit permission');

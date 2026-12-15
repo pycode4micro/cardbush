@@ -220,12 +220,19 @@ assert.match(
 );
 assert.match(
   toolExecutionBlockSource,
-  /deferredDetailRequestKey,[\s\S]*?deferredDetailSessionId,[\s\S]*?deferredDetailStatus,[\s\S]*?deferredDetailTurnId,[\s\S]*?deferredExecutionKey,[\s\S]*?detailRetryRevision,[\s\S]*?expanded,[\s\S]*?\]\);/,
+  /\[\s*host,\s*deferredDetailRequestKey,\s*deferredDetailSessionId,\s*deferredDetailStatus,\s*deferredDetailTurnId,\s*expanded,\s*\]\);/,
   'detail hydration must depend on stable request identity instead of the live execution array',
 );
+assert.match(
+  toolExecutionBlockSource,
+  /row\.id === selectedExecutionId && hasDeferredExecutionDetails\(row\)[\s\S]*?requestedChanges\.has\(row\.id\)[\s\S]*?deferredDetailRequestKey = requested\.length[\s\S]*?requested\.map\(row => row\.id\)/,
+  'only an explicitly requested diff or selected incomplete tool row can initiate a turn detail read',
+);
+assert.match(toolExecutionBlockSource, /retryDeferredDetails = useCallback\(\(\) => setDetailRequest\(undefined\)/,
+  'retry must release the stored failure so the selected detail can load again');
 assert.doesNotMatch(
   toolExecutionBlockSource,
-  /\}, \[deferredExecutionKey, executions, expanded/,
+  /\}, \[[^\]]*deferredDetailRequestKey[^\]]*\bexecutions\b/,
   'a parent render must not cancel an in-flight detail request by replacing the execution array',
 );
 assert.match(

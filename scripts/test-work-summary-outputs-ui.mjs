@@ -19,6 +19,7 @@ import { inspectorSource } from '${local('src/features/inspector/inspectorTarget
 import { OPEN_INSPECTOR_EVENT } from '${local('src/features/inspector/inspectorEvents.ts')}';
 import '${local('src/styles/theme.css')}';
 import '${local('src/styles/app.css')}';
+import '${local('src/features/chat/conversationTitle.css')}';
 window.cardbushDesktop = { readTextPreview: async path => ({
   path, content: 'print("Work summary preview")', encoding: 'utf-8', truncated: false,
 }) };

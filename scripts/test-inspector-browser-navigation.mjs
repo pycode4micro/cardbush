@@ -66,6 +66,7 @@ function Harness() {
   const [address,setAddress]=React.useState('');
   const [layout,setLayout]=React.useState(null);
   const [covered,setCovered]=React.useState(false);
+  const quickInput=React.useCallback(()=>{window.inputActions=(window.inputActions||0)+1;},[]);
   const [width,setWidth]=React.useState(820);
   const [language,setLanguage]=React.useState('zh');
   const [citation,setCitation]=React.useState('');
@@ -141,6 +142,7 @@ function Harness() {
           if(to)setLayout(current=>swapPanels(current,from,to));
         }}/>}>{tab=>
         <InspectorWebview ref={value=>{refs.current[tab.id]=value;}} identity={tab.id} target={tab.detail.target} source={tab.detail.target}
+          onQuickInput={covered&&tab.id===tabs.activeId?quickInput:undefined}
           startPage={<InspectorActions language={language} filesAvailable shadowUnavailableReason=""
             onOpenReview={()=>toolClicks.push('review')} onOpenFiles={()=>toolClicks.push('files')} onOpenShadow={()=>toolClicks.push('shadow')}
             onAddPage={()=>toolClicks.push('add-page')} onOpenBookmark={url=>refs.current[tab.id]?.navigate(url)}/>}

@@ -1190,6 +1190,7 @@
 
 .tool-execution-details {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
   padding: 0;
   margin-top: 2px;
@@ -1197,6 +1198,97 @@
   overflow: hidden;
   background: transparent;
   border: 0;
+}
+
+.tool-call-tree {
+  --tool-tree-rail: color-mix(in srgb, var(--text) 20%, transparent);
+  --tool-tree-indent: 22px;
+  --tool-tree-axis: 8px;
+  --tool-tree-midpoint: calc(10px * var(--ui-font-scale, 1) + 2px);
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.tool-call-tree > li {
+  position: relative;
+  min-width: 0;
+  padding-inline-start: var(--tool-tree-indent);
+  margin: 0;
+}
+
+.tool-call-tree > li::before,
+.tool-call-tree > li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: var(--tool-tree-axis);
+  border-inline-start: 1px solid var(--tool-tree-rail);
+  pointer-events: none;
+}
+
+.tool-call-tree > li::before {
+  top: 0;
+  height: var(--tool-tree-midpoint);
+  width: calc(var(--tool-tree-indent) - var(--tool-tree-axis) - 3px);
+  border-bottom: 1px solid var(--tool-tree-rail);
+  border-end-start-radius: 6px;
+}
+
+.tool-call-tree > li:not(:last-child)::after {
+  top: calc(var(--tool-tree-midpoint) - 6px);
+  bottom: 0;
+}
+
+.tool-batch-count,
+.tool-batch-toggle .tool-execution-row-status,
+.tool-batch-steps .tool-execution-row-status {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-soft);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.tool-batch-dispatch .tool-execution-row-label {
+  font-size: calc(11px * var(--ui-font-scale, 1));
+}
+
+.tool-execution-summary:has(.tool-batch-count),
+.tool-call-tree .tool-batch-toggle,
+.tool-batch-steps .tool-execution-row {
+  color: var(--text-mid);
+}
+
+.tool-execution-caption {
+  display: contents;
+}
+
+.tool-execution-caption:has(.tool-batch-count),
+.tool-batch-steps .tool-execution-caption {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex-wrap: wrap;
+  column-gap: inherit;
+}
+
+.tool-execution-summary:has(.tool-batch-count) .tool-execution-status {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.tool-batch-steps .tool-batch-dispatch .tool-execution-row {
+  color: var(--text-soft);
+}
+
+.tool-execution-summary:has(.tool-batch-count) > svg:last-child {
+  opacity: 0.65;
 }
 
 .tool-execution-detail {

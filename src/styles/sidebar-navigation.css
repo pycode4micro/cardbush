@@ -50,8 +50,7 @@
 .sidebar-is-collapsed[data-sidebar-layout] .sidebar-footer { padding-inline: 0; margin-block-start: auto; }
 
 .desktop-shell[data-sidebar-layout="drawer"] { padding-inline-start: var(--sidebar-rail-width); }
-/* Keep the backing under the glass and size the conversation beside the drawer.
-   The offset must come out of the panel width, including for Assistant. */
+/* The offset must come out of the panel width, including for Assistant. */
 @media (min-width: 761px) {
   .desktop-shell[data-sidebar-layout="drawer"]:not(.sidebar-is-collapsed) > .main-stage > .chat-panel {
     margin-inline-start: clamp(0px, calc(100% - var(--conversation-pane-min-width)), calc(var(--sidebar-width) - var(--sidebar-rail-width)));
@@ -78,12 +77,6 @@
   border-inline-start: 0; box-shadow: none;
 }
 .desktop-shell[data-page="tabs"] > .right-inspector .right-inspector-content { width: 100%; }
-html .app[data-desktop-workspace]:not([data-translucent-sidebar="false"]) .desktop-shell[data-sidebar-layout="drawer"]:not(.sidebar-is-collapsed) > .sidebar {
-  background:var(--chrome-grain) repeat var(--drawer-glass);
-  -webkit-backdrop-filter:var(--sidebar-glass-filter);
-  backdrop-filter:var(--sidebar-glass-filter);
-  border-inline-end-color:var(--chrome-edge);
+html .app[data-desktop-workspace] .desktop-shell[data-sidebar-layout="drawer"]:not(.sidebar-is-collapsed) > .sidebar {
   box-shadow:6px 0 24px color-mix(in srgb,var(--shadow) 36%,transparent);
-  --sidebar-text-mid:var(--chrome-secondary);
-  --sidebar-text-soft:var(--chrome-secondary);
 }

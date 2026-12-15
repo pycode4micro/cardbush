@@ -42,6 +42,16 @@ module.exports = async ({ run, until, pause }) => {
     assert.equal(await run('workspaceFixture.section'),'chat','expanding quick input keeps its current conversation instead of the old feature page');
     assert.equal(await run('workspaceFixture.inspectorCover || workspaceFixture.quickInputOpen'),false);
     await run('workspaceFixture.enterInspectorCover()'); await pause();
+    await run('window.originalWorkspaceTabs=workspaceFixture.inspectorTabs;void 0');
+    for (const kind of ['subagent','conversation','shadow']) {
+      await run('workspaceFixture.setQuickInputOpen(true)');
+      await until('workspaceFixture.quickInputOpen','parent input on resource');
+      await run(`workspaceFixture.setTabs([{id:'own',kind:'${kind}'}])`);
+      await until('!workspaceFixture.canOpenQuickInput && !workspaceFixture.quickInputOpen',kind+' only uses its own composer');
+      await run('workspaceFixture.setTabs(originalWorkspaceTabs)');
+      await until('workspaceFixture.canOpenQuickInput','resource menu restored');
+      assert.equal(await run('workspaceFixture.quickInputOpen'),false,'returning never reopens stale input');
+    }
     await run('workspaceFixture.setInspectorOpen(false)');
     await until('!workspaceFixture.inspectorCover','closing inspector releases cover');
     await run('renderView(null)'); await pause();

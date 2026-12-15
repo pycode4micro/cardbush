@@ -30,10 +30,10 @@ const rightInspectorResizerSource = readSourceFile(
   'utf8',
 );
 
-assert.match(
+assert.doesNotMatch(
   sidebarSource,
-  /className="conversation-archive"[\s\S]*?event\.currentTarget\.blur\(\)/,
-  'Mouse activation must not leave conversation actions visibly focused',
+  /className=.*conversation-(pin|archive)/,
+  'Retired chat actions must not be mounted',
 );
 assert.match(
   stylesSource,
@@ -43,12 +43,12 @@ assert.match(
 assert.match(sidebarSource, /data-shortcut="openProject" onClick=\{onAddProject\}/);
 assert.match(
   stylesSource,
-  /\.row-new-chat,\s*\.row-archive,\s*\.conversation-pin,\s*\.conversation-archive\s*\{[\s\S]*?top:\s*0;[\s\S]*?bottom:\s*0;[\s\S]*?margin-block:\s*auto;/,
+  /\.row-new-chat,\s*\.row-archive\s*\{[\s\S]*?top:\s*0;[\s\S]*?bottom:\s*0;[\s\S]*?margin-block:\s*auto;/,
   'Sidebar row actions must be centered without a transform that the global active state can overwrite',
 );
 assert.doesNotMatch(
   stylesSource,
-  /\.row-new-chat,\s*\.row-archive,\s*\.conversation-pin,\s*\.conversation-archive\s*\{[^}]*translateY\(-50%\)/,
+  /\.row-new-chat,\s*\.row-archive\s*\{[^}]*translateY\(-50%\)/,
   'Sidebar row actions must not jump when the global button press scale is applied',
 );
 assert.match(
@@ -137,10 +137,10 @@ assert.doesNotMatch(
   /onSectionChange\('(os|skills|tools|team)'\)/,
   'OS, Team, tools, and skills must not remain duplicated in primary sidebar navigation',
 );
-assert.match(sidebarSource, /cardbush_pinned_conversation_ids/);
+assert.doesNotMatch(sidebarSource, /cardbush_(pinned|archived)_conversation_ids/);
 assert.match(sidebarSource, /pinnedProjects\.map\(project => renderProjectBlock\(project, 'navigation'\)\)/);
-assert.match(sidebarSource, /pinnedConversations\.map\(renderConversation\)/);
-assert.match(sidebarSource, /options\.pinned\s*\? uiText\(language\)\('chatSidebar\.unpinChat'\)\s*:\s*uiText\(language\)\('chatSidebar\.pinChat'\)/);
+assert.match(sidebarSource, /expanded && projectConversations\.map/);
+assert.doesNotMatch(sidebarSource, /pinnedConversations|toggleConversationPin|onArchiveConversation/);
 assert.match(stylesSource, /\.window-frame-menu-popover\s*\{/);
 const windowFrameBlock = appSource.match(/function WindowFrame\([\s\S]*?function WindowFrameMenu\(/)?.[0] ?? '';
 assert.doesNotMatch(windowFrameBlock, /onOpenPluginSettings|onOpenSkills|label=\{language === 'zh' \? '插件'/,
@@ -152,7 +152,8 @@ assert.match(sidebarSource, /projectsHost && createPortal[\s\S]*?visibleProjects
 assert.doesNotMatch(sidebarSource, /recent-inline-toggle|quickNavigation/);
 assert.match(sidebarSource, /showSessionGroups && [\s\S]*?className="sidebar-session-groups"[\s\S]*?renderSessions\(/);
 assert.doesNotMatch(sidebarSource, /createPortal\(renderSessions/);
-assert.match(sidebarSource, /recentConversations\.slice\(0, sidebarLimit\)\.map\(renderConversation\)/);
+assert.match(sidebarSource, /recentConversations\.map\(renderConversation\)/);
+assert.doesNotMatch(sidebarSource, /sidebarLimit|recentBar\.moreChats|recent-turn-more/);
 assert.match(sidebarSource, /cardbush_conversation_read_state_v1/);
 assert.match(sidebarSource, /conversationReadReceipt\(/);
 assert.match(sidebarSource, /if \(!isCardbushForeground\(\)\) return;/,
@@ -221,10 +222,10 @@ assert.match(stylesSource, /\.project-row\s*\{[\s\S]*?gap:\s*var\(--sidebar-tree
 assert.match(stylesSource, /\.conversation-row\.nested\s*\{[\s\S]*?padding-left:\s*var\(--sidebar-tree-child\)/);
 assert.match(sidebarSource, /function ScrollingConversationTitle\(/);
 assert.match(sidebarSource, /viewport\.clientWidth - inlinePadding/);
-assert.match(sidebarSource, /getPropertyValue\('--conversation-title-hover-actions'\)/);
-assert.match(sidebarSource, /content\.scrollWidth - hoverViewportContentWidth/);
+assert.doesNotMatch(stylesSource, /--conversation-title-hover-actions/);
+assert.doesNotMatch(sidebarSource, /hoverViewportContentWidth/);
 assert.match(sidebarSource, /content\.scrollWidth - viewportContentWidth/);
-assert.match(sidebarSource, /\[cardbush:sidebar-title-layout\]/);
+assert.match(sidebarSource, /data-overflow-width=\{overflowWidth\}/);
 assert.doesNotMatch(sidebarSource, /conversation-change-badge/);
 assert.doesNotMatch(sidebarSource, /overlapsDiff/);
 assert.doesNotMatch(sidebarSource, /className=\{`conversation-title[^\n]*[\s\S]{0,160}title=\{title\}/);
@@ -253,12 +254,12 @@ assert.match(sidebarSource, /travelWidth \/ 42 \+ 0\.9/);
 assert.match(sidebarSource, /--conversation-title-travel/);
 assert.match(
   stylesSource,
-  /\.conversation-row:hover \.conversation-title\.is-hover-scrollable[\s\S]*?mask-image:\s*linear-gradient\([\s\S]*?transparent 0,[\s\S]*?#000 var\(--conversation-title-edge-fade\),[\s\S]*?#000 calc\(100% - var\(--conversation-title-hover-actions\) - var\(--conversation-title-trailing-fade\)\),[\s\S]*?transparent calc\(100% - var\(--conversation-title-hover-actions\)\)/,
-  'Hovered scrolling titles must fade into the transient action lane',
+  /\.conversation-title\.is-overflowing\s*\{[\s\S]*?mask-image:\s*linear-gradient\([\s\S]*?#000 0,[\s\S]*?#000 calc\(100% - var\(--conversation-title-trailing-fade\)\),[\s\S]*?transparent 100%/,
+  'Overflowing titles use the full width with a trailing fade',
 );
 assert.match(
   stylesSource,
-  /\.conversation-title\.is-hover-scrollable\s*\{[\s\S]*?margin-inline-start:\s*calc\(-1 \* var\(--conversation-title-leading-lane\)\)[\s\S]*?padding-inline-start:\s*var\(--conversation-title-leading-lane\)/,
+  /\.conversation-title\.is-overflowing\s*\{[\s\S]*?margin-inline-start:\s*calc\(-1 \* var\(--conversation-title-leading-lane\)\)[\s\S]*?padding-inline-start:\s*var\(--conversation-title-leading-lane\)/,
   'The leading fade must occupy a lane before the title instead of dimming its first glyphs',
 );
 assert.doesNotMatch(
@@ -278,18 +279,18 @@ assert.match(
   /\.conversation-row\s*\{[\s\S]*?box-sizing:\s*border-box[\s\S]*?width:\s*100%/,
   'Conversation padding must be included in the row width so the menu stays inside the sidebar',
 );
-assert.match(stylesSource, /\.conversation-row\s*\{[^}]*--conversation-title-hover-actions:\s*44px[^}]*padding:\s*0 8px 0 var\(--sidebar-tree-base\)/,
-  'Idle titles reclaim the status lane until hover actions appear');
+assert.match(stylesSource, /\.conversation-row\s*\{[^}]*padding:\s*0 8px 0 var\(--sidebar-tree-base\)/,
+  'Titles keep their width on hover');
 assert.doesNotMatch(stylesSource, /\.conversation-row\.nested\s*\{[^}]*padding-right/,
   'Nested titles inherit the same conditional status lane');
 assert.doesNotMatch(stylesSource, /sidebar-running-rhythm/,
   'Sidebar running status uses a spinner instead of waveform bars');
-assert.match(sidebarSource, /className=\{`conversation-pin\$\{pinned \? ' is-pinned' : ''\}`\}/);
-assert.match(sidebarSource, /aria-pressed=\{pinned\}/);
-assert.match(stylesSource, /\.conversation-pin\s*\{[\s\S]*?right:\s*27px/);
+const chatMenu = sidebarSource.slice(sidebarSource.indexOf('function conversationMenuItems('), sidebarSource.indexOf('function renderProjectBlock('));
+assert.match(chatMenu, /key: 'delete'/);
+assert.doesNotMatch(chatMenu + stylesSource, /key: '(?:pin|archive)'|\.conversation-(?:pin|archive)/);
 assert.match(sidebarSource, /export const ChatSidebar = memo\(function ChatSidebar\(/);
 assert.match(stylesSource, /\.conversation-title-text\s*\{[\s\S]*?backface-visibility:\s*hidden[\s\S]*?transform:\s*translate3d\(0, 0, 0\)/);
-assert.match(stylesSource, /\.conversation-title\.is-hover-scrollable\s*\{[\s\S]*?contain:\s*paint/);
+assert.match(stylesSource, /\.conversation-title\.is-overflowing\s*\{[\s\S]*?contain:\s*paint/);
 assert.match(appSource, /onSectionChange=\{handleSidebarSectionChange\}/);
 assert.match(appSource, /onConversationChange=\{handleSidebarConversationChange\}/);
 assert.match(appSource, /onCreateConversation=\{handleSidebarCreateConversation\}/);

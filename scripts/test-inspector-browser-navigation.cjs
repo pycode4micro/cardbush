@@ -170,6 +170,32 @@ app.whenReady().then(async () => {
     await activeReady();
     const originalId = await read('document.querySelector("webview").getWebContentsId()');
     const original = webContents.fromId(originalId);
+    await waitFor('!!document.querySelector(".right-inspector.soft-panel-visible:not([inert])")','inspector is interactive');
+    const menus = [];
+    ipcMain.handle('clipboard:show-inspector-context-menu', (_event, request) =>
+      new Promise(resolve => menus.push({request, resolve})));
+    const showMenu = async covered => {
+      const index = menus.length;
+      await read(`browserFixture.setCovered(${covered})`);
+      await waitFor(`document.querySelector('.desktop-shell').classList.contains('inspector-covered')===${covered}`);
+      await read(`document.querySelector('webview').dispatchEvent(Object.assign(new Event('context-menu',{cancelable:true}),
+        {params:{selectionText:'fixture',mediaType:'none'}}))`);
+      await until(()=>menus.length===index+1,'native guest context menu');
+      const {request,resolve}=menus[index];
+      assert.equal(request.guestWebContentsId,originalId);
+      assert.equal(request.selectionText,'fixture');
+      assert.equal(request.offerQuickInput,covered);
+      return resolve;
+    };
+    (await showMenu(false))();
+    (await showMenu(true))('input');
+    await waitFor('window.inputActions===1','native input action');
+    const stale = await showMenu(true);
+    await read('browserFixture.setCovered(false)');
+    await waitFor('!document.querySelector(".inspector-covered")');
+    stale('input');
+    await pause(100);
+    assert.equal(await read('window.inputActions'),1,'a stale native menu cannot open quick input after returning');
     await until(() => original.executeJavaScript('!!document.querySelector("#blank")'), 'source page');
     await original.executeJavaScript('window.retainedState="search-state"');
     if (process.argv.includes('--browser-popups')) {

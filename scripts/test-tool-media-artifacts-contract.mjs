@@ -1,4 +1,6 @@
 import { readSourceFile } from './helpers/read-source-file.cjs';
+import { assertUiMessage } from './helpers/ui-message-contract.mjs';
+import { loadChatTranscript } from './helpers/load-chat-transcript.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -143,8 +145,10 @@ assert.equal(merged.length, 1);
 assert.equal(merged[0].name, 'updated.png');
 
 const apiSource = read('src', 'backend', 'api.ts');
+const historySource = read('src', 'backend', 'runtimeHistoryToolExecution.ts');
 const runtimeChatSource = read('src', 'backend', 'runtimeChat.ts');
 const toolMergeSource = read('src/features/chatMessages/transcript/toolExecutionMerge.ts');
+const projectionSource = read('src', 'backend', 'toolExecutionProjection.ts');
 const bubbleSource = read('src', 'features', 'chatMessages', 'MessageBubble.tsx');
 const toolBlockSource = read('src', 'features', 'tools', 'ToolExecutionBlock.tsx');
 const toolViewerSource = read('src', 'features', 'tools', 'ToolImageArtifactViewer.tsx');
@@ -153,24 +157,35 @@ const cssSource = read('src', 'styles', 'app.css');
 
 assert.match(typesSource, /export interface ChatToolArtifact extends ChatAttachment/);
 assert.match(typesSource, /artifacts\?: ChatToolArtifact\[\]/);
-assert.equal(
-  (apiSource.match(/toolArtifactsFromPayload\(/g) ?? []).length,
-  1,
-  'History projection should read the same explicit native artifact channels',
-);
-assert.match(
-  runtimeChatSource,
-  /toolArtifactsFromPayload\(\{ result: record\.result \}\)/,
-  'Live Runtime records should use the explicit native artifact adapter',
-);
+assert.match(apiSource, /records\.map\(runtimeHistoryToolExecution\)/);
+for (const source of [historySource, runtimeChatSource]) {
+  assert.equal((source.match(/toolArtifactsFromPayload\(/g) ?? []).length, 1);
+  assert.match(source, /toolArtifactsFromPayload\(\{ result: record\.result \}, record\.toolCall\.name === 'inject_image_input' &&\s*record\.actionManifest\?\.owner === 'runtime' && record\.actionManifest\.operation === 'image\.inject'\)/,
+    'History and live records must use the same artifact adapter and limit image observations to the Runtime injection action');
+}
 assert.doesNotMatch(apiSource, /restored HTTP history/i);
-assert.match(toolMergeSource, /mergeToolArtifacts\(current\.artifacts, incoming\.artifacts\)/);
+assert.match(toolMergeSource, /mergeToolExecutionUpdate\(current, execution\)/);
+assert.match(projectionSource, /mergeToolArtifacts\(current\.artifacts, incoming\.artifacts\)/);
+const { runtimeHistoryToolExecution, mergeToolExecutionUpdate } = await loadChatTranscript({
+  source: ['src/backend/runtimeHistoryToolExecution.ts', 'src/backend/toolExecutionProjection.ts']
+    .map(file => `export * from ${JSON.stringify(path.resolve(file))};`).join('\n'),
+});
+const receipt = runtimeHistoryToolExecution({
+  toolCall: { id: 'one', name: 'generate' }, turnId: 't', round: 1, ordinal: 0,
+  recordedAt: '2026-01-01T00:00:00Z', outcome: 'returned', workspaceChanges: [],
+  result: { artifacts: structured },
+});
+assert.equal(receipt.artifacts[0].id, structured[0].id);
+const replayed = mergeToolExecutionUpdate(receipt, { ...receipt, output: '', artifacts: undefined, metadata: {} });
+assert.equal(replayed.artifacts.length, 1);
+assert.equal(replayed.artifacts[0].id, structured[0].id);
+assert.equal(replayed.output, receipt.output);
 assert.doesNotMatch(bubbleSource, /toolArtifactPaths/);
 assert.match(toolBlockSource, /<ToolImageArtifactViewer/);
-assert.match(toolViewerSource, /'查看图像'/);
-assert.match(toolViewerSource, /readImageDataUrl\(pathValue\)/);
+assertUiMessage(toolViewerSource, 'toolImageArtifactViewer.viewImage', { zh: '查看图像', en: 'View image' });
+assert.match(toolViewerSource, /recoverLocalImage\(pathValue, window\.cardbushDesktop\.readImageDataUrl\)/);
 assert.match(toolViewerSource, /<ImagePreviewDialog/);
-assert.match(cssSource, /\.message-image-preview img\s*\{[\s\S]*?object-fit:\s*contain/);
-assert.match(cssSource, /\.image-preview-canvas img\s*\{[\s\S]*?object-fit:\s*contain/);
+assert.match(cssSource, /\.message-image-preview img\s*\{[^}]*object-fit:\s*contain/);
+assert.match(cssSource, /\.image-preview-canvas img\s*\{[^}]*object-fit:\s*contain/);
 
 console.log('tool media artifact contract tests passed');

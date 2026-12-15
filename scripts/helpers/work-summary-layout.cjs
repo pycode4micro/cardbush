@@ -103,11 +103,15 @@ module.exports = async ({ run, until, pause, window, root }) => {
       scrollHeight: document.querySelector('.message-list').scrollHeight })`);
     await run(`document.querySelector('[data-work-summary-toggle]').dispatchEvent(
       new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))`);
-    await until("!!document.querySelector('.conversation-summary-popup .conversation-work-summary .runtime-plan-detail')", 'hover opens plan without clicking');
+    await pause(400);
+    assert.equal(await run("!!document.querySelector('.conversation-summary-popup')"), false, 'hover does not open the task manager');
+    assert.equal(await run("document.querySelector('[data-work-summary-toggle]').getAttribute('aria-label')"), '任务管理器');
+    await open();
+    await until("!!document.querySelector('.conversation-summary-popup .conversation-work-summary .runtime-plan-detail')", 'click opens the plan');
     await pause(250);
     const hovered = await run(`({ ...summaryBounds(), scrollTop: document.querySelector('.message-list').scrollTop,
       scrollHeight: document.querySelector('.message-list').scrollHeight })`);
-    assert.equal(hovered.inset, 0, 'hover preview never docks or reflows the reading track');
+    assert.equal(hovered.inset, 0, 'task manager never docks or reflows the reading track');
     assert.equal(hovered.content.width, beforeHover.content.width);
     assert.equal(hovered.scrollTop, beforeHover.scrollTop);
     assert.equal(hovered.scrollHeight, beforeHover.scrollHeight);
@@ -116,7 +120,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       y: Math.round(hovered.toggle.bottom + 3) });
     await pause(300);
     assert.equal(await run("!!document.querySelector('.conversation-summary-popup .conversation-work-summary')"), true,
-      'slow travel through the toolbar gap retains the hover preview');
+      'slow travel through the toolbar gap retains the clicked menu');
     window.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(hovered.toggle.left + 12),
       y: Math.round(hovered.summary.top + 20) });
     await pause(350);
@@ -124,7 +128,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       'the summary stays open when moving from its button into the panel');
     await run(`renderSummaryLayout({ messages: chatProps.messages.map(message => message.role === 'assistant'
       ? { ...message, taskPlan: { ...summaryPlan, nodes: summaryPlan.nodes.map(node => ({ ...node, status: 'completed' })) } } : message) });`);
-    await until("document.querySelectorAll('.work-summary-plan li.completed').length === 11", 'live plan updates inside hover');
+    await until("document.querySelectorAll('.work-summary-plan li.completed').length === 11", 'live plan updates inside the task manager');
     assert.equal(await run("document.querySelector('.message-list').scrollHeight"), beforeHover.scrollHeight, 'plan updates add no transcript height');
     fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
     fs.writeFileSync(path.join(root, 'tmp', 'summary-plan-hover.png'), (await window.capturePage()).toPNG());
@@ -142,16 +146,23 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await pause(300);
     assert.equal(await run("!!document.querySelector('.conversation-summary-popup .conversation-work-summary')"), true,
       'a native file menu retains its parent summary');
+    window.webContents.sendInputEvent({ type:'mouseMove', x:5, y:5 });
     await run(`finishSummaryMenu(''); cardbushDesktop.showFileContextMenu = summaryMenuOriginal;
       renderSummaryLayout({ changeReports: summaryReportsOriginal });`);
+    await pause(250);
+    assert.equal(await run("!!document.querySelector('.conversation-summary-popup')"),true,'ending a native file menu does not turn click activation into hover');
     await run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
-    await until("!document.querySelector('.conversation-work-summary')", 'Escape dismisses hover');
+    await until("!document.querySelector('.conversation-work-summary')", 'Escape dismisses the task manager');
     await run(`document.querySelector('[data-work-summary-toggle]').dispatchEvent(
       new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
       renderSummaryLayout({ sending: false, activeTurnId: '', messages: summaryPlanMessages });`);
     await pause(200);
     await open();
-    assert.equal(await run("document.querySelector('.conversation-work-summary').getAttribute('aria-label')"), '工作摘要');
+    const taskLabel = require('../../src/i18n/locales/zh.json').messages['conversationWorkSummary.taskManager'];
+    for (const selector of ['[data-work-summary-toggle]', '.conversation-summary-popup', '.conversation-work-summary']) {
+      assert.equal(await run(`document.querySelector('${selector}').getAttribute('aria-label')`),taskLabel);
+    }
+    assert.equal(await run(`document.querySelector('.conversation-work-summary').textContent.includes(${JSON.stringify(taskLabel)})`),false);
     assert.equal(await run("document.querySelector('.conversation-work-summary').textContent.includes('工作摘要')"), false);
     assert.equal(await run("document.querySelector('.work-summary-section.outputs .work-summary-section-title span').textContent"), '1');
     assert.ok(await run("document.querySelector('.conversation-work-summary').getBoundingClientRect().height < 280"),
@@ -307,7 +318,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.equal(await run("document.querySelectorAll('.work-summary-section .work-summary-empty').length"), 4);
     await run("renderSummaryLayout({ headerActionsTarget: document.createElement('div') })");
     await until("!document.querySelector('[data-work-summary-toggle]')", 'no duplicate summary in the title action portal');
-    console.log('Work summary: title hover, plan, native menus, review, themes, internal scroll and stable transcript passed.');
+    console.log('Work summary: click activation, plan, native menus, review, themes, internal scroll and stable transcript passed.');
   } finally {
     await run('removeEventListener("cardbush:open-inspector", trackSummaryPreview); window.viewTheme = summaryOriginal.theme; Object.assign(chatProps, summaryOriginal.props); updateChat({ headerActionsTarget: summaryOriginal.props.headerActionsTarget });');
     window.setContentSize(...originalSize);

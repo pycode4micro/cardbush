@@ -317,9 +317,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :where(html:not([data-motion-preference="off"])) .conversation-row:hover .conversation-title.is-hover-scrollable .conversation-title-text,
-  :where(html:not([data-motion-preference="off"])) .conversation-row:has(.conversation-pin:focus-visible, .conversation-archive:focus-visible) .conversation-title.is-hover-scrollable .conversation-title-text,
-  :where(html:not([data-motion-preference="off"])) .conversation-row:has(.sidebar-menu) .conversation-title.is-hover-scrollable .conversation-title-text {
+  :where(html:not([data-motion-preference="off"])) .conversation-row:hover .conversation-title.is-overflowing .conversation-title-text,
+  :where(html:not([data-motion-preference="off"])) .conversation-row:focus-visible .conversation-title.is-overflowing .conversation-title-text {
     animation: none;
   }
 }

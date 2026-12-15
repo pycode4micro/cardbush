@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os';
+import { RealtimeVoiceHistory } from './realtimeVoiceHistory.js';
 import { readVisualThemeContext } from './visualThemeContext.js';
 import { readAgentDesktopBridge, agentDesktopBridgeTransport, syncAgentDesktopBridgePolicy } from './agentDesktopBridge.mjs';
 import { z } from 'zod';
@@ -1042,6 +1043,9 @@ host = new InMemoryRuntimeHost({
   provider: modelProvider,
   toolRegistry,
   dataRoot: runtimeStateRoot,
+  ...(runtimeStateRoot && process.env.CARDBUSH_DESKTOP_PROCESS_ID ? {
+    onSessionExpired: (id: string) => RealtimeVoiceHistory.forget(join(dirname(runtimeStateRoot), 'voice-history'), id),
+  } : {}),
   legacyCaptureCacheRoot: join(tmpdir(), 'cardbush-apps', 'captures'),
   eventLog,
   checkpointStore,

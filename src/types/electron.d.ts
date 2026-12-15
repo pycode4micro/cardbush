@@ -396,13 +396,14 @@ declare global {
       updateBrowserConfiguration: (input: { startPage: string; expectedRevision: number }) => Promise<import('@cardbush/bush-protocol').BrowserConfiguration>;
       showInspectorContextMenu: (payload: {
         guestWebContentsId: number;
+        offerQuickInput?: boolean;
         target: string;
         mediaType?: string;
         srcURL?: string;
         linkURL?: string;
         selectionText?: string;
         isEditable?: boolean;
-      }) => Promise<void>;
+      }) => Promise<'input' | void>;
       onOpenInspectorRequest: (
         callback: (payload: { target: string; title?: string }) => void,
       ) => () => void;

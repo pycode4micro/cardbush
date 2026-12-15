@@ -54,7 +54,8 @@ app.whenReady().then(async () => {
       makeArtifact('封面.png', Buffer.from(image.split(',')[1], 'base64'), 'image')];
     await run(`window.fixtureArtifacts = ${JSON.stringify(artifacts)}; mountFixture({artifacts:fixtureArtifacts})`);
     await waitFor('document.querySelectorAll(".work-summary-file-list button").length === 5', 'five recent outputs');
-    assert.equal(await run('document.querySelector(".conversation-work-summary").getAttribute("aria-label")'), '工作摘要');
+    const taskLabel = language => require(`../src/i18n/locales/${language}.json`).messages['conversationWorkSummary.taskManager'];
+    assert.equal(await run('document.querySelector(".conversation-work-summary").getAttribute("aria-label")'), taskLabel('zh'));
     assert.equal(await run('document.querySelector(".conversation-work-summary").textContent.includes("工作摘要")'), false);
     assert.equal(await run('document.querySelector(".work-summary-section.outputs .work-summary-section-title span").textContent'), '7');
     const clickFile = async name => {
@@ -88,11 +89,23 @@ app.whenReady().then(async () => {
     for (const theme of ['bright', 'dark']) {
       await run(`mountFixture({artifacts:fixtureArtifacts, theme:${JSON.stringify(theme)}})`);
       await pause(100);
-      assert.equal(await run('document.querySelectorAll(".conversation-work-summary svg, .conversation-work-summary .local-file-type-icon, .conversation-work-summary [popover]").length'), 0);
+      assert.equal(await run('document.querySelectorAll(".conversation-work-summary .work-summary-section-title :is(svg,.local-file-type-icon), .conversation-work-summary [popover]").length'), 0);
+      assert.ok(await run(`[...document.querySelectorAll('.work-summary-file-list button')].every(button =>
+        button.querySelectorAll(':scope > .local-file-type-icon[aria-hidden=true]').length===1)`));
+      const colors = await run(`['image','audio','video'].map(type => getComputedStyle(
+        document.querySelector('.work-summary-file-list .local-file-type-icon.'+type+' svg')).color)`);
+      assert.equal(new Set(colors).size, 3, theme + ' uses distinct chat file icon colors');
       assert.ok(await run(`[...document.querySelectorAll('.work-summary-file-list button')].every(button => button.scrollWidth<=button.clientWidth+1)`));
-      const counts = await run(`[...document.querySelectorAll('.work-summary-section-title > span')].map(count => count.getBoundingClientRect().right)`);
+      const counts = await run(`[...document.querySelectorAll('.work-summary-section-title > span')].map(count => {
+        const title=count.parentElement, heading=title.querySelector('h3').getBoundingClientRect();
+        return {left:heading.left, gap:count.getBoundingClientRect().left-heading.right,
+          expected:parseFloat(getComputedStyle(title).columnGap),
+          state:title.querySelector('.work-summary-empty')?.getBoundingClientRect().right};
+      })`);
       assert.equal(counts.length, 4);
-      assert.equal(new Set(counts).size, 1, 'all section counts share a right edge');
+      assert.equal(new Set(counts.map(item => item.left)).size, 1, 'section titles align');
+      assert.ok(counts.every(item => item.expected > 0 && Math.abs(item.gap-item.expected)<1), 'each count follows its own title');
+      assert.ok(counts[0].state > 0 && counts[0].state === counts[1].state, 'thread and Team status share a right edge');
       const [heading, file, empty] = await run(`[
         '.work-summary-section.outputs h3',
         '.work-summary-file-name',
@@ -126,12 +139,13 @@ app.whenReady().then(async () => {
     }
     await run('mountFixture({artifacts:[],sessionId:"empty",language:"en"})');
     await waitFor('document.querySelector(".work-summary-section.outputs .work-summary-empty")?.textContent === "No file outputs yet"', 'session switch');
+    assert.equal(await run('document.querySelector(".conversation-work-summary").getAttribute("aria-label")'), taskLabel('en'));
     assert.deepEqual(await run(`[...document.querySelectorAll('.work-summary-section')].map(section => [
       section.querySelector('h3').textContent, section.querySelector('.work-summary-section-title > span').textContent,
       section.querySelector('.work-summary-empty').textContent,
     ])`), [
-      ['Outputs', '0', 'No file outputs yet'], ['Changes', '0', 'No changes yet'],
       ['Threads', '0', 'No threads yet'], ['Team', '0', 'No Team runs yet'],
+      ['Outputs', '0', 'No file outputs yet'], ['Changes', '0', 'No changes yet'],
     ]);
     assert.equal(await run('document.querySelectorAll(".work-summary-file-list button").length'), 0);
     await run('unmountFixture()');

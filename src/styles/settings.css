@@ -897,6 +897,10 @@
   flex-shrink: 0;
 }
 
+.archive-manager-row .trash-purge { color: var(--text-soft); }
+.archive-manager-row .trash-purge svg { width: 16px; height: 16px; }
+.archive-manager-row .trash-purge:hover { color: var(--danger); }
+
 .archive-manager-empty {
   margin: 0;
   padding: 24px 12px;

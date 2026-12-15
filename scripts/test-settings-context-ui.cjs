@@ -25,7 +25,6 @@ app.whenReady().then(async () => {
       'src/components/WindowFrame.tsx', 'src/components/WindowSidebarToggle.tsx', 'src/components/SidebarResizer.tsx',
       'src/components/GlobalTooltip.tsx',
       'src/hooks/useSoftPanelPresence.ts', 'src/features/sidebar/ChatSidebar.tsx',
-      'src/features/sidebar/conversationArchives.ts',
     ].map(file => `export * from ${JSON.stringify(path.join(root, file))};`).join('\n')
       : undefined,
   }], build: { write: false, minify: false,
@@ -121,8 +120,6 @@ app.whenReady().then(async () => {
       const module = { exports: {} };
       new Function('require', 'module', 'exports', ${JSON.stringify(bundle)})(sourceRequire, module, module.exports);
       const views = module.exports, h = React.createElement, reactRoot = createRoot(document.getElementById('root'));
-      localStorage.setItem('cardbush_pinned_conversation_ids', JSON.stringify(['archive-a']));
-      window.archiveFixture = { setArchived: views.setConversationsArchived, storageKey: views.conversationArchivesStorageKey };
       window.file = { path: 'C:/Users/fixture/AppData/Roaming/cardbush/AGENTS.md', content: '请使用中文，并核对交付结果。', revision: 'one' };
       window.failSave = false; window.checkouts = []; window.proxyWrites = []; window.proxyFail = false;
       window.cardbushDesktop = {
@@ -174,7 +171,7 @@ app.whenReady().then(async () => {
           h('header', { className: 'window-frame window-drag' }, h(views.WindowBackButton, { language:'zh', fallback:active ? ()=>setActive(false) : undefined })),
           h('main', { className: 'desktop-shell' + (collapsed ? ' sidebar-is-collapsed' : ''), 'data-settings-visible':active || undefined, 'data-sidebar-layout':innerWidth <= 760 ? 'drawer' : 'docked' },
             h(views.WindowSidebarToggle, { language:'zh', collapsed, onToggle:() => setCollapsed(value => !value) }),
-            h(views.ChatSidebar, { railCollapsed:collapsed, onExpandRail:() => setCollapsed(false),
+            h(views.ChatSidebar, { showSessionGroups:true, railCollapsed:collapsed, onExpandRail:() => setCollapsed(false),
               language:'zh', section:'chat', activeConversationId:'', projects:settingsProps.projects || [], conversations:settingsProps.conversations, changeReportsByConversation:{},
               onSectionChange:noop, onConversationChange:id => window.sidebarOpenedConversations?.push(id), onCreateConversation:noop, onAddProject:noop,
               onProjectAction:(action, project) => settingsProps.onProjectAction?.(action, project), onDeleteConversation:noop, onRenameConversation:noop, onOpenConversationChanges:noop,

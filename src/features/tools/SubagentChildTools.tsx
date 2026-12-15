@@ -1,3 +1,4 @@
+import { compareToolExecutionOrder } from '../../backend/toolExecutionProjection';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ChatToolExecution } from '../../types';
 import { decodeToolExecutionState, toolActivityStatus } from './toolExecutionState';
@@ -99,41 +100,4 @@ function childToolExecutionFromPayload(
     ).trim() || undefined,
     metadata,
   };
-}
-
-function compareToolExecutionOrder(
-  left: ChatToolExecution,
-  right: ChatToolExecution,
-) {
-  const sequenceDelta = compareOptionalNumber(left.sequence, right.sequence);
-  if (sequenceDelta !== 0) {
-    return sequenceDelta;
-  }
-  const loopDelta = compareOptionalNumber(left.loopIndex, right.loopIndex);
-  if (loopDelta !== 0) {
-    return loopDelta;
-  }
-  const dateDelta = compareOptionalNumber(
-    dateTimestamp(left.createdAt),
-    dateTimestamp(right.createdAt),
-  );
-  if (dateDelta !== 0) {
-    return dateDelta;
-  }
-  return left.id.localeCompare(right.id);
-}
-
-function compareOptionalNumber(left: number | undefined, right: number | undefined) {
-  if (left == null || right == null) {
-    return 0;
-  }
-  return left - right;
-}
-
-function dateTimestamp(value: string | undefined) {
-  if (!value) {
-    return undefined;
-  }
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : undefined;
 }

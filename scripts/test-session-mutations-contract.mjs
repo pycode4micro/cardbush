@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { setImmediate as nextTask } from 'node:timers/promises';
 import ts from 'typescript';
+import { readUserPrompt, SESSION_RETENTION_DAYS } from '@cardbush/bush-protocol';
+import { uiText } from '@cardbush/platform/i18n';
 
 function evaluate(source, bindings) {
   const context = vm.createContext(bindings);
@@ -29,7 +31,7 @@ const edit = evaluate(`${editSource}\nglobalThis.run = editMessage;`, {
     dispose() {},
   }),
   isInternalRuntimeMessage: () => false,
-  localizedClientMessage: (_, english) => english,
+  readUserPrompt, uiText,
   streamRuntimeChat: async (request, options) => {
     dispatched = { request, options };
     throw new Error('model configuration unavailable');
@@ -47,7 +49,11 @@ const hook = readFileSync('src/hooks/useCardbushChat.ts', 'utf8');
 const deleteStart = hook.indexOf('  const deleteConversation = useCallback(');
 const deletion = hook.slice(deleteStart, hook.indexOf('\n  const renameConversation', deleteStart));
 assert.ok(deletion.length > 0);
-for (const rejected of [true, false]) {
+const confirmationBindings = {
+  uiText, SESSION_RETENTION_DAYS, backend: { scope:'local' },
+  transcriptVisitsRef: {current: new Map()},
+};
+for (const rejected of [true, false]) for (const keep of [true, false]) {
   let conversations = [{ id: 's', title: 'Source conversation' }, { id: 'other' }];
   let messages = { s: ['original'], other: ['other'] };
   let active = 's';
@@ -60,20 +66,33 @@ for (const rejected of [true, false]) {
     ? reject(new Error('An active Session cannot be deleted.')) : resolve(true); });
   const ctx = evaluate(`${deletion}\nglobalThis.run = deleteConversation;`, {
     useCallback: (callback) => callback,
-    conversationsRef: { current: conversations }, localize: (_, english) => english,
-    confirmAction: async options => { confirmations.push(options); return true; },
+    ...confirmationBindings, languageRef: { current:'en' },
+    conversationsRef: { current: conversations },
+    confirmWithOption: async options => { confirmations.push(options); return keep ? 'checked' : 'unchecked'; },
+    notifyConversationDeleted: (id, scope) => { assert.equal(id, 's'); assert.equal(scope, 'local'); },
+    selectConversationModel: (_, id) => { assert.equal(keep, false); assert.equal(id, 's'); },
     historyReadsRef: { current: { invalidate: id => invalidatedReads.push(['history', id]) } },
     contextUsageReadsRef: { current: { invalidate: id => invalidatedReads.push(['usage', id]) } },
     clearSessionAttention: () => { clearedAttention++; }, setMessageHistoryLoading() {},
     setConversations: (update) => { conversations = update(conversations); },
     setMessagesByConversation: (update) => { messages = update(messages); },
     setActiveConversationId: (update) => { active = update(active); },
-    deleteConversationApi: () => receipt,
+    deleteConversationApi: (id, mode) => {
+      assert.equal(id, 's');
+      assert.equal(mode, keep ? 'trash' : 'permanent');
+      return receipt;
+    },
     setError: (value) => { error = value; }, errorMessage: (value) => value.message,
   });
   const pending = ctx.run('s');
   await nextTask();
-  assert.deepEqual(JSON.parse(JSON.stringify(confirmations)), [{ title: 'Delete conversation', message: 'Delete “Source conversation”?\nScheduled tasks are unaffected.', confirmLabel: 'Delete', cancelLabel: 'Cancel' }]);
+  const t = uiText('en'), title = 'Source conversation';
+  assert.deepEqual(JSON.parse(JSON.stringify(confirmations)), [{
+    title: t('useCardbushChat.deleteConversation'), message: t('useCardbushChat.deleteScheduledTasksAreUnaffected', { title }),
+    confirmLabel: t('sessionTrash.move'), cancelLabel: t('agentConnectionForm.cancel'),
+    option: { label: t('sessionTrash.retain', {days:30}), uncheckedMessage:t('sessionTrash.warn',{title}),
+      uncheckedConfirmLabel:t('sessionTrash.permanent') },
+  }]);
   assert.equal(error, null, 'retrying deletion clears the previous visible error');
   assert.equal(conversations.length, 2, 'The pending delete stays visible');
   assert.deepEqual(messages.s, ['original']);
@@ -90,7 +109,11 @@ for (const rejected of [true, false]) {
 }
 const cancelled = evaluate(`${deletion}\nglobalThis.run = deleteConversation;`, {
   useCallback: callback => callback, conversationsRef: { current: [{ id: 's', title: '待删除的会话' }] },
-  localize: chinese => chinese, confirmAction: async options => { assert.equal(options.message, '确定删除会话“待删除的会话”吗？\n定时任务不受影响。'); return false; },
+  ...confirmationBindings, languageRef: {current:'zh'},
+  confirmWithOption: async options => {
+    assert.equal(options.message, uiText('zh')('useCardbushChat.deleteScheduledTasksAreUnaffected',{title:'待删除的会话'}));
+    return false;
+  },
   clearSessionAttention: () => assert.fail('Cancel must not alter attention'), setMessageHistoryLoading() {},
   deleteConversationApi: () => assert.fail('Cancel must not send a deletion command'),
   setError: () => assert.fail('Cancel must not alter local state'),

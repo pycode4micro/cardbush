@@ -102,7 +102,7 @@ export function updateAppearanceProfile(settings: AppearancePreferences, theme: 
   return { ...settings, [key]: { ...settings[key], ...patch } };
 }
 
-const sans = '"Microsoft YaHei UI", Inter, "Segoe UI", "PingFang SC", "Noto Sans SC", Arial, sans-serif';
+const sans = 'var(--system-font-family, system-ui, sans-serif)';
 const mono = 'ui-monospace, "Cascadia Code", Consolas, "Courier New", monospace';
 function fontFamily(font: AppearanceFont, importedFamily: string) {
   if (font === 'imported' && importedFamily) return `${JSON.stringify(importedFamily)}, ${sans}`;

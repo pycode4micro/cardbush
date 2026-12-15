@@ -2,7 +2,7 @@
 
 [English](CONVERSATION_WORKSPACE_SWITCH.en.md) · [简体中文](CONVERSATION_WORKSPACE_SWITCH.md)
 
-Switch an existing conversation's project through its workspace button or sidebar context menu. Drag it onto a project to switch directly, or onto Recents to use its independent workspace. Pinned conversations stay pinned. Dragging into the composer still creates a conversation reference.
+Switch an existing conversation's project through its workspace button or sidebar context menu. Drag it onto a project to switch directly, or onto Recents to use its independent workspace. Dragging into the composer still creates a conversation reference.
 
 Switching preserves the conversation ID, messages and tool history. It does not move, copy or delete files in the original directory. Later turns use the new directory and reread its context. A different project gets a new Git baseline; old workspace checkpoints cannot revert the new workspace, and old file links still target the original files.
 

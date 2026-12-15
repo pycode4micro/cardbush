@@ -8,7 +8,6 @@ import { OPEN_INSPECTOR_EVENT } from '../../src/features/inspector/inspectorEven
 import '../../src/styles/theme.css';
 import '../../src/styles/app.css';
 
-localStorage.setItem('cardbush_pinned_conversation_ids', JSON.stringify(['source', 'other']));
 const noop = () => {};
 window.openRequests = [];
 window.addEventListener(OPEN_INSPECTOR_EVENT, event => window.openRequests.push(event.detail));
@@ -31,7 +30,7 @@ function Harness() {
     onFork={async sourceSessionId => { const result = await window.testExtract.fork(sourceSessionId); setConversations(old => [...old, result]); setActive(result.id); }}>
     <div className="app theme-dark" style={{ height: '100vh', display: 'flex', padding: 20, gap: 24 }}>
       <Controls />
-      <div style={{ width: 230, flexShrink: 0 }}><ChatSidebar language="zh" section="chat" activeConversationId={active}
+      <div style={{ width: 230, flexShrink: 0 }}><ChatSidebar showSessionGroups language="zh" section="chat" activeConversationId={active}
         projects={[]} conversations={conversations} changeReportsByConversation={{}} onSectionChange={noop} onConversationChange={setActive}
         onCreateConversation={noop} onAddProject={noop} onProjectAction={noop} onDeleteConversation={noop}
         onRenameConversation={async () => true} onOpenConversationChanges={noop} onOpenSettings={noop} onOpenPlugins={noop} onOpenSearch={noop} /></div>

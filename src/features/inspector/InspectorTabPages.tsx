@@ -1,7 +1,7 @@
 import { useUiLanguage } from '../../i18n/react';
 import { uiText } from '../../i18n';
 import { useEffect, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import type { InspectorTab } from './inspectorTabs';
+import { inspectorTabOwnsComposer, type InspectorTab } from './inspectorTabs';
 import type { AppLanguage } from '../../types';
 import { panelDividers, panelRects, type PanelLayout } from './panelLayout';
 import { InspectorPageVisible } from './inspectorPageVisibility';
@@ -77,6 +77,7 @@ export function InspectorTabPages({ tabs, activeId, visible = true, children, la
     {tabs.map(tab => {
       const active = layout ? Boolean(rects[tab.id]) : tab.id === activeId, rect = rects[tab.id];
       return <section key={tab.id} data-inspector-page-id={tab.id} data-page-visible={visible && active}
+        data-no-floating-input={inspectorTabOwnsComposer(tab) || undefined}
         className={`right-inspector-tab-page${active ? ' active' : ''}`}
         style={layout && rect ? { left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%` } as CSSProperties : undefined}
         role="tabpanel" aria-hidden={!active} inert={!active}

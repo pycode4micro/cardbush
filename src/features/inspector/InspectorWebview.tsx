@@ -82,6 +82,7 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
     navigation: InspectorNavigationState,
   ) => void;
   onOpenTarget: (detail: InspectorOpenDetail) => void;
+  onQuickInput?: () => void;
   onActivate?: (identity: string) => void;
   startPage?: ReactNode;
   onLeaveStartPage?: () => void;
@@ -101,6 +102,7 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
   language,
   onNavigationStateChange,
   onOpenTarget,
+  onQuickInput,
   onActivate,
   startPage,
   onLeaveStartPage,
@@ -118,6 +120,7 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
   const toolsRef = useRef<BrowserPageToolsHandle>(null);
   const activateRef = useRef(onActivate); activateRef.current = onActivate;
   const openTargetRef = useRef(onOpenTarget); openTargetRef.current = onOpenTarget;
+  const inputRef = useRef(onQuickInput); inputRef.current = onQuickInput;
   const leaveStartPageRef = useRef(onLeaveStartPage); leaveStartPageRef.current = onLeaveStartPage;
   const languageRef = useRef(language); languageRef.current = language;
   const webviewDomReadyRef = useRef(false);
@@ -431,14 +434,19 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       }
       if (!params || !guestWebContentsId) return;
       event.preventDefault();
+      const input = inputRef.current;
       void window.cardbushDesktop?.showInspectorContextMenu?.({
         guestWebContentsId,
+        offerQuickInput: !!input,
         target,
         mediaType: params.mediaType,
         srcURL: params.srcURL,
         linkURL: params.linkURL,
         selectionText: params.selectionText,
         isEditable: params.isEditable,
+      }).then(action => {
+        if (action === 'input' && input && input === inputRef.current && webview.isConnected &&
+          webview === webviewRef.current && !webview.closest('[inert]')) input();
       });
     };
     webview.addEventListener('dom-ready', ready);

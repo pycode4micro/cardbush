@@ -168,20 +168,20 @@ app.whenReady().then(async () => {
     await until("document.documentElement.dataset.windowMaterial === 'mica'", 'Mica');
     // Electron's getter serializes RGB for a normal HWND and drops alpha.
     assert.match(win.getBackgroundColor(), /^#000000(?:00)?$/);
+    const paint = selector => run(`(() => {
+      const computed = getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
+      const context = document.createElement('canvas').getContext('2d');
+      context.fillStyle = computed.backgroundColor;
+      context.fillRect(0, 0, 1, 1);
+      return { alpha: context.getImageData(0, 0, 1, 1).data[3], image: computed.backgroundImage };
+    })()`);
     const checkTransparency = async () => {
-      const paint = selector => run(`(() => {
-        const computed = getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
-        const context = document.createElement('canvas').getContext('2d');
-        context.fillStyle = computed.backgroundColor;
-        context.fillRect(0, 0, 1, 1);
-        return { alpha: context.getImageData(0, 0, 1, 1).data[3], image: computed.backgroundImage };
-      })()`);
-      for (const selector of ['html','body','#root','.app','.desktop-shell','.window-frame']) {
+      for (const selector of ['html','body','#root','.app','.desktop-shell','.window-frame','.sidebar']) {
         const style = await paint(selector);
         assert.equal(style.image, 'none', `${selector} must not cover native material with a gradient`);
         assert.ok(style.alpha < 255, `${selector} must expose native material`);
       }
-      assert.equal((await paint('.sidebar')).alpha, 255, 'docked navigation stays opaque');
+      assert.ok((await paint('.sidebar')).alpha > 0, 'docked sidebar tints native Mica');
       assert.equal((await paint('.main-stage')).alpha, 255, 'the reading surface stays opaque');
     };
     await checkTransparency();
@@ -191,6 +191,7 @@ app.whenReady().then(async () => {
     delayNext = true;
     await run("changeAppearance('bright')");
     await until("document.documentElement.dataset.startTheme === 'bright' && document.documentElement.dataset.windowMaterial === 'mica'", 'light');
+    await checkTransparency();
     reducedTransparency = true; refresh();
     await until("document.documentElement.dataset.windowMaterial === 'none'", 'newer system event');
     delayedReply?.();
@@ -207,6 +208,7 @@ app.whenReady().then(async () => {
     await pause(100);
     assert.equal(await run('document.documentElement.dataset.windowMaterial'), 'none');
     assert.equal(win.getBackgroundColor().toLowerCase(), backgrounds.dark);
+    assert.equal((await paint('.sidebar')).alpha, 255, 'solid mode restores opaque navigation');
     assert.equal(await run("getComputedStyle(document.querySelector('.window-frame'),'::before').backdropFilter"), 'none');
     assert.equal(await run("!!document.querySelector('.recent-art-tint')"), false, 'the header has no simulated artwork backdrop');
     assert.equal(await run("getComputedStyle(document.querySelector('.main-stage')).backgroundImage"), 'none');

@@ -43,18 +43,26 @@ module.exports = async function testSidebarQuickSections({ run, until, window })
   await until(query(list) + '?.checkVisibility()', 'groups appear directly in the expanded sidebar');
   assert.equal(await run("!!document.querySelector('.sidebar .recent-bar-list,.sidebar .recent-inline-toggle,.sidebar .conversation-inbox-trigger')"), false);
   assert.deepEqual(await titles(pinned + ' h3, ' + projects + ' h3, ' + recent + ' h3'), ['置顶', '项目', '最近会话']);
-  assert.deepEqual(await titles(pinned + ' .project-title, ' + pinned + ' .conversation-title-text'), ['Pinned project', 'Pinned chat']);
+  assert.deepEqual(await titles(pinned + ' .project-title, ' + pinned + ' .conversation-title-text'), ['Pinned project']);
   assert.deepEqual(await titles(projects + ' .project-title'), ['Project with a long title that fits within the sidebar']);
-  assert.equal((await titles(recent + ' .conversation-title-text')).length, 6);
+  const recentTitles = Array.from({length:8}, (_, i) => 'Recent conversation ' + i);
+  assert.deepEqual(await titles(recent + ' .conversation-title-text'), ['Pinned chat', 'Project conversation', ...recentTitles]);
+  assert.equal(await run('!!' + query(recent + ' .recent-turn-more')), false);
 
   await click(projects + ' .project-row');
   await until(query(projects + ' .conversation-row') + '?.checkVisibility()', 'project conversations are reachable inline');
   assert.equal((await titles(list + ' .conversation-title-text')).filter(title => title === 'Project conversation').length, 1);
   await click(projects + ' .conversation-row');
+  await click(pinned + ' .project-row');
+  await until(query(pinned + ' .conversation-row') + '?.checkVisibility()', 'legacy pinned chat stays in its project');
   await click(pinned + ' .conversation-row');
   assert.deepEqual(await run('quickOpened'), ['project-chat', 'pinned-chat']);
-  await click(recent + ' .recent-turn-more');
-  await until('document.querySelectorAll(' + JSON.stringify(recent + ' .conversation-row') + ').length === 8', 'more recent conversations can be shown');
+  assert.deepEqual(await titles(recent + ' .conversation-title-text'), recentTitles);
+  await run("document.querySelector('.sidebar-nav').scrollTop = document.querySelector('.sidebar-nav').scrollHeight; void 0");
+  const last = recent + ' .conversation-row:last-child';
+  await until(query(last) + ".getBoundingClientRect().bottom <= document.querySelector('.sidebar-nav').getBoundingClientRect().bottom + 1", 'scrolling reaches the oldest conversation');
+  await click(last);
+  assert.deepEqual(await run('quickOpened'), ['project-chat', 'pinned-chat', 'recent-7']);
   assert.ok(await run(`(() => {
     const nav = document.querySelector('.sidebar-nav'), footer = document.querySelector('.sidebar-footer');
     return nav.scrollHeight > nav.clientHeight && nav.scrollWidth <= nav.clientWidth &&
@@ -67,7 +75,7 @@ module.exports = async function testSidebarQuickSections({ run, until, window })
   await run("showQuickSectionsFixture(true, 'en'); void 0");
   await until(query(pinned + ' .conversation-row') + '?.checkVisibility()', 'expanding restores the groups');
   assert.deepEqual(await titles(pinned + ' h3, ' + projects + ' h3'), ['Pinned', 'Projects']);
-  assert.equal((await titles(recent + ' .conversation-title-text')).length, 8);
-  assert.deepEqual(await run('quickOpened'), ['project-chat', 'pinned-chat']);
-  console.log('Sidebar groups passed: direct navigation, paging, compact layout and language switching.');
+  assert.deepEqual(await titles(recent + ' .conversation-title-text'), recentTitles);
+  assert.deepEqual(await run('quickOpened'), ['project-chat', 'pinned-chat', 'recent-7']);
+  console.log('Sidebar groups passed: direct navigation, continuous scrolling, compact layout and language switching.');
 };

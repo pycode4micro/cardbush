@@ -22,7 +22,7 @@ import { pickWorkspace } from './features/ssh/WorkspaceLocationPicker';
 import './features/agents/agents.css';
 import { withWorkspaceReference } from './shared/promptReferences';
 import { recentReviewTurns } from './features/sidebar/reviewModel';
-import { InspectorTabStrip } from './features/inspector/InspectorTabStrip';
+import { InspectorReturn, InspectorTabStrip } from './features/inspector/InspectorTabStrip';
 import { InspectorTabLock } from './features/inspector/InspectorTabLock';
 import type { RegionConversation } from './features/inspector/InspectorRegionSelection';
 import { RegionConversationContext } from './features/inspector/RegionConversationContext';
@@ -223,7 +223,8 @@ import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { CopyToastHost } from './components/CopyToastHost';
 import { readInitialThemePreference, resolveTheme, systemPrefersDark } from './features/appearance/themePreferences';
 import { useInspectorWorkspace } from './features/inspector/useInspectorWorkspace';
-import { InspectorCoverControls } from './features/inspector/InspectorCoverControls';
+import { InspectorQuickInput } from './features/inspector/InspectorCoverControls';
+import { useInspectorCoverMenu } from './features/inspector/useInspectorCoverMenu';
 import { FeaturePanel } from './features/panels/FeaturePanel';
 import { normalizeAppSettings, persistAppSettings } from './features/settings/appSettingsStore';
 import { useAppSettings } from './features/settings/useAppSettings';
@@ -610,7 +611,7 @@ function CardbushApp() {
     inspectorWidth, setInspectorWidth, inspectorLayout, setInspectorLayout,
     inspectorCover, enterInspectorCover, returnFromInspector, revealConversation,
     mainStageRef, conversationCovered, inspectorControlsVisible,
-    quickInputOpen, setQuickInputOpen, toggleMultiPage, openMultiPage,
+    canOpenQuickInput, quickInputOpen, setQuickInputOpen, toggleMultiPage, openMultiPage,
   } = useInspectorWorkspace({
     workspaceId: inspectorWorkspaceId,
     splitPage: inspectorSplitPage,
@@ -1940,6 +1941,17 @@ function CardbushApp() {
     : titleActivity && titleActivity.state !== 'idle' ? titleActivity.label : undefined;
   const chatTitle = conversationDisplayTitle(chat.activeConversation?.title ?? '') || uiText(language)('chatSidebar.newChat');
   const title = titlePage === 'assistant' ? assistantProfile.name : chatTitle;
+  const coverActive = inspectorControlsVisible && !settingsVisible;
+  const coverReturn = coverActive ? { title: conversationTitlebar ? title : undefined, onClick: returnFromInspector } : undefined;
+  const openCoverInput = useCallback(() => {
+    if (section !== 'assistant' && section !== 'md-presentation' && section !== 'team' && section !== 'chat') setSection('chat');
+    setQuickInputOpen(true);
+  }, [section, setSection, setQuickInputOpen]);
+  const coverInput = canOpenQuickInput && !settingsVisible && !((drawerLayout || inspectorCover) && !sidebarCollapsed) ? openCoverInput : undefined;
+  const coverMenu = useInspectorCoverMenu({
+    language, scope: JSON.stringify([inspectorWorkspaceId, activeInspectorTabIdentity]),
+    onBack: returnFromInspector, onInput: coverInput,
+  });
   const canObserveTasks = backendCapabilities.subagentObservability &&
     backendCapabilities.subagentObservabilityProtocol === SUBAGENT_DISPATCH_EVENT_PROTOCOL;
   const openTaskTab = (detail: WorkSummaryInspectorDetail) => {
@@ -2207,7 +2219,6 @@ function CardbushApp() {
                 defaultModelId={backendDefaultModelId}
                 availableModels={availableModels}
                 backendCapabilities={backendCapabilities}
-                conversations={chat.conversations}
                 projects={projectItems}
                 onRestoreProjects={ids => {
                   const restoredIds = new Set(ids);
@@ -2224,7 +2235,7 @@ function CardbushApp() {
                 onLanguageModeChange={setLanguageMode}
                 onSettingsChange={updateAppSettings}
                 onUseModel={setBackendDefaultModelId}
-                onConversationHistoryCleared={() => chat.reloadConversations()}
+                onConversationHistoryChanged={chat.reloadConversations}
                 onRuntimeAssetsReloaded={reloadRuntimeAssetConfiguration}
                 onToggleSkill={toggleSkillEnabled}
                 onReloadSkills={chat.reloadSkills}
@@ -2387,6 +2398,7 @@ function CardbushApp() {
           {inspectorPresence.mounted || retainedInspectorTabs.length > 0 ? (
             <aside
               id="right-inspector"
+              onContextMenu={coverMenu.onContextMenu}
               data-restore-layout={!inspectorPresence.animate || undefined}
               className={`right-inspector soft-panel-motion ${inspectorPresence.visible ? 'soft-panel-visible' : 'soft-panel-hidden'}`}
               role={workspacePage ? 'region' : undefined}
@@ -2412,7 +2424,7 @@ function CardbushApp() {
                 {displayedInspectorTab && displayedInspectorTabs.length > 0 ? (
                   <>
                     <InspectorTabStrip language={language} stripRef={inspectorTabsRef} onNewTab={openNewBrowserInspectorTab}
-                      returnTo={taskWorkspace ? { title, onClick: returnFromInspector } : undefined}>
+                      returnTo={coverReturn}>
                         {displayedInspectorTabs.map((tab) => {
                           const active = tab.id === activeInspectorTabIdentity;
                           const navigation = tab.kind === 'resource'
@@ -2486,7 +2498,7 @@ function CardbushApp() {
                       onSettings={() => openSettings('browser')}/>
                   </>
                 ) : (
-                  <strong />
+                  <>{coverReturn && <InspectorReturn language={language} returnTo={coverReturn}/>}<strong /></>
                 )}
                 {displayedInspectorTarget && !/^about:blank(?:[?#]|$)/i.test(activeInspectorAddress) && (
                   <button
@@ -2662,6 +2674,7 @@ function CardbushApp() {
                               language={language}
                               active={active}
                               agentAccess={!personalTabIds.has(tab.id)}
+                              onQuickInput={active ? coverInput : undefined}
                               regionEnabled={regionSelectionId === tab.id}
                               onRegionSelectionClose={() => setRegionSelectionId('')}
                               regionConversation={regionConversation}
@@ -2758,16 +2771,11 @@ function CardbushApp() {
               </div>
               </div>
               </div>
+              {coverActive && quickInputOpen && <InspectorQuickInput language={language} onTargetChange={setQuickInputTarget}/>}
             </aside>
           ) : null}
-          {!settingsVisible && taskPage && <WindowBackTarget onBack={returnFromInspector}/>}
-          {!settingsVisible && inspectorControlsVisible && !taskPage && <InspectorCoverControls language={language} inputOpen={quickInputOpen}
-            status={activeCreationInspector?.inputStatus}
-            inert={(drawerLayout || inspectorCover) && !sidebarCollapsed} onTargetChange={setQuickInputTarget}
-            onBack={returnFromInspector} ownsWindowBack={!workspacePage} onToggleInput={workspacePage ? undefined : () => {
-              if (!quickInputOpen && section !== 'assistant' && section !== 'md-presentation' && section !== 'team') setSection('chat');
-              setQuickInputOpen(open => !open);
-            }} />}
+          {coverActive && !workspacePage && <WindowBackTarget onBack={returnFromInspector}/>}
+          {coverMenu.menu}
       </main>
       {addPageOpen && <InspectorPageDialog language={language} onClose={() => setAddPageOpen(false)} onOpen={url => openInspectorTarget({ target: url, newTab: true })}/>}
       {savingInspectorLayout && <InspectorLayoutDialog language={language} snapshot={savingInspectorLayout.snapshot} onClose={() => setSavingInspectorLayout(null)}/>}

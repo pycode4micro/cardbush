@@ -21,7 +21,8 @@ import { localConversationBackend, type ConversationBackend } from '../backend/c
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '@cardbush/bush-product-agent';
 import { resolveModelReasoningEffort, type ReasoningEffort } from '@cardbush/bush-protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { confirmAction } from '../components/confirmAction';
+import { confirmWithOption } from '../components/confirmAction';
+import { SESSION_RETENTION_DAYS } from '@cardbush/bush-protocol';
 import { RuntimeRemoteError } from '@cardbush/bush-runtime-electron';
 
 import { useCapabilityCatalogRefresh } from './useCapabilityCatalogRefresh';
@@ -2102,20 +2103,28 @@ export function useCardbushChat(
 
   const deleteConversation = useCallback(async (conversationId: string) => {
     const title = conversationsRef.current.find(item => item.id === conversationId)?.title || conversationId;
-    if (!await confirmAction({
-      title: uiText(languageRef.current)('useCardbushChat.deleteConversation'),
-      message: uiText(languageRef.current)('useCardbushChat.deleteScheduledTasksAreUnaffected', { title }),
-      confirmLabel: uiText(languageRef.current)('appCenter.delete'),
-      cancelLabel: uiText(languageRef.current)('agentConnectionForm.cancel'),
-    })) return;
+    const t = uiText(languageRef.current);
+    const choice = await confirmWithOption({
+      title: t('useCardbushChat.deleteConversation'),
+      message: t('useCardbushChat.deleteScheduledTasksAreUnaffected', { title }),
+      confirmLabel: t('sessionTrash.move'),
+      cancelLabel: t('agentConnectionForm.cancel'),
+      option: {
+        label: t('sessionTrash.retain', { days: SESSION_RETENTION_DAYS }),
+        uncheckedMessage: t('sessionTrash.warn', { title }),
+        uncheckedConfirmLabel: t('sessionTrash.permanent'),
+      },
+    });
+    if (!choice) return;
+    const keep = choice === 'checked';
     setError(null);
     try {
-      await deleteConversationApi(conversationId);
+      if (!await deleteConversationApi(conversationId, keep ? 'trash' : 'permanent')) throw new Error(t('sessionTrash.failed'));
     } catch (caught) {
       setError(errorMessage(caught));
       return;
     }
-    selectConversationModel('', conversationId, backend.scope);
+    if (!keep) selectConversationModel('', conversationId, backend.scope);
     notifyConversationDeleted(conversationId, backend.scope);
     transcriptVisitsRef.current.delete(conversationId);
     historyReadsRef.current.invalidate(conversationId.trim());

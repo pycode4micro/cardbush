@@ -3,58 +3,17 @@ import type {
   ChatToolExecution,
   ChatMessage,
 } from '../../../types';
-import {
-  mergeToolArtifacts,
-} from '../../../backend/toolArtifacts';
+import { compareToolExecutionOrder, mergeToolExecutionUpdate } from '../../../backend/toolExecutionProjection';
 import {
   optionalFiniteNumber,
   chatMessageTurnId,
   numericOrderValue,
-  compareOptionalOrder,
-  dateOrderValue,
 } from './messageFacts';
 import {
   attachHistoryToolExecutions,
 } from '../../../backend/historyToolAssociation';
 
-export function mergeToolExecutionUpdate(
-  current: ChatToolExecution,
-  incoming: ChatToolExecution,
-): ChatToolExecution {
-  const currentSettled = toolExecutionStateRank(current.state) >= 2;
-  const incomingRunning = toolExecutionStateRank(incoming.state) < 2;
-  const artifacts = mergeToolArtifacts(current.artifacts, incoming.artifacts);
-  const currentSequence = current.metadata.lifecycleSequence;
-  const incomingSequence = incoming.metadata.lifecycleSequence;
-  const staleEvent = typeof currentSequence === 'number' && typeof incomingSequence === 'number' && incomingSequence < currentSequence;
-  const merged = {
-    ...current,
-    ...incoming,
-    metadata: { ...current.metadata, ...incoming.metadata,
-      // A call's title is immutable. History enrichment and replay must not
-      // replace it with a tool name or a transient error/status string.
-      ...(current.metadata.displayTitle ? { displayTitle: current.metadata.displayTitle } : {}),
-      ...(current.metadata.displayTitles ? { displayTitles: current.metadata.displayTitles } : {}),
-      ...(staleEvent ? { lifecycleSequence: currentSequence } : {}),
-    },
-    ...(artifacts.length > 0 ? { artifacts } : {}),
-  };
-  if (!staleEvent && (!currentSettled || !incomingRunning)) {
-    return merged;
-  }
-  return {
-    ...merged,
-    state: current.state,
-    success: current.success,
-    durationMs: Math.max(current.durationMs, incoming.durationMs),
-  };
-}
-
-function toolExecutionStateRank(value: ChatToolExecution['state']) {
-  if (value === 'completed') return 3;
-  if (value === 'failed' || value === 'cancelled') return 2;
-  return 1;
-}
+export { mergeToolExecutionUpdate };
 
 export function toolExecutionBelongsToMessage(
   message: ChatMessage,
@@ -103,18 +62,7 @@ export function mergeToolExecutionLists(
       current ? mergeToolExecutionUpdate(current, execution) : execution,
     );
   }
-  return Array.from(byId.values()).sort(compareToolExecutionTranscriptOrder);
-}
-
-function compareToolExecutionTranscriptOrder(
-  left: ChatToolExecution,
-  right: ChatToolExecution,
-) {
-  return (
-    compareOptionalOrder(numericOrderValue(left.sequence), numericOrderValue(right.sequence)) ||
-    compareOptionalOrder(numericOrderValue(left.loopIndex), numericOrderValue(right.loopIndex)) ||
-    compareOptionalOrder(dateOrderValue(left.createdAt), dateOrderValue(right.createdAt))
-  );
+  return Array.from(byId.values()).sort(compareToolExecutionOrder);
 }
 
 export function mergeWorkspaceChangeExecutions(

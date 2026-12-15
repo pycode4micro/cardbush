@@ -28,11 +28,17 @@
   word-break: break-word;
 }
 
+/* Use the same type metrics before and after Markdown mounts. At the
+   default interface size the text and line box land on 14px and 24px. */
+.user-message-disclosure,
+.markdown-content {
+  min-width: 0;
+  font-size: calc(14px * var(--ui-font-scale, 1));
+  line-height: calc(24 / 14);
+}
+
 .user-message-disclosure {
   --user-message-preview-lines: 6;
-  min-width: 0;
-  font-size: calc(13.25px * var(--ui-font-scale, 1));
-  line-height: 1.75;
 }
 
 .user-message-viewport {
@@ -134,9 +140,6 @@
 
 .markdown-content {
   max-width: 100%;
-  min-width: 0;
-  font-size: calc(13.25px * var(--ui-font-scale, 1));
-  line-height: 1.75;
 }
 
 .markdown-content img {

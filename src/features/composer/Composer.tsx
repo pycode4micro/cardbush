@@ -351,6 +351,7 @@ export function Composer({
   shadowActive = false,
   shadowAvailable = false,
   shadowAgentName,
+  recipientName,
   onToggleShadow,
   contextWindow,
   submissionPending: externalSubmissionPending = false,
@@ -411,6 +412,7 @@ export function Composer({
   shadowActive?: boolean;
   shadowAvailable?: boolean;
   shadowAgentName?: string;
+  recipientName?: string;
   onToggleShadow?: () => void;
   contextWindow?: ContextWindowUsage;
   submissionPending?: boolean;
@@ -1647,10 +1649,11 @@ export function Composer({
                 ? uiText(language)('composer.runtimeFailedToStartUseSendTo')
                 : uiText(language)('composer.cardbushRuntimeIsPreparing')
             : prediction ? prediction.text
-            : simple ? "let's talk"
             : shadowActive
-              ? uiText(language)('composer.replyTo', { value1: shadowAgentName || 'Shadow Agent' })
-              : (compact ? uiText(language)('composer.askCardbushAnythingForActionsToReference') : uiText(language)('composer.messageCardbush'))
+              ? uiText(language)('composer.replyTo', { value1: shadowAgentName || uiText(language)('shadowWindow.shadowConversation') })
+            : recipientName ? uiText(language)('composer.replyTo', { value1: recipientName })
+            : simple ? uiText(language)('composer.simplePrompt')
+            : uiText(language)(compact ? 'composer.askCardbushAnythingForActionsToReference' : 'composer.messageCardbush')
           }
         />
         <div className={`composer-footer${voiceComposer.visible ? ' is-voice-call' : ''}`}>

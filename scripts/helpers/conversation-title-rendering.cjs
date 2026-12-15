@@ -18,7 +18,7 @@ module.exports = async function testConversationTitleRendering({ run, until, pau
     window.titleConversations = titleFixtures.map(item => ({ ...item, projectId: 'title-project', projectDir: 'D:/title-project', preview: '', updatedAt: '2026-09-12T00:00:00Z' }));
     window.showTitleFixture = index => renderView(h('div', { className: 'desktop-shell' },
       h(views.ChatSidebar, {
-        language: 'zh', section: 'chat', activeConversationId: titleFixtures[index].id,
+        language: 'zh', section: 'chat', showSessionGroups: true, activeConversationId: titleFixtures[index].id,
         projects: [{id:"title-project", title:"Review", rootPath:"D:/title-project"}], conversations: titleConversations, changeReportsByConversation: {},
         runningConversationIds: new Set(['legacy']),
         onSectionChange: titleNoop, onConversationChange: id => titleSelections.push(id),
@@ -68,7 +68,7 @@ module.exports = async function testConversationTitleRendering({ run, until, pau
     }
   }
   await run('showTitleFixture(0)');
-  await until("document.querySelector('.conversation-row.active .conversation-title')?.textContent === 'video-face-stylizer' && !!document.querySelector('.conversation-row.active .conversation-archive')", 'legacy conversation');
+  await until("document.querySelector('.conversation-row.active .conversation-title')?.textContent === 'video-face-stylizer' && !document.querySelector('.conversation-row.active .conversation-archive')", 'legacy conversation');
   await run("document.querySelector('.conversation-row.active').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 160, clientY: 240 }))");
   await until("!!document.querySelector('.sidebar-context-menu')", 'rename menu');
   await run("[...document.querySelectorAll('.sidebar-context-menu button')].find(button => button.textContent.includes('重命名')).click()");
@@ -91,11 +91,7 @@ module.exports = async function testConversationTitleRendering({ run, until, pau
       await pause(12);
       assert.equal(await run("!!document.querySelector('.conversation-hover-preview:popover-open')"), true, 'continuous sideways movement must not dismiss the preview');
     }
-    for (const selector of ['.conversation-row.active .conversation-pin', '.conversation-row.active .conversation-archive']) {
-      await mouse('mouseMoved', await pointOf(selector));
-      await pause(180);
-      assert.equal(await run("!!document.querySelector('.conversation-hover-preview:popover-open')"), true, 'crossing row actions must keep the edit preview open');
-    }
+    assert.equal(await run("document.querySelectorAll('.conversation-row.active .conversation-pin,.conversation-row.active .conversation-archive').length"), 0);
     await mouse('mouseMoved', gap);
     await pause(400);
     assert.equal(await run("!!document.querySelector('.conversation-hover-preview:popover-open')"), true, 'the gap is part of the hover area, even during a slow crossing');
@@ -135,12 +131,11 @@ module.exports = async function testConversationTitleRendering({ run, until, pau
   await until("!document.querySelector('.conversation-hover-preview')", 'leaving after save closes the preview');
   await mouse('mouseMoved', await pointOf('.conversation-row.active'));
   await until("!!document.querySelector('.conversation-hover-preview:popover-open')", 'preview before row action');
-  const pinPoint = await pointOf('.conversation-row.active .conversation-pin');
-  await mouse('mouseMoved', pinPoint);
-  await mouse('mousePressed', pinPoint, 'left');
-  await mouse('mouseReleased', pinPoint, 'left');
-  await until("!document.querySelector('.conversation-hover-preview')", 'clicking row actions still dismisses the preview');
-  assert.equal(await run("document.querySelector('.conversation-row.active .conversation-pin').getAttribute('aria-pressed')"), 'true', 'hover continuity must not block row action clicks');
+  const rowPoint = await pointOf('.conversation-row.active');
+  await mouse('mousePressed', rowPoint, 'left');
+  await mouse('mouseReleased', rowPoint, 'left');
+  await until("!document.querySelector('.conversation-hover-preview')", 'clicking a conversation dismisses the preview');
+  assert.deepEqual(await run('titleSelections'), ['legacy'], 'clicking the title still opens the conversation');
   window.webContents.debugger.detach();
   await run('titleConversations[0].title = titleFixtures[0].title; showTitleFixture(0)');
   if (process.env.CARDBUSH_CONVERSATION_TITLE_SCREENSHOT) {

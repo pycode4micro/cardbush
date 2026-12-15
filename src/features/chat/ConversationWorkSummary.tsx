@@ -105,7 +105,7 @@ export function ConversationWorkSummary({
   }
 
   return (
-    <aside className="conversation-work-summary" aria-label={t('conversationWorkSummary.workSummary')}>
+    <aside className="conversation-work-summary" aria-label={t('conversationWorkSummary.taskManager')}>
       <div className="work-summary-overview" tabIndex={-1}>
         {plan && <div className="work-summary-section work-summary-plan">
           <RuntimeTaskPlan plan={plan} language={language} running={running} />
