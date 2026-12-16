@@ -2843,7 +2843,8 @@ export class InMemoryRuntimeHost {
       const mayRetry = compactionTransaction.retry(message, increaseOutput);
       const job = compactionTransaction.job();
       if (mayRetry) {
-        const correctionPartition = partitionOnRepeat && job.failures === 2 && compactionTransaction.partitionForCorrection();
+        const correctionPartition = job.failures === 2 && (partitionOnRepeat || compactionTransaction.incremental?.canPartitionForCorrection)
+          && compactionTransaction.partitionForCorrection();
         retryContextCompaction(reason, message, { ...diagnostics, jobId: job.id,
           failures: job.failures, outputTokens: job.outputTokens,
           ...(job.corrections ? { corrections: job.corrections } : {}),
@@ -3977,10 +3978,13 @@ export class InMemoryRuntimeHost {
           try {
             const ledger = compactionTransaction?.currentLedger;
             if (compactionTransaction && !compactionTransaction.accept(completedRound)) {
-              saveIncrementalMessages();
               const rejection = ledger?.rejection;
+              const failures = ledger?.failures ?? 0;
+              const correctionPartition = rejection && failures === 2 && compactionTransaction.partitionForCorrection();
+              saveIncrementalMessages();
               if (ledger && rejection && compactionJob) {
-                const diagnostics = { jobId: compactionJob.id, failures: ledger.failures,
+                const diagnostics = { jobId: compactionJob.id, failures,
+                  ...(correctionPartition ? { correctionPartition: true } : {}),
                   outputTokens: compactionJob.outputTokens, sourceRanges: compactionJob.sourceRanges };
                 if (diagnostics.failures >= 3) return await finalize({ status: 'failed', reason: 'context_compaction_failed',
                   details: { message: rejection, checkpointDiagnostics: diagnostics } });

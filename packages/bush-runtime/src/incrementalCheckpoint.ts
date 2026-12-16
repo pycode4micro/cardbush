@@ -1,8 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ModelMessage } from '@cardbush/bush-protocol';
 import type { CompletedModelRound } from './modelRound.js';
 import { withoutToolDisplayTitle } from './toolDisplay.js';
 import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
-import { bindContextCheckpointInput, contextCheckpointSlots, type ContextCompactionState, type ContextCompactionSource } from './contextCompaction.js';
+import { bindContextCheckpointInput, CHECKPOINT_SUMMARY_MAX_CHARACTERS, contextCheckpointSlots, type ContextCompactionState, type ContextCompactionSource } from './contextCompaction.js';
 import { checkpointSkillConstraintsIssue } from './checkpointSkillConstraints.js';
 import { checkpointSkillReceiptEvidence, packCheckpointSkillEvidence, validateCheckpointSkillEvidence,
   type CheckpointSkillContract, type CheckpointSkillExcerpt } from './checkpointSkillEvidence.js';
@@ -24,6 +25,12 @@ export class IncrementalCheckpoint {
   #attemptStart = 1;
   #refinements = 0;
   failures = 0;
+  // Only structural failures that smaller input can address qualify. A
+  // missing/foreign source or a constraint error still needs a corrected call.
+  #partitionable = false;
+  #correction?: { readonly at: number; readonly pending: readonly number[] };
+  get correction() { return this.#correction; }
+  get canPartitionForCorrection(): boolean { return this.failures === 2 && this.#partitionable && !this.#correction; }
 
   constructor(readonly state: ContextCompactionState, notice: ModelMessage, saved: ModelMessage[] = [],
     readonly sources: ContextCompactionSource[] = [], readonly scope?: IncrementalCheckpointScope) {
@@ -43,46 +50,75 @@ export class IncrementalCheckpoint {
           this.history[this.history.length - 1] = structuredClone(message);
           continue;
         }
-        this.history.push(structuredClone(message)); continue;
+        this.recordProgress(structuredClone(message)); continue;
       }
       if (isContextMaintenanceNotice(message, 'context_compaction_correction')) {
         this.history.push(structuredClone(message)); this.failures++; continue;
       }
-      const receipt = saved[++index];
-      if (message.role !== 'assistant' || message.toolCalls.length !== 1 || !receipt ||
-        receipt.role !== 'tool' || receipt.toolCallId !== message.toolCalls[0]!.id) {
-        throw new Error('Incomplete saved checkpoint Tool exchange.');
-      }
-      const call = message.toolCalls[0]!;
-      if (call.name !== 'checkpoint_context' || this.#calls.has(call.id)) throw new Error('Invalid saved checkpoint call identity.');
-      const outcome = JSON.parse(receipt.content) as { accepted: number[]; rejected: Array<{ entry?: number }>; staged?: boolean; job?: string };
-      if (!Array.isArray(outcome.accepted) || !Array.isArray(outcome.rejected)) throw new Error('Missing saved checkpoint acceptance facts.');
-      if (outcome.staged && !this.scope) {
-        // A fragment receipt is a real Tool fact, but never authorization to
-        // replace its entire source. Retain it without promoting its text.
-        this.#calls.add(call.id);
-        this.history.push(structuredClone(message), structuredClone(receipt));
-        continue;
-      }
-      if (this.scope && (!outcome.staged || outcome.job !== this.scope.stage.job)) throw new Error('Saved fragment receipt belongs to another job.');
-      // Acceptance is a recorded Tool fact. Restore exactly those accepted
-      // entries rather than applying today's requirements to old calls again.
-      const updates = outcome.accepted.length ? JSON.parse(call.argumentsText).updates as Array<{ source: number; summary: string }> : [];
-      for (const source of outcome.accepted) {
-        const entry = updates.find((item, index) => item?.source === source && !outcome.rejected.some(rejected => rejected.entry === index));
-        if (!Number.isInteger(source) || !this.#requested.has(source) ||
-          this.#accepted.has(source) || typeof entry?.summary !== 'string') throw new Error('Saved acceptance does not identify an original summary entry.');
-        this.#accepted.set(source, entry.summary.trim());
-        const evidence = checkpointSkillReceiptEvidence(receipt).find(item => item.source === source);
-        if (evidence) this.#skillEvidence.set(source, evidence.excerpts);
-      }
-      this.failures = outcome.accepted.length ? 0 : this.failures + 1;
-      this.#calls.add(call.id);
-      this.history.push(structuredClone(message), structuredClone(receipt));
+      this.restoreExchange(message, saved[++index]);
     }
   }
 
+  /** Replay a recorded pair into the job that was active at that point. */
+  restoreExchange(message: ModelMessage, receipt: ModelMessage | undefined): void {
+    if (message.role !== 'assistant' || message.toolCalls.length !== 1 || !receipt ||
+      receipt.role !== 'tool' || receipt.toolCallId !== message.toolCalls[0]!.id) {
+      throw new Error('Incomplete saved checkpoint Tool exchange.');
+    }
+    const call = message.toolCalls[0]!;
+    if (call.name !== 'checkpoint_context' || this.#calls.has(call.id)) throw new Error('Invalid saved checkpoint call identity.');
+    const outcome = JSON.parse(receipt.content) as { accepted: number[]; rejected: Array<{ entry?: number }>; staged?: boolean;
+      applied?: boolean; job?: string; sourceRanges?: unknown; complete?: boolean; summaries?: unknown };
+    if (!Array.isArray(outcome.accepted) || !Array.isArray(outcome.rejected)) throw new Error('Missing saved checkpoint acceptance facts.');
+    if (outcome.staged && !this.scope) {
+      // A fragment receipt is a real Tool fact, but never authorization to
+      // replace its entire source. Retain it without promoting its text.
+      this.#calls.add(call.id);
+      this.history.push(structuredClone(message), structuredClone(receipt));
+      return;
+    }
+    if (this.scope && (this.complete || outcome.staged !== true || outcome.applied !== false ||
+      outcome.job !== this.scope.stage.job || !isDeepStrictEqual(outcome.sourceRanges, this.scope.stage.sourceRanges))) {
+      throw new Error('Saved fragment receipt does not match the pending job and its source ranges.');
+    }
+    // Acceptance is a recorded Tool fact. Restore exactly those accepted
+    // entries rather than applying today's requirements to old calls again.
+    const updates = outcome.accepted.length ? JSON.parse(call.argumentsText).updates as Array<{ source: number; summary: string }> : [];
+    for (const source of outcome.accepted) {
+      const entry = updates.find((item, index) => item?.source === source && !outcome.rejected.some(rejected => rejected.entry === index));
+      if (!Number.isInteger(source) || !this.#requested.has(source) ||
+        this.#accepted.has(source) || typeof entry?.summary !== 'string') throw new Error('Saved acceptance does not identify an original summary entry.');
+      this.#accepted.set(source, entry.summary.trim());
+      const evidence = checkpointSkillReceiptEvidence(receipt).find(item => item.source === source);
+      if (evidence) this.#skillEvidence.set(source, evidence.excerpts);
+    }
+    if (this.scope && (outcome.complete !== this.complete ||
+      !isDeepStrictEqual(outcome.summaries, this.complete ? this.#summaries() : undefined))) {
+      throw new Error('Saved fragment receipt does not match the accepted model summaries.');
+    }
+    this.failures = outcome.accepted.length ? 0 : this.failures + 1;
+    this.#calls.add(call.id);
+    this.history.push(structuredClone(message), structuredClone(receipt));
+  }
+
+  #summaries() {
+    return contextCheckpointSlots(this.state).flatMap((slot, source) => this.#requested.has(source)
+      ? [{ source, turn_id: slot.turnId, current: slot.active, summary: this.#accepted.get(source)! }] : []);
+  }
+
   get complete(): boolean { return this.#accepted.size === this.#requested.size; }
+  /** The original rejections are durable, but consolidation is a new job. */
+  recordProgress(message: ModelMessage): void {
+    const progress = JSON.parse(message.content);
+    if (progress.kind === 'partition' && progress.correctionAt !== undefined) {
+      if (this.scope || progress.job !== 'root' || this.failures !== 2 || this.#correction ||
+        !Number.isSafeInteger(progress.correctionAt) || progress.correctionAt < 2) throw new Error('Invalid checkpoint correction boundary.');
+      this.#correction = { at: progress.correctionAt, pending: [...this.#requested].filter(source => !this.#accepted.has(source)) };
+      this.failures = 0;
+      this.#partitionable = false;
+    }
+    this.history.push(message);
+  }
   /** The receipt already counted this failed submission, including after restart. */
   get rejection(): string | undefined {
     const receipt = this.history.at(-1);
@@ -111,6 +147,9 @@ export class IncrementalCheckpoint {
     for (let i = 0; i < entries.length; i++) {
       const call = entries[i]!;
       if (isContextMaintenanceNotice(call, 'context_compaction_progress')) {
+        const progress = JSON.parse(call.content);
+        if (progress.kind === 'partition' && progress.correctionAt !== undefined) pending.length = 0;
+        if (progress.kind !== 'refinement') continue;
         accepted.push(call);
         continue;
       }
@@ -120,6 +159,7 @@ export class IncrementalCheckpoint {
       }
       const receipt = entries[++i]!;
       const outcome = JSON.parse(receipt.content);
+      if (outcome.staged) continue;
       if (outcome.accepted.length) {
         accepted.push(call, receipt);
         pending.length = 0;
@@ -141,7 +181,8 @@ export class IncrementalCheckpoint {
     return true;
   }
 
-  retry(message: string): boolean {
+  retry(message: string, outputLimited = false): boolean {
+    this.#partitionable = outputLimited;
     this.failures++;
     if (this.failures < 3) this.history.push(contextCompactionCorrectionMessage(message));
     return this.failures < 3;
@@ -155,8 +196,12 @@ export class IncrementalCheckpoint {
     const accepted: number[] = [];
     const rejected: Array<{ entry?: number; source?: number; reason: string; receivedCharacters?: number; maximumCharacters?: number }> = [];
     let input: unknown;
+    this.#partitionable = false;
     try { input = withoutToolDisplayTitle(JSON.parse(call.argumentsText)); }
-    catch { rejected.push({ reason: 'Invalid JSON. Submit a complete updates object.' }); }
+    catch {
+      this.#partitionable = true;
+      rejected.push({ reason: 'Invalid JSON. Submit a complete updates object.' });
+    }
     if (!rejected.length) {
       const candidate = input as Record<string, unknown> | undefined;
       if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) ||
@@ -176,9 +221,11 @@ export class IncrementalCheckpoint {
           if (this.#accepted.has(source)) {
             rejected.push({ entry, source, reason: 'Already accepted. Choose a remaining source; accepted text is unchanged.' }); continue;
           }
-          if (typeof item.summary !== 'string' || !item.summary.trim() || item.summary.trim().length > 6000) {
-            rejected.push({ entry, source, reason: 'Summary must be nonempty text of at most 6000 characters. Shorten to at most 4000 characters before resubmitting; preserve findings, constraints and exact locators rather than copying source text.',
-              ...(typeof item.summary === 'string' ? { receivedCharacters: item.summary.trim().length, maximumCharacters: 6000 } : {}) }); continue;
+          const length = typeof item.summary === 'string' ? item.summary.trim().length : 0;
+          if (typeof item.summary !== 'string' || !length || length > CHECKPOINT_SUMMARY_MAX_CHARACTERS) {
+            if (length > CHECKPOINT_SUMMARY_MAX_CHARACTERS) this.#partitionable = true;
+            rejected.push({ entry, source, reason: `Summary must be nonempty text of at most ${CHECKPOINT_SUMMARY_MAX_CHARACTERS} characters. Shorten to at most 4000 characters before resubmitting; preserve findings, constraints and exact locators rather than copying source text.`,
+              ...(typeof item.summary === 'string' ? { receivedCharacters: length, maximumCharacters: CHECKPOINT_SUMMARY_MAX_CHARACTERS } : {}) }); continue;
           }
           const constraintIssue = checkpointSkillConstraintsIssue(item.summary, requiredSkillConstraintSources.has(source));
           if (constraintIssue) { rejected.push({ entry, source, reason: constraintIssue }); continue; }
@@ -198,6 +245,9 @@ export class IncrementalCheckpoint {
       accepted_sources: [...this.#accepted.keys()].sort((a, b) => a - b),
       remaining: slots.flatMap((slot, source) => {
         if (!this.#requested.has(source) || this.#accepted.has(source)) return [];
+        // A rejection retries the current projection. Keep other pending IDs
+        // without quoting future requests in its correction exchange.
+        if (!accepted.length && suppliedSources && !suppliedSources.has(source)) return [{ source }];
         const origin = this.sources.find(item => item.turnId === slot.turnId);
         return [{ source, ...(origin ? { startMessage: origin.startMessage, endMessageExclusive: origin.endMessageExclusive,
           ...(origin.userRequest ? { user_request: origin.userRequest.excerpt }
@@ -213,8 +263,7 @@ export class IncrementalCheckpoint {
         // Exact model-authored texts, read from the accepted Tool calls. The
         // final receipt carries the complete checkpoint through exchange_v1;
         // no additional model merge or fabricated aggregate call is needed.
-        summaries: slots.flatMap((slot, source) => this.#requested.has(source)
-          ? [{ source, turn_id: slot.turnId, current: slot.active, summary: this.#accepted.get(source)! }] : []),
+        summaries: this.#summaries(),
       } : {}),
     };
     this.#calls.add(call.id);

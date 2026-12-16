@@ -43,7 +43,8 @@ interface Node {
 }
 
 type SourceRange = CompactionJob['sourceRanges'][number];
-type CompactionProgress = { kind: 'partition'; job: string; parts: SourceRange[][] }
+const CORRECTION_REQUEST_LIMIT = 9;
+type CompactionProgress = { kind: 'partition'; job: string; parts: SourceRange[][]; correctionAt?: number }
   | { kind: 'correction' | 'refinement'; job: string; message: string };
 
 export interface CompactionJob {
@@ -79,7 +80,7 @@ export class ContextCompactionTransaction {
   #nodes = 1;
   readonly #maximumNodes: number;
   #attempts: number;
-  #correctionRecovery = false;
+  #correctionLimit?: number;
   readonly incremental?: IncrementalCheckpoint;
   #skillContracts = new Map<number, CheckpointSkillContract>();
   #skillEvidence: CheckpointSkillEvidence[] = [];
@@ -138,13 +139,29 @@ export class ContextCompactionTransaction {
     this.#root = this.#node('root', fragments);
     this.#current = this.#root;
     if (this.incremental) {
+      let recordedAttempts = 0;
       for (const message of this.incremental.history) {
         if (message.role === 'assistant') for (const call of message.toolCalls) this.#callIds.add(call.id);
+        if (message.role === 'assistant' || isContextMaintenanceNotice(message, 'context_compaction_correction')) recordedAttempts++;
+        if (isContextMaintenanceNotice(message, 'context_compaction_progress')) {
+          const progress = JSON.parse(message.content) as CompactionProgress;
+          if (progress.kind === 'correction') recordedAttempts++;
+          if (progress.kind === 'partition' && progress.correctionAt !== undefined) recordedAttempts = Math.max(recordedAttempts, progress.correctionAt);
+        }
       }
+      this.#attempts = Math.max(this.#attempts, recordedAttempts);
       this.#restorePartitions();
+      // A refinement reopens every source and starts a new projection, but
+      // cannot replenish an exhausted repair budget after a process restart.
+      const correction = this.incremental.correction;
+      if (correction && (!this.#isolateSources || correction.pending.length === 1)) {
+        this.#correctionLimit = correction.at - 2 + CORRECTION_REQUEST_LIMIT;
+      }
       this.#current = this.#next(this.#root) ?? this.#root;
     }
-    if (this.#restoredFailures.get('root')?.correctionPartition) this.partitionForCorrection();
+    // Only older ordered jobs need the event hint. Incremental partitions
+    // (including the exact original exchange boundaries) live in the journal.
+    if (!this.incremental && this.#restoredFailures.get('root')?.correctionPartition) this.partitionForCorrection();
   }
 
   get originalState(): ContextCompactionState { return structuredClone(this.#state); }
@@ -157,7 +174,7 @@ export class ContextCompactionTransaction {
   /** Malformed-output recovery gets at most nine requests across both small
    * jobs and their final consolidation, including attempts before restart. */
   beginAttempt(): boolean {
-    if (this.#correctionRecovery && this.#attempts >= 9) return false;
+    if (this.#correctionLimit !== undefined && this.#attempts >= this.#correctionLimit) return false;
     this.#attempts += 1;
     return true;
   }
@@ -254,7 +271,7 @@ export class ContextCompactionTransaction {
     const node = this.#current;
     if (node.loop) {
       if (increaseOutput) node.outputTokens = Math.min(this.#maximumOutput, node.outputTokens * 2);
-      const retry = node.loop.retry(message);
+      const retry = node.loop.retry(message, increaseOutput);
       if (retry && node !== this.#root) this.#recordProgress({ kind: 'correction', job: node.id, message });
       return retry;
     }
@@ -280,16 +297,22 @@ export class ContextCompactionTransaction {
   /** One bounded fallback, keeping existing source ownership and full Tool
    * exchanges. Current and historical work no longer compete in one job. */
   partitionForCorrection(): boolean {
-    if (this.incremental) return false;
     const node = this.#current;
-    if (!this.isRoot || node.children || node.fragments.length < 2) return false;
+    if (!this.isRoot || node.children || this.#correctionLimit !== undefined) return false;
+    if (this.incremental) {
+      if (!this.incremental.canPartitionForCorrection) return false;
+      const pending = node.fragments.filter(part => !this.incremental!.hasAccepted(this.#sourceNumber(part)));
+      // Never widen an isolated request to include future, unseen sources.
+      return this.#split(this.#isolateSources ? pending.slice(0, 1) : pending, true);
+    }
+    if (node.fragments.length < 2) return false;
     const active = node.fragments.filter(fragment => fragment.active);
     const historical = node.fragments.filter(fragment => !fragment.active);
     const boundary = Math.ceil(node.fragments.length / 2);
     const parts = active.length && historical.length ? [historical, active]
       : [node.fragments.slice(0, boundary), node.fragments.slice(boundary)];
     if (!this.#partition(parts)) return false;
-    this.#correctionRecovery = true;
+    this.#correctionLimit = CORRECTION_REQUEST_LIMIT;
     return true;
   }
 
@@ -301,9 +324,13 @@ export class ContextCompactionTransaction {
     if (node.children) return false;
     const fragments = node === this.#root && this.incremental
       ? node.fragments.filter(fragment => !this.incremental!.hasAccepted(this.#sourceNumber(fragment))) : node.fragments;
+    return this.#split(fragments, false);
+  }
+
+  #split(fragments: Fragment[], correction: boolean): boolean {
     if (!fragments.length) return false;
     let parts: Fragment[][];
-    if (node.fragments.length > 1) {
+    if (fragments.length > 1 || (!correction && this.#current.fragments.length > 1)) {
       // Split by serialized volume, then let the provider's actual preflight
       // decide whether each batch needs another split. Many small sources share
       // one request, while a large source can still split at exchange boundaries.
@@ -320,18 +347,33 @@ export class ContextCompactionTransaction {
         [sliceFragment(fragment, boundary, fragment.units.length)],
       ];
     }
-    return this.#partition(parts);
+    return this.#partition(parts, correction ? Math.max(2, this.#attempts) : undefined);
   }
 
-  #partition(parts: Fragment[][]): boolean {
+  #partition(parts: Fragment[][], correctionAt?: number): boolean {
     const node = this.#current;
     if (this.#nodes + parts.length > this.#maximumNodes) return false;
-    this.#nodes += parts.length;
     if (this.incremental) this.#recordProgress({ kind: 'partition', job: node.id,
-      parts: parts.map(fragments => this.#ranges({ fragments } as Node)) });
-    node.children = parts.map((fragments, index) => this.#node(`${node.id}/${index}`, fragments));
+      ...(correctionAt !== undefined ? { correctionAt } : {}),
+      parts: parts.map(fragments => this.#ranges({ fragments })) });
+    this.#installPartition(node, parts, correctionAt);
     this.#current = this.#next(this.#root) ?? this.#root;
     return true;
+  }
+
+  #installPartition(node: Node, parts: Fragment[][], correctionAt?: number): void {
+    if (correctionAt !== undefined) {
+      const repair = this.incremental?.correction;
+      if (node !== this.#root || this.#correctionLimit !== undefined || !repair || parts.length !== 2) {
+        throw new Error('Invalid saved checkpoint correction.');
+      }
+      // Two failed requests already spent. Previous, successful sources
+      // do not consume the remaining seven fragment/merge requests.
+      this.#correctionLimit = correctionAt - 2 + CORRECTION_REQUEST_LIMIT;
+    }
+    this.#nodes += parts.length;
+    const prefix = correctionAt === undefined ? node.id : node.id + '/repair';
+    node.children = parts.map((fragments, index) => this.#node(`${prefix}/${index}`, fragments));
   }
 
   /** Validate against this job's authorization before staging its genuine pair.
@@ -352,7 +394,10 @@ export class ContextCompactionTransaction {
       const complete = node.loop!.submit(result, requiredSkillConstraints, this.#skillContracts,
         new Set(job.sourceRanges.map(range => this.#sourceNumber(range))));
       this.#callIds.add(call.id);
-      if (this.isRoot) return complete;
+      if (this.isRoot) {
+        if (!complete) this.#resumeIsolatedSources();
+        return complete;
+      }
       const pair = node.loop!.history.slice(-2) as [ModelMessage, ModelMessage];
       this.incremental!.history.push(...structuredClone(pair));
       if (complete) {
@@ -433,15 +478,23 @@ export class ContextCompactionTransaction {
     if (this.incremental) {
       node.loop = id === 'root' ? this.incremental : new IncrementalCheckpoint(this.#state,
         { role: 'developer', name: 'context_pressure', content: 'Staged context checkpoint.' },
-        this.#savedJobHistory(id), this.#sources, { sources: fragments.map(fragment => this.#sourceNumber(fragment)),
+        [], this.#sources, { sources: fragments.map(fragment => this.#sourceNumber(fragment)),
           stage: { job: id, sourceRanges: this.#ranges(node) } });
-      if (id !== 'root' && node.loop.complete) node.result = node.loop.history.slice(-2) as [ModelMessage, ModelMessage];
     }
     return node;
   }
 
   #sourceNumber(fragment: Pick<Fragment, 'turnId'>): number {
     return contextCheckpointSlots(this.#state).findIndex(slot => slot.turnId === fragment.turnId);
+  }
+
+  /** An accepted isolated source no longer needs its staged inputs. Keep
+   * the complete journal, and restore ordinary admission for the next source. */
+  #resumeIsolatedSources(): void {
+    if (!this.#isolateSources || this.#correctionLimit === undefined || !this.#root.children?.every(child =>
+      child.fragments.every(part => this.incremental!.hasAccepted(this.#sourceNumber(part))))) return;
+    this.#root.children = undefined;
+    this.#correctionLimit = undefined;
   }
 
   #incrementalJob(): CompactionJob {
@@ -467,7 +520,7 @@ export class ContextCompactionTransaction {
         if (correction) notice.content += '\nLast submission for this source was rejected: ' + correction;
         messages.push(...this.incremental!.isolatedHistory, notice);
         return { id: node.id, state: this.originalState, messages, outputTokens: node.outputTokens,
-          failures: node.loop!.failures, sourceRanges: this.#ranges({ fragments: [fragment] } as Node) };
+          failures: node.loop!.failures, sourceRanges: this.#ranges({ fragments: [fragment] }) };
       }
       return { id: node.id, state: this.originalState,
       messages: [...this.#messages, ...this.incremental!.attemptHistory], outputTokens: node.outputTokens,
@@ -479,7 +532,7 @@ export class ContextCompactionTransaction {
       // without reattaching their raw images. They are background only; the
       // indexed ranges below still determine this job's ownership.
       this.#appendBackground(this.#root, node, messages);
-      messages.push(...this.#savedJobHistory('root').slice(1));
+      messages.push(...this.#rootHistory());
     }
     const stagedRanges = new Map<Node, { start: number; end: number }>();
     for (const child of node.children ?? []) {
@@ -487,9 +540,11 @@ export class ContextCompactionTransaction {
       messages.push(...child.result!);
       stagedRanges.set(child, { start, end: messages.length });
     }
-    const sources = node.fragments.filter(fragment => node !== this.#root ||
+    const consolidatingIsolated = node === this.#root && this.#isolateSources && this.#correctionLimit !== undefined;
+    const fragments = node.fragments.filter(fragment => node !== this.#root ||
       node.children?.some(child => child.fragments.some(part => part.turnId === fragment.turnId)) ||
-      !this.incremental!.hasAccepted(this.#sourceNumber(fragment)))
+      (!consolidatingIsolated && !this.incremental!.hasAccepted(this.#sourceNumber(fragment))));
+    const sources = fragments
       .map(fragment => {
         const target = `source ${this.#sourceNumber(fragment)}`;
         const origin = this.#sources.find(source => source.turnId === fragment.turnId);
@@ -510,20 +565,20 @@ export class ContextCompactionTransaction {
             ? { userRequest: { ...original, message: startMessage + original.message - fragment.startMessage } } : {}) };
       });
     validateConversation(messages);
-    if (node.fragments.every(fragment => !fragment.active)) messages.push(...this.#currentInput);
+    if (fragments.every(fragment => !fragment.active)) messages.push(...this.#currentInput);
     const notice = contextPressureNotice(this.#state, this.#pressure, 'incremental', sources);
     notice.content += '\n' + (node.children
       ? 'Consolidate the indexed staged receipts into one summary for each selected source number. Only the quoted summaries fields belong to that source. No fragment has replaced the original conversation.'
       : 'This job contains only the indexed fragments, not unseen portions of their Turns. Submit updates only for these source numbers. Preserve uncertainty and exact identifiers; Runtime will ask for consolidation before accepting a whole source.') +
-      '\nOriginal source ranges (zero-based in the frozen source conversation): ' + JSON.stringify(this.#ranges(node));
+      '\nOriginal source ranges (zero-based in the frozen source conversation): ' + JSON.stringify(this.#ranges({ fragments }));
     notice.content += '\nUse the message positions in THIS final notice; earlier receipt ranges refer to the original frozen conversation.';
-    messages.push(...this.#savedJobHistory(node.id).slice(1), notice);
+    messages.push(...(this.isRoot ? this.#rootHistory() : node.loop!.history.slice(1)), notice);
     return { id: node.id, state: this.originalState, messages, outputTokens: node.outputTokens,
-      failures: node.loop!.failures, sourceRanges: this.#ranges(node) };
+      failures: node.loop!.failures, sourceRanges: this.#ranges({ fragments }) };
   }
 
   #recordProgress(progress: CompactionProgress): void {
-    this.incremental!.history.push({ role: 'developer', name: 'context_compaction_progress', content: JSON.stringify(progress) });
+    this.incremental!.recordProgress({ role: 'developer', name: 'context_compaction_progress', content: JSON.stringify(progress) });
   }
 
   #appendBackground(parent: Node, current: Node, messages: ModelMessage[]): void {
@@ -534,34 +589,64 @@ export class ContextCompactionTransaction {
     }
   }
 
-  #savedJobHistory(job: string): ModelMessage[] {
-    const history: ModelMessage[] = [{ role: 'developer', name: 'context_pressure', content: 'Staged context checkpoint.' }];
+  #rootHistory(): ModelMessage[] {
+    if (this.incremental!.correction) return this.incremental!.isolatedHistory;
+    const history: ModelMessage[] = [];
     const saved = this.incremental!.attemptHistory;
     for (let index = 1; index < saved.length; index++) {
       const message = saved[index]!;
       if (isContextMaintenanceNotice(message, 'context_compaction_progress')) {
         const progress = JSON.parse(message.content) as CompactionProgress;
-        if (progress.kind === 'correction' && progress.job === job) history.push(contextCompactionCorrectionMessage(progress.message));
-        else if (progress.kind === 'refinement' && job === 'root') history.push(message);
+        if (progress.kind === 'refinement') history.push(message);
       } else if (isContextMaintenanceNotice(message, 'context_compaction_correction')) {
-        if (job === 'root') history.push(message);
+        history.push(message);
       } else {
         const receipt = saved[++index]!;
-        const outcome = JSON.parse(receipt.content) as { staged?: boolean; job?: string };
-        if (outcome.staged ? outcome.job === job : job === 'root') history.push(message, receipt);
+        if (!JSON.parse(receipt.content).staged) history.push(message, receipt);
       }
     }
     return history;
   }
 
   #restorePartitions(): void {
-    const nodes = new Map([['root', this.#root]]);
-    for (const message of this.incremental!.attemptHistory) {
-      if (!isContextMaintenanceNotice(message, 'context_compaction_progress')) continue;
+    // The staged flag and job ID on a receipt cannot select its owner.
+    // Rebuild the pending job in exactly the order used by live execution.
+    const saved = this.incremental!.attemptHistory;
+    const accepted = new Set<number>();
+    let node = this.#root;
+    for (let i = 1; i < saved.length; i++) {
+      const message = saved[i]!;
+      if (message.role === 'assistant') {
+        const receipt = saved[++i]!;
+        if (node === this.#root) {
+          const outcome = JSON.parse(receipt.content);
+          if (outcome.staged || outcome.job || outcome.sourceRanges) throw new Error('Unexpected saved fragment receipt.');
+          for (const source of outcome.accepted) accepted.add(source);
+          if (outcome.accepted.length) this.#resumeIsolatedSources();
+        } else {
+          node.loop!.restoreExchange(message, receipt);
+          if (node.loop!.complete) {
+            node.result = node.loop!.history.slice(-2) as [ModelMessage, ModelMessage];
+            node = this.#next(this.#root)!;
+          }
+        }
+        continue;
+      }
+      if (isContextMaintenanceNotice(message, 'context_compaction_correction')) {
+        if (node !== this.#root) throw new Error('Root correction inside a staged checkpoint.');
+        continue;
+      }
+      if (!isContextMaintenanceNotice(message, 'context_compaction_progress')) throw new Error('Invalid checkpoint progress record.');
       const progress = JSON.parse(message.content) as CompactionProgress;
-      if (progress.kind !== 'partition') continue;
-      const node = nodes.get(progress.job);
-      if (!node || node.children || !progress.parts.length || this.#nodes + progress.parts.length > this.#maximumNodes) throw new Error('Invalid saved context partition.');
+      if (node.id !== progress.job) throw new Error('Saved checkpoint progress is out of order.');
+      if (progress.kind === 'refinement') continue;
+      if (progress.kind === 'correction') {
+        if (node === this.#root || !node.loop!.retry(progress.message)) throw new Error('Invalid saved fragment correction.');
+        continue;
+      }
+      if (progress.kind !== 'partition' || node.children || !progress.parts.length || progress.parts.length > 2 ||
+        progress.parts.some(part => !part.length || new Set(part.map(range => range.turnId)).size !== part.length) ||
+        this.#nodes + progress.parts.length > this.#maximumNodes) throw new Error('Invalid saved context partition.');
       const parts = progress.parts.map(ranges => ranges.map(range => {
         const origin = node.fragments.find(fragment => fragment.turnId === range.turnId &&
           fragment.startMessage <= range.startMessage && fragment.endMessageExclusive >= range.endMessageExclusive);
@@ -573,9 +658,18 @@ export class ContextCompactionTransaction {
         if (range.messageRanges && JSON.stringify(range.messageRanges) !== JSON.stringify(fragment.unitRanges)) throw new Error('Saved context fragment ranges changed.');
         return fragment;
       }));
-      this.#nodes += parts.length;
-      node.children = parts.map((fragments, index) => this.#node(`${node.id}/${index}`, fragments));
-      for (const child of node.children) nodes.set(child.id, child);
+      // Only receipts preceding this cut can exclude a root source. Nested
+      // budget splits must preserve the parent's full scope, even in a repair.
+      const pending = node === this.#root
+        ? node.fragments.filter(fragment => !accepted.has(this.#sourceNumber(fragment))) : node.fragments;
+      const expected = progress.correctionAt !== undefined && this.#isolateSources ? pending.slice(0, 1) : pending;
+      const units = (fragments: Fragment[]) => fragments.flatMap(fragment => fragment.unitRanges.map(unit =>
+        [fragment.turnId, unit.startMessage, unit.endMessageExclusive]));
+      if (JSON.stringify(units(parts.flat())) !== JSON.stringify(units(expected))) {
+        throw new Error('Saved partition does not cover its indexed sources.');
+      }
+      this.#installPartition(node, parts, progress.correctionAt);
+      node = this.#next(this.#root)!;
     }
   }
 
@@ -585,7 +679,7 @@ export class ContextCompactionTransaction {
       ...(node.fragments.some(fragment => fragment.active) ? { activeTurn: this.#state.activeTurn } : {}) };
   }
 
-  #ranges(node: Node) {
+  #ranges(node: Pick<Node, 'fragments'>) {
     return node.fragments.map(({ turnId, startMessage, endMessageExclusive, unitRanges }) => ({ turnId, startMessage, endMessageExclusive,
       ...(unitRanges.some((range, index) => index > 0 && range.startMessage !== unitRanges[index - 1]!.endMessageExclusive)
         ? { messageRanges: unitRanges } : {}) }));
