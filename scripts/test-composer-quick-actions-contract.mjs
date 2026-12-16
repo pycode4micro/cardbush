@@ -44,28 +44,15 @@ const slashBlock = source.match(
 assert.ok(slashBlock, 'slash quick-action block is missing');
 assert.deepEqual(
   [...slashBlock.matchAll(/id:\s*'([^']+)'/g)].map((match) => match[1]),
-  ['/style', '/model', '/goal', '/skill', '/plugin', '/collect', '/new'],
+  ['/style', '/model', '/skill', '/plugin', '/collect', '/new'],
 );
 assert.match(slashBlock, /id: delegationCommand/);
 assert.match(slashBlock, /composer\.model_switch_model/);
-assert.match(slashBlock, /turnRuntimeDetails\.goal/);
+assert.doesNotMatch(slashBlock, /turnRuntimeDetails\.goal|['"]\/goal['"]/);
+assert.doesNotMatch(source, /composerGoalDraftPresentation|composer-command-mode goal/);
+assert.doesNotMatch(messageBubbleSource, /userGoalCommandPresentation|messageHasGoalContext/);
 assert.match(slashBlock, /composer\.skills/);
 assert.match(slashBlock, /composer\.newConversation/);
-const goalCommandBlock = slashBlock.match(
-  /id:\s*'\/goal'[\s\S]*?searchText:[^\n]*'composer\.goal_goal'/,
-)?.[0] ?? '';
-assert.ok(goalCommandBlock, 'the /goal quick action is missing');
-assert.match(goalCommandBlock, /icon:\s*<Target/);
-assert.match(
-  goalCommandBlock,
-  /value:\s*'\/goal '/,
-  'selecting /goal must insert it into the composer instead of opening a panel',
-);
-assert.doesNotMatch(
-  goalCommandBlock,
-  /run:/,
-  'the /goal quick action must not bypass the conversation',
-);
 const modelCommandBlock = slashBlock.match(
   /id:\s*'\/model'[\s\S]*?searchText:[^\n]*'composer\.model_switch_model'/,
 )?.[0] ?? '';
@@ -73,26 +60,9 @@ assert.ok(modelCommandBlock, 'the /model quick action is missing');
 assert.match(modelCommandBlock, /icon:\s*<Box/);
 assert.match(modelCommandBlock, /setActiveMenu\('models'\)/);
 assert.doesNotMatch(modelCommandBlock, /onConfigureModels/);
-assert.match(messageBubbleSource, /userGoalCommandPresentation/);
-assert.match(messageBubbleSource, /<Target size=\{14\}/);
-assert.match(messageBubbleSource, /messageHasGoalContext\(message\)/);
-assert.match(messageBubbleSource, /normalizeGoalObjective\(currentGoalObjective\)/);
-assert.match(appSource, /goalObjective=\{activeGoal\?\.objective \?\? ''\}/);
-assert.match(messageBubbleSource, /metadata\.experimental_goal/);
-assert.match(messageBubbleSource, /metadata\.goal_auto_continuation === true/);
-assert.match(
-  messageBubbleSource,
-  /goalCommand\.commandToken &&[\s\S]*?user-command-token/,
-  'goal turns must keep the target heading without showing a synthetic /goal token',
-);
 assert.match(messageBubbleSource, /legacyUserGoalCommandText/);
 assert.match(messageBubbleSource, /Please review the attached file\(s\)\./);
 assert.match(messageBubbleSource, /isGoalCommandAttachmentPath/);
-assert.match(source, /const goalDraft = composerGoalDraftPresentation\(draft\)/);
-assert.match(source, /className="composer-command-mode goal"/);
-assert.match(source, /<Target size=\{15\}/);
-assert.match(source, /value=\{composerInputValue\}/);
-assert.match(source, /onDraftChange\(`\/goal\$\{next \? ` \$\{next\}` : ' '\}`\)/);
 assert.match(chatHookSource, /splitStreamAttachmentMentions\(trimmed\)/);
 assert.match(readSourceFile('src/shared/chatAttachments.ts', 'utf8'), /splitExplicitAttachmentMentions\(content\)/);
 const attachmentExports = {};
@@ -231,23 +201,12 @@ vm.runInNewContext(transpiled.outputText, {
   window: {},
   console,
 });
-const { composerGoalDraftPresentation, detectComposerCommand } = module.exports;
+const { detectComposerCommand } = module.exports;
 const detect = (value, caret = value.length) => plain(detectComposerCommand(value, caret));
 assert.deepEqual(detect('/usage'), { mode: 'slash', start: 0, end: 6, query: 'usage' },
   'retired commands use ordinary slash search without mounting guidance');
 assert.equal(detect('/sample:review').mode, 'slash', 'namespaced plugin commands keep their own route');
 
-assert.deepEqual(plain(composerGoalDraftPresentation('/goal ')), { content: '' });
-assert.equal(
-  composerGoalDraftPresentation('/goal'),
-  null,
-  'Typing /goal must keep the command palette open until Tab, Enter, or click confirms it',
-);
-assert.deepEqual(
-  plain(composerGoalDraftPresentation('/goal 完成发布验证')),
-  { content: '完成发布验证' },
-);
-assert.equal(composerGoalDraftPresentation('/goal/file'), null);
 
 assert.deepEqual(detect('/'), {
   mode: 'slash',
@@ -261,17 +220,14 @@ assert.deepEqual(detect('/model'), {
   end: 6,
   query: 'model',
 });
-assert.deepEqual(detect('/goal'), {
+assert.deepEqual(detect('/skill'), {
   mode: 'slash',
   start: 0,
-  end: 5,
-  query: 'goal',
+  end: 6,
+  query: 'skill',
 });
-assert.equal(
-  detect('/goal '),
-  null,
-  'The confirmed /goal command must leave command selection and enter goal drafting',
-);
+assert.deepEqual(detect('/skill '), { mode: 'skills', start: 0, end: 7, query: '' });
+assert.equal(detect('/goal '), null, 'the retired command cannot enter a special draft mode');
 assert.deepEqual(detect('请处理 /go'), {
   mode: 'slash',
   start: 4,

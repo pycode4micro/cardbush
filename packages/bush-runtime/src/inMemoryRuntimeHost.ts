@@ -22,7 +22,7 @@ import { EventCollector } from './eventCollector.js';
 import { FRIENDS_COMMAND, FRIENDS_SESSION, type FriendsSnapshot } from '@cardbush/bush-protocol';
 import { AssistantManagement } from './assistantManagement.js';
 import { ConversationJournal } from './conversationJournal.js';
-import { restoreSessionModelPolicy, systemPolicyIdentity } from './sessionModelPolicy.js';
+import { isRetiredContinuation, restoreSessionModelPolicy, systemPolicyIdentity } from './sessionModelPolicy.js';
 import { hasReportDeliveryPolicy, isDeliveryGuidance, projectReportDeliveryPrefix, withoutReportDeliveryPolicy } from './deliveryGuidance.js';
 import { executionWorkspace, isSshExecution, sshExecutionTools, sshTerminalTools } from './workspaceExecutionMode.js';
 import { uiText } from '@cardbush/platform/i18n';
@@ -72,7 +72,6 @@ import {
   BUSH_RUNTIME_CAPABILITIES_PROTOCOL,
   BUSH_RUNTIME_EVENT_PROTOCOL,
   GET_RUNTIME_CAPABILITIES_COMMAND,
-  GET_RUNTIME_GOAL_COMMAND,
   GET_RUNTIME_PLAN_COMMAND,
   GET_RUNTIME_TOOL_CATALOG_COMMAND,
   GET_RUNTIME_TOOL_CATALOG_DETAILS_COMMAND,
@@ -93,16 +92,13 @@ import {
   CANCEL_RUNTIME_TOOL_COMMAND,
   BUSH_RUNTIME_STOP_RECEIPT_PROTOCOL,
   BUSH_RUNTIME_TOOL_CANCEL_RECEIPT_PROTOCOL,
-  CREATE_RUNTIME_GOAL_COMMAND,
   CREATE_RUNTIME_SESSION_COMMAND,
   DELETE_RUNTIME_SESSION_COMMAND,
   CLEAR_RUNTIME_SESSIONS_COMMAND,
   COLLECT_RUNTIME_CACHE_COMMAND,
   SET_RUNTIME_PLAN_COMMAND,
   SUPERSEDE_RUNTIME_SESSION_MESSAGES_COMMAND,
-  UPDATE_RUNTIME_GOAL_COMMAND,
   assembleRuntimeSessionContextRequestSchema,
-  createRuntimeGoalRequestSchema,
   createRuntimeSessionRequestSchema,
   modelRequestSchema,
   runtimePermissionAnswerSchema,
@@ -117,7 +113,6 @@ import {
   runtimeToolCancellationIdentitySchema,
   setRuntimePlanRequestSchema,
   summarizeTaskPlanWaiting,
-  updateRuntimeGoalRequestSchema,
   updateRuntimeSessionMetadataRequestSchema,
   supersedeRuntimeSessionMessagesRequestSchema,
   REVERT_RUNTIME_WORKSPACE_CHANGES_COMMAND,
@@ -186,7 +181,6 @@ import { latestConversationPreference } from './conversationPreferences.js';
 import { projectActiveTurnContext } from "./contextAssembler.js";
 
 import { CoordinationStore } from "./coordinationStore.js";
-import { GoalRuntime, type GoalPolicy, type GoalTurn } from './goalRuntime.js';
 import { registerCoordinationTools } from "./coordinationTools.js";
 import { registerAsyncInteraction } from "./interactionTools.js";
 import { RuntimeTaskTools } from './taskTools.js';
@@ -336,7 +330,6 @@ export interface InMemoryRuntimeHostOptions {
   sessionNow?: () => string;
   toolExecutionStore?: ToolExecutionStore;
   coordinationStore?: CoordinationStore;
-  goalPolicy?: Partial<GoalPolicy>;
   durableCoordination?: boolean;
   subagentTaskStore?: SubagentTaskStore;
   extensions?: Array<{ create: RuntimeExtensionFactory; enabled?: boolean }>;
@@ -435,7 +428,6 @@ export class InMemoryRuntimeHost {
   });
   readonly #capabilityGrants = new InMemoryRuntimeCapabilityStore();
   readonly #coordination: CoordinationStore;
-  readonly #goals: GoalRuntime;
   readonly #subagentTasks: SubagentTaskStore;
   readonly #queries: ReturnType<typeof executionQueries>;
   readonly #agentThreads: AgentThreadService;
@@ -772,10 +764,7 @@ export class InMemoryRuntimeHost {
     );
     if (options.settleOrphanedTurns === true) this.#settleOrphanedTurns();
     this.#coordination = options.coordinationStore ?? new CoordinationStore();
-    this.#goals = new GoalRuntime(this.#coordination, options.goalPolicy);
-    registerCoordinationTools(this.#toolRegistry, this.#coordination, { goals: this.#goals });
-    this.#subagentTasks.onRemoteCompletion = task => this.#goals.remoteUsage(
-      { sessionId: task.parentSessionId, turnId: task.parentTurnId }, task.taskId, task.usage);
+    registerCoordinationTools(this.#toolRegistry, this.#coordination);
     this.#workspaceObservations =
       options.workspaceObservationStore ?? new WorkspaceObservationStore({
         persistencePath: options.dataRoot
@@ -1219,9 +1208,6 @@ export class InMemoryRuntimeHost {
         REALTIME_TASK_SUMMARY_COMMAND,
         GET_RUNTIME_PLAN_COMMAND,
         SET_RUNTIME_PLAN_COMMAND,
-        GET_RUNTIME_GOAL_COMMAND,
-        CREATE_RUNTIME_GOAL_COMMAND,
-        UPDATE_RUNTIME_GOAL_COMMAND,
         ...(options.additionalSupportedCommands ?? []),
       ],
       features: [
@@ -1252,7 +1238,6 @@ export class InMemoryRuntimeHost {
         "workspace_revert",
         ...(this.#taskWorkspaces ? ["task_workspaces"] : []),
         "explicit_plan_facts",
-        "explicit_goal_facts",
         ...(options.durableCoordination ? ["durable_coordination"] : []),
         "subagent_context_fork",
         "shadow_execution_policy",
@@ -1828,20 +1813,6 @@ export class InMemoryRuntimeHost {
       }
       case SET_RUNTIME_PLAN_COMMAND:
         return this.#coordination.setPlan(setRuntimePlanRequestSchema.parse(command.payload));
-      case GET_RUNTIME_GOAL_COMMAND: {
-        const identity = runtimeCoordinationSessionSchema.parse(command.payload);
-        return this.#coordination.getGoal(identity.sessionId) ?? null;
-      }
-      case CREATE_RUNTIME_GOAL_COMMAND:
-        return this.#coordination.createGoal(
-          createRuntimeGoalRequestSchema.parse(command.payload),
-        );
-      case UPDATE_RUNTIME_GOAL_COMMAND: {
-        const goal = this.#coordination.updateGoal(updateRuntimeGoalRequestSchema.parse(command.payload));
-        if (goal.status === 'cancelled' && goal.ownerTurnId)
-          this.#activeTurnControllers.get(JSON.stringify([goal.sessionId, goal.ownerTurnId]))?.abort();
-        return goal;
-      }
       case ANSWER_RUNTIME_PERMISSION_COMMAND:
         return this.#answerPermission(
           runtimePermissionAnswerSchema.parse(command.payload),
@@ -2090,6 +2061,10 @@ export class InMemoryRuntimeHost {
     input: RuntimeSessionTurnRequest,
     options: { signal?: AbortSignal; parentWorkspaceAuthority?: ParentWorkspaceAuthority } = {},
   ): Promise<RuntimeEvent> {
+    // Reject old self-checks before registering a new execution or reserving a child follow-up.
+    if (isRetiredContinuation(input.inputMessages)) {
+      throw Object.assign(new Error("Goal continuations have been retired."), { code: "goal_retired" });
+    }
     return this.#withAgentExecution(input, options.signal, () => this.#withTurnAdmission(input.sessionId, async () => {
       const session = this.#sessions.snapshot(input.sessionId);
       const isChild = session?.metadata?.agentRole === 'child' || typeof session?.metadata?.delegationOwner === 'string';
@@ -2232,7 +2207,7 @@ export class InMemoryRuntimeHost {
     }
     // Keep the app's current inbox snapshot separate from the authored input.
     let unreadReminder: Awaited<ReturnType<AutomationScheduler['reminder']>> | undefined;
-    const authoredInput = [...candidate.inputMessages].reverse().find(entry => entry.message.role === 'user' && entry.message.visibility !== 'internal' && entry.message.name !== 'goal_continuation');
+    const authoredInput = [...candidate.inputMessages].reverse().find(entry => entry.message.role === 'user' && entry.message.visibility !== 'internal');
     // Legacy persisted bindings must not resurrect the retired global forwarding tool.
     candidate.tools = candidate.tools.filter(tool => tool.name !== 'send_to_bot');
     if (authoredInput && this.#botMessaging) {
@@ -2394,9 +2369,7 @@ export class InMemoryRuntimeHost {
     if (request.metadata.automationRunId) this.#automation?.notify();
     const initialCacheChainState = options.cacheChainState ??
       new CacheChainTracker().snapshot();
-    let goalTurn: GoalTurn | undefined;
     try {
-      if (options.sessionCommit && !options.internalTask) goalTurn = this.#goals.begin(request, options.sessionCommit.inputMessages);
       this.#eventLog.append(identity, {
         kind: "turn_accepted",
         payload: {
@@ -2430,12 +2403,10 @@ export class InMemoryRuntimeHost {
       this.#activeTurnControllers.delete(turnKey);
       detachAbort();
       execution.dispose();
-      this.#goals.end(request);
       throw error;
     }
     return this.#continueModelTurn({
       request,
-      goalTurn,
       identity,
       messages: request.messages,
       nextRound: 1,
@@ -2506,7 +2477,6 @@ export class InMemoryRuntimeHost {
     return this.#withAgentExecution(request, options.signal, () => this.#continueModelTurn({
       request,
       identity: recovery.identity,
-      goalTurn: sessionCommit ? this.#goals.begin(request, 'recovery') : undefined,
       messages,
       nextRound: recovery.nextRound,
       cacheChainState: recovery.checkpoint.cacheChainState,
@@ -2526,7 +2496,6 @@ export class InMemoryRuntimeHost {
 
   async #continueModelTurn(input: {
     request: ModelRequest;
-    goalTurn?: GoalTurn;
     identity: RuntimeEventIdentity;
     messages: ModelMessage[];
     nextRound: number;
@@ -2540,7 +2509,7 @@ export class InMemoryRuntimeHost {
     internalTask?: RuntimeInternalTaskOptions;
     parentWorkspaceAuthority?: ParentWorkspaceAuthority;
   }): Promise<RuntimeEvent> {
-    const { request, identity, goalTurn } = input;
+    const { request, identity } = input;
     // Apply the current binding again for direct requests and recovered turns.
     // A saved schema snapshot or stale caller metadata cannot restore local tools.
     const workspace = !input.internalTask && await this.#taskWorkspaces?.descriptor(request.sessionId);
@@ -2593,6 +2562,7 @@ export class InMemoryRuntimeHost {
     const childPermission = childPermissionRuntimeOptions(request, identity);
     const modelApproval = childPermission.permissionSource?.subagentTaskId && childPermission.permissionSource.permissionRouting === 'parent';
     const toolLoop = new RuntimeToolLoop({
+      resumedMessages: input.sessionCommit?.generatedMessages.map(fact => fact.message),
       eventLog: this.#eventLog,
       identity,
       registry: this.#toolRegistry,
@@ -3011,7 +2981,6 @@ export class InMemoryRuntimeHost {
           finally { if (this.#shuttingDown) await this.#pluginHooks.closeSession(sessionId); }
         },
         publishTerminal: terminalPayload => {
-          goalTurn?.finish(terminalPayload);
           return this.#finishTurn(identity, terminalPayload);
         },
         background: {
@@ -3099,7 +3068,6 @@ export class InMemoryRuntimeHost {
         }
       }
       while (true) {
-        if (goalTurn?.halt) return await finalize({ status: 'stopped', reason: `goal_${goalTurn.halt}`, details: {} });
         // Capability changes become visible only between requests. Do not remove
         // native registrations: hooks, explicit commands and saved calls reuse them.
         if (this.#loadPluginExtensions && !input.internalTask && !sshOnly && !fixedCatalog && !request.metadata.pluginHookEvaluation && round >= input.nextRound) {
@@ -3548,11 +3516,10 @@ export class InMemoryRuntimeHost {
             cacheChainState: cacheChain.snapshot(), sessionCommit: sessionCommitCheckpoint() });
           retryAfterModelRecovery = true;
         };
-        const maxAttempts = input.internalTask?.maxProviderAttempts ?? goalTurn?.attempts(this.#maxAttempts) ?? this.#maxAttempts;
+        const maxAttempts = input.internalTask?.maxProviderAttempts ?? this.#maxAttempts;
         const modelAttempts = new ModelRequestAttempts(maxAttempts);
         for (let attempt = 1; maxAttempts === null || attempt <= maxAttempts; attempt += 1) {
           if (input.signal?.aborted) return await stop();
-          if (goalTurn?.halt) return await finalize({ status: 'stopped', reason: `goal_${goalTurn.halt}`, details: {} });
           if (hasImmediateGuidance()) { continueWithGuidance(); break; }
           if (compactionTransaction && !compactionTransaction.beginAttempt()) {
             return await finalize({ status: 'failed', reason: 'context_compaction_failed',
@@ -3584,7 +3551,7 @@ export class InMemoryRuntimeHost {
             });
           }
           const cacheObservation = cacheChain.observe(roundRequest);
-          const dispatch = this.#eventLog.append(identity, {
+          this.#eventLog.append(identity, {
             kind: "cache_chain_observed",
             payload: { ...cacheObservation, toolDefinitions: toolDefinitionUsage(this.#toolRegistry, roundRequest.tools) },
           });
@@ -3665,7 +3632,6 @@ export class InMemoryRuntimeHost {
             );
             input.execution.received(result);
           } catch (error) {
-            if (Object.keys(observedUsage).length) goalTurn?.charge({ id: dispatch.eventId, usage: observedUsage });
             if (error instanceof ModelRequestInterrupted && !input.signal?.aborted) {
               // Keep only provider-reported usage; cancellation does not imply
               // that the discarded request was free or consumed zero tokens.
@@ -3702,7 +3668,6 @@ export class InMemoryRuntimeHost {
           }
           archiveMaintenanceResponse();
           // A stream can report cumulative usage more than once. Charge its final snapshot once.
-          goalTurn?.charge({ id: dispatch.eventId, usage: result.usage });
           const isMaintenanceResponse =
             result.status === "completed" &&
             result.toolCalls.some((call) => call.name === CHECKPOINT_CONTEXT_TOOL);
@@ -3767,7 +3732,6 @@ export class InMemoryRuntimeHost {
             );
             return await stop(projector.finalMessageId);
           }
-          if (goalTurn?.halt) return await finalize({ status: 'stopped', reason: `goal_${goalTurn.halt}`, details: {} });
           if (result.status === "completed") {
             completedRound = { ...result, status: "completed" };
             completedProjector = projector;
@@ -3938,9 +3902,6 @@ export class InMemoryRuntimeHost {
                 outputTokens: completedRound.usage.outputTokens,
                 hadHiddenReasoning: Boolean(completedRound.reasoning.trim()) } });
           }
-        }
-        if (completedRound.toolCalls.length && goalTurn && !goalTurn.admitTools(completedRound.toolCalls)) {
-          return await finalize({ status: 'stopped', reason: 'goal_closed', details: {} });
         }
         if (request.metadata.toolExecutionPolicy === 'none' && completedRound.toolCalls.length) {
           return await finalize({ status: 'failed', reason: 'tools_disabled', details: {} });
@@ -4285,11 +4246,7 @@ export class InMemoryRuntimeHost {
             messages = withReadyResults;
             continue;
           }
-          // A goal must not burn continuation requests while a watched child is working.
-          // The same signal also wakes on human guidance or a child approval request.
-          const waitForGoal = goalTurn?.active && !goalTurn.child &&
-            (!request.metadata.planEnabled || summarizeTaskPlanWaiting(this.#coordination.getPlan(request.sessionId)?.plan)?.kind !== 'user');
-          const joins = this.#undeliveredAgentGuidance(turnKey).filter(entry => entry.joinOnFinal || waitForGoal);
+          const joins = this.#undeliveredAgentGuidance(turnKey).filter(entry => entry.joinOnFinal);
           if (joins.length) {
             const { results, wakeReason } = await this.#joinPendingAgentGuidance(turnKey, joins.map(entry => entry.taskId));
             if (input.signal?.aborted) return await stop(completedProjector.finalMessageId);
@@ -4409,7 +4366,6 @@ export class InMemoryRuntimeHost {
           }),
         });
         const continuationOffset = messages.length + 1;
-        goalTurn?.tools(toolRound.successfulTools);
         messages = [
           ...messages,
           assistantMessage,
@@ -4521,7 +4477,6 @@ export class InMemoryRuntimeHost {
         details: { message: error.message },
       });
     } finally {
-      this.#goals.end(request);
       restoredObservers.abort();
       this.#backgroundTools.endTurn(request.sessionId, request.turnId);
       await this.#toolTurnResources.release(request.sessionId, request.turnId);

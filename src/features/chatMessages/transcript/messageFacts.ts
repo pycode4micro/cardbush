@@ -431,6 +431,28 @@ export function chatTurnStartedAt(messages: ChatMessage[], turnId?: string, fall
   ) ?? earliestValidTimestamp([fallback]);
 }
 
+// Keep archived internal self-checks out of user messages.
+export function isArchivedSelfCheck(message: ChatMessage) {
+  if (message.role !== 'user') {
+    return false;
+  }
+  const metadata = message.metadata ?? {};
+  if (metadata.goal_auto_continuation === true || metadata.goalAutoContinuation === true) {
+    return true;
+  }
+  const runtime = metadata.runtime as Record<string, unknown> | undefined;
+  const runtimeLabel = String(
+    metadata.runtime_user_label ??
+      metadata.runtimeUserLabel ??
+      runtime?.user_label ??
+      runtime?.userLabel ??
+      '',
+  )
+    .trim()
+    .toLowerCase();
+  return runtimeLabel === 'goal_self_check';
+}
+
 export function isTurnGuidanceMessage(message: ChatMessage) {
   const metadata = message.metadata ?? {};
   return (

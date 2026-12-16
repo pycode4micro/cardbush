@@ -226,7 +226,7 @@ test('actual chat callbacks require interaction identities, clear background bad
 // facts. In particular, resolving the stream or loading history is not a terminal.
 const hookSource = ts.createSourceFile('hook.ts', fs.readFileSync('src/hooks/useCardbushChat.ts', 'utf8'), ts.ScriptTarget.Latest, true);
 const hookBody = hookSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'useCardbushChat').body;
-const callbackNames = ['sendMessage', 'runControlAssistantStream', 'subscribeGoalTurn', 'recoverInterruptedSession', 'refreshGoal', 'markTurnAttention', 'syncInteractionAttention'];
+const callbackNames = ['sendMessage', 'runControlAssistantStream', 'subscribeBackgroundTurn', 'recoverInterruptedSession', 'markTurnAttention', 'syncInteractionAttention'];
 const callbackCode = callbackNames.map(name => {
   const declaration = hookBody.statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : [])
     .find(node => node.name.getText(hookSource) === name);
@@ -240,7 +240,7 @@ const attachments = attachmentSource.statements.find(node => ts.isFunctionDeclar
 const turnCode = ts.transpileModule(`${helperCode}\n${attachments}\n${callbackCode}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const terminalFact = (status, turnId = 'turn') => ({ turnId, status, stopped: status === 'stopped', stopReason: '', stopScenario: '', raw: {} });
 
-function turnFixture({ status, transport, latestTurn, goal = null, goalReadFails = false, afterTerminal, finalText, interaction } = {}) {
+function turnFixture({ status, transport, latestTurn, afterTerminal, finalText, interaction } = {}) {
   const attention = [], candidate = { id: 'chat', title: 'Chat', preview: '', updatedAt: '' };
   const identity = value => value;
   let messages = {};
@@ -250,7 +250,7 @@ function turnFixture({ status, transport, latestTurn, goal = null, goalReadFails
     window: { setTimeout, cardbushDesktop: {} }, backend: {}, requestContext: {},
     activeConversation: candidate, activeConversationId: 'chat', activeConversationIdRef: { current: 'chat' },
     activeTurnIdsRef: { current: {} }, terminalTurnIdsRef: { current: new Set() }, controllersRef: { current: {} },
-    goalTurnControllersRef: { current: {} }, goalTurnCursorRef: { current: {} }, goalStreamCheckpointsRef: { current: {} },
+    backgroundTurnControllersRef: { current: {} }, backgroundTurnCursorRef: { current: {} }, backgroundStreamCheckpointsRef: { current: {} },
     workspaceSwitchesRef: { current: new Map() }, conversationsRef: { current: [] }, preparedConversationsRef: { current: { chat: candidate } },
     messagesByConversation: messages, messagesByConversationRef: { current: messages }, viewActiveRef: { current: true },
     selectedModel: 'fixture', defaultModelId: 'fixture', availableModels: [], managedModelConfigs: [],
@@ -273,9 +273,7 @@ function turnFixture({ status, transport, latestTurn, goal = null, goalReadFails
       releaseTerminal: async () => {}, flushAllStreaming: async () => {}, checkpoint: () => ({}), dispose() {} }),
     assignTurnToLocalMessages: identity, markOptimisticChatRequestAccepted: identity, applyAssistantStreamRoute: identity,
     ensureBackgroundTurnAssistant: identity, appendAssistantDelta: identity, markLocalAssistantTurnCompleted: identity,
-    markLocalMessageTurnStarted: identity, applyTurnTerminalSnapshot: identity, appendToolExecution: identity, applyGoalExecution() {},
-    goalAvailable: true, goalByConversationRef: { current: { chat: goal } }, setGoalByConversation() {}, currentExperimentalGoal: goals => goals[0],
-    fetchExperimentalGoals: async () => { if (goalReadFails) throw Error('goal read interrupted'); return goal ? [goal] : []; },
+    markLocalMessageTurnStarted: identity, applyTurnTerminalSnapshot: identity, appendToolExecution: identity,
     markSessionAttention: (...args) => attention.push(args), localize: zh => zh, truncateText: text => text,
     scheduleQueuedMessage() {}, isPendingInteractionConflictError: () => false,
     isNetworkTransportError: error => error.transport === true, errorMessage: String, rawErrorMessage: String,
@@ -299,15 +297,15 @@ function turnFixture({ status, transport, latestTurn, goal = null, goalReadFails
     if (transport) throw Object.assign(Error('stream interrupted'), { transport: transport !== 'other' });
   };
   context.streamChat = request => stream(context.controllersRef.current.chat, request);
-  context.streamTurnEvents = request => stream(context.goalTurnControllersRef.current.chat.controller, request);
+  context.streamTurnEvents = request => stream(context.backgroundTurnControllersRef.current.chat.controller, request);
   return { context, attention, run: async route => {
     if (route === 'send') await context.sendMessage('test message');
     else if (route === 'host' || route === 'isolated-event') {
-      context.subscribeGoalTurn('chat', 'turn', route === 'isolated-event');
-      for (let attempt = 0; attempt < 20 && context.goalTurnControllersRef.current.chat; attempt++) {
+      context.subscribeBackgroundTurn('chat', 'turn', route === 'isolated-event');
+      for (let attempt = 0; attempt < 20 && context.backgroundTurnControllersRef.current.chat; attempt++) {
         await new Promise(resolve => setImmediate(resolve));
       }
-      assert.equal(context.goalTurnControllersRef.current.chat, undefined, 'host observer settles');
+      assert.equal(context.backgroundTurnControllersRef.current.chat, undefined, 'host observer settles');
     }
     else await context.runControlAssistantStream({ conversation: candidate, initialMessages: [], rollbackMessages: [],
       tempAssistant: { id: 'assistant', conversationId: 'chat', role: 'assistant', content: '' }, stream });
@@ -345,15 +343,9 @@ for (const route of ['send', 'edit']) {
     }
     assert.deepEqual(await turnFixture({ transport: 'aborted', latestTurn: terminalFact('completed') }).run(route), []);
   });
-  test(`${route}: active goal continuation stays quiet even when refreshing its state fails`, async () => {
-    for (const goalReadFails of [false, true]) {
-      assert.deepEqual(await turnFixture({ status: 'completed', goal: { status: 'active', objective: 'continue' }, goalReadFails }).run(route), []);
-    }
-    assert.deepEqual(await turnFixture({ status: 'completed', goal: { status: 'blocked', objective: 'needs input' } }).run(route), ['completed']);
-  });
 }
 
-test('reattached ordinary host turns notify without a Goal and before loading history', async () => {
+test('reattached ordinary host turns notify before loading history', async () => {
   for (const [status, expected] of [['completed', ['completed']], ['failed', ['error']], ['stopped', []]]) {
     const f = turnFixture({ status });
     f.context.fetchSessionMessages = async () => {
@@ -377,14 +369,12 @@ for (const route of ['send', 'edit', 'host']) {
   });
 }
 
-test('host recovery ignores old turns, aborts and active Goals, but reports matching terminals', async () => {
+test('host recovery ignores old turns and aborts, but reports matching terminals', async () => {
   for (const [latestTurn, expected] of [[undefined, []], [terminalFact('completed', 'older'), []],
     [terminalFact('running'), []], [terminalFact('completed'), ['completed']], [terminalFact('failed'), ['error']]]) {
     assert.deepEqual(await turnFixture({ latestTurn }).run('host'), expected);
   }
   assert.deepEqual(await turnFixture({ transport: 'aborted', latestTurn: terminalFact('completed') }).run('host'), []);
-  assert.deepEqual(await turnFixture({ status: 'completed', goal: { status: 'active' } }).run('host'), []);
-  assert.deepEqual(await turnFixture({ status: 'completed', goal: { status: 'blocked', objective: 'Input' } }).run('host'), ['completed']);
 });
 
 test('non-network history reconciliation uses the matching terminal rather than any assistant final message', async () => {
@@ -395,13 +385,11 @@ test('non-network history reconciliation uses the matching terminal rather than 
 });
 
 test('plan waits and natural-language reasons never invent a Solution or failure badge', async () => {
-  for (const goal of [null, { status: 'active', objective: 'continue' }]) {
-    for (const kind of ['user', 'background', 'dependency', undefined]) {
-      const f = turnFixture({ goal });
-      await f.context.markTurnAttention('chat', { ...terminalFact('completed'), stopReason: 'task_plan_waiting',
-        ...(kind ? { stopDetails: { planWaiting: { kind, reason: 'Exact dependency' } } } : {}) }, 'partial');
-      assert.deepEqual(f.attention.map(args => args[1]), goal ? [] : ['completed']);
-    }
+  for (const kind of ['user', 'background', 'dependency', undefined]) {
+    const f = turnFixture();
+    await f.context.markTurnAttention('chat', { ...terminalFact('completed'), stopReason: 'task_plan_waiting',
+      ...(kind ? { stopDetails: { planWaiting: { kind, reason: 'Exact dependency' } } } : {}) }, 'partial');
+    assert.deepEqual(f.attention.map(args => args[1]), ['completed']);
   }
   for (const body of ['等待用户确认', '任务被阻塞，请稍等', '⚠ 执行失败，需要审批', 'Error: blocked, waiting for user confirmation']) {
     const f = turnFixture();

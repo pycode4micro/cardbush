@@ -1,3 +1,6 @@
+/** Only a delete gesture asks for an undo. Editing and delivery also consume queue items. */
+export type RemoveQueuedMessage = (id: string, options?: { undoable: true }) => void | (() => void);
+
 export function reorderScopedQueue<T>(
   items: T[],
   sourceId: string,

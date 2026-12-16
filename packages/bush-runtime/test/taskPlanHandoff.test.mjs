@@ -12,7 +12,6 @@ const plan = nodes => ({ protocol: 'bush.task_plan.v1', plan_id: 'plan', session
 function setup(nodes, options) {
   const store = new CoordinationStore(options);
   store.setPlan({ sessionId: 'session', expectedRevision: 0, plan: plan(nodes) });
-  store.createGoal({ goalId: 'goal', sessionId: 'session', objective: 'Deliver a verified result' });
   return store;
 }
 const request = turnId => ({ protocol: BUSH_SESSION_TURN_REQUEST_PROTOCOL, requestId: `request_${turnId}`, sessionId: 'session', turnId,
@@ -69,7 +68,7 @@ for (const nodes of [[auth, verify], [verify], [{ ...verify, status: 'in_progres
     assert.deepEqual(coordinationStore.getPlan('session'), recorded);
     assert.deepEqual(new CoordinationStore({ persistence }).getPlan('session'), recorded, 'journal replay retains only the explicit plan update');
     assert.equal(events.filter(event => event.kind === 'plan_set').length, 1);
-    assert.equal(coordinationStore.getGoal('session').status, 'active');
+    assert.equal(events.length, 1, 'waiting does not create additional coordination records');
     assert.equal(terminal.payload.details.taskPlan, undefined);
     const final = sessionStore.snapshot('session').turns[0].messages.find(m => m.messageId === terminal.payload.finalMessageId);
     assert.equal(final.metadata?.taskPlan, undefined, 'the final reply must not create a second plan fact');

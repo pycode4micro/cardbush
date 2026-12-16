@@ -245,7 +245,7 @@ test('restricted tool ceiling survives a malicious model and all_free input', as
   await writeFile(outsideFile, 'private host data');
   await assert.rejects(service.call('chat.send', { requestId: 'metadata-attachment', sessionId: 'text-only', text: 'Read attachment', modelId: 'fixture',
     userMessageMetadata: { attachments: [{ id: 'hidden-file', name: 'host.txt', path: outsideFile, type: 'document' }] } }), { code: 'web_file_unavailable' });
-  await assert.rejects(service.call('chat.send', { requestId: 'goal', sessionId: 'text-only', text: 'goal', modelId: 'fixture', goalObjective: 'goal' }), /unavailable/);
+  await assert.rejects(service.call('chat.send', { requestId: 'goal', sessionId: 'text-only', text: 'goal', modelId: 'fixture', goalObjective: 'goal' }), /goalObjective/);
   await service.call('chat.send', { requestId: 'host-policy', sessionId: 'text-only', text: 'Write a file using terminal.', modelId: 'fixture', permissionMode: 'all_free' });
   const jobs = await until(() => service.call('chat.jobs', {}), jobs => jobs.every(job => !['running', 'queued'].includes(job.status)));
   assert.equal(jobs[0].status, 'completed', JSON.stringify(jobs));

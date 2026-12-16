@@ -351,6 +351,7 @@ async function run() {
       assert.equal(await read("document.querySelectorAll('.window-conversation-actions [data-work-summary-toggle]').length"), 0);
       await click(summary);
       await wait(() => read(`!document.querySelector('.conversation-work-summary')`), 'summary closed');
+      await visible(inspector + '[aria-expanded=false]');
       await click(inspector);
       await visible('.right-inspector');
       await visible(inspector + '[aria-expanded=true]');

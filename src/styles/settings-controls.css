@@ -7,6 +7,7 @@
 }
 .settings-search:focus-within { outline: 1px solid var(--accent); }
 .settings-search input { width: 100%; min-width: 0; padding: 8px 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(12px * var(--ui-font-scale, 1)); }
+.settings-search input::-webkit-search-cancel-button { display: none; }
 .settings-search button { display: grid; place-items: center; padding: 3px; background: transparent; color: var(--text-soft); }
 .settings-search-empty { padding: 0 10px; color: var(--text-soft); font-size: calc(12px * var(--ui-font-scale, 1)); }
 .settings-select-row, .settings-value-row, .settings-link-row {

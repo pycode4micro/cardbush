@@ -86,6 +86,7 @@ async function buildFixture(directory, scenario) {
         import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
         import {ProfileCenter} from ${file('src/features/profile/ProfileCenter.tsx')};
         import {AssistantView} from ${file('src/features/assistant/AssistantView.tsx')};
+        import {ImageGalleryProvider} from ${file('src/features/chatMessages/ImageGalleryContext.tsx')};
         import {uiText} from ${file('src/i18n/index.ts')};
         import {ChatSidebar} from ${file('src/features/sidebar/ChatSidebar.tsx')};
         import {WindowSidebarToggle} from ${file('src/components/WindowSidebarToggle.tsx')};
@@ -152,10 +153,12 @@ async function buildFixture(directory, scenario) {
               onSectionChange={noop} onConversationChange={noop} onAddProject={noop} onProjectAction={noop}
               onDeleteConversation={noop} onRenameConversation={async()=>true} onOpenConversationChanges={noop} onOpenSettings={noop} onOpenSearch={noop}/>
             <section className="main-stage">{header&&<WindowConversationBar language={language} assistantName={profile.name} activeView="assistant" conversation={{id:'personal-assistant',title:profile.name}} viewingConversation open={noop}/>}
+            <ImageGalleryProvider sessionId="ordinary-chat" messages={[{id:'unrelated',role:'user',content:'',attachments:[{type:'image',path:'C:/unrelated.png'}]}]}>
             <AssistantView active={active} language={language} transcriptVisible={active && !(desktopLayout && drawerLayout && !sidebarCollapsed)}
               noticeTarget={noticeTarget} onNoticeLocated={()=>setNoticeTarget(undefined)}
               composerControls={{...controls,...permissions}} prepare={async()=>{if(fixture.holdPrepare)await new Promise(resolve=>fixture.releasePrepare=resolve);return {sessionId:'personal-assistant',model:'fixture',userInput:'',...readAssistantPermissions()};}} inspectorOpen={inspector} onToggleInspector={()=>{fixture.inspected=true;setInspector(value=>!value);}}
-              composerPortalTarget={portal?target:null} browserTabs={[{kind:"browser",tabId:"test-tab",url:"https://example.com",title:"网页参考"}]}/></section>
+              composerPortalTarget={portal?target:null} browserTabs={[{kind:"browser",tabId:"test-tab",url:"https://example.com",title:"网页参考"}]}/>
+            </ImageGalleryProvider></section>
             {portal&&<aside ref={setTarget} className="inspector-quick-input" style={{position:"fixed",bottom:20,left:300,width:450,zIndex:30}}/>}
           </>;
           return <div className={'app theme-'+theme} style={{height:'100vh',display:'flex',...(desktopLayout?{'--sidebar-width':'362px'}:{})}}><ApplicationVoiceHost><ProfileCenter language={language} ready={false} prepare={noop} settings={noop}>

@@ -277,13 +277,13 @@ body.right-inspector-resizing .right-inspector-resizer {
   border-radius: 9px 9px 4px 4px;
 }
 
-.right-inspector-tab.conversation-return-tab {
+.right-inspector-tab.inspector-view-action {
   flex: 0 0 36px;
   border-radius: 7px;
 }
-.conversation-return-tab .right-inspector-tab-select svg { width: 16px; height: 16px; }
-.conversation-return-tab .right-inspector-tab-select { justify-content: center; padding: 0; color: var(--text-mid); }
-.conversation-return-tab .right-inspector-tab-select:hover { color: var(--text); }
+.inspector-view-action .right-inspector-tab-select svg { width: 16px; height: 16px; }
+.inspector-view-action .right-inspector-tab-select { justify-content: center; padding: 0; color: var(--text-mid); }
+.inspector-view-action .right-inspector-tab-select:hover { color: var(--text); }
 
 .right-inspector-tab:not(.active):not(:hover)::after {
   content: ''; position: absolute; right: 0; top: 9px; bottom: 9px; width: 1px; background: var(--border); pointer-events: none;

@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
+import * as bushProtocol from '@cardbush/bush-protocol';
 
 function modules(storage = new Map()) {
   const cache = new Map(), localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
@@ -11,8 +12,10 @@ function modules(storage = new Map()) {
     file = resolve(file); if (cache.has(file)) return cache.get(file);
     const exports = {}; cache.set(file, exports);
     const code = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-    new Function('exports', 'require', 'localStorage', 'window', code)(exports,
-      spec => spec.startsWith('.') ? load(resolve(dirname(file), spec + '.ts')) : createRequire(file)(spec), localStorage, new EventTarget());
+    new Function('exports', 'require', 'localStorage', 'window', code)(exports, spec => {
+      if (spec === '@cardbush/bush-protocol') return bushProtocol;
+      return spec.startsWith('.') ? load(resolve(dirname(file), spec + '.ts')) : createRequire(file)(spec);
+    }, localStorage, new EventTarget());
     return exports;
   }
   return { load, storage, localStorage };

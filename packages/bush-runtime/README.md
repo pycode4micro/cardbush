@@ -245,31 +245,10 @@ paths separately from prose summaries. Exact reference matches outrank generic
 tool-name matches. Archive-reader calls remain in the journal but are excluded
 from the search index to avoid indexing repeated retrieval of the same result.
 
-Plan and Goal state is stored separately in an append-only Coordination journal.
-The store checks identity, revisions, immutable objectives and budgets, and Plan
-node and scope changes. A model or caller declares semantic completion. Runtime
-owns metering, interruption and continuation admission.
-
-Ordinary main conversations expose `get_goal`, `create_goal` and `update_goal`
-alongside `update_task_plan` from the first turn. Starting a goal leaves the
-frozen system message and provider tool catalog intact. Older conversations can
-use `get_tool_schema` and `call_tool` where available. A fork may retain its
-parent's declarations for prefix reuse but cannot operate the parent's goal.
-
-`GoalPolicy` in [goalRuntime.ts](src/goalRuntime.ts) centralizes the limits.
-Agent-created goals default to 100,000 tokens, configurable at worker startup
-with `CARDBUSH_AUTONOMOUS_GOAL_TOKEN_BUDGET`. Explicit goals have an optional
-budget. Each reported request counts uncached input plus output, including the
-creating request, retries, child work and final reply. Local usage is recorded
-per dispatch and remote usage on task settlement. In-flight work can exceed the
-budget. A receipt ID protects replay against double charging.
-
-There is no fixed continuation count. By default three consecutive idle automatic
-turns, control-only rounds, failed tool rounds or missing usage reports for a
-budgeted goal stop execution. Unlimited transport retries become bounded during
-goal work. Pending child results use existing turn signals. A user handoff
-suspends continuation. Only a completed owning turn can offer a one-time
-`{goalId, afterTurnId}` continuation, consumed at the next admission.
+The append-only Coordination journal stores task plans. Runtime checks the
+plan identity, revisions, nodes and scope changes for `update_task_plan`.
+Legacy `goal_set` records remain readable so replay preserves sequence numbers.
+They cannot schedule additional turns.
 
 Normal assistant terminal text completes the Turn. Runtime keeps invocation state
 and recorded Workspace Changes authoritative for its own lifecycle; tool-owned

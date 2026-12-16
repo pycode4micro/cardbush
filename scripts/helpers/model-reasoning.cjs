@@ -17,7 +17,7 @@ module.exports = async ({ run, until, pause }) => {
       {id:'c',modelName:'provider-default',provider:'custom',baseUrl:'https://c.test/v1',apiKey:''}
     ]);
     window.reasoningWrites=[];
-    window.reasoningBackend={scope:'reasoning-fixture',fetchGoalRuntimeStatus:async()=>({enabled:false}),
+    window.reasoningBackend={scope:'reasoning-fixture',
       fetchPendingInteraction:async()=>null,onRuntimeInteractionsChanged:()=>()=>{}};
     window.ReasoningFixture=()=>{
       const [models,setModels]=React.useState(reasoningModels);
@@ -78,7 +78,7 @@ module.exports = async ({ run, until, pause }) => {
         setModels(current=>current.map(model=>model.id===id?{...model,reasoningEffort:effort}:model));
       },'zh');
       window.regularChat=views.useCardbushChat(models,models,{runtimeReady:false,defaultModelId:'a',activeConversationId:session},
-        {fetchGoalRuntimeStatus:async()=>({enabled:false}),fetchPendingInteraction:async()=>null,onRuntimeInteractionsChanged:()=>()=>{}});
+        {fetchPendingInteraction:async()=>null,onRuntimeInteractionsChanged:()=>()=>{}});
       return h('output',{'data-assistant-model':assistantControls.selectedModel},assistantControls.reasoningLevel);
     };
     renderView(h(AssistantModelFixture));

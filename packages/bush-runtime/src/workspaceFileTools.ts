@@ -64,14 +64,18 @@ export function registerWorkspaceFileTools(registry: ToolRegistry, observations:
       routed.parallelSafe = true;
       routed.resources = context => workspaceFileResources(context, registration.manifest.mutating);
     }
-    registry.register(routed);
+    registry.register({ ...routed, displayTitleAliases: ['display_title'] });
   }
 
   if (!registry.resolve('apply_patch')) registry.register<{ files: FilePatch[] }>(bindWorkspaceFileAuthorization({
+    displayTitleAliases: ['display_title', 'title'],
     definition: { name: 'apply_patch', description: 'Apply related UTF-8 file changes as one preflighted local-workspace batch. Use *** Begin Patch, *** Add/Update/Delete File: path, optional *** Move to: path, @@ hunks with space/context, -/removed and +/added lines, then *** End Patch. Existing files must first be read at their current revision; contexts must match uniquely. Every path is authorized and every change keeps review/undo evidence. Validation failure writes nothing; I/O failure attempts rollback and reports any surviving changes. SSH workspaces use their existing read_file/write_file/edit_file tools.', inputSchema: objectSchema({ patch: { type: 'string', minLength: 1, maxLength: 2097152 } }, ['patch']) },
     manifest: manifest('filesystem.patch', 'filesystem_change', true), parallelSafe: true,
     decodeInput: value => {
-      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => key !== 'patch') || typeof (value as { patch?: unknown }).patch !== 'string') throw new Error('Provide a patch string.');
+      if (!value || typeof value !== 'object' || Array.isArray(value) || typeof (value as { patch?: unknown }).patch !== 'string')
+        throw new Error('apply_patch requires the patch string in the "patch" field.');
+      if (Object.keys(value).some(key => key !== 'patch'))
+        throw new Error('Unexpected apply_patch argument. Only "patch" and the outer "_display_title" are supported.');
       return { files: parseWorkspacePatch((value as { patch: string }).patch) };
     },
     authorize: async context => {

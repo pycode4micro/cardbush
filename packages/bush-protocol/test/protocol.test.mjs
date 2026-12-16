@@ -18,7 +18,6 @@ import {
   BUSH_PROVIDER_BINDING_CONFIG_PROTOCOL,
   cacheChainStateSchema,
   coordinationEventSchema,
-  createRuntimeGoalRequestSchema,
   decodeRuntimeCapabilities,
   decodeRuntimeEvent,
   decodeSessionEnvironmentFact,
@@ -40,7 +39,6 @@ import {
   toolExecutionRecordSchema,
   toolExecutionSummarySchema,
   turnToolExecutionsRequestSchema,
-  updateRuntimeGoalRequestSchema,
 } from "../dist/index.js";
 
 test("session environment facts are structured append-only epochs", () => {
@@ -535,23 +533,7 @@ test("coordination commands carry explicit identities and revisions", () => {
       active: true,
     },
   });
-  const createGoal = createRuntimeGoalRequestSchema.parse({
-    goalId: "goal_1",
-    sessionId: "session_1",
-    objective: "finish",
-  });
-  const updateGoal = updateRuntimeGoalRequestSchema.parse({
-    goalId: "goal_1",
-    sessionId: "session_1",
-    expectedRevision: 1,
-    status: "active",
-    statusReason: "",
-    consumedTokens: 0,
-  });
-
   assert.equal(setPlan.scopeChangeReason, "");
-  assert.equal(createGoal.objective, "finish");
-  assert.equal(updateGoal.expectedRevision, 1);
   assert.throws(() => coordinationEventSchema.parse({
     protocol: "bush.coordination_event.v1",
     eventId: "event_1",

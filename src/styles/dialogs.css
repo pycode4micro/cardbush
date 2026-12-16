@@ -256,7 +256,6 @@
 }
 
 .image-preview-name,
-.image-preview-gallery,
 .image-preview-zoom-controls {
   display: flex;
   align-items: center;
@@ -294,8 +293,7 @@
   opacity: 0.34;
 }
 
-.image-preview-toolbar button:not(:disabled):is(:hover, :focus-visible),
-.image-preview-toolbar select:hover {
+.image-preview-toolbar button:not(:disabled):is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--text) 9%, transparent);
 }
 
@@ -341,7 +339,7 @@
 
 .image-preview-dialog[data-controls-idle="true"][data-keyboard-navigation="false"]:not(:has(
   .image-preview-toolbar:hover, .image-preview-navigation button:hover, .image-preview-gallery-status:hover,
-  button:focus-visible, select:is(:focus-visible, :open)
+  button:focus-visible
 )) :is(.image-preview-toolbar, .image-preview-navigation button, .image-preview-gallery-status) {
   opacity: 0;
   pointer-events: none;

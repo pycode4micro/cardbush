@@ -49,7 +49,8 @@ type FeaturePanelProps = {
 };
 
 const content: Record<FeatureSection, (props: FeaturePanelProps) => ReactNode> = {
-  assets: ({language,projects}) => <Assets language={language} projects={projects}/>,
+  assets: ({language,projects,inspectorOpen,onToggleInspector}) =>
+    <Assets language={language} projects={projects} closePreview={inspectorOpen ? onToggleInspector : undefined}/>,
   components: ({ language, onOpenPluginPrompt }) =>
     <Components language={language} onCreate={onOpenPluginPrompt} />,
   'md-presentation': ({ language, creationChatOptions }) => <Creation {...creationChatOptions} language={language} />,

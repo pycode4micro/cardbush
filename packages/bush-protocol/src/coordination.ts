@@ -9,9 +9,6 @@ export const BUSH_COORDINATION_EVENT_PROTOCOL =
 
 export const GET_RUNTIME_PLAN_COMMAND = "runtime.get_plan" as const;
 export const SET_RUNTIME_PLAN_COMMAND = "runtime.set_plan" as const;
-export const GET_RUNTIME_GOAL_COMMAND = "runtime.get_goal" as const;
-export const CREATE_RUNTIME_GOAL_COMMAND = "runtime.create_goal" as const;
-export const UPDATE_RUNTIME_GOAL_COMMAND = "runtime.update_goal" as const;
 
 export const planStateSchema = z.object({
   protocol: z.literal(BUSH_PLAN_STATE_PROTOCOL),
@@ -34,7 +31,8 @@ export const runtimeCoordinationSessionSchema = z.object({
   sessionId: z.string().min(1),
 });
 
-export const goalStatusSchema = z.enum([
+// Read-only journal format. Old goal_set records share the Plan event sequence.
+const goalStatusSchema = z.enum([
   "active",
   "complete",
   "blocked",
@@ -48,7 +46,7 @@ export const goalStateSchema = z.object({
   objective: z.string().min(1),
   status: goalStatusSchema,
   statusReason: z.string(),
-  // Optional for persisted v1 facts. Only Runtime writes ownership and metering.
+  // Older v1 records may omit ownership and metering fields.
   origin: z.enum(['user', 'agent']).optional(),
   ownerTurnId: z.string().min(1).optional(),
   continuationTurnId: z.string().min(1).optional(),
@@ -64,35 +62,6 @@ export const goalStateSchema = z.object({
 });
 
 export type GoalState = z.infer<typeof goalStateSchema>;
-
-export const GOAL_TOOL_NAMES = ['get_goal', 'create_goal', 'update_goal'] as const;
-export const isGoalTool = (name: string) => GOAL_TOOL_NAMES.some(tool => tool === name);
-
-/** Only a settled, still-current turn can hand off one continuation. */
-export function goalContinuation(goal: GoalState | null | undefined, terminal: {
-  turnId: string; payload: { status: string; reason: string };
-}) {
-  if (goal?.status !== 'active' || terminal.payload.status !== 'completed' ||
-      terminal.payload.reason === 'task_plan_waiting' ||
-      (goal.origin && goal.continuationTurnId !== terminal.turnId)) return;
-  return { goalId: goal.goalId, afterTurnId: terminal.turnId };
-}
-
-export const createRuntimeGoalRequestSchema = z.object({
-  goalId: z.string().min(1),
-  sessionId: z.string().min(1),
-  objective: z.string().min(1),
-  tokenBudget: z.number().int().positive().optional(),
-});
-
-export const updateRuntimeGoalRequestSchema = z.object({
-  goalId: z.string().min(1),
-  sessionId: z.string().min(1),
-  expectedRevision: z.number().int().positive(),
-  status: goalStatusSchema,
-  statusReason: z.string(),
-  consumedTokens: z.number().int().nonnegative(),
-});
 
 const coordinationEventEnvelopeSchema = z.object({
   protocol: z.literal(BUSH_COORDINATION_EVENT_PROTOCOL),

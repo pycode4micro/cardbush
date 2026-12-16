@@ -226,8 +226,6 @@
     "test:conversation-workspace": "node scripts/test-conversation-workspace-contract.mjs",
     "test:task-workspaces": "npm run build:runtime && node --test packages/bush-runtime/test/taskWorkspace.test.mjs packages/bush-runtime/test/workspaceRevert.test.mjs && node scripts/test-task-workspace-projection.mjs",
     "test:conversation-scope": "node scripts/test-conversation-scope-contract.mjs",
-    "test:goal": "node scripts/test-goal-contract.mjs",
-    "test:goal-command": "node scripts/test-goal-command-contract.mjs",
     "test:a2a-removed": "node scripts/test-a2a-removed-contract.mjs",
     "test:desktop-control-overlay": "node scripts/test-desktop-control-overlay-contract.mjs",
     "test:capability-candidates": "node scripts/test-capability-candidates-contract.mjs",

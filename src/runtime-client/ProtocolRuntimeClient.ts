@@ -14,7 +14,6 @@ import {
   APPLY_RUNTIME_TEAM_SNAPSHOT_COMMAND,
   ENQUEUE_RUNTIME_GUIDANCE_COMMAND,
   GET_RUNTIME_CAPABILITIES_COMMAND,
-  GET_RUNTIME_GOAL_COMMAND,
   GET_RUNTIME_PLAN_COMMAND,
   GET_RUNTIME_MCP_SNAPSHOT_COMMAND,
   GET_RUNTIME_TEAM_SNAPSHOT_COMMAND,
@@ -38,14 +37,11 @@ import {
   LIST_RUNTIME_SUBAGENT_TASKS_COMMAND,
   RUN_RUNTIME_SESSION_TURN_COMMAND,
   STOP_RUNTIME_TURN_COMMAND,
-  CREATE_RUNTIME_GOAL_COMMAND,
   CREATE_RUNTIME_SESSION_COMMAND,
   DELETE_RUNTIME_SESSION_COMMAND,
   SET_RUNTIME_PLAN_COMMAND,
   SUPERSEDE_RUNTIME_SESSION_MESSAGES_COMMAND,
-  UPDATE_RUNTIME_GOAL_COMMAND,
   assembleRuntimeSessionContextRequestSchema,
-  createRuntimeGoalRequestSchema,
   createRuntimeSessionRequestSchema,
   decodeContextSnapshot,
   decodeRuntimeCapabilities,
@@ -62,9 +58,7 @@ import {
   runtimeGuidanceReceiptSchema,
   runtimeCoordinationSessionSchema,
   setRuntimePlanRequestSchema,
-  updateRuntimeGoalRequestSchema,
   planStateSchema,
-  goalStateSchema,
   mcpSnapshotResultSchema,
   mcpSnapshotSchema,
   teamSnapshotSchema,
@@ -91,7 +85,6 @@ import {
   type RuntimeGuidanceRequest,
   type RuntimeGuidanceReceipt,
   type PlanState,
-  type GoalState,
   type McpSnapshot,
   type McpSnapshotResult,
   type TeamSnapshot,
@@ -472,33 +465,6 @@ export class ProtocolRuntimeClient extends RuntimeClient<RuntimeEvent> {
     return this.command(
       { kind: SET_RUNTIME_PLAN_COMMAND, payload },
       (value) => planStateSchema.parse(value),
-      signal,
-    );
-  }
-
-  getGoal(sessionId: string, signal?: AbortSignal): Promise<GoalState | null> {
-    const payload = runtimeCoordinationSessionSchema.parse({ sessionId });
-    return this.command(
-      { kind: GET_RUNTIME_GOAL_COMMAND, payload },
-      (value) => value == null ? null : goalStateSchema.parse(value),
-      signal,
-    );
-  }
-
-  createGoal(input: unknown, signal?: AbortSignal): Promise<GoalState> {
-    const payload = createRuntimeGoalRequestSchema.parse(input);
-    return this.command(
-      { kind: CREATE_RUNTIME_GOAL_COMMAND, payload },
-      (value) => goalStateSchema.parse(value),
-      signal,
-    );
-  }
-
-  updateGoal(input: unknown, signal?: AbortSignal): Promise<GoalState> {
-    const payload = updateRuntimeGoalRequestSchema.parse(input);
-    return this.command(
-      { kind: UPDATE_RUNTIME_GOAL_COMMAND, payload },
-      (value) => goalStateSchema.parse(value),
       signal,
     );
   }

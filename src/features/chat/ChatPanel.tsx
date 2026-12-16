@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom';
 import { useConversationComposerMount } from './useConversationComposerMount';
 import { composerLayoutBox } from './composerLayoutBox';
 import { QueueActionsMenu } from '../composer/QueueActionsMenu';
+import type { RemoveQueuedMessage } from '../composer/queueOrdering';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import { ExtractionSelector } from './ConversationExtraction';
 import { ConversationHostContext } from '../conversationHost';
@@ -33,7 +34,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type ExperimentalGoal } from '../../backend/api';
 import { contextWindowMetrics } from '../../backend/contextWindowUsage';
 import type { QueuedChatMessage } from '../../hooks/useCardbushChat';
 import type { ConversationHistoryControls } from '../../hooks/useConversationHistoryPages';
@@ -97,7 +97,6 @@ import {
 } from '../composer';
 import { summarizeChangeReports, type ConversationChangeReport } from '../tools';
 import { recentReviewTurns } from '../sidebar/reviewModel';
-import { goalToolUpdateFromExecution } from '../../shared/goalState';
 import type {
   AppLanguage,
   AppSettingsState,
@@ -160,11 +159,7 @@ export function ChatPanel({
   onWelcomeProjectChange,
   messages,
   transcriptDelivery = 'frame',
-  activeGoal,
-  goalAvailable,
   teamAvailable = false,
-  goalCancelling,
-  goalWaiting,
   changeReports,
   skills,
   disabledSkillNames,
@@ -228,7 +223,6 @@ export function ChatPanel({
   onOpenChangeReview,
   onReplyInteraction,
   onCancelInteraction,
-  onCancelGoal,
   onCancel,
   onClearError,
   onClearNotice,
@@ -268,11 +262,7 @@ export function ChatPanel({
   messages: ChatMessage[];
   /** Opt-in display scheduling for the isolated streaming lab. */
   transcriptDelivery?: 'batched' | 'frame';
-  activeGoal: ExperimentalGoal | null;
-  goalAvailable: boolean;
   teamAvailable?: boolean;
-  goalCancelling: boolean;
-  goalWaiting: boolean;
   changeReports: ConversationChangeReport[];
   skills: SkillSummary[];
   disabledSkillNames: Set<string>;
@@ -339,7 +329,7 @@ export function ChatPanel({
     queuedId: string,
     mode?: 'append_context' | 'interrupt_and_continue',
   ) => Promise<void>;
-  onRemoveQueuedMessage: (queuedId: string) => void;
+  onRemoveQueuedMessage: RemoveQueuedMessage;
   onReorderQueuedMessage: (queuedId: string, targetQueuedId: string) => void;
   onRevertChangeReport: (
     report: ConversationChangeReport,
@@ -348,7 +338,6 @@ export function ChatPanel({
   onOpenChangeReview: (filePath?: string, turnId?: string) => void;
   onReplyInteraction: (reply: InteractionReplyAnswer[]) => Promise<void>;
   onCancelInteraction: () => Promise<void>;
-  onCancelGoal: () => Promise<void>;
   onCancel: () => Promise<void>;
   onClearError: () => void;
   onClearNotice: () => void;
@@ -391,7 +380,7 @@ export function ChatPanel({
   });
   const reversibleTurnIds = useMemo(() => new Set(recentReviewTurns(messages).map(turn => turn.id)), [messages]);
   const visibleMessages = useBatchedTranscript(messages, activeConversationId, activeTurnId, sending,
-    stopping || hasInteraction || Boolean(error) || goalWaiting, transcriptDelivery);
+    stopping || hasInteraction || Boolean(error), transcriptDelivery);
   const renderMessages = useMemo(() => {
     const normalized = normalizeChatMessagesForDisplay(visibleMessages);
     const activeTranscript = sending
@@ -462,34 +451,6 @@ export function ChatPanel({
     if (!turnId || turnId !== activeTurnId.trim() || streamingFinalResponse) return null;
     return summarizeChangeReports(changeReports.filter(report => report.turnId?.trim() === turnId));
   }, [activeRuntimeAssistant?.turnId, activeTurnId, changeReports, streamingFinalResponse]);
-  const goalMessageId = useMemo(() => {
-    if (!activeGoal) return '';
-    if (activeGoal.status === 'active') return lastAssistantMessage(renderMessages)?.message.id ?? '';
-    const assistants = renderMessages.filter(message => message.role === 'assistant');
-    const updatedAt = Date.parse(activeGoal.updatedAt);
-    const owner = [...assistants].reverse().find(message =>
-      [message, ...(message.loopHistory ?? [])].some(item =>
-        (item.toolExecutions ?? []).some(execution => goalToolUpdateFromExecution(execution)?.goalId === activeGoal.goalId)))
-      ?? [...assistants].reverse().find(message => Date.parse(message.createdAt ?? '') <= updatedAt);
-    return owner ? assistants.filter(message => message.turnId === owner.turnId).at(-1)?.id ?? owner.id : '';
-  }, [activeGoal, renderMessages]);
-  const activeGoalRounds = useMemo(() => {
-    const owner = renderMessages.find(message => message.id === goalMessageId);
-    if (!owner || !activeGoal) return [];
-    const transcript = [
-      ...(owner.loopHistory ?? []),
-      owner,
-    ];
-    const seen = new Set<string>();
-    return transcript.flatMap((message) => message.toolExecutions ?? [])
-      .map((execution) => ({ execution, update: goalToolUpdateFromExecution(execution) }))
-      .filter(({ execution, update }) => {
-        if (!update || (update.goalId && update.goalId !== activeGoal.goalId) || seen.has(execution.id)) return false;
-        seen.add(execution.id);
-        return true;
-      })
-      .map(({ update }) => update!);
-  }, [renderMessages, goalMessageId, activeGoal]);
   // Catalog/runtime startup is background work. Only an uncached, explicitly
   // selected conversation needs a history placeholder; keep mounted content on refresh.
   const loading = backgroundLoading && historyLoading && renderMessages.length === 0;
@@ -1892,7 +1853,6 @@ export function ChatPanel({
           activeAssistantForRender?.message.id ?? ''
         }
         selectedModel={message.turnId === activeTurnId && executingModel ? executingModel : selectedModelConfig?.modelName ?? selectedModel}
-        goalObjective={activeGoal?.objective ?? ''}
         onRegenerate={onRegenerate}
         onEditUserMessage={onEditUserMessage}
         onRetryMessage={onRetryMessage}
@@ -1904,26 +1864,19 @@ export function ChatPanel({
         model={executingModel || selectedModelConfig?.modelName || selectedModel} thinkingVisible={thinkingVisible}
         reasoningActive={!activeAssistantForRender}
         stopping={stopping} retryAvailable={guidanceAvailable} onRetry={onRetryGuidance} />}
-      {(activeAssistantForRender?.message.id === message.id || goalMessageId === message.id) && (
+      {activeAssistantForRender?.message.id === message.id && (
         <TurnRuntimeDetails
           key={`progress:${activeConversationId}:${message.turnId ?? message.id}`}
           language={language}
-          running={sending && activeAssistantForRender?.message.id === message.id}
           stopping={stopping && activeAssistantForRender?.message.id === message.id}
-          goal={goalMessageId === message.id ? activeGoal : undefined}
-          goalRounds={activeGoalRounds}
-          goalCancelling={goalCancelling}
-          goalWaiting={goalWaiting}
-          onCancelGoal={onCancelGoal}
         />
       )}
     </div>
   ), [sending, activeTurnId, latestTaskStartIndex,
     activeAssistantForRender, lastAssistantByTurn, runtimeSessionId, latestCompletedMessageId, activeConversationId,
     thinkingVisible, readOnlyActions, guidanceAvailable, completedGuidanceTurnMessages, language, reversibleTurnIds,
-    executingModel, selectedModelConfig?.modelName, selectedModel, activeGoal, onRegenerate, onEditUserMessage,
-    onRetryMessage, onRetryGuidance, onRevertChangeReport, guidanceActivities, stopping, goalMessageId,
-    activeGoalRounds, goalCancelling, goalWaiting, onCancelGoal]);
+    executingModel, selectedModelConfig?.modelName, selectedModel, onRegenerate, onEditUserMessage,
+    onRetryMessage, onRetryGuidance, onRevertChangeReport, guidanceActivities, stopping]);
   // Scroll controls and composer geometry can update without changing a single
   // message. Retain the row elements instead of rebuilding the whole history.
   const messageRows = useMemo(() => renderMessages.map((message, index) => renderMessage(message, index)),
@@ -2052,7 +2005,6 @@ export function ChatPanel({
               selectedModel={selectedModel}
               availableModels={availableModels}
               teamAvailable={teamAvailable}
-              goalAvailable={goalAvailable}
               referencePlanAvailable={referencePlanAvailable}
               referencePlanMode={referencePlanMode}
               permissionMode={permissionMode}

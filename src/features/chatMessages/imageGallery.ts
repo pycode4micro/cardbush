@@ -14,7 +14,11 @@ export type ImagePreviewSource = {
   naturalWidth?: number;
   naturalHeight?: number;
 };
-export type ImageGalleryScope = 'session' | 'attachments' | 'directory' | 'workspace';
+
+/** The opener supplies any images outside the transcript. Only the file inspector browses siblings. */
+export type ImageGallerySource =
+  | { kind: 'attachments' | 'tool'; images: ImagePreviewSource[] }
+  | { kind: 'directory' };
 
 export function isGalleryImage(path: string) {
   return /\.(png|apng|avif|jpe?g|webp|gif|bmp|ico|svg)$/i.test(resourceBasename(path)) || /^data:image\//i.test(path);

@@ -82,7 +82,7 @@ Persist before acknowledging. One session runs sequentially; sessions can run in
 
 Closing a subscription/network connection does not stop work. SSE/NDJSON resume the same task/cursor; stopping needs an explicit request and confirmation. Recovery has a budget; exhausted observation becomes local `unavailable`, not a remote stopped state. Restart restores queued work and marks previously active jobs interrupted without replaying uncertain effects. Graceful shutdown stops active work and preserves the queue. Parent restart does not yet reattach interaction watchers automatically; inspect the original task.
 
-Incomplete/conflicting tool calls reject the whole batch before execution. Runtime appends one repair request and ends the round if repair fails; checkpoints retain repair budgets without rewriting prefixes or repeating actions. Goals use the same Runtime and yield to queued user work. See [context and memory](CONTEXT_AND_MEMORY.md).
+Incomplete/conflicting tool calls reject the whole batch before execution. Runtime appends one repair request and ends the round if repair fails; checkpoints retain repair budgets without rewriting prefixes or repeating actions. See [context and memory](CONTEXT_AND_MEMORY.md).
 
 ## HTTP management API and streams
 

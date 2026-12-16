@@ -1,4 +1,5 @@
 import { legacyPlanDefinition } from './fixtures/legacyBuiltinSchemas.mjs';
+import { displayTitleGuidance } from '../../bush-runtime/dist/toolDisplay.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { modelEventSchema, modelRequestSchema, modelRequestHeaders, modelHeadersSchema } from '@cardbush/bush-protocol';
@@ -11,6 +12,27 @@ const req = (extra = {}) => modelRequestSchema.parse({ protocol: 'bush.model_req
   tools: [{ name: 'read_file', description: 'Read a file', inputSchema: { type: 'object', properties: { path: { type: 'string' } } } }], ...extra });
 const collect = async stream => { const out = []; for await (const event of stream) { modelEventSchema.parse(event); out.push(event); }
   assert.deepEqual(out.map(e => e.sequence), out.map((_, i) => i)); return out; };
+
+test('title reminders stay after native receipts in all three wire formats without changing the cached system or tool prefix', () => {
+  const messages = [{ role: 'system', content: 'Original instructions' }, { role: 'user', content: 'Read file' }];
+  const args = '{"path":"file.txt","display_title":"Inspect"}';
+  const next = [...messages,
+    { role: 'assistant', content: '', toolCalls: [{ id: 'call_1', name: 'read_file', argumentsText: args }] },
+    { role: 'tool', toolCallId: 'call_1', content: '{"ok":true}' }, displayTitleGuidance('read_file')];
+  for (const convert of [toResponsesCreateParams, toChatCompletionsParams, toAnthropicMessagesParams]) {
+    const before = convert(req({ messages })), after = convert(req({ messages: next }));
+    assert.deepEqual(after.tools, before.tools);
+    assert.equal(after.system, before.system);
+    const prefix = before.messages ?? before.input, items = after.messages ?? after.input;
+    assert.deepEqual(items.slice(0, prefix.length), prefix);
+    const wire = JSON.stringify(items);
+    assert.ok(wire.includes('Inspect'));
+    assert.ok(wire.indexOf('tool_display_guidance') > wire.indexOf('ok') && wire.indexOf('ok') > 0);
+    if (convert === toChatCompletionsParams) assert.equal(items.at(-1).role, 'user');
+    if (convert === toAnthropicMessagesParams) assert.equal(items.at(-1).content[0].type, 'tool_result');
+    if (convert === toResponsesCreateParams) assert.equal(items.at(-2).type, 'function_call_output');
+  }
+});
 test('all model protocols default to 128k output and preserve explicit allowances', () => {
   for (const configured of [undefined, 2048, 200000]) {
     const request = req({ maxOutputTokens: configured });
@@ -71,7 +93,8 @@ test('actual SDK requests keep portable object tool schemas in new and frozen se
           if (name === 'run_tools') {
             assert.equal(parameters.anyOf, undefined); assert.equal(parameters.oneOf, undefined);
             assert.equal(parameters.properties.code.type, 'string');
-            assert.deepEqual(parameters.required, ['code', '_display_title']);
+            assert.deepEqual(parameters.required, ['_display_title', 'code']);
+            assert.equal(Object.keys(parameters.properties)[0], '_display_title');
             assert.ok(parameters.properties._display_title);
             // Recursive business parameters must retain valid local references after migration.
             const checkRefs = value => {

@@ -916,23 +916,37 @@
 }
 
 .maintenance-action-list {
+  container: maintenance-actions / inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
 .maintenance-action-row {
+  --maintenance-icon-size: 18px;
+  --maintenance-button-icon-size: 14px;
+  --maintenance-inset: 12px;
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto;
+  grid-template-columns: var(--maintenance-icon-size) minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 12px;
+  gap: var(--maintenance-inset);
+  padding: var(--maintenance-inset) 14px;
+  overflow-wrap: anywhere;
   background: color-mix(in srgb, var(--text) 4%, transparent);
   border: 1px solid color-mix(in srgb, var(--border) 58%, transparent);
   border-radius: 12px;
 }
 
 .maintenance-action-row > svg {
+  width: var(--maintenance-icon-size);
+  height: var(--maintenance-icon-size);
+  stroke-width: 1.7;
   color: var(--text-soft);
+}
+
+.maintenance-action-row > button svg {
+  width: var(--maintenance-button-icon-size);
+  height: var(--maintenance-button-icon-size);
 }
 
 .maintenance-action-row > span {
@@ -950,6 +964,39 @@
   color: var(--text-soft);
   font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.4;
+}
+
+.maintenance-action-option {
+  grid-column: 2 / -1;
+  min-width: 0;
+  border-top: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  padding-top: var(--maintenance-inset);
+}
+
+.maintenance-action-option .settings-switch {
+  min-height: 0;
+  margin: -6px;
+  padding: 5px;
+}
+
+.maintenance-action-option .settings-switch strong {
+  color: var(--text-mid);
+  font-weight: 500;
+}
+
+@container maintenance-actions (max-width: 340px) {
+  .maintenance-action-row {
+    grid-template-columns: var(--maintenance-icon-size) minmax(0, 1fr);
+  }
+
+  .maintenance-action-row > button {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  .maintenance-action-option {
+    grid-column: 1 / -1;
+  }
 }
 
 .maintenance-result {
@@ -2268,15 +2315,6 @@
   .usage-stat:nth-child(3) {
     padding-left: 0;
     border-left: 0;
-  }
-
-  .maintenance-action-row {
-    grid-template-columns: 22px minmax(0, 1fr);
-  }
-
-  .maintenance-action-row > button {
-    grid-column: 1 / -1;
-    width: 100%;
   }
 
   .settings-actions {

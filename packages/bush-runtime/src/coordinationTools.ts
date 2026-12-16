@@ -4,18 +4,15 @@ import {
   BUSH_TASK_PLAN_PROTOCOL,
   PERSONAL_ASSISTANT_SESSION,
   taskPlanWaitingKindSchema,
-  type ModelRequest,
   type TaskPlan,
 } from "@cardbush/bush-protocol";
 
 import type { CoordinationStore } from "./coordinationStore.js";
-import { canManageGoals, type GoalRuntime } from './goalRuntime.js';
 import type { ToolRegistry } from "./toolRegistry.js";
 import { actionFieldSchema, validateActionFields } from "./toolActionRules.js";
 import { isAssistantAssignmentScope } from "./assistantDelegationOrigins.js";
 
 export const UPDATE_TASK_PLAN_TOOL = "update_task_plan" as const;
-export const UPDATE_GOAL_TOOL = "update_goal" as const;
 
 const planActions = {
   get: { required: [] },
@@ -35,17 +32,11 @@ interface TaskPlanToolInput {
   scopeChangeReason: string;
 }
 
-interface GoalToolInput {
-  status: "active" | "complete" | "blocked";
-  statusReason: string;
-}
-
 export function registerCoordinationTools(
   registry: ToolRegistry,
   store: CoordinationStore,
   options: {
     createPlanId?: () => string;
-    goals?: GoalRuntime;
   } = {},
 ): void {
   const createPlanId = options.createPlanId ?? (() => `plan_${randomUUID()}`);
@@ -138,83 +129,6 @@ export function registerCoordinationTools(
       },
     });
   }
-
-  // A fork keeps its parent's frozen provider prefix. visibleToChild and the
-  // live owner check independently forbid execution, including via call_tool.
-  const goalScope = { visibleToChild: false, modelAvailable: (request: ModelRequest) =>
-    canManageGoals(request) || (request.metadata.agentRole === 'child' &&
-      request.metadata.subagentMode === 'fork' && request.metadata.goalManagement === true) };
-  if (!registry.resolve('get_goal')) registry.register({
-    ...goalScope,
-    definition: {
-      name: 'get_goal',
-      description: 'Read this conversation’s current goal, status and Runtime-metered token usage. Returns null when absent. Do not poll.',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    },
-    manifest: { ...coordinationManifest('goal.get'), mutating: false },
-    decodeInput: input => {
-      if (Object.keys(plainObject(input, 'get_goal input')).length) throw new Error('get_goal takes no arguments.');
-      return {};
-    },
-    execute: context => {
-      options.goals?.owner(context);
-      return store.getGoal(context.sessionId) ?? null;
-    },
-  });
-  if (!registry.resolve('create_goal')) registry.register<{ objective: string }>({
-    ...goalScope,
-    definition: {
-      name: 'create_goal',
-      description: 'As the main agent, you may start a persistent goal for substantial user-requested work that needs multiple turns and has a verifiable outcome. Skip routine requests and questions. Never expand authorization, replace an unfinished goal or recreate a stopped goal to evade limits. Runtime manages continuation and budget.',
-      inputSchema: { type: 'object', additionalProperties: false, required: ['objective'],
-        properties: { objective: { type: 'string', minLength: 1, description: 'Outcome and evidence needed to verify it, within the user’s scope.' } } },
-    },
-    manifest: coordinationManifest('goal.create'),
-    decodeInput: input => {
-      const object = plainObject(input, 'create_goal input');
-      if (Object.keys(object).some(k => k !== 'objective')) throw new Error('Only objective is accepted.');
-      return { objective: requiredString(object.objective, 'objective') };
-    },
-    execute: context => {
-      if (!options.goals) throw new Error('Goal creation requires Runtime turn admission.');
-      return options.goals.owner(context).create(context.input.objective);
-    },
-  });
-  if (!registry.resolve(UPDATE_GOAL_TOOL)) {
-    registry.register<GoalToolInput>({
-      ...goalScope,
-      definition: {
-        name: UPDATE_GOAL_TOOL,
-        description:
-          "In Goal mode, the parent must call this before completing the Turn; children report to the parent instead. Use complete only after verifying the entire objective, blocked for a genuine impasse, active for progress needing another turn. Never poll or repeat status updates without work. Runtime owns usage, cancellation and limits.",
-        inputSchema: {
-          type: "object",
-          additionalProperties: false,
-          required: ["status", "statusReason"],
-          properties: {
-            status: { enum: ["active", "complete", "blocked"] },
-            statusReason: { type: "string" },
-          },
-        },
-      },
-      manifest: coordinationManifest("goal.update"),
-      decodeInput: decodeGoalInput,
-      execute: (context) => {
-        if (options.goals) return options.goals.owner(context).update(context.input.status, context.input.statusReason);
-        const before = store.getGoal(context.sessionId);
-        if (!before) throw new Error(`Session ${context.sessionId} has no active Goal fact.`);
-        const state = store.updateGoal({
-          goalId: before.goalId,
-          sessionId: context.sessionId,
-          expectedRevision: before.revision,
-          status: context.input.status,
-          statusReason: context.input.statusReason,
-          consumedTokens: before.consumedTokens,
-        });
-        return state;
-      },
-    });
-  }
 }
 
 function coordinationManifest(operation: string) {
@@ -280,25 +194,6 @@ function decodeTaskPlanInput(input: unknown): TaskPlanToolInput {
     explanation: object.explanation === undefined ? '' : stringValue(object.explanation, "explanation"),
     active: object.active === undefined ? object.nodes.some(node => node.status !== 'completed') : booleanValue(object.active, "active"),
     scopeChangeReason: optionalString(object.scopeChangeReason) ?? "",
-  };
-}
-
-function decodeGoalInput(input: unknown): GoalToolInput {
-  const object = plainObject(input, "update_goal input");
-  const status = requiredString(object.status, "status");
-  if (!["active", "complete", "blocked"].includes(status)) {
-    throw new Error("status is invalid.");
-  }
-  const consumedTokens = object.consumedTokens;
-  if (
-    consumedTokens !== undefined &&
-    (!Number.isInteger(consumedTokens) || Number(consumedTokens) < 0)
-  ) {
-    throw new Error("consumedTokens must be a non-negative integer.");
-  }
-  return {
-    status: status as GoalToolInput["status"],
-    statusReason: stringValue(object.statusReason, "statusReason"),
   };
 }
 

@@ -4,34 +4,26 @@ import { fetchRuntimeTurnToolExecutionDetails } from '../../backend/api';
 import { ImageGalleryContext } from './ImageGalleryContext';
 import { ConversationHostContext } from '../conversationHost';
 import { appendGalleryImages, galleryImage, galleryImageKey, imageDirectory, sessionGalleryImages,
-  type ImageGalleryScope, type ImagePreviewSource } from './imageGallery';
+  type ImageGallerySource, type ImagePreviewSource } from './imageGallery';
 const emptyMessages: ChatMessage[] = [];
 const readEmpty = () => emptyMessages;
 const subscribeEmpty = () => () => {};
 
-export function useImageGallery(initial: ImagePreviewSource, options: {
-  images?: ImagePreviewSource[];
-  initialScope?: ImageGalleryScope;
-  onClose: () => void;
-}) {
+export function useImageGallery(initial: ImagePreviewSource, source: ImageGallerySource | undefined, onClose: () => void) {
   const context = useContext(ImageGalleryContext);
   const host = useContext(ConversationHostContext);
-  const messages = useSyncExternalStore(context?.subscribe ?? subscribeEmpty, context?.read ?? readEmpty, readEmpty);
+  const isToolGallery = source?.kind === 'tool';
+  const transcript = !source || isToolGallery ? context : null;
+  const messages = useSyncExternalStore(transcript?.subscribe ?? subscribeEmpty, transcript?.read ?? readEmpty, readEmpty);
   const sessionId = context?.sessionId;
   const openedSession = useRef(sessionId);
-  const directory = imageDirectory(initial);
-  const workspace = context?.workspaceRoot ?? '';
-  const canScan = !host && Boolean(window.cardbushDesktop?.startImageGallery);
-  const requestedScope = options.initialScope ?? (options.images ? 'attachments' : context ? 'session' : canScan && directory ? 'directory' : 'session');
-  const defaultScope = (requestedScope === 'directory' && (!canScan || !directory)) || (requestedScope === 'workspace' && (!canScan || !workspace))
-    ? 'session' : requestedScope;
-  const [scope, setScope] = useState<ImageGalleryScope>(defaultScope);
+  const directory = source?.kind === 'directory' && !host ? imageDirectory(initial) : '';
+  const suppliedImages = source?.kind === 'directory' ? undefined : source?.images;
   const [details, setDetails] = useState<{ sessionId: string | undefined; turns: Map<string, ChatToolExecution[]> }>();
   const detailTurns = details?.sessionId === sessionId ? details?.turns : undefined;
   const toolDetails = host?.toolDetails ?? ((sessionId: string, turnId: string) => fetchRuntimeTurnToolExecutionDetails({ sessionId, turnId }));
-  const isToolGallery = options.initialScope === 'session' && Boolean(options.images);
   const deferred = useMemo(() => {
-    if (!isToolGallery || scope !== 'session') return '';
+    if (!isToolGallery) return '';
     const turns = new Set<string>();
     const visit = (message: ChatMessage) => {
       message.loopHistory?.forEach(visit);
@@ -45,7 +37,7 @@ export function useImageGallery(initial: ImagePreviewSource, options: {
     };
     messages.forEach(visit);
     return [...turns].join('\n');
-  }, [messages, isToolGallery, scope]);
+  }, [messages, isToolGallery]);
   const readDetails = useRef(toolDetails);
   readDetails.current = toolDetails;
   useEffect(() => {
@@ -66,83 +58,73 @@ export function useImageGallery(initial: ImagePreviewSource, options: {
     return () => { active = false; };
   }, [deferred, sessionId]);
 
-  const knownImages = useCallback((target: ImageGalleryScope) => {
-    const values = target === 'attachments' ? options.images ?? [] : target === 'session' && context
-      ? [...sessionGalleryImages(messages, workspace, context.pathAliases, (execution, message) =>
-          detailTurns?.get(JSON.stringify([message.conversationId, execution.turnId ?? message.turnId]))?.find(record => record.id === execution.id)),
-        ...(isToolGallery ? options.images ?? [] : [])] : [];
-    return appendGalleryImages([], [...values, initial]).map(image => galleryImageKey(image) === galleryImageKey(initial) ? initial : image);
-  }, [options.images, context, messages, workspace, initial, detailTurns, isToolGallery]);
-  const [images, setImages] = useState(() => knownImages(defaultScope));
+  const knownImages = useMemo(() => {
+    const sessionImages = transcript ? sessionGalleryImages(messages, transcript.workspaceRoot, transcript.pathAliases,
+      (execution, message) => detailTurns?.get(JSON.stringify([message.conversationId, execution.turnId ?? message.turnId]))
+        ?.find(record => record.id === execution.id)) : [];
+    const initialKey = galleryImageKey(initial);
+    return appendGalleryImages(sessionImages, [...(suppliedImages ?? []), initial])
+      .map(image => galleryImageKey(image) === initialKey ? initial : image);
+  }, [suppliedImages, transcript, messages, initial, detailTurns]);
+  const [images, setImages] = useState(knownImages);
   const [selected, setSelected] = useState(() => galleryImageKey(initial));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [skipped, setSkipped] = useState(0);
   const [more, setMore] = useState(false);
   const continueScanRef = useRef<(() => void) | null>(null);
-  const scanRef = useRef<{ id: string; root: string; scope: ImageGalleryScope } | null>(null);
-  const knownRef = useRef(knownImages);
-  knownRef.current = knownImages;
   const index = Math.max(0, images.findIndex(image => galleryImageKey(image) === selected));
   const image = images[index] ?? initial;
-  const imageRef = useRef(image);
-  imageRef.current = image;
 
   const initialIdentity = `${galleryImageKey(initial)}\n${initial.src}`;
   const lastInitial = useRef(initialIdentity);
   useLayoutEffect(() => {
     if (lastInitial.current === initialIdentity) return;
     lastInitial.current = initialIdentity;
-    setImages(knownRef.current(defaultScope));
+    setImages(knownImages);
     setSelected(galleryImageKey(initial));
-    setScope(defaultScope);
-  }, [initialIdentity, defaultScope, initial]);
+  }, [initialIdentity, knownImages, initial]);
 
   useEffect(() => {
-    if (sessionId !== openedSession.current) options.onClose();
-  }, [sessionId, options.onClose]);
+    if (sessionId !== openedSession.current) onClose();
+  }, [sessionId, onClose]);
 
   useEffect(() => {
-    if (scope === 'session' || scope === 'attachments') {
-      const known = knownImages(scope);
-      setImages(current => isToolGallery && scope === 'session' ? appendGalleryImages(known, current) : appendGalleryImages(current, known));
+    if (transcript || suppliedImages) {
+      setImages(current => isToolGallery ? appendGalleryImages(knownImages, current) : appendGalleryImages(current, knownImages));
     }
-  }, [scope, knownImages, isToolGallery]);
+  }, [transcript, suppliedImages, knownImages, isToolGallery]);
 
   useEffect(() => {
-    if (!canScan || (scope !== 'directory' && scope !== 'workspace')) return;
-    const root = scope === 'directory' ? directory : workspace;
-    if (!root) return;
+    const bridge = window.cardbushDesktop;
+    if (!directory || !bridge?.startImageGallery) return;
     let cancelled = false;
     let running = false;
     let id = '';
-    const bridge = window.cardbushDesktop!;
-    setLoading(true); setError(''); setMore(false);
+    setSkipped(0);
     const scan = async () => {
       if (running || cancelled) return;
       running = true;
-      setLoading(true); setMore(false);
+      setLoading(true); setError(''); setMore(false);
       try {
-        const existing = scanRef.current;
-        let page = existing && existing.root === root && existing.scope === scope
-          ? await bridge.nextImageGallery(existing.id)
-          : await bridge.startImageGallery(root, scope === 'workspace');
+        let page = id ? await bridge.nextImageGallery(id) : await bridge.startImageGallery(directory, false);
         id = page.id;
         let count = 0;
         while (!cancelled) {
-          scanRef.current = { id, root, scope };
           setImages(current => appendGalleryImages(current, page.images.map(entry => galleryImage(entry.path, entry.name))));
           setSkipped(page.skipped);
           count += page.images.length;
-          if (page.done) { scanRef.current = null; break; }
+          if (page.done) { id = ''; break; }
           // An unusually large gallery is expanded explicitly, without retaining image bytes.
           if (count >= 2048) { setMore(true); break; }
           await new Promise(resolve => setTimeout(resolve, 16));
           if (cancelled) break;
           page = await bridge.nextImageGallery(id);
         }
-      } catch (cause) { if (!cancelled) setError(String(cause instanceof Error ? cause.message : cause)); }
-      finally {
+      } catch (cause) {
+        id = '';
+        if (!cancelled) setError(String(cause instanceof Error ? cause.message : cause));
+      } finally {
         running = false;
         if (cancelled && id) void bridge.closeImageGallery(id).catch(() => undefined);
         if (!cancelled) setLoading(false);
@@ -154,34 +136,14 @@ export function useImageGallery(initial: ImagePreviewSource, options: {
       cancelled = true;
       continueScanRef.current = null;
       if (id) void bridge.closeImageGallery(id).catch(() => undefined);
-      scanRef.current = null;
     };
-  }, [scope, directory, workspace, canScan]);
+  }, [directory]);
 
-  const changeScope = (next: ImageGalleryScope) => {
-    if (next === scope) return;
-    const current = imageRef.current;
-    const known = knownRef.current(next);
-    setImages(next === 'directory' || next === 'workspace' ? [current] : next === 'attachments' ? known : appendGalleryImages(known, [current]));
-    setSelected(next === 'attachments' && !known.some(image => galleryImageKey(image) === galleryImageKey(current))
-      ? galleryImageKey(initial) : galleryImageKey(current));
-    setError(''); setSkipped(0); setMore(false); setLoading(false);
-    setScope(next);
-  };
   const move = useCallback((delta: number) => {
     setSelected(current => {
       const position = Math.max(0, images.findIndex(entry => galleryImageKey(entry) === current));
       return galleryImageKey(images[Math.max(0, Math.min(images.length - 1, position + delta))] ?? initial);
     });
   }, [images, initial]);
-  const scopes: ImageGalleryScope[] = context && (!options.images || isToolGallery) ? ['session'] : [];
-  if (options.images) scopes.push('attachments');
-  if (canScan && directory) scopes.push('directory');
-  if (canScan && workspace) scopes.push('workspace');
-  return { image, images, index, scope, scopes, changeScope, move, loading, error, skipped, more,
-    loadMore: () => continueScanRef.current?.(), retry: () => {
-      scanRef.current = null;
-      setError('');
-      continueScanRef.current?.();
-    } };
+  return { image, images, index, move, loading, error, skipped, more, continueScan: () => continueScanRef.current?.() };
 }

@@ -200,6 +200,26 @@ app.whenReady().then(async () => {
       await overview();
       assert.equal(await run("document.querySelectorAll('.settings-directory > button').length"), 6);
       assert.equal(await run("document.querySelectorAll('.sidebar').length"), 1);
+      await run("document.querySelector('.settings-search input').focus()");
+      await edit('.settings-search input', '缓存');
+      await until("!!document.querySelector('.settings-directory [data-settings-target=cache]')");
+      // Chromium's native search cancel button is not exposed in the DOM.
+      const inputEnd = await run(`(() => {
+        const box = document.querySelector('.settings-search input').getBoundingClientRect();
+        return { x: Math.floor(box.right - 6), y: Math.floor(box.top + box.height / 2) };
+      })()`);
+      win.webContents.sendInputEvent({ type: 'mouseMove', ...inputEnd });
+      await pause(80);
+      for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, ...inputEnd, button: 'left', clickCount: 1 });
+      await pause(80);
+      assert.equal(await run("document.querySelector('.settings-search input').value"), '缓存', 'clicking inside search must not hit a second clear button');
+      const clearLabel = await run("views.uiText(settingsProps.language)('settingsView.clearSearch')");
+      assert.deepEqual(await run("Array.from(document.querySelectorAll('.settings-search button'), b => b.getAttribute('aria-label'))"), [clearLabel]);
+      await run("document.querySelector('.settings-search button').focus()");
+      await tap('.settings-search button');
+      await until("document.querySelector('.settings-search input').value === '' && !document.querySelector('.settings-search button')");
+      assert.equal(await run("document.activeElement === document.querySelector('.settings-search input')"), true, 'clearing returns focus to search');
+      assert.equal(await run("document.querySelectorAll('.settings-directory > button').length"), 6);
       await edit('.settings-search input', 'Python');
       await until("!!document.querySelector('.settings-search-empty')");
       await tap('.settings-search button');

@@ -283,7 +283,7 @@ export function synchronizeMcpCatalog(registry: ToolRegistry, request: ModelRequ
   }) };
 }
 
-const retiredTools = new Set(['remember_file', 'read_file_memos', 'remember_source', 'read_source_memos', 'schedule_task', 'scheduled_results']);
+const retiredTools = new Set(['get_goal', 'create_goal', 'update_goal', 'remember_file', 'read_file_memos', 'remember_source', 'read_source_memos', 'schedule_task', 'scheduled_results']);
 const recalledDiagnostics = new Set(['mcp_app_status', 'terminal_list']);
 
 /** Freeze only the provider projection. Execution always checks the authoritative live scope. */

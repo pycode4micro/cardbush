@@ -2020,6 +2020,43 @@ test('queue lock persists across turns and restart, permits manual guidance and 
   } finally { release(); await service.close(); }
 });
 
+test('remote queue undo is bound to one removal, preserves the original job and obeys the live lock', async t => {
+  const { service, model } = await openService(t, 'queue-undo');
+  const sessionId = 'undo';
+  const change = payload => service.call('chat.queue', payload);
+  const list = async () => (await change({ action: 'get', sessionId })).jobs;
+  try {
+    await service.call('sessions.create', { sessionId });
+    await service.call('sessions.create', { sessionId: 'other' });
+    await change({ action: 'lock', sessionId, locked: true });
+    for (const id of ['first', 'middle', 'last']) await service.call('chat.send', { ...input(sessionId, id), queueOnly: true });
+    const original = (await list())[1];
+    const { undoToken } = await change({ action: 'remove', id: original.id });
+    assert.ok(undoToken);
+    const restore = { action: 'restore', id: original.id, sessionId, undoToken };
+    assert.equal((await list())[1].status, 'stopped');
+    assert.ok(!JSON.stringify(await list()).includes(undoToken), 'the queue snapshot does not expose undo receipts');
+    await assert.rejects(change({ ...restore, sessionId: 'other' }), /queue_restore_unavailable/);
+    await assert.rejects(change({ ...restore, undoToken: 'invalid' }), /queue_restore_unavailable/);
+    const pair = await Promise.allSettled([change(restore), change(restore)]);
+    assert.deepEqual(pair.map(item => item.status), ['fulfilled', 'rejected']);
+    assert.deepEqual((await list()).map(job => job.id), ['first', 'middle', 'last']);
+    const restored = (await list())[1];
+    assert.equal(restored.turnId, original.turnId);
+    assert.equal(restored.status, 'queued');
+    assert.equal(restored.text, original.text);
+    const next = await change({ action: 'remove', id: original.id });
+    await assert.rejects(change(restore), /queue_restore_unavailable/);
+    await change({ ...restore, undoToken: next.undoToken });
+    assert.equal(model.calls.length, 0);
+    await change({ action: 'lock', sessionId, locked: false });
+    await until(list, jobs => jobs.every(job => job.status === 'completed'));
+    assert.equal(model.calls.length, 3);
+    assert.equal((await service.call('sessions.get', { sessionId })).turns.length, 3);
+    await assert.rejects(change({ ...restore, undoToken: next.undoToken }), /queue_restore_unavailable/);
+  } finally { await service.close(); }
+});
+
 test('remote queue reorders both directions, removes and atomically converts one item to guidance', async t => {
   const f = await openService(t, 'queue-controls', 1300);
   try {
@@ -2093,63 +2130,47 @@ test('remote extraction uses the shared store, resolves on the server and export
   } finally { await f.service.close(); }
 });
 
-test('ordinary service chat can start an autonomous goal and complete it in one bound continuation', async t => {
-  const f = await openService(t, 'goal-autonomous', 60, n => {
-    if (n === 1) return { name: 'create_goal', arguments: { objective: 'Verify the requested outcome' } };
-    if (n === 3) return { name: 'update_goal', arguments: { status: 'complete', statusReason: 'Verified.' } };
-  });
+test('agent restart stops old queued self-checks without dropping the next user job', async t => {
+  const f = await openService(t, 'retired-queue', 40);
+  await f.service.call('sessions.create', { sessionId: 'old-queue' });
+  await f.service.close();
+  const path = join(f.root, 'agent.json');
+  const state = JSON.parse(await readFile(path, 'utf8'));
+  state.jobs = ['old-wake', 'ordinary'].map(id => ({
+    id, sessionId: 'old-queue', turnId: 'turn-' + id, status: 'queued', createdAt: new Date().toISOString(),
+    input: input('old-queue', id), ...(id === 'old-wake' ? { goalContinuation: true } : {}),
+  }));
+  await writeFile(path, JSON.stringify(state));
+  const service = await openFixtureAgent(t, { dataRoot: f.root });
   try {
-    await f.service.call('sessions.create', { sessionId: 'goal-auto' });
-    await f.service.call('chat.send', input('goal-auto', 'start-work', 'Implement and verify'));
-    const jobs = await until(() => f.service.call('chat.jobs'), jobs => jobs.some(job => job.goalContinuation && job.status === 'completed'));
-    const goal = await f.service.call('runtime.command', { kind: 'runtime.get_goal', payload: { sessionId: 'goal-auto' } });
-    assert.equal(goal.origin, 'agent');
-    assert.equal(goal.status, 'complete');
-    assert.equal(goal.consumedTokens, 420);
-    assert.equal(jobs.length, 2);
-    assert.deepEqual(jobs[1].goalSource, { goalId: goal.goalId, afterTurnId: jobs[0].turnId });
-    assert.equal(f.model.calls.length, 4);
-    for (const call of f.model.calls) assert.deepEqual(call.tools, f.model.calls[0].tools);
-  } finally { await f.service.close(); }
+    const jobs = await until(() => service.call('chat.jobs'), jobs => jobs[1]?.status === 'completed');
+    assert.deepEqual(jobs.map(job => [job.id, job.status]), [['old-wake', 'stopped'], ['ordinary', 'completed']]);
+    assert.equal(f.model.calls.length, 1);
+    assert.doesNotMatch(JSON.stringify(f.model.calls), /old-wake/);
+  } finally { await service.close(); }
 });
 
-test('explicit remote goals use the existing Runtime goal tool and stop continuing on completion', async t => {
-  const f = await openService(t, 'goal', 80, { name: 'update_goal', arguments: { status: 'complete', statusReason: 'Fixture completed' } });
-  try {
-    await f.service.call('sessions.create', { sessionId: 'goal' });
-    await f.service.call('chat.send', { ...input('goal', 'goal-request', 'Complete the task'), goalObjective: 'Complete the task' });
-    await until(() => f.service.call('chat.jobs'), jobs => jobs[0].status === 'completed');
-    const goal = await f.service.call('runtime.command', { kind: 'runtime.get_goal', payload: { sessionId: 'goal' } });
-    assert.equal(goal.status, 'complete'); assert.equal(goal.objective, 'Complete the task');
-    await pause(100);
-    assert.equal((await f.service.call('chat.jobs')).length, 1, 'a completed goal has no continuation job');
-    assert.equal(f.model.calls.length, 2);
-  } finally { await f.service.close(); }
-});
-
-test('remote goal continuations yield to queued user work and stop with cancellation', async t => {
+test('retired Goal input cannot create a continuation or disturb queued remote work', async t => {
   const f = await openService(t, 'goal-queue', 400);
   try {
     await f.service.call('sessions.create', { sessionId: 'goal-queue' });
-    await f.service.call('chat.send', { ...input('goal-queue', 'goal-start', 'Initial task'), goalObjective: 'Keep working' });
+    await assert.rejects(f.service.call('chat.send', { ...input('goal-queue', 'removed'), goalObjective: 'Keep working' }), /goalObjective/);
+    await f.service.call('chat.send', input('goal-queue', 'goal-start', '/goal Initial task'));
     await until(() => f.model.calls.length, count => count === 1);
     await f.service.call('chat.send', { ...input('goal-queue', 'user-followup', 'Please handle my queued correction first'),
       userMessageMetadata: { userTimeZone: 'Pacific/Auckland', attachments: [{ name: 'do-not-repeat.png' }] } });
-    const jobs = await until(() => f.service.call('chat.jobs'), jobs => jobs.some(job => job.goalContinuation && job.status === 'running'));
+    const jobs = await until(() => f.service.call('chat.jobs'), jobs => jobs.length === 2 && jobs.every(job => job.status === 'completed'));
     assert.deepEqual(jobs.slice(0, 2).map(job => [job.id, job.status]), [['goal-start', 'completed'], ['user-followup', 'completed']]);
-    assert.equal(jobs.filter(job => job.goalContinuation).length, 1);
-    const active = jobs.find(job => job.goalContinuation);
-    await until(() => f.model.calls.length, count => count === 3);
-    const goal = await f.service.call('runtime.command', { kind: 'runtime.get_goal', payload: { sessionId: 'goal-queue' } });
-    await f.service.call('runtime.command', { kind: 'runtime.update_goal', payload: { sessionId: 'goal-queue', goalId: goal.goalId, expectedRevision: goal.revision, consumedTokens: goal.consumedTokens, status: 'cancelled', statusReason: 'User cancelled' } });
-    await f.service.call('chat.stop', { id: active.id });
-    await until(() => f.service.call('chat.jobs'), jobs => jobs.every(job => !['queued', 'running'].includes(job.status)));
-    const snapshot = await f.service.call('sessions.get', { sessionId: 'goal-queue' });
-    const continuationInputs = snapshot.turns.find(turn => turn.turnId === active.turnId).messages;
-    assert.match(continuationInputs.find(item => item.message.name === 'turn_runtime_context').message.content, /Time zone: Pacific\/Auckland/);
-    assert.deepEqual(continuationInputs.find(item => item.message.name === 'goal_continuation').metadata, { userTimeZone: 'Pacific/Auckland', sourceEnabled: true });
     await pause(120);
-    assert.equal((await f.service.call('chat.jobs')).length, 3, 'cancelled goals cannot schedule another continuation');
+    const snapshot = await f.service.call('sessions.get', { sessionId: 'goal-queue' });
+    assert.equal(snapshot.turns.length, 2);
+    assert.ok(snapshot.turns[0].messages.some(item => item.message.content === '/goal Initial task'));
+    const context = snapshot.turns[1].messages.find(item => item.message.name === 'turn_runtime_context');
+    assert.match(context.message.content, /Time zone: Pacific\/Auckland/);
+    assert.equal((await f.service.call('chat.jobs')).length, 2);
+    assert.equal(f.model.calls.length, 2);
+    assert.deepEqual(f.model.calls[1].tools, f.model.calls[0].tools);
+    assert.doesNotMatch(JSON.stringify(f.model.calls[0].tools), /(?:get|create|update)_goal/);
   } finally { await f.service.close(); }
 });
 

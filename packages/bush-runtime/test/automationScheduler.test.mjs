@@ -550,7 +550,7 @@ test('live user guidance appends changed reminders without rewriting sent histor
   assert.equal(guidance.message.content, '按新的范围继续。'); assert.equal(guidance.metadata.automationReminder.total, 0);
   assert.deepEqual(history.turns[0].messages.filter(message => message.message.name === 'automation_unread_reminder').map(item => item.message), reminders);
   await f.scheduler.manage({ action: 'mark_unread', runIds: [run.id] });
-  for (const [name, metadata] of [['goal_continuation', {}], ['automation_prompt', { automationRunId: run.id }]]) {
+  for (const [name, metadata] of [['automation_prompt', { automationRunId: run.id }]]) {
     await host.runSessionTurn({ ...context(), requestId: name, turnId: name, metadata, inputMessages: [{ messageId: name, message: { role: 'user', name, content: 'Continue' } }] });
     assert.deepEqual(requests.at(-1).messages.filter(message => message.name === 'automation_unread_reminder'), reminders, 'automatic inputs retain history without adding inbox reminders');
   }

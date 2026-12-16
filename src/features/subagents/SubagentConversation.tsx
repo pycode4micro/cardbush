@@ -221,7 +221,6 @@ export function SubagentConversationView({ task, language, active, recovery, ref
         approvalAuthority={approvalAuthority}
         loading={chat.loading || chat.messagesLoading} historyLoading={chat.messagesLoading} sending={chat.sending} stopping={chat.stopping}
         subagentObservabilityAvailable={false} thinkingVisible={thinkingVisible} guidanceDeliveryMode={guidanceDeliveryMode}
-        activeGoal={chat.activeGoal} goalAvailable={false} goalCancelling={chat.activeGoalCancelling} goalWaiting={chat.activeGoalWaiting}
         shadowAvailable={false} shadowAccentColor="" shadowThemeVariables={{}}
         queueLocked={chat.queueLocked} queueLockPending={chat.queueLockPending}
         onToggleQueueLock={chat.queuedMessages.length || chat.queueLocked ? chat.toggleQueueLock : undefined}
@@ -241,7 +240,7 @@ export function SubagentConversationView({ task, language, active, recovery, ref
         onGuideMessage={async (message, text, mode) => { const accepted = await chat.sendTurnGuidance({ ...message, conversationId: sessionId }, text, mode); if (accepted) setDraft(current => current.trim() === readUserPrompt(text).text.trim() ? '' : current); return accepted; }}
         onRetryGuidance={message => chat.retryTurnGuidance(message, () => setDraft(current => current.trim() === message.content.trim() ? '' : current))}
         onGuideQueuedMessage={chat.sendQueuedMessageAsGuidance} onRemoveQueuedMessage={chat.removeQueuedMessage} onReorderQueuedMessage={chat.reorderQueuedMessage}
-        onRevertChangeReport={revert} onOpenChangeReview={openReview} onReplyInteraction={chat.replyToInteraction} onCancelInteraction={chat.cancelPendingInteraction} onCancelGoal={chat.cancelActiveGoal}/>
+        onRevertChangeReport={revert} onOpenChangeReview={openReview} onReplyInteraction={chat.replyToInteraction} onCancelInteraction={chat.cancelPendingInteraction}/>
       {review && inspector?.outlets.get(reviewId) && createPortal(<ConversationChangeDialog embedded language={language}
         conversation={chat.activeConversation ?? { id: sessionId, title: '', preview: '', updatedAt: '' }} reports={reports} turns={recentReviewTurns(messages)}
         initialFilePath={review.path} initialTurnId={review.turnId} notice={error} revertingChangeId={reverting}

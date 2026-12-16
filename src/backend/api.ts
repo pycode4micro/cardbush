@@ -65,7 +65,6 @@ import type {
   CardbushAppPlugin,
 } from '../types';
 import type {
-  GoalState as RuntimeGoalState,
   SessionSnapshot as RuntimeSessionSnapshot,
   SubagentTask as RuntimeSubagentTask,
   RuntimeContextCompactionEvent,
@@ -115,30 +114,6 @@ export interface BackendModelConfigsResult {
   revision?: string;
   models: ManagedModelConfig[];
   raw: unknown;
-}
-
-export interface GoalRuntimeStatus {
-  enabled: boolean;
-  mode: string;
-  goalProtocol: string;
-}
-
-export type ExperimentalGoalStatus =
-  'active' | 'complete' | 'blocked' | 'cancelled';
-
-export interface ExperimentalGoal {
-  protocol: string;
-  goalId: string;
-  sessionId: string;
-  objective: string;
-  status: ExperimentalGoalStatus;
-  statusReason: string;
-  tokenBudget?: number;
-  consumedTokens: number;
-  revision: number;
-  createdAt: string;
-  updatedAt: string;
-  completedAt?: string;
 }
 
 export interface ChatStreamRequest {
@@ -605,82 +580,10 @@ export function isRuntimeWorkspaceSnapshotUnavailableError(
 
 
 
-export async function fetchGoalRuntimeStatus(): Promise<GoalRuntimeStatus> {
-  return {
-    enabled: true,
-    mode: 'electron_runtime',
-    goalProtocol: 'bush.goal.v1',
-  };
-}
-
-export async function fetchExperimentalGoals(
-  sessionId: string,
-  runtimeOverride?: ConversationRuntime,
-): Promise<ExperimentalGoal[]> {
-  const normalized = sessionId.trim();
-  if (!normalized) return [];
-  const runtime = conversationRuntime(runtimeOverride);
-  try {
-    const goal = await runtime.client.getGoal(normalized);
-    return goal ? [runtimeExperimentalGoal(goal)] : [];
-  } finally {
-    runtime.dispose();
-  }
-}
-
-export async function updateExperimentalGoal(request: {
-  sessionId: string;
-  goalId: string;
-  status: ExperimentalGoalStatus;
-  statusReason?: string;
-  expectedRevision: number;
-},
-  runtimeOverride?: ConversationRuntime,
-): Promise<ExperimentalGoal> {
-  const runtime = conversationRuntime(runtimeOverride);
-  try {
-    const current = await runtime.client.getGoal(request.sessionId);
-    if (!current || current.goalId !== request.goalId) {
-      throw new Error(
-        uiText(undefined)('api.goalDoesNotExist'),
-      );
-    }
-    return runtimeExperimentalGoal(
-      await runtime.client.updateGoal({
-        goalId: current.goalId,
-        sessionId: current.sessionId,
-        expectedRevision: request.expectedRevision,
-        status: request.status,
-        statusReason: request.statusReason ?? '',
-        consumedTokens: current.consumedTokens,
-      }),
-    );
-  } finally {
-    runtime.dispose();
-  }
-}
-
 export async function fetchModelConfigs(): Promise<BackendModelConfigsResult> {
   return modelConfigsFromPayload(
     await productHostValue({ kind: 'models.get' }),
   );
-}
-
-function runtimeExperimentalGoal(goal: RuntimeGoalState): ExperimentalGoal {
-  return {
-    protocol: goal.protocol,
-    goalId: goal.goalId,
-    sessionId: goal.sessionId,
-    objective: goal.objective,
-    status: goal.status,
-    statusReason: goal.statusReason,
-    tokenBudget: goal.tokenBudget,
-    consumedTokens: goal.consumedTokens,
-    revision: goal.revision,
-    createdAt: goal.createdAt,
-    updatedAt: goal.updatedAt,
-    completedAt: goal.completedAt,
-  };
 }
 
 export async function saveModelConfigs(request: {

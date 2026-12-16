@@ -25,6 +25,6 @@ Metadata lives in `conversation-extracts/extracts.sqlite` under app data; genera
 
 ## Fork and tests
 
-Fork creates and switches to an independent conversation, copying committed messages, summaries, supersession history and tool-result records, excluding a currently generating turn. It has independent identity/workspace settings and does not inherit active tasks, permission requests, Goal, subagent relations, provider response cache or source-workspace undo operations. It never reruns tools; historical attachments reference original files.
+Fork creates and switches to an independent conversation, copying committed messages, summaries, supersession history and tool-result records, excluding a currently generating turn. It has independent identity/workspace settings and does not inherit active tasks, permission requests, subagent relations, provider response cache or source-workspace undo operations. It never reruns tools; historical attachments reference original files.
 
 `npm run test:conversation-extraction` builds Runtime/Electron and checks backend data/budgets/references/Fork plus UI interaction: context menu, shortcut, selection, all save modes, cross-conversation lightbulb/expiry, `@` chips, preview, drag, self-reference and Fork.

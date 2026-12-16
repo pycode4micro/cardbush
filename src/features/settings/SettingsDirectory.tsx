@@ -24,6 +24,7 @@ export function SettingsDirectory({ language, page, active, version, navigate, r
   });
   const { category, section } = settingsDestination(page, groups);
   const [query, setQuery] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLElement>(null), heading = useRef<HTMLHeadingElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const positions = useRef(new Map<SettingsPage, number>());
@@ -62,10 +63,11 @@ export function SettingsDirectory({ language, page, active, version, navigate, r
             <ChevronRight aria-hidden="true"/><span>{t(category.label)}</span></>
           : t('common.settings')}</h1>
         {!category && <label className="settings-search"><Search aria-hidden="true"/>
-          <input type="search" aria-label={t('settingsView.searchSettings')} placeholder={t('settingsView.searchSettings_5d017d7')}
+          <input ref={searchInput} type="search" aria-label={t('settingsView.searchSettings')} placeholder={t('settingsView.searchSettings_5d017d7')}
             value={query} onChange={event => { setQuery(event.target.value); positions.current.delete('overview'); }}
             onKeyDown={event => { if (event.key === 'Escape') setQuery(''); }}/>
-          {query && <button type="button" aria-label={t('settingsView.clearSearch')} onClick={() => setQuery('')}><X/></button>}
+          {query && <button type="button" aria-label={t('settingsView.clearSearch')}
+            onClick={() => { setQuery(''); searchInput.current?.focus(); }}><X aria-hidden="true"/></button>}
         </label>}
       </header>
       {category ? <CategoryPanel key={page} category={category} initial={section ?? (expanded === undefined ? category.sections[0] : expanded)}

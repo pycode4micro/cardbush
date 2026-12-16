@@ -18,7 +18,7 @@ import { openFileContextMenu } from '../../shared/fileContextMenu';
 import { useImageGallery } from './useImageGallery';
 import { ConversationHostContext } from '../conversationHost';
 import { useConversationFileSource } from '../conversationFileSource';
-import { galleryImageKey, type ImageGalleryScope, type ImagePreviewSource } from './imageGallery';
+import { galleryImageKey, type ImageGallerySource, type ImagePreviewSource } from './imageGallery';
 export type { ImagePreviewSource } from './imageGallery';
 
 const minimumZoom = 0.25;
@@ -78,19 +78,17 @@ function previewNaturalSize(image: ImagePreviewSource) {
 
 export function ImagePreviewDialog({
   image: initialImage,
-  images,
-  initialScope,
+  gallerySource,
   language,
   onClose,
 }: {
   image: ImagePreviewSource;
-  images?: ImagePreviewSource[];
-  initialScope?: ImageGalleryScope;
+  gallerySource?: ImageGallerySource;
   language: AppLanguage;
   onClose: () => void;
 }) {
   const t = uiText(language);
-  const gallery = useImageGallery(initialImage, { images, initialScope, onClose });
+  const gallery = useImageGallery(initialImage, gallerySource, onClose);
   const { image } = gallery;
   const host = useContext(ConversationHostContext);
   const remoteSource = useConversationFileSource(host ? image.path || image.src : image.src, true, { snapshotId: image.snapshotId });
@@ -180,7 +178,7 @@ export function ImagePreviewDialog({
       if (event.key === 'Tab') {
         // Electron can move focus in the trap without setting :focus-visible.
         setKeyboardNavigation(true);
-        const controls = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), select') ?? [])];
+        const controls = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])];
         const current = controls.indexOf(document.activeElement as HTMLElement);
         if (current < 0 || (event.shiftKey && current === 0) || (!event.shiftKey && current === controls.length - 1)) {
           event.preventDefault();
@@ -189,8 +187,7 @@ export function ImagePreviewDialog({
         event.stopPropagation();
         return;
       }
-      if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.ctrlKey && !event.metaKey && !event.altKey &&
-        !(event.target instanceof HTMLSelectElement)) {
+      if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         event.stopImmediatePropagation();
         gallery.move(event.key === 'ArrowLeft' ? -1 : 1);
@@ -306,19 +303,9 @@ export function ImagePreviewDialog({
             <ImageIcon aria-hidden="true" />
             <strong title={image.path ?? image.name}>{image.name}</strong>
           </div>
-          {(gallery.scopes.length > 1 || showPosition) && <div className="image-preview-gallery">
-            {gallery.scopes.length > 1 ? (
-              <select className="image-preview-scope" value={gallery.scope} aria-label={t('image.scope')}
-                onChange={event => gallery.changeScope(event.target.value as ImageGalleryScope)}>
-                {gallery.scopes.map(scope => <option key={scope} value={scope}>{t(`image.scope.${scope}`)}</option>)}
-              </select>
-            ) : gallery.scopes.length === 1 && (
-              <span className="image-preview-scope" role="group" aria-label={t('image.scope')}>{t(`image.scope.${gallery.scope}`)}</span>
-            )}
-            {showPosition && <span className="image-preview-position" aria-live="polite">
-              {gallery.index + 1} / {gallery.images.length}{gallery.loading || gallery.more ? '+' : ''}
-            </span>}
-          </div>}
+          {showPosition && <span className="image-preview-position" aria-live="polite">
+            {gallery.index + 1} / {gallery.images.length}{gallery.loading || gallery.more ? '+' : ''}
+          </span>}
           <div className="image-preview-zoom-controls" role="group" aria-label={t('image.zoom')}>
             <button
               type="button"
@@ -377,8 +364,8 @@ export function ImagePreviewDialog({
           <span>{gallery.error ? (t('image.listError'))
             : gallery.loading ? (t('image.finding'))
             : gallery.skipped ? (t('image.skippedFolders')) : ''}</span>
-          {gallery.more && <button type="button" onClick={gallery.loadMore}>{t('image.loadMore')}</button>}
-          {gallery.error && <button type="button" onClick={gallery.retry}>{t('common.retry')}</button>}
+          {gallery.more && <button type="button" onClick={gallery.continueScan}>{t('image.loadMore')}</button>}
+          {gallery.error && <button type="button" onClick={gallery.continueScan}>{t('common.retry')}</button>}
         </div>}
         <div
           ref={stageRef}

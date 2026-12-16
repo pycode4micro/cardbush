@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { AppLanguage, AppSection } from '../../types';
 import { fitInspectorSplit, inspectorMaximum, minimumConversationWidth, minimumInspectorWidth } from '../../components/rightInspectorSizing';
 import { useInspectorRecovery } from './useInspectorRecovery';
+import type { InspectorViewAction } from './InspectorTabStrip';
 import { inspectorTabOwnsComposer, type InspectorTab, type InspectorResourceTab } from './inspectorTabs';
 import { addPanel, panelIds, retainPanels, type PanelLayout } from './panelLayout';
 import { useInspectorSessionRef, useInspectorSessionState } from './useInspectorSessionState';
@@ -66,7 +67,10 @@ export function useInspectorWorkspace({
   const canOpenQuickInput = inspectorControlsVisible && !standalone && !inspectorTabOwnsComposer(activeInspectorTab);
   const quickInputOpen = canOpenQuickInput && quickInputRequested;
   const multiPageRestore = useInspectorSessionRef<{ width: number; sidebar: boolean } | null>(geometryId, null);
-  const coverRestore = useInspectorSessionRef<{ section: AppSection; sidebar: boolean; width: number; open: boolean } | null>(geometryId, null);
+  const coverRestore = useInspectorSessionRef<{
+    section: AppSection; sidebar: boolean; width: number; open: boolean;
+    restoreDockedSidebar?: () => void;
+  } | null>(geometryId, null);
   const windowResize = useRef<{ startWidth: number; inspectorWidth: number; preferredWidth: number } | null>(null);
   const resizeContext = useRef({ inspectorOpen, inspectorCover, compactLayout, sidebarCollapsed, sidebarWidth, conversationCoverRequested });
   resizeContext.current = { inspectorOpen, inspectorCover: standalone || inspectorCover, compactLayout, sidebarCollapsed, sidebarWidth, conversationCoverRequested };
@@ -142,12 +146,21 @@ export function useInspectorWorkspace({
     else if (restore) setInspectorWidth(restore.width, true);
   }, [workspaceId, coverRestore, multiPageRestore, inspectorOpen, inspectorCover, inspectorLayout,
     setQuickInputOpen, setSidebarCollapsed, setInspectorWidth, standalone]);
-  const leaveInspectorCover = useCallback(() => {
+  const exitCover = useCallback((action: 'back' | 'split') => {
     setInspectorCover(false); setQuickInputOpen(false);
     const previous = coverRestore.current; coverRestore.current = null;
+    const shell = mainStageRef.current?.parentElement;
+    if (action === 'split') {
+      // Opening a task can reveal and cover the inspector in the same render.
+      // An explicit split keeps that task open regardless of the prior visibility.
+      if (!sidebarLocked) previous?.restoreDockedSidebar?.();
+      if (shell?.dataset.sidebarLayout === 'drawer') setSidebarCollapsed(true);
+      const width = previous?.open ? previous.width : splitWidthRef.current ?? previous?.width ?? 620;
+      setInspectorWidth(width, true);
+      return;
+    }
     if (previous) { setSidebarCollapsed(previous.sidebar); setSection(previous.section); }
     const collapsed = !sidebarLocked && (previous?.sidebar ?? sidebarCollapsed);
-    const shell = mainStageRef.current?.parentElement;
     const available = (shell?.clientWidth ?? window.innerWidth) - sidebarSpace(shell, collapsed, sidebarWidth);
     const maximum = available - minimumConversationWidth;
     if (previous?.open === false || compactLayout || maximum < minimumInspectorWidth) {
@@ -156,7 +169,11 @@ export function useInspectorWorkspace({
       setInspectorWidth(Math.min(previous?.width ?? splitWidthRef.current ?? 620, maximum), true);
     }
   }, [setSidebarCollapsed, setSection, sidebarLocked, sidebarCollapsed, sidebarWidth, compactLayout, setInspectorOpen, setInspectorWidth, mainStageRef, splitWidthRef, coverRestore, setInspectorCover, setQuickInputOpen]);
+  const leaveInspectorCover = useCallback(() => exitCover('back'), [exitCover]);
   const returnFromInspector = exitPage ?? leaveInspectorCover;
+  const inspectorViewAction: InspectorViewAction = exitPage
+    ? { kind: 'back', onClick: exitPage }
+    : { kind: 'split', onClick: () => exitCover('split') };
   const revealConversation = useCallback(() => {
     if (standalone) { setSection(section); return; }
     if (inspectorControlsVisible) {
@@ -175,9 +192,16 @@ export function useInspectorWorkspace({
   }, [inspectorControlsVisible, leaveInspectorCover, inspectorOpen, mainStageRef,
     compactLayout, sidebarCollapsed, sidebarWidth, setInspectorOpen, setSidebarCollapsed, section, setSection, standalone]);
   const enterInspectorCover = useCallback(() => {
-    coverRestore.current ??= { section, open: inspectorOpen, sidebar: sidebarCollapsed, width: conversationCovered ? splitWidthRef.current ?? 620 : inspectorWidthRef.current };
+    // useCompactSidebar binds its setter to either the dock or the drawer.
+    // Restore the dock we collapsed even if the window has since narrowed.
+    const drawer = mainStageRef.current?.parentElement?.dataset.sidebarLayout === 'drawer';
+    coverRestore.current ??= {
+      section, open: inspectorOpen, sidebar: sidebarCollapsed,
+      width: conversationCovered ? splitWidthRef.current ?? 620 : inspectorWidthRef.current,
+      restoreDockedSidebar: drawer ? undefined : () => setSidebarCollapsed(sidebarCollapsed),
+    };
     setInspectorCover(true); setSidebarCollapsed(true); setInspectorOpen(true);
-  }, [section, inspectorOpen, sidebarCollapsed, setSidebarCollapsed, setInspectorOpen, conversationCovered, splitWidthRef, coverRestore, setInspectorCover]);
+  }, [section, inspectorOpen, sidebarCollapsed, setSidebarCollapsed, setInspectorOpen, conversationCovered, splitWidthRef, coverRestore, setInspectorCover, mainStageRef]);
   const leaveMultiPage = useCallback(() => {
     setInspectorLayout(null);
     const previous = multiPageRestore.current; multiPageRestore.current = null;
@@ -261,7 +285,7 @@ export function useInspectorWorkspace({
   }, [inspectorOpen, inspectorCover, standalone, inspectorWidth, sidebarCollapsed, sidebarWidth, sidebarLocked, compactLayout, mainStageRef, conversationCoverRequested]);
   return {
     inspectorWidth, setInspectorWidth, inspectorLayout, setInspectorLayout,
-    inspectorCover, enterInspectorCover, returnFromInspector, revealConversation,
+    inspectorCover, enterInspectorCover, returnFromInspector, inspectorViewAction, revealConversation,
     mainStageRef, conversationCovered, inspectorControlsVisible,
     canOpenQuickInput, quickInputOpen, setQuickInputOpen, toggleMultiPage, openMultiPage,
   };

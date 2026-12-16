@@ -29,7 +29,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
         updateChat({ activeConversationId: 'change-transition-' + viewTheme, language: 'en',
           messages: changeTransitionHistory, changeReports: views.changeReportsFromMessages(changeTransitionHistory),
           sending: false, activeTurnId: '', loading: false, historyLoading: false,
-          transcriptDelivery: ${JSON.stringify(delivery)}, activeGoal: null, goalWaiting: false, stopping: false,
+          transcriptDelivery: ${JSON.stringify(delivery)}, stopping: false,
           pendingInteraction: null, error: null, draft: '', queuedMessageCount: 0, queuedMessages: [] });
       `);
       await until(`document.querySelector('.app')?.classList.contains(${JSON.stringify(theme)}) &&

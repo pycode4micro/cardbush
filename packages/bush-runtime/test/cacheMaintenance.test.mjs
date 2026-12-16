@@ -97,7 +97,7 @@ test('deleting a session clears all owned journals, memory and unused automation
   t.after(() => runtime.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
   await runtime.runSessionTurn(request('deleted'));
   record(f.toolExecutionStore, 'deleted');
-  f.coordinationStore.createGoal({ goalId: 'goal', sessionId: 'deleted', objective: 'fixture' });
+  f.coordinationStore.setPlan({ sessionId: 'deleted', expectedRevision: 0, plan: { protocol: 'bush.task_plan.v1', plan_id: 'p', session_id: 'deleted', nodes: [{ id: 'step', step: 'fixture', status: 'in_progress' }], active: true, explanation: '' } });
   f.subagentTaskStore.start({ taskId: 'task', parentSessionId: 'deleted', parentTurnId: 'deleted-turn', childSessionId: 'child', childTurnId: 'child-turn', prompt: 'fixture', inheritContext: false, inheritedMessageCount: 0 });
   await new McpAppObservations(join(f.root, 'mcp-apps', 'observations')).append('deleted', { turnId: 'deleted-turn', toolCallId: 'tool-1', source: 'fixture', resourceUri: 'ui://fixture', viewId: 'view', event: 'closed' });
   const result = await runtime.sendCommand({ kind: 'runtime.delete_session', payload: { sessionId: 'deleted' } });
@@ -107,7 +107,7 @@ test('deleting a session clears all owned journals, memory and unused automation
   for (const dir of ['sessions', 'events', 'tool-executions', 'coordination', 'subagents', 'mcp-apps/observations']) assert.deepEqual(await readdir(join(f.root, dir)), [], dir);
   assert.deepEqual(f.eventLog.replay('deleted', 'deleted-turn'), []);
   assert.deepEqual(f.toolExecutionStore.listTurn('deleted', 'deleted-turn'), []);
-  assert.equal(f.coordinationStore.getGoal('deleted'), undefined);
+  assert.equal(f.coordinationStore.getPlan('deleted'), undefined);
   assert.deepEqual(f.subagentTaskStore.list('deleted'), []);
   assert.deepEqual(JSON.parse(await readFile(join(f.root, 'scheduler', 'automations.json'), 'utf8')).contexts, {});
 });

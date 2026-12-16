@@ -450,7 +450,6 @@ export function ensureBackgroundTurnAssistant(
         createdAt: timing.createdAt || new Date().toISOString(),
         metadata: {
           background_turn: true,
-          goal_auto_continuation: true,
           ...(startedAt ? { cardbush_turn_started_at: startedAt } : {}),
         },
       },

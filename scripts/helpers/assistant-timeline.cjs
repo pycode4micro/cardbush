@@ -80,6 +80,18 @@ module.exports = async ({ read, until, click, pause, win, directory }) => {
     assert.equal(capsule.retry,'重试回复');
     assert.ok(capsule.iconButton && capsule.fits && capsule.centered && capsule.rules.every(width=>width>0),JSON.stringify(capsule));
     fs.writeFileSync(path.join(directory,'error-capsule-'+theme+'.png'),(await win.webContents.capturePage(capsule.crop)).toPNG());
+    const summary = '.assistant-messages .conversation-status.failed .conversation-status-summary';
+    await click(summary);
+    await until('document.querySelector(".assistant-messages .conversation-status-details")?.checkVisibility()');
+    assert.ok(await read(`(() => {
+      const row = document.querySelector('.assistant-messages .conversation-status.failed');
+      const pill = row.querySelector('.conversation-status-capsule').getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(row.querySelector('.conversation-status-details small'));
+      const text = range.getBoundingClientRect();
+      return text.width > 0 && Math.abs(text.left + text.right - pill.left - pill.right) < 2;
+    })()`), 'short diagnostic text is centered below the capsule');
+    await click(summary);
   }
   await read(`fixture.entries.push({...timelineFixture[5],id:'late-reply',createdAt:new Date(Date.parse(timelineFixture[6].createdAt)+1000).toISOString()});void 0`);
   await until("document.querySelector('.assistant-messages [data-message-id=late-reply]')");

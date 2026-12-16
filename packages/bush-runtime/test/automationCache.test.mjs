@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { INSPECT_RUNTIME_RECOVERY_COMMAND } from '@cardbush/bush-protocol';
 import { InMemoryRuntimeHost, ToolRegistry, SessionStore, FileSessionEventPersistence, InMemoryRuntimeCheckpointStore, InMemoryRuntimeEventLog } from '../dist/index.js';
 import { toResponsesCreateParams } from '../../bush-provider-openai/dist/index.js';
 import { responsesInputFingerprint } from '../../bush-provider-openai/dist/responsesInputFingerprint.js';
@@ -102,7 +103,7 @@ test('automatic inputs keep prior observations without adding reminders', async 
   const requestCapabilities = { vision: false, interactiveRequests: false, webSearch: false };
   await f.run('human', { tools, requestCapabilities });
   const before = reminders(f.requests[0].request); f.total = 0;
-  for (const [name, metadata] of [['goal_continuation', {}], ['automation_prompt', { automationRunId: 'run' }]]) {
+  for (const [name, metadata] of [['automation_prompt', { automationRunId: 'run' }]]) {
     await f.run(name, { tools, requestCapabilities, metadata, inputMessages: [{ messageId: name, message: { role: 'user', name, content: 'Continue' } }] });
     assert.deepEqual(reminders(f.requests.at(-1).request), before);
     assertExtension(f.requests.at(-2), f.requests.at(-1));
@@ -131,6 +132,19 @@ test('stopping retains the sent reminder and recovery reuses its saved bytes wit
   await f.host.sendCommand({ kind: 'runtime.stop_turn', payload: { sessionId: 'session', turnId: 'interrupted' } });
   assert.equal((await running).payload.status, 'stopped');
   f.total = 0; f.handler = undefined; await f.run('after-stop'); assertExtension(f.requests[0], f.requests[1]);
+  const retired = await fixture(t, durableEvents);
+  const old = structuredClone(checkpoint);
+  const input = old.sessionCommit.inputMessages.find(item => item.messageId === 'input-interrupted');
+  Object.assign(input.message, { name: 'goal_continuation', visibility: 'internal' });
+  retired.checkpoints.save(old);
+  const inspection = await retired.host.sendCommand({ kind: INSPECT_RUNTIME_RECOVERY_COMMAND,
+    payload: { sessionId: 'session', turnId: 'interrupted' } });
+  assert.equal(inspection.status, 'blocked');
+  assert.equal(inspection.reason, 'goal_retired');
+  await assert.rejects(retired.host.resumeModelTurn('session', 'interrupted'), /goal_retired/);
+  assert.deepEqual(retired.host.events('session', 'interrupted'), durableEvents, 'no false resume receipt');
+  assert.equal(retired.requests.length, 0);
+
   const recovered = await fixture(t, durableEvents); recovered.total = 0;
   recovered.checkpoints.save(checkpoint);
   const readsBefore = recovered.tick;

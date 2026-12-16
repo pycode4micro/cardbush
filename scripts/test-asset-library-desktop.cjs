@@ -16,6 +16,8 @@ async function runDesktop() {
       fs.mkdirSync(env[key],{recursive:true});
     }
     process.exitCode = await launchElectronFixture(require('electron'),[__filename],env);
+    if (!process.exitCode) assert.deepEqual(fs.readdirSync(env.TEMP).filter(name=>name.startsWith('cardbush-asset-preview-')),[],
+      'desktop shutdown removes temporary preview copies');
   } finally {
     assert.equal(path.dirname(root),os.tmpdir());
     fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
@@ -59,10 +61,25 @@ function exerciseApp() {
       await waitFor(selector);
       await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     };
+    const contextAction = async (selector,key,labels)=>{
+      await waitFor(selector);
+      await evaluate(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))`);
+      const item = '.sidebar-context-menu [data-sidebar-menu-item="'+key+'"]';
+      await waitFor(item);
+      assert.equal(await evaluate(`document.querySelector('${item} span').textContent`),labels['assets.'+key]);
+      await click(item);
+    };
+    const pack = require('../src/i18n/locales/zh.json').messages;
+    const importSelection = async selector=>{
+      await click('form.asset-inspector button[type=submit]:not(:disabled)');
+      await until(()=>evaluate(`!document.querySelector('.asset-inspector') && !!document.querySelector(${JSON.stringify(selector)})`),
+        'import returns to browsing without showing properties');
+    };
     const projects = ['observatory','observatory-2'].map(dir=>({
       id:dir, title:'Environment art for the mountain observatory', rootPath:path.join(root,dir),
     }));
     for (const project of projects) fs.mkdirSync(project.rootPath);
+    await waitFor('[data-nav-section="assistant"]');
     await evaluate(`localStorage.setItem('cardbush_projects',${JSON.stringify(JSON.stringify(projects))});
       localStorage.setItem('cardbush_language_mode','zh'); localStorage.setItem('cardbush_theme_mode','dark');`);
     const reload = async () => {
@@ -107,6 +124,7 @@ function exerciseApp() {
     await waitFor(menu);
     const menuColor = () => evaluate(`getComputedStyle(document.querySelector('${menu}')).backgroundColor`);
     const darkMenu = await menuColor();
+    await waitFor(menu+' [role=option][data-index="2"]');
     assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('${menu} [role=option] small'),node=>node.textContent)`),
       projects.map(project=>project.rootPath),'same-name projects show their distinct paths');
     assert.equal(await evaluate(`document.querySelector('${menu} [aria-selected=true]').value`),'');
@@ -127,7 +145,8 @@ function exerciseApp() {
     await click('.asset-tools .asset-primary:not(:disabled)');
     await waitFor('form.asset-inspector [role=combobox]');
     assert.equal(await evaluate("document.querySelector('form.asset-inspector [role=combobox]').value"),projects[1].rootPath);
-    await click('form.asset-inspector button[type="submit"]:not(:disabled)');
+    await importSelection('button.asset-row[aria-label*="prop.gd"]');
+    await contextAction('.asset-items button','properties',pack);
     await waitFor('aside.asset-inspector');
     assert.equal(await evaluate("document.querySelector('.asset-inspector h2').textContent"),'prop.gd');
     await waitFor('.asset-row .asset-name strong');
@@ -169,9 +188,9 @@ function exerciseApp() {
     await click(menu+' [role=option][data-index="1"]');
     const empty = require('../src/i18n/locales/zh.json').messages['assets.empty'];
     await until(()=>evaluate(`document.querySelector('.asset-empty strong')?.textContent===${JSON.stringify(empty)}`),'other project has no results');
+    assert.ok(await evaluate("!document.querySelector('.asset-row-heading,.asset-category-actions [aria-pressed]')"),'empty project has no unused table or batch controls');
     await click(filter);
     await click(menu+' [role=option][data-index="2"]');
-    const pack = require('../src/i18n/locales/zh.json').messages;
     const setInput = (selector,value)=>evaluate(`{
       const field=document.querySelector(${JSON.stringify(selector)});
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,${JSON.stringify(value)});
@@ -182,6 +201,7 @@ function exerciseApp() {
     const makeCategory = async name=>{
       await click(categoryButton('assets.newCategory'));
       await waitFor('.asset-category-form input');
+      assert.ok(await evaluate("!document.querySelector('.asset-category-actions,.asset-batch-actions')"),'only the category editor is visible');
       await setInput('.asset-category-form input',name);
       await click('.asset-category-form button[type=submit]:not(:disabled)');
       await until(async()=>(await currentCategory())===name,'created category '+name);
@@ -196,7 +216,8 @@ function exerciseApp() {
     await click('.asset-tools .asset-primary:not(:disabled)');
     await waitFor('form.asset-inspector input[required]');
     await setInput('form.asset-inspector input[required]','Lamp');
-    await click('form.asset-inspector button[type=submit]:not(:disabled)');
+    await importSelection('button.asset-row[aria-label*="Lamp"]');
+    await contextAction('button.asset-row[aria-label*="Lamp"]','properties',pack);
     await until(()=>evaluate("document.querySelector('aside.asset-inspector h2')?.textContent==='Lamp'"),'categorized import');
     assert.ok(await evaluate("document.querySelector('aside.asset-inspector dl').textContent.includes('游戏美术 / 场景道具')"));
     await click('aside.asset-inspector header button');
@@ -214,10 +235,10 @@ function exerciseApp() {
     await click(grid);
     assert.ok(await evaluate(`document.querySelector('.asset-table[data-view=grid] .asset-name strong').textContent==='Lamp' &&
       document.querySelector('.asset-hit').textContent==='textures/lantern_normal.png' &&
-      document.querySelector('.asset-cover svg') && document.querySelector('${typeFilter}').value==='model' &&
+      document.querySelector('.asset-cover .local-file-type-icon.model svg') && document.querySelector('${typeFilter}').value==='model' &&
       document.querySelector('.asset-search input').value==='textures/lantern_normal.png'`),'switching view preserves scope, type and file evidence; model without cover has a fallback');
     assert.equal(await currentCategory(),'场景道具');
-    await click('.asset-items button'); await waitFor('aside.asset-inspector');
+    await contextAction('.asset-items button','properties',pack); await waitFor('aside.asset-inspector');
     assert.equal(await evaluate("document.querySelector('.asset-inspector details[open] mark')?.textContent"),'textures/lantern_normal.png');
     await click('aside.asset-inspector header button');
     await pickType('image');
@@ -226,6 +247,8 @@ function exerciseApp() {
     await click('.asset-category-trail button');
     await until(()=>evaluate("document.querySelectorAll('.asset-table button.asset-row').length===2"),'root includes both assets');
     await click('.asset-category-actions button[aria-pressed=false]');
+    await waitFor('.asset-batch-actions');
+    assert.ok(await evaluate("!document.querySelector('.asset-category-actions,.asset-category-form,.asset-batch-actions [role=combobox]')"),'batch mode waits for selection');
     await click('.asset-table button[aria-pressed=false]');
     await click('.asset-table button[aria-pressed=false]');
     await click('.asset-batch-actions [role=combobox]');
@@ -264,8 +287,7 @@ function exerciseApp() {
     await until(()=>evaluate("document.querySelector('.asset-tree') && !document.querySelector('.asset-tree [data-category]')"),'switching projects clears branches');
     pickedFiles=[texture];
     await click('.asset-tools .asset-primary:not(:disabled)');
-    await click('form.asset-inspector button[type=submit]:not(:disabled)');
-    await waitFor('aside.asset-inspector header button'); await click('aside.asset-inspector header button');
+    await importSelection('button.asset-row[aria-label*="lantern_normal.png"]');
     await click(grid);
     await until(()=>evaluate("document.querySelector('.asset-cover img')?.naturalWidth>0"),'visible raster thumbnail decodes');
     assert.ok(await evaluate("document.querySelector('.asset-cover img').naturalWidth<=320"),'grid receives a resized preview');
@@ -273,6 +295,26 @@ function exerciseApp() {
     window.setSize(1240,800);
     await until(()=>evaluate("document.querySelector('.asset-tree nav').getBoundingClientRect().width>0 && document.querySelector('.asset-tree-toggle').getBoundingClientRect().width===0"),'wide category tree stays visible');
     assert.ok(await evaluate("document.querySelector('.asset-tree').getBoundingClientRect().right<=document.querySelector('.asset-browser-main').getBoundingClientRect().left"));
+    const docx = require('docx'), book = new (require('exceljs').Workbook)(), slides = new (require('pptxgenjs'))();
+    const sample = ext=>path.join(root,'desktop','项目进展 #1.'+ext);
+    fs.writeFileSync(sample('docx'),await docx.Packer.toBuffer(new docx.Document({sections:[{children:[new docx.Paragraph('Library document')]}]})));
+    book.addWorksheet('Progress').addRow(['Library sheet',42]);
+    await book.xlsx.writeFile(sample('xlsx'));
+    slides.addSlide().addText('Library slides',{x:1,y:1,w:6,h:1});
+    await slides.writeFile({fileName:sample('pptx')});
+    const formats = [['docx','document'],['xlsx','sheet'],['pptx','slides']];
+    const officeRow = ext=>'button.asset-row[aria-label$=".'+ext+'"]';
+    for (const [ext,tone] of formats) {
+      pickedFiles=[sample(ext)];
+      await click('.asset-tools .asset-primary:not(:disabled)');
+      await importSelection(officeRow(ext));
+      await waitFor(officeRow(ext)+' .local-file-type-icon.'+tone);
+    }
+    await click(grid);
+    for (const [ext,tone] of formats) await waitFor(officeRow(ext)+' .asset-cover .local-file-type-icon.'+tone+' svg');
+    assert.equal(await evaluate("new Set(Array.from(document.querySelectorAll('.asset-cover .local-file-type-icon:is(.document,.slides,.sheet)'),el=>getComputedStyle(el).color)).size"),3);
+    assert.ok(await evaluate("Array.from(document.querySelectorAll('.asset-cover svg')).every(el=>el.getBoundingClientRect().width>=28)"));
+    await click(list);
     await click(filter);
     await click(menu+' [role=option][value=""]');
     const propRow = 'button.asset-row[aria-label*="prop.gd"]';
@@ -294,7 +336,8 @@ function exerciseApp() {
     await checkProjectName('list', folder);
     await click('.asset-view-switch [aria-label="'+require('../src/i18n/locales/en.json').messages['assets.gridView']+'"]');
     await checkProjectName('grid', folder);
-    await click(propRow);
+    const english = require('../src/i18n/locales/en.json').messages;
+    await contextAction(propRow,'properties',english);
     await waitFor('aside.asset-inspector dl dd');
     assert.equal(await evaluate("document.querySelector('aside.asset-inspector dl dd').textContent"),folder);
     await click('aside.asset-inspector header button');
@@ -306,7 +349,57 @@ function exerciseApp() {
     await key('Escape'); await click(typeFilter); await waitFor(typeMenu);
     assert.notEqual(await typeMenuColor(),darkTypes,'the type menu follows the desktop theme');
     assert.equal(await evaluate(`document.querySelector('${typeMenu} [value=audio]').textContent`),require('../src/i18n/locales/en.json').messages['assets.typeAudio']);
-    console.log('Asset library desktop passed: theme-aware type and project filters, responsive category tree, bundle path hits and manifest, thumbnail and list views, imports, moves, versioned references and checkout.');
+    await key('Escape');
+    await evaluate(`document.querySelector('${propRow}').dispatchEvent(new KeyboardEvent('keydown',{key:'F2',bubbles:true,cancelable:true}))`);
+    await waitFor('.asset-rename input');
+    await setInput('.asset-rename input','Cancel this name');
+    await evaluate("document.querySelector('.asset-rename input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
+    await contextAction(propRow,'rename',english);
+    await waitFor('.asset-rename input');
+    assert.ok(await evaluate("document.activeElement===document.querySelector('.asset-rename input') && !document.querySelector('.asset-inspector')"));
+    await setInput('.asset-rename input','Renamed prop');
+    await click('.asset-rename button[type=submit]:not(:disabled)');
+    const renamedRow='button.asset-row[aria-label*="Renamed prop"]';
+    await waitFor(renamedRow);
+    await contextAction(renamedRow,'properties',english);
+    await waitFor('aside.asset-inspector select');
+    assert.equal(await evaluate("document.querySelector('aside.asset-inspector select').value"),'3');
+    await click('aside.asset-inspector header button');
+    pickedFiles=[texture];
+    await contextAction(renamedRow,'replace',english);
+    await click('form.asset-inspector button[type=submit]:not(:disabled)');
+    await waitFor(renamedRow+' .asset-cover img');
+    await contextAction(renamedRow,'properties',english);
+    await until(()=>evaluate("document.querySelector('aside.asset-inspector select')?.value==='4'"),'replacement published as a new version');
+    await click('aside.asset-inspector header button');
+    await contextAction(renamedRow,'remove',english);
+    await click('dialog.confirm-action-dialog .secondary-button');
+    await waitFor(renamedRow+':not(:disabled)');
+    await evaluate(`document.querySelector('${renamedRow}').dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}))`);
+    await click('dialog.confirm-action-dialog .danger');
+    await until(()=>evaluate(`!document.querySelector('${renamedRow}') && document.querySelectorAll('button.asset-row').length===5`),'deletion updates filtered results');
+    assert.equal(fs.readFileSync(source,'utf8'),'extends Node3D\n');
+    assert.equal(fs.readFileSync(path.join(base,id,'v1','prop.gd'),'utf8'),'extends Node3D\n');
+    const imageRow='button.asset-row[aria-label*="lantern_normal.png"]';
+    await click(imageRow);
+    await until(()=>evaluate("document.querySelector('.inspector-image-open img')?.naturalWidth===512"),'single click opens the full image in the existing inspector');
+    assert.ok(await evaluate("!document.querySelector('.asset-inspector')"),'single click does not open metadata');
+    await contextAction(imageRow,'properties',english);
+    await waitFor('aside.asset-inspector dl');
+    assert.ok(await evaluate("!document.querySelector('.inspector-image-open')?.getBoundingClientRect().width"),'details do not compete with preview');
+    await click('aside.asset-inspector header button');
+    await click('.asset-view-switch [aria-label="'+english['assets.listView']+'"]');
+    await click(imageRow);
+    await until(()=>evaluate("document.querySelector('.asset-items button:not(:disabled)') && document.querySelector('.inspector-image-open img')?.getBoundingClientRect().width>0"),'list opens the same right panel');
+    assert.equal(await evaluate("document.querySelectorAll('.inspector-image-open').length"),1,'reopening a version reuses its preview');
+    for (const [ext] of formats) {
+      await click(officeRow(ext)+':not(:disabled)');
+      const expected = ext==='xlsx' ? 'document.querySelector("[data-region-grid]")?.cardbushRegionCells?.().some(c=>c.text==="Library sheet")'
+        : 'document.body.innerText.includes("Library '+(ext==='docx'?'document':'slides')+'")';
+      await until(()=>evaluate(`Array.from(document.querySelectorAll('.right-inspector-preview.ready webview')).find(w=>w.getBoundingClientRect().width && w.src.includes('.${ext}'))?.executeJavaScript(${JSON.stringify(expected)})`),
+        ext+' preview renders the original document in the inspector');
+    }
+    console.log('Asset library desktop passed: theme-aware filters, responsive categories, bundle search, thumbnails, Office and image previews, properties, rename, replacement, deletion and versioned checkout.');
     app.quit();
   }).catch(error => { console.error(error); app.exit(1); });
 }

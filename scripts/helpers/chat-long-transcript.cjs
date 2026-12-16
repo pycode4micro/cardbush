@@ -26,7 +26,7 @@ module.exports = async ({ run, until, pause }) => {
     window.__transcriptRenders = [];
     longFlush(() => updateChat({ activeConversationId: 'long-session', activeTurnId: 'long-turn',
       messages: longMessages, sending: true, stopping: false, loading: false, historyLoading: false,
-      pendingInteraction: null, error: null, goalWaiting: false }));
+      pendingInteraction: null, error: null, }));
   `);
   try {
     await until("document.querySelectorAll('.assistant-active-transcript-segment').length === 56", 'all narration groups rendered');

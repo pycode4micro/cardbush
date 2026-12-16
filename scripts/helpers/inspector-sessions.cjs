@@ -150,8 +150,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
     window.draftModels=views.normalizeManagedModelConfigs([{id:'offline',modelName:'offline',provider:'custom',baseUrl:'https://offline.invalid/v1',apiKey:'',apiProtocol:'openai_chat_completions'}]);
     function DraftFixture(){
       const backend=React.useMemo(()=>({
-        fetchGoalRuntimeStatus:async()=>({enabled:false}),fetchPendingInteraction:async()=>null,onRuntimeInteractionsChanged:()=>()=>{},
-        fetchConversations:async()=>fixtureSessions,fetchMessages:async()=>[],fetchExperimentalGoals:async()=>[],
+        fetchPendingInteraction:async()=>null,onRuntimeInteractionsChanged:()=>()=>{},
+        fetchConversations:async()=>fixtureSessions,fetchMessages:async()=>[],
         deleteConversationApi:async id=>{fixtureSessions=fixtureSessions.filter(session=>session.id!==id);return true;},
         createConversation:async input=>{
           if(failFixtureCreation){fixtureCreateFailures++;throw Error('Offline creation failure');}

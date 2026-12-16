@@ -6,6 +6,7 @@ import { conversationHistoryLocator } from './conversationHistory.js';
 import { validatePreparedToolHandoff } from './preparedToolHandoff.js';
 import { isMemoryHistoryCall } from './memoryHistoryProjection.js';
 import { failurePreview, receiptExcerpt, recordedFailure } from './toolResultProjection.js';
+import { TOOL_DISPLAY_GUIDANCE } from './toolDisplay.js';
 
 const maintenance = new Set(['summary_for_user', 'checkpoint_context']);
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -162,6 +163,7 @@ export function recordedToolHandoffMessages(turn: CommittedTurn, handoff: Record
   const projected: ModelMessage[] = [];
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!;
+    if (message.role === 'developer' && message.name === TOOL_DISPLAY_GUIDANCE) continue;
     if (message.role !== 'assistant') { projected.push(message); continue; }
     if (!message.toolCalls.length) {
       if (finals.has(ids.get(message) ?? '')) projected.push(message);

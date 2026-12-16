@@ -4,7 +4,7 @@ export const agentApiPath = '/api/agent/v1';
 export type AgentEventRequest = { sessionId: string; turnId: string; afterSequence?: number };
 export type AgentEventFrame = { type: 'ready'; agentId: string } | { type: 'event'; event: RuntimeEvent }
   | { type: 'heartbeat' } | { type: 'end'; afterSequence: number | null } | { type: 'error'; error: string };
-export type AgentSendInput = { individuation?: IndividuationSettings; queueOnly?: boolean; sourceEnabled?: boolean; conversationStyle?: import('@cardbush/bush-product-agent', { with: { 'resolution-mode': 'import' } }).ConversationStyleSettings; visionEnabled?: boolean; supersession?: RuntimeSessionTurnRequest['supersession']; turnId?: string; files?: string[]; images?: string[]; goalObjective?: string; userMessageMetadata?: Record<string, unknown>; requestId: string; sessionId: string; text: string; modelId: string; permissionMode: RuntimePermissionMode; language: string; reasoningEffort?: ReasoningEffort | null; planEnabled?: boolean; disabledSkills?: string[]; subagentPermissionRouting?: 'user' | 'parent' };
+export type AgentSendInput = { individuation?: IndividuationSettings; queueOnly?: boolean; sourceEnabled?: boolean; conversationStyle?: import('@cardbush/bush-product-agent', { with: { 'resolution-mode': 'import' } }).ConversationStyleSettings; visionEnabled?: boolean; supersession?: RuntimeSessionTurnRequest['supersession']; turnId?: string; files?: string[]; images?: string[]; userMessageMetadata?: Record<string, unknown>; requestId: string; sessionId: string; text: string; modelId: string; permissionMode: RuntimePermissionMode; language: string; reasoningEffort?: ReasoningEffort | null; planEnabled?: boolean; disabledSkills?: string[]; subagentPermissionRouting?: 'user' | 'parent' };
 export type AgentProject = { id: string; name: string; path: string };
 export type AgentSessionItem = { sessionId: string; metadata?: Record<string, unknown>; updatedAt?: string };
 export type AgentJob = {
@@ -12,8 +12,6 @@ export type AgentJob = {
   botSourceRef?: string;
   id: string; sessionId: string; turnId: string; createdAt: string; startedAt?: string; completedAt?: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'stopped' | 'interrupted'; error?: string; input: AgentSendInput;
-  goalContinuation?: boolean;
-  goalSource?: { goalId: string; afterTurnId: string };
   manualRelease?: boolean;
   guidance?: { turnId: string; messageId: string; createdAt: string; applied?: boolean; mode?: 'append_context' | 'interrupt_and_continue' };
   delegation?: { parentSessionId: string; parentTurnId: string; permissionRouting?: 'user' | 'parent'; queue?: boolean; outputOnly?: true; worker?: import('@cardbush/bush-protocol', { with: { 'resolution-mode': 'import' } }).RemoteSubagentRequest['worker'] };

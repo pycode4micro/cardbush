@@ -1,3 +1,4 @@
+import { isArchivedSelfCheck } from '../chatMessages/transcript/messageFacts';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ChatMessage } from '../../types';
 
@@ -148,27 +149,9 @@ function historyPromptPreview(content: string) {
 }
 
 function isHistoryUserInstruction(message: ChatMessage) {
-  if (message.role !== 'user') return false;
+  if (message.role !== 'user' || isArchivedSelfCheck(message)) return false;
   const metadata = message.metadata ?? {};
-  if (
-    String(metadata.name ?? '').trim().toLowerCase() === 'turn_guidance' ||
-    metadata.turn_guidance === true ||
-    metadata.goal_auto_continuation === true ||
-    metadata.goalAutoContinuation === true
-  ) {
-    return false;
-  }
-  const runtime = metadata.runtime && typeof metadata.runtime === 'object'
-    ? metadata.runtime as Record<string, unknown>
-    : {};
-  const runtimeLabel = String(
-    metadata.runtime_user_label ??
-      metadata.runtimeUserLabel ??
-      runtime.user_label ??
-      runtime.userLabel ??
-      '',
-  ).trim().toLowerCase();
-  return runtimeLabel !== 'goal_self_check';
+  return metadata.turn_guidance !== true && String(metadata.name ?? '').trim().toLowerCase() !== 'turn_guidance';
 }
 
 function historyTurnSequence(message: ChatMessage) {

@@ -1,7 +1,6 @@
 import { uiText } from '../../i18n';
 import { useMemo, useState, type CSSProperties } from 'react';
 
-import type { ExperimentalGoal } from '../../backend/api';
 import type { AppLanguage, PendingInteraction, TaskPlanSnapshot } from '../../types';
 import {
   ShadowTemporaryChat,
@@ -11,7 +10,7 @@ import {
   Composer,
   type ThinkingNotice,
 } from '../composer';
-import { TurnRuntimeDetails, RuntimeTaskPlan } from '../chat/TurnRuntimeDetails';
+import { RuntimeTaskPlan } from '../chat/TurnRuntimeDetails';
 import { AssistantThinkingDetail, TurnChangeSummary } from '../chatMessages/AssistantThinkingProcessLine';
 import { reorderScopedQueue } from '../composer/queueOrdering';
 import { PermissionRequestCard } from '../interactions/PermissionRequestCard';
@@ -57,19 +56,6 @@ const taskPlanFixture: TaskPlanSnapshot = {
     { id: 'plan-2', step: '保留中间 assistant 与工具结果', status: 'in_progress' },
     { id: 'plan-3', step: '终轮后归档过程记录', status: 'pending' },
   ],
-};
-
-const goalFixture: ExperimentalGoal = {
-  protocol: 'bush.goal.v1',
-  goalId: 'pre-test-goal',
-  sessionId: 'pre-test-session',
-  objective: '修复 loop 过程覆盖并保持完整执行顺序',
-  status: 'active',
-  statusReason: '',
-  consumedTokens: 4200,
-  revision: 2,
-  createdAt: new Date().toISOString(),
-  updatedAt: new Date().toISOString(),
 };
 
 const permissionFixture: PendingInteraction = {
@@ -173,7 +159,7 @@ export function ComposerRuntimePreTest({ language }: { language: AppLanguage }) 
         <div className="composer-runtime-pre-test-copy">
           <small>{uiText(language)('composerRuntimePreTest.activeConversation')}</small>
           <h2>{uiText(language)('composerRuntimePreTest.runtimeProgressStaysInTheConversationFile')}</h2>
-          <p>{uiText(language)('composerRuntimePreTest.thinkingPlansAndGoalsStayWithThe')}</p>
+          <p>{uiText(language)('composerRuntimePreTest.thinkingAndPlans')}</p>
         </div>
         <div className="composer-runtime-pre-test-dock runtime-attached">
           {fixture === 'permission' ? (
@@ -190,20 +176,6 @@ export function ComposerRuntimePreTest({ language }: { language: AppLanguage }) 
             <>
               {(showThinking || showChanges) && <AssistantThinkingDetail language={language} model=""
                 notice={showThinking ? thinkingFixture : undefined} />}
-              <TurnRuntimeDetails
-                language={language}
-                running={fixture !== 'queue'}
-                goal={showProcessing ? goalFixture : null}
-                goalRounds={showProcessing ? [
-                  {
-                    goalId: goalFixture.goalId,
-                    sessionId: goalFixture.sessionId,
-                    decision: 'continue',
-                    status: 'active',
-                    reason: '仍需验证第二轮工具返回后的文本是否保留。',
-                  },
-                ] : []}
-              />
               {showProcessing && <RuntimeTaskPlan language={language} plan={taskPlanFixture} running />}
               {shadowOpen && (
                 <ShadowTemporaryChat
@@ -223,7 +195,6 @@ export function ComposerRuntimePreTest({ language }: { language: AppLanguage }) 
                 draft={shadowOpen ? shadowDraft : draft}
                 onDraftChange={shadowOpen ? setShadowDraft : setDraft}
                 sending={!shadowOpen}
-                goalAvailable
                 queuedMessageCount={showQueue ? queuedMessages.length : 0}
                 queuedMessagePreview={queuedMessages[0]?.text ?? ''}
                 queuedMessages={showQueue ? queuedMessages : []}

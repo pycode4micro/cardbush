@@ -62,7 +62,7 @@ export function AssetCategoryTree({t,categories,current,navigate}:{
 
 export function AssetCategoryBrowser(p:{
   t:Text; categories:AssetCategory[]; current:CategoryFilter; navigate:(id:CategoryFilter)=>void;
-  busy:boolean; organizing:boolean; toggleOrganizing:()=>void; count:number;
+  busy:boolean; organizing:boolean; toggleOrganizing:()=>void; count:number; hasItems:boolean;
   save:(name:string,parent:string|null,id?:string)=>Promise<boolean>; move:(id:string|null)=>Promise<boolean>;
 }) {
   const {t,current,categories} = p;
@@ -81,8 +81,12 @@ export function AssetCategoryBrowser(p:{
     setEdit(mode);
   };
   const destinationOptions = edit === 'edit' ? options.filter(opt=>!opt.trail.some(c=>c.id===current)) : options;
-  return <section className="asset-categories" aria-label={t('assets.categories')}>
-    <div className="asset-category-bar">
+  return <section className="asset-categories" aria-label={t('assets.categories')} onKeyDown={event=>{
+    if (event.key!=='Escape' || event.defaultPrevented || p.busy) return;
+    if (edit) setEdit(undefined);
+    else if (p.organizing) p.toggleOrganizing();
+  }}>
+    {!edit && !p.organizing && <div className="asset-category-bar">
       <nav className="asset-category-trail" aria-label={t('assets.categoryPath')}>
         <button type="button" aria-current={current === undefined ? 'location' : undefined} onClick={()=>p.navigate(undefined)}>
           <FolderOpen/>{t('assets.allCategories')}</button>
@@ -91,11 +95,11 @@ export function AssetCategoryBrowser(p:{
         {current === null && <span aria-current="location"><ChevronRight/>{t('assets.uncategorized')}</span>}
       </nav>
       <div className="asset-category-actions">
-        <button disabled={p.busy || current === null} onClick={()=>begin('new')} aria-label={t('assets.newCategory')} title={t('assets.newCategory')}><FolderPlus/></button>
+        {current!==null && <button disabled={p.busy} onClick={()=>begin('new')} aria-label={t('assets.newCategory')}><FolderPlus/>{t('assets.newCategory')}</button>}
         {node && <button disabled={p.busy} onClick={()=>begin('edit')} aria-label={t('assets.editCategory')} title={t('assets.editCategory')}><Pencil/></button>}
-        <button disabled={p.busy} aria-pressed={p.organizing} onClick={p.toggleOrganizing}><FolderInput/>{t('assets.organize')}</button>
+        {p.hasItems && <button disabled={p.busy} aria-pressed={p.organizing} onClick={()=>{setTarget(''); p.toggleOrganizing();}}><FolderInput/>{t('assets.organize')}</button>}
       </div>
-    </div>
+    </div>}
     {edit && <form className="asset-category-form" onSubmit={async e=>{
       e.preventDefault();
       if (await p.save(name,parent || null,edit === 'edit' ? node?.id : undefined)) setEdit(undefined);
@@ -103,14 +107,15 @@ export function AssetCategoryBrowser(p:{
       <label>{t('assets.categoryName')}<input autoFocus required maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label>
       <label>{t('assets.parentCategory')}<SettingsDropdown value={parent} label={t('assets.parentCategory')} align="start"
         options={[{value:'',label:t('assets.categoryRoot')},...destinationOptions]} onChange={setParent}/></label>
-      <button type="submit" disabled={p.busy || !name.trim()}>{t('assets.saveCategory')}</button>
+      <button type="submit" className="asset-primary" disabled={p.busy || !name.trim()}>{t('assets.saveCategory')}</button>
       <button type="button" disabled={p.busy} onClick={()=>setEdit(undefined)}>{t('assets.cancel')}</button>
     </form>}
     {p.organizing && <div className="asset-batch-actions">
-      <span>{t('assets.selectedCount',{count:p.count})}</span>
-      <SettingsDropdown label={t('assets.destinationCategory')} value={target} align="start"
+      <span role="status">{p.count ? t('assets.selectedCount',{count:p.count}) : t('assets.pickToMove')}</span>
+      {p.count>0 && <><SettingsDropdown label={t('assets.destinationCategory')} value={target} align="start"
         options={[{value:'',label:t('assets.uncategorized')},...options]} onChange={setTarget}/>
-      <button disabled={!p.count || p.busy} onClick={()=>p.move(target || null)}>{t('assets.moveSelected')}</button>
+      <button className="asset-primary" disabled={p.busy} onClick={()=>p.move(target || null)}>{t('assets.moveSelected')}</button></>}
+      <button type="button" disabled={p.busy} onClick={p.toggleOrganizing}>{t('assets.cancel')}</button>
     </div>}
   </section>;
 }

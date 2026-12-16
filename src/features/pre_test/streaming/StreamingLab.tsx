@@ -11,8 +11,8 @@ const panelDefaults: Omit<ComponentProps<typeof ChatPanel>, 'messages' | 'sendin
   language: 'zh', title: '本地事件回放', sidebarCollapsed: true, windowMaximized: false,
   inspectorOpen: false, onToggleInspector: noop, activeConversationId: replaySession,
   activeProjectDir: '', projectPathAliases: [], selectedProjectDir: '', availableProjects: [],
-  onWelcomeProjectChange: asyncNoop, activeGoal: null, goalAvailable: false,
-  goalCancelling: false, goalWaiting: false, changeReports: [], skills: [], disabledSkillNames: new Set(),
+  onWelcomeProjectChange: asyncNoop,
+  changeReports: [], skills: [], disabledSkillNames: new Set(),
   subagentObservabilityAvailable: false, shadowAvailable: false,
   shadowAccentColor: '#999999', shadowThemeVariables: {}, thinkingVisible: false, guidanceDeliveryMode: 'queue',
   loading: false, historyLoading: false, stopping: false, activeTurnId: replayTurn,
@@ -27,7 +27,7 @@ const panelDefaults: Omit<ComponentProps<typeof ChatPanel>, 'messages' | 'sendin
   onGuideMessage: asyncNoop, onRetryGuidance: asyncNoop, onGuideQueuedMessage: asyncNoop,
   onRemoveQueuedMessage: noop, onReorderQueuedMessage: noop, onRevertChangeReport: asyncNoop,
   onOpenChangeReview: noop, onReplyInteraction: asyncNoop, onCancelInteraction: asyncNoop,
-  onCancelGoal: asyncNoop, onCancel: asyncNoop, onClearError: noop, onClearNotice: noop,
+  onCancel: asyncNoop, onClearError: noop, onClearNotice: noop,
   draft: '', onDraftChange: noop,
 };
 const createRun = (scenario: string, histories: HistoryReplay[] = []) => {

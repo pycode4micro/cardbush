@@ -23,7 +23,7 @@ reference and differential-test oracle during migration.
 3. Implement one provider-independent Turn coordinator.
 4. Add tool admission, invocation lifecycle, native results, and workspace changes.
 5. Add context, Cache Chain, recovery, and persistence.
-6. Add Plan, Goal, Subagent, and Team behavior.
+6. Add Plan, Subagent, and Team behavior.
 7. Put the Runtime behind an Electron utility-process host and typed IPC.
 8. Switch production traffic only after historical replay and live A/B gates pass.
 
@@ -287,23 +287,17 @@ it does not wrap returns in a private ToolResult, create semantic facts, reinter
 MCP `isError`, or extract effects from output prose. Records are queryable through
 typed Runtime commands and persist under the Utility Process state root.
 
-## Plan and Goal fact checkpoint
+## Plan fact checkpoint
 
-Plan and Goal state now cross the same typed Runtime command boundary and use a
+Plan updates cross the typed Runtime command boundary and use a
 checksummed append-only Coordination journal. Updates use optimistic revisions,
-stable Session/Plan/Goal identities, and Runtime-assigned IDs for Plan nodes that
+stable Session/Plan identities, and Runtime-assigned IDs for Plan nodes that
 arrive without one. Removing a previously identified Plan node requires the
 caller to submit an explicit scope-change reason; Runtime records that declaration
 but does not interpret it.
 
-Goal status and reason are caller-declared facts. Runtime validates their schema,
-identity, and revision, then preserves them verbatim. It does not inspect user or
-assistant prose, Tool names, Plan-node combinations, or Tool returns to decide
-whether a Goal is complete. Goal continuation is implemented by the product caller
-as consecutive normal Session Turns built on these facts.
-
-The model-facing `update_task_plan` and `update_goal` registrations inject
-Session identity, stable Plan/Goal identity, and optimistic revision inside the
+The model-facing `update_task_plan` registration injects
+Session identity, stable Plan identity, and optimistic revision inside the
 Runtime. Models submit only their declared state. A typed Tool Catalog exposes the
 actual registered schemas to the product; React does not duplicate them and the
 Runtime does not discover them by parsing prompt text.
@@ -342,19 +336,6 @@ independent work left; repeated status polling is neither required nor encourage
 Child sessions use the same Session/Turn/Provider/Tool loop and durable stores as
 root sessions. Team configuration and peer discussion remain a separate
 product-owned checkpoint.
-
-## Goal continuation checkpoint
-
-The product Runtime Client now implements Goal continuation as consecutive normal
-Session Turns rather than one unbounded internal Loop. After each `turn_terminal`
-it reads the typed Goal fact. Only an explicit `active` declaration causes the
-caller-supplied continuation prompt to be appended as a new User message with new
-Runtime-owned request, Turn and message IDs. `complete`, `blocked`, `cancelled`, a
-non-completed Turn, or cancellation stops the runner mechanically. There is no
-elapsed-time, action-count, token-percentage or semantic completion classifier.
-
-Each Turn retains its own stream and durable commit, so interruption never hides
-the last completed Turn and the UI can display progress one Turn at a time.
 
 ## Workspace execution checkpoint
 
@@ -473,7 +454,7 @@ absolute path. The original source project was not modified by either run.
 
 The CardBush production path no longer connects to the Python service for Agent
 execution, Session history, Shadow conversations, workspace changes, context
-usage, Goal, Plan, Subagent, Team, permissions or provider
+usage, Plan, Subagent, Team, permissions or provider
 recovery. React uses one typed Runtime Client; Electron owns the Utility Process
 Runtime Host and typed Product Host commands. The removed HTTP/SSE payload
 parsers and backend settings are not retained as a compatibility layer.
@@ -487,7 +468,7 @@ arbitrary nested JSON. Bot/channel ownership is outside CardBush and may integra
 only as an independent MCP server.
 
 The complete product release gate passes after the cutover, including protocol,
-Runtime, provider, MCP, Electron IPC, Product Host, Goal, Shadow,
+Runtime, provider, MCP, Electron IPC, Product Host, Shadow,
 Subagent, Team, permission, recovery, typecheck, production build and packaged
 release-cleanup checks.
 

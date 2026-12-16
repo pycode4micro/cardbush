@@ -40,6 +40,8 @@ import { showUiError } from '../../shared/showUiError';
 import { normalizePermissionMode, permissionModeOptions } from '../../shared/permissionModes';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import { ComposerRuntimeRail } from './ComposerRuntimeRail';
+import type { RemoveQueuedMessage } from './queueOrdering';
+import { useQueueDeletionUndo } from './useQueueDeletionUndo';
 import {
   ArrowRight,
   ArrowUp,
@@ -73,7 +75,6 @@ import {
   Search,
   SlidersHorizontal,
   Square,
-  Target,
   UsersRound,
   X,
 } from 'lucide-react';
@@ -320,7 +321,6 @@ export function Composer({
   onToggleQueueLock,
   selectedModel,
   availableModels,
-  goalAvailable = false,
   teamAvailable = false,
   referencePlanAvailable,
   referencePlanMode,
@@ -381,7 +381,6 @@ export function Composer({
   onToggleQueueLock?: () => void;
   selectedModel: string;
   availableModels: ManagedModelConfig[];
-  goalAvailable?: boolean;
   teamAvailable?: boolean;
   referencePlanAvailable: boolean;
   referencePlanMode: ReferencePlanMode;
@@ -404,7 +403,7 @@ export function Composer({
   onQuickLoad?: (payload: QuickLoadPayload) => void;
   onEditQueuedMessage?: (item: ComposerQueuedMessage) => void;
   onGuideQueuedMessage?: (queuedId: string) => Promise<void>;
-  onRemoveQueuedMessage?: (queuedId: string) => void;
+  onRemoveQueuedMessage?: RemoveQueuedMessage;
   onReorderQueuedMessage?: (id: string, targetId: string) => void;
   onConfigureModels: () => void;
   onCreateConversation?: () => void;
@@ -462,6 +461,7 @@ export function Composer({
   const composerSurfaceRef = useRef<HTMLDivElement>(null);
   const voiceComposer = useVoiceComposer();
   const textareaRef = useRef<ComposerPromptInputHandle>(null);
+  const queueUndo = useQueueDeletionUndo(attachmentKey, draft, onRemoveQueuedMessage, textareaRef);
   const commandSelection = useRef<{ draft: string; caret: number } | null>(null);
   useLayoutEffect(() => {
     const selection = commandSelection.current;
@@ -543,9 +543,7 @@ export function Composer({
   }, [teamAvailable]);
 
 
-  const goalDraft = composerGoalDraftPresentation(draft);
-  const composerInputValue = goalDraft?.content ?? draft;
-  const multilineInput = useComposerMultiline(composerSurfaceRef, composerInputValue,
+  const multilineInput = useComposerMultiline(composerSurfaceRef, draft,
     voiceComposer.visible ? null : inputOnly ? 'input-only' : simple ? 'simple' : null);
   const hasContent =
     draft.trim().length > 0 ||
@@ -921,19 +919,19 @@ export function Composer({
     const anchorElement = anchor instanceof Element ? anchor : anchor?.parentElement;
     const candidate = target instanceof Element && target.closest('[data-composer-input]') && !anchorElement?.closest('td, th')
       ? clipboardTableSource(event.clipboardData) : undefined;
-    const selection = textareaRef.current?.getSelectionRange() ?? { start: composerInputValue.length, end: composerInputValue.length };
-    const table = candidate && !pastingIntoCode(composerInputValue, selection.start, selection.end) ? candidate : undefined;
+    const selection = textareaRef.current?.getSelectionRange() ?? { start: draft.length, end: draft.length };
+    const table = candidate && !pastingIntoCode(draft, selection.start, selection.end) ? candidate : undefined;
     const files = [...event.clipboardData.files];
     if (files.length && (!table || files.some(file => !file.type.startsWith('image/')))) return;
     const text = table ?? event.clipboardData.getData('text/plain');
-    const insertion = table ? separatePastedTable(table, composerInputValue, selection.start, selection.end) : text;
-    const summary = pastedTextSummary(insertion, { value: composerInputValue, ...selection });
+    const insertion = table ? separatePastedTable(table, draft, selection.start, selection.end) : text;
+    const summary = pastedTextSummary(insertion, { value: draft, ...selection });
     if (!summary.attach) {
       if (table !== undefined) {
         event.preventDefault(); event.stopPropagation();
         if (!textareaRef.current?.insertTable(insertion, selection.start, selection.end)) {
-          const next = composerInputValue.slice(0, selection.start) + insertion + composerInputValue.slice(selection.end);
-          onDraftChange(goalDraft ? `/goal ${next}` : next);
+          const next = draft.slice(0, selection.start) + insertion + draft.slice(selection.end);
+          onDraftChange(next);
           focusComposer(selection.start + insertion.length);
         }
       }
@@ -1109,15 +1107,6 @@ export function Composer({
           searchText: uiText(language)('composer.model_switch_model'),
         },
         {
-          id: '/goal',
-          title: uiText(language)('turnRuntimeDetails.goal'),
-          subtitle:
-            uiText(language)('composer.insertTheCommandToCreateOrManage'),
-          icon: <Target size={16} />,
-          value: '/goal ',
-          searchText: uiText(language)('composer.goal_goal'),
-        },
-        {
           id: '/skill',
           title: uiText(language)('composer.skills'),
           subtitle:
@@ -1156,10 +1145,9 @@ export function Composer({
           icon: <PluginGlyph plugin={plugin} />, value: `/${command.id} `,
           searchText: [command.id, command.description, plugin?.name].filter(Boolean).join(' ') };
       }));
-      return commands.filter(command => (goalAvailable || command.id !== '/goal') && (teamAvailable || command.id !== delegationCommand));
+      return commands.filter(command => (teamAvailable || command.id !== delegationCommand));
     },
     [
-      goalAvailable,
       styleAvailable,
       teamAvailable,
       delegationCommand,
@@ -1498,8 +1486,9 @@ export function Composer({
       {previewImage && (
         <ImagePreviewDialog
           image={previewImage}
-          images={imageAttachments.map(image => ({ src: image.previewUrl, path: image.path, name: image.name }))}
-          initialScope="attachments"
+          gallerySource={{ kind: 'attachments', images: imageAttachments.map(image => ({
+            src: image.previewUrl, path: image.path, name: image.name,
+          })) }}
           language={language}
           onClose={() => setPreviewImage(null)}
         />
@@ -1509,7 +1498,7 @@ export function Composer({
         queuedMessagePreview={queuedMessagePreview} queuedMessages={queuedMessages}
         queueLocked={queueLocked} queueLockPending={queueLockPending} onToggleQueueLock={onToggleQueueLock}
         guidingQueuedId={guidingQueuedId} onGuideQueuedMessage={runtimeReady && !stopping && onGuideQueuedMessage ? guideQueuedMessage : undefined}
-        onEditQueuedMessage={onEditQueuedMessage} onRemoveQueuedMessage={onRemoveQueuedMessage}
+        onEditQueuedMessage={onEditQueuedMessage} onRemoveQueuedMessage={queueUndo.remove}
         onReorderQueuedMessage={onReorderQueuedMessage} />
       <div
         ref={composerSurfaceRef}
@@ -1537,23 +1526,6 @@ export function Composer({
             <span>{uiText(language)('composer.filesFoldersAndImagesAreSupported')}</span>
           </div>, dropTargetRef.current,
         )}
-        {goalDraft && (
-          <div className="composer-command-mode goal" role="status">
-            <Target size={15} />
-            <strong>{uiText(language)('turnRuntimeDetails.goal')}</strong>
-            <button
-              type="button"
-              aria-label={uiText(language)('composer.exitGoalMode')}
-              title={uiText(language)('composer.exitGoalMode')}
-              onClick={() => {
-                onDraftChange(goalDraft.content);
-                focusComposer(goalDraft.content.length);
-              }}
-            >
-              <X size={12} />
-            </button>
-          </div>
-        )}
         <ComposerPromptInput
           readOnly={inputReadOnly || (submissionPending && !optimisticSubmission)}
           richReferences={host ? 'applications' : true}
@@ -1563,23 +1535,17 @@ export function Composer({
           pluginCommands={pluginCommands}
           language={language}
           autoFocus={autoFocus}
-          value={composerInputValue}
+          value={draft}
           onChange={(next, caret) => {
-            if (goalDraft) {
-              onDraftChange(`/goal${next ? ` ${next}` : ' '}`);
-              setCommandState(null);
-              return;
-            }
             onDraftChange(next);
             updateCommandFromTextarea(next, caret);
           }}
           onSelectionChange={(caret) => {
-            if (!goalDraft) {
-              updateCommandFromTextarea(draft, caret);
-            }
+            updateCommandFromTextarea(draft, caret);
           }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (queueUndo.handleKeyDown(event)) return;
             if (prediction && (event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
               event.preventDefault();
               event.stopPropagation();
@@ -1598,16 +1564,6 @@ export function Composer({
               event.preventDefault();
               event.stopPropagation();
               void sendImmediate();
-              return;
-            }
-            if (
-              goalDraft &&
-              event.key === 'Backspace' &&
-              goalDraft.content.length === 0
-            ) {
-              event.preventDefault();
-              onDraftChange('');
-              setCommandState(null);
               return;
             }
             if (commandState) {
@@ -1913,16 +1869,6 @@ export function detectComposerCommand(
     start,
     end: safeCaret,
     query: slashMatch[2] ?? '',
-  };
-}
-
-export function composerGoalDraftPresentation(value: string) {
-  const match = value.match(/^\/goal[ \t]+([\s\S]*)$/i);
-  if (!match) {
-    return null;
-  }
-  return {
-    content: match[1],
   };
 }
 

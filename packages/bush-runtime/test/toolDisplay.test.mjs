@@ -1,16 +1,160 @@
-import { registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
+import { nativeToolSchemaIsCurrent, registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RuntimeToolLoop, ToolRegistry, ToolExecutionStore, InMemoryRuntimeEventLog, registerMcpDiscovery, synchronizeMcpDiscovery } from '../dist/index.js';
 import { modelToolDefinitions } from '../dist/mcpToolDiscovery.js';
-import { withToolDisplayTitle, toolCallDisplay } from '../dist/toolDisplay.js';
-import { toolExecutionRecordSchema, toolExecutionSummarySchema } from '../../bush-protocol/dist/index.js';
+import { withToolDisplayTitle, toolCallDisplay, toolCallPresentation, stripToolDisplayTitle } from '../dist/toolDisplay.js';
+import { registerWorkspaceFileTools } from '../dist/workspaceFileTools.js';
+import { registerWorkspaceTerminalTools } from '../dist/workspaceTerminalTools.js';
+import { isInternalSessionMessage, toolExecutionRecordSchema, toolExecutionSummarySchema } from '../../bush-protocol/dist/index.js';
 
 const identity = { requestId: 'r', sessionId: 's', turnId: 't' };
 const manifest = { effect_kind: 'observation', operation: 'fixture', risk: 'low', owner: 'fixture', dispatch_scope: 'turn', mutating: false };
 const call = (id, name, input) => ({ protocol: 'bush.tool_call.v1', id, name, argumentsText: JSON.stringify(input) });
 const definition = { name: 'read_fixture', description: 'Read fixture', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false } };
 const strictInput = input => { assert.deepEqual(Object.keys(input), ['path']); return input; };
+
+test('a frozen host title at the end of an extension schema survives an upgrade but native schema drift still fails', () => {
+  const registry = new ToolRegistry().register({ registrationOwner: 'extension:fixture', definition, manifest,
+    decodeInput: strictInput, execute: () => ({}) });
+  const old = structuredClone(definition);
+  old.inputSchema.properties._display_title = { type: 'string',
+    description: 'Brief UI action purpose in the user’s current language. No status, reasoning, counters, secrets or success claims. Reuse for repeated checks; batches: outer call only, never third-party arguments.' };
+  old.inputSchema.required.push('_display_title');
+  const request = { ...identity, tools: registry.definitions(), metadata: { mcpModelToolSnapshot: {
+    identity: JSON.stringify([identity.sessionId, identity.turnId]), tools: [old] } } };
+  const prefix = JSON.stringify([old]);
+  assert.equal(nativeToolSchemaIsCurrent(registry, request, definition.name), true);
+  assert.equal(JSON.stringify(modelToolDefinitions(registry, request)), prefix);
+  assert.equal(JSON.stringify(request.metadata.mcpModelToolSnapshot.tools), prefix);
+  const title = old.inputSchema.properties._display_title;
+  old.inputSchema.properties._display_title = { type: 'string', description: 'Native document label' };
+  assert.equal(nativeToolSchemaIsCurrent(registry, request, definition.name), false);
+  old.inputSchema.properties._display_title = title;
+  old.inputSchema.properties.path.type = 'number';
+  assert.equal(nativeToolSchemaIsCurrent(registry, request, definition.name), false);
+  old.inputSchema.properties.path.type = 'string';
+  old.inputSchema.required.shift();
+  assert.equal(nativeToolSchemaIsCurrent(registry, request, definition.name), false);
+});
+
+test('native workspace decoding corrects only reserved top-level spellings and retains large patch bytes', () => {
+  const registry = new ToolRegistry(), options = { commandSandbox: {}, terminals: {} };
+  registerWorkspaceFileTools(registry, {}, options);
+  registerWorkspaceTerminalTools(registry, {}, options);
+  const patch = '*** Begin Patch\n*** Add File: fixture.txt\n+display_title: ' + 'x'.repeat(70719) + '\n*** End Patch';
+  const cases = [
+    ['apply_patch', { patch }, { title: 'Create fixture' }, 'Create fixture'],
+    ['apply_patch', { patch }, { title: 'ignored', display_title: 'second', _display_title: 'first' }, 'first'],
+    ['apply_patch', { patch }, { _display_title: '   ', display_title: 'second', title: 'last' }, 'second'],
+    ['write_file', { path: 'fixture.json', content: '{"title":"kept","display_title":"also kept"}' }, { display_title: 'Save data' }, 'Save data'],
+    ['terminal_exec', { command: 'echo title', yield_time_ms: 10 }, { display_title: 'Check output' }, 'Check output'],
+    ['read_file', { path: 'fixture.txt' }, { _display_title: '\u0000' }, undefined],
+  ];
+  for (const [name, args, fields, expected] of cases) {
+    const tool = registry.resolve(name), original = call('c', name, { ...args, ...fields });
+    const raw = original.argumentsText;
+    const result = toolCallPresentation(original, tool.definition, tool.displayTitleAliases);
+    assert.equal(result.display?.title, expected);
+    const input = stripToolDisplayTitle(JSON.parse((result.executionCall ?? original).argumentsText), tool.definition);
+    assert.deepEqual(input, args);
+    assert.deepEqual(tool.decodeInput(input), tool.decodeInput(args));
+    assert.equal(original.argumentsText, raw);
+  }
+  const decoder = registry.resolve('apply_patch').decodeInput;
+  assert.throws(() => decoder({ input: patch }), /"patch" field/);
+  assert.throws(() => decoder({ patch, input: patch }), /Unexpected apply_patch argument/);
+});
+
+test('a misspelled purpose is visible throughout execution but never granted to hooks, authorization or tools', async () => {
+  const registry = new ToolRegistry(), eventLog = new InMemoryRuntimeEventLog(), seen = [];
+  registry.register({ definition, manifest, displayTitleAliases: ['display_title'],
+    decodeInput: strictInput,
+    authorize: ({ input }) => { seen.push(input); return { kind: 'allow' }; },
+    execute: ({ input, toolCall }) => { seen.push(input, JSON.parse(toolCall.argumentsText)); return { saved: true }; },
+  });
+  const loop = new RuntimeToolLoop({ registry, eventLog, identity, hooks: {
+    before: ({ input }) => { seen.push(input); return { messages: [] }; },
+    after: ({ input }) => { seen.push(input); return { messages: [] }; },
+  } });
+  const raw = call('one', definition.name, { path: 'file', display_title: 'Read file' });
+  const copy = structuredClone(raw);
+  const result = await loop.execute([raw], { round: 1, assistantMessageId: 'a' });
+  assert.deepEqual(raw, copy);
+  assert.deepEqual(seen, Array(5).fill({ path: 'file' }));
+  assert.deepEqual(JSON.parse(result.messages[0].content), { saved: true });
+  for (const e of eventLog.replay('s', 't').filter(e => e.kind.startsWith('tool_'))) assert.equal(e.payload.display.title, 'Read file');
+});
+
+test('parallel omissions get one internal reminder per tool per turn, including after recovery', async () => {
+  const registry = new ToolRegistry();
+  for (const name of ['a', 'b']) registry.register({ definition: { ...definition, name }, manifest,
+    parallelSafe: true, displayTitleAliases: ['display_title'], decodeInput: strictInput, execute: () => ({ ok: true }) });
+  const request = { ...identity, tools: registry.definitions(), metadata: {} };
+  modelToolDefinitions(registry, request);
+  const makeLoop = resumedMessages => new RuntimeToolLoop({ registry, eventLog: new InMemoryRuntimeEventLog(), identity, resumedMessages });
+  const run = (loop, round, calls) => loop.execute(calls, { request, round, assistantMessageId: 'a' + round, contextMessages: [] });
+  const loop = makeLoop();
+  const calls = [call('1', 'a', { path: 'file' }), call('2', 'a', { path: 'file', _display_title: ' ' }),
+    call('3', 'b', { path: 'file', display_title: 'Load file' })];
+  const first = await run(loop, 1, calls);
+  assert.deepEqual(first.messages.map(m => m.role), ['tool', 'tool', 'tool', 'developer', 'developer']);
+  assert.deepEqual(first.messages.slice(0, 3).map(m => [m.toolCallId, JSON.parse(m.content)]), calls.map(c => [c.id, { ok: true }]));
+  for (const message of first.messages.slice(3)) {
+    assert.equal(message.name, 'tool_display_guidance');
+    assert.equal(message.fallbackRole, 'user');
+    assert.ok(isInternalSessionMessage({ message }));
+    assert.match(message.content, /_display_title.*must begin with "_display_title".*Do not repeat/);
+  }
+  assert.equal((await run(loop, 2, [call('4', 'a', { path: 'file' })])).messages.length, 1);
+  assert.equal((await run(makeLoop(first.messages), 3, [call('5', 'b', { path: 'file' })])).messages.length, 1);
+  assert.equal((await run(makeLoop(), 1, [call('6', 'a', { path: 'file' })])).messages.length, 2);
+  request.metadata.mcpModelToolSnapshot.tools = registry.definitions();
+  assert.equal((await run(makeLoop(), 1, calls)).messages.length, 3, 'respect a frozen declaration without a title requirement');
+});
+
+test('aliases do not consume business fields on MCP, extension, open, composite or colliding native schemas', async () => {
+  const business = { path: 'file', display_title: 'business label', title: 'book', nested: { _display_title: 'raw' } };
+  for (const variant of [
+    { mcpHook: { server: 'fixture', tool: 'read', call: async () => ({}) } },
+    { registrationOwner: 'extension:fixture' },
+    { schema: { additionalProperties: true } },
+    { schema: { anyOf: [{ required: ['title'] }] } },
+    { schema: { properties: { title: { type: 'string' }, display_title: { type: 'string' } } } },
+    { displayTitleAliases: undefined },
+  ]) {
+    const { schema, ...overrides } = variant;
+    const registry = new ToolRegistry(), inputs = [];
+    registry.register({ definition: { ...definition, name: 'apply_patch', inputSchema: { ...definition.inputSchema, ...schema } },
+      manifest, displayTitleAliases: ['display_title', 'title'], ...overrides,
+      decodeInput: input => input, execute: ({ input }) => { inputs.push(input); return {}; } });
+    const eventLog = new InMemoryRuntimeEventLog();
+    const loop = new RuntimeToolLoop({ registry, identity, eventLog });
+    const result = await loop.execute([call('c', 'apply_patch', business)], { round: 1, assistantMessageId: 'a' });
+    assert.deepEqual(inputs, [business]);
+    assert.equal(eventLog.replay('s', 't')[0].payload.display, undefined);
+    assert.equal(result.messages.length, 1);
+  }
+});
+
+test('a gateway preserves nested business arguments even when the direct target opts into corrections', async () => {
+  const registry = new ToolRegistry(), eventLog = new InMemoryRuntimeEventLog(), received = [];
+  const args = { path: 'notes', title: 'document', display_title: 'nested', data: { _display_title: 'raw' } };
+  registry.register({ definition, manifest, displayTitleAliases: ['display_title', 'title'],
+    decodeInput: input => input, execute: ({ input }) => { received.push(input); return { ok: true }; } });
+  registry.register({ definition: { ...definition, name: 'gateway', inputSchema: { type: 'object',
+    properties: { arguments: { type: 'object' } }, additionalProperties: false } }, manifest,
+    decodeInput: input => input, forwardToolCall: ({ input }) => ({ name: definition.name, input: input.arguments }),
+    execute: () => assert.fail('execution must reach the forwarded handler') });
+  const request = { ...identity, metadata: {}, tools: registry.definitions() };
+  modelToolDefinitions(registry, request);
+  const result = await new RuntimeToolLoop({ registry, eventLog, identity }).execute([
+    call('outer', 'gateway', { arguments: args, _display_title: 'Open the note' }),
+  ], { round: 1, assistantMessageId: 'first', request, contextMessages: [] });
+  assert.deepEqual(received, [args]);
+  assert.equal(result.messages.length, 1);
+  assert.equal(eventLog.replay('s', 't').at(-1).payload.display.title, 'Open the note');
+});
 
 test('model requires one text title while native schemas stay immutable and frozen across rounds', () => {
   const registry = new ToolRegistry();
@@ -20,7 +164,8 @@ test('model requires one text title while native schemas stay immutable and froz
   const first = modelToolDefinitions(registry, request);
   assert.equal(first[0].inputSchema.properties._display_title.type, 'string');
   assert.equal(first[0].inputSchema.properties._display_title.properties, undefined);
-  assert.deepEqual(first[0].inputSchema.required, ['path', '_display_title']);
+  assert.deepEqual(first[0].inputSchema.required, ['_display_title', 'path']);
+  assert.deepEqual(Object.keys(first[0].inputSchema.properties), ['_display_title', 'path']);
   assert.deepEqual(registry.definitions(), original, 'native schemas must stay untouched');
   assert.deepEqual(request.tools, original);
   assert.deepEqual(first.map(withToolDisplayTitle), first);

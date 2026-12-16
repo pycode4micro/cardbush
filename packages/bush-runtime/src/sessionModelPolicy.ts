@@ -4,6 +4,12 @@ import {
   type SessionModelContract,
 } from '@cardbush/bush-protocol';
 
+// Only the current turn can identify a retired self-check. Independent jobs can carry old metadata or history.
+export function isRetiredContinuation(inputs: RuntimeSessionTurnRequest['inputMessages']): boolean {
+  return Array.isArray(inputs) && inputs.some(entry =>
+    entry?.message?.role === 'user' && entry.message.name === 'goal_continuation');
+}
+
 export function systemPolicyIdentity(value: unknown): { id: string; version: string } | undefined {
   if (!value || typeof value !== 'object') return;
   const policy = value as Record<string, unknown>;

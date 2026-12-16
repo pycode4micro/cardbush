@@ -10,11 +10,6 @@
     "sha256": "a753c06e8f370b5200616e6731279263ecf5501c4b96a7c20803b3172f6bd3b9"
   },
   {
-    "name": "goal-continuation-prompt",
-    "slots": [],
-    "sha256": "a5d81c95624644d686cf21de11c97cba23c434794b9922f07c00fa48bc81dc82"
-  },
-  {
     "name": "conversation-style-instructions",
     "slots": [],
     "sha256": "5f5caa43f85970dad2083f70ee11bc878d29da4de7e4403c9708e391be193061"

@@ -1,9 +1,11 @@
-import type { ToolCall, ToolDefinition, ToolDisplay } from '@cardbush/bush-protocol';
+import type { ModelMessage, ToolCall, ToolDefinition, ToolDisplay } from '@cardbush/bush-protocol';
 import { normalizeToolDisplay } from '@cardbush/bush-protocol';
 export { normalizeToolDisplayTitle } from '@cardbush/bush-protocol';
 
 // Host presentation metadata. Never forward this field to a tool or MCP server.
 export const TOOL_DISPLAY_TITLE = '_display_title';
+export type DisplayTitleAlias = 'display_title' | 'title';
+export const TOOL_DISPLAY_GUIDANCE = 'tool_display_guidance';
 const hostLabeledTools = new Set(['checkpoint_context', 'summary_for_user', 'await']);
 
 function acceptsDisplayTitle(definition: ToolDefinition): boolean {
@@ -19,26 +21,58 @@ function acceptsDisplayTitle(definition: ToolDefinition): boolean {
 export function withToolDisplayTitle(definition: ToolDefinition): ToolDefinition {
   if (!acceptsDisplayTitle(definition)) return definition;
   return { ...definition, inputSchema: { ...definition.inputSchema, properties: {
-    ...(definition.inputSchema.properties as Record<string, unknown> | undefined),
     [TOOL_DISPLAY_TITLE]: {
       type: 'string',
-      description: 'Brief UI action purpose in the user’s current language. No status, reasoning, counters, secrets or success claims. Reuse for repeated checks; batches: outer call only, never third-party arguments.',
+      description: 'Write _display_title first. State the purpose of this action briefly in the user’s current language. No status, reasoning, counters, secrets or success claims. Reuse for repeated checks; batches: outer call only, never third-party arguments.',
     },
-  }, required: [...(Array.isArray(definition.inputSchema.required) ? definition.inputSchema.required : []), TOOL_DISPLAY_TITLE] } };
+    ...(definition.inputSchema.properties as Record<string, unknown> | undefined),
+  }, required: [TOOL_DISPLAY_TITLE, ...(Array.isArray(definition.inputSchema.required) ? definition.inputSchema.required : [])] } };
+}
+
+/** Only explicitly opted-in, closed native schemas can reserve a misspelling. */
+export function safeDisplayTitleAliases(definition: ToolDefinition, aliases?: readonly DisplayTitleAlias[]) {
+  const schema = definition.inputSchema;
+  if (!aliases || !acceptsDisplayTitle(definition) || schema.additionalProperties !== false) return undefined;
+  return aliases.filter(key => (key === 'display_title' || key === 'title') && !Object.hasOwn(schema.properties ?? {}, key) &&
+    !(Array.isArray(schema.required) && schema.required.includes(key)));
+}
+
+/** Only direct model calls reach this boundary. Preserve the raw assistant
+ * call and never reinterpret arguments of a forwarded or nested invocation. */
+export function toolCallPresentation(call: ToolCall, definition?: ToolDefinition, aliases?: readonly DisplayTitleAlias[]):
+  { display?: ToolDisplay; missing?: boolean; executionCall?: ToolCall } {
+  if (!definition || !acceptsDisplayTitle(definition)) return {};
+  try {
+    const value = JSON.parse(call.argumentsText);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    let display = normalizeToolDisplay(value[TOOL_DISPLAY_TITLE]);
+    const missing = !display;
+    let changed = false;
+    for (const key of aliases ?? []) {
+      if (!Object.hasOwn(value, key)) continue;
+      display ??= normalizeToolDisplay(value[key]);
+      delete value[key];
+      changed = true;
+    }
+    return { display, missing, ...(changed ? { executionCall: { ...call, argumentsText: JSON.stringify(value) } } : {}) };
+  } catch { return {}; }
 }
 
 export function toolCallDisplay(call: ToolCall, definition?: ToolDefinition): ToolDisplay | undefined {
-  if (!definition || !acceptsDisplayTitle(definition)) return undefined;
-  try {
-    const value = JSON.parse(call.argumentsText);
-    return normalizeToolDisplay(value?.[TOOL_DISPLAY_TITLE]);
-  } catch { return undefined; }
+  return toolCallPresentation(call, definition).display;
 }
 
 export function stripToolDisplayTitle(input: unknown, definition: ToolDefinition): unknown {
   // The host can ignore a stale display title on a tool with its own UI label.
-  if (!acceptsDisplayTitle(definition) && !hostLabeledTools.has(definition.name)) return input;
+  if (!acceptsDisplayTitle(definition) && (!hostLabeledTools.has(definition.name) ||
+      Object.hasOwn(definition.inputSchema.properties ?? {}, TOOL_DISPLAY_TITLE))) return input;
   return withoutToolDisplayTitle(input);
+}
+
+/** A sidecar after all receipts preserves native JSON, call pairing and provider replay. */
+export function displayTitleGuidance(tool: string): ModelMessage {
+  return { role: 'developer', name: TOOL_DISPLAY_GUIDANCE, fallbackRole: 'user',
+    content: `Missing or invalid _display_title on ${tool}. Every new ${tool} call this turn must begin with "_display_title" before the other arguments. Give a brief purpose in the user's language. Do not repeat a call to add it.` };
 }
 
 /** Normalize only the decoded input; preserve raw calls and provider replay in

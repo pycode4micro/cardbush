@@ -84,11 +84,11 @@ try {
         export function useCardbushChat(models,available,options,backend){const [messages,setMessages]=useState([]);const [model,setModel]=useState('test-model'),[permission,setPermission]=useState('ask_for_approval');window.creationControls={model,permission};const [conversation,setConversation]=useState(()=>options.initialPreparedConversation||fixtureConversations[options.activeConversationId]||{id:options.activeConversationId,title:'创作',preview:'',updatedAt:''});const current=useRef(conversation);current.current=conversation;return {
           activeMessages:messages,activeTurnId:'',loading:false,messagesLoading:false,sending:false,stopping:false,skills:[],activeConversation:conversation,
           selectedModel:model,setSelectedModel:setModel,permissionMode:permission,subagentPermissionRouting:'inherit',referencePlanMode:'off',reasoningLevel:'default',
-          queuedMessageCount:0,queuedMessages:[],queuedMessagePreview:'',pendingInteraction:null,activeGoal:null,goalAvailable:false,
+          queuedMessageCount:0,queuedMessages:[],queuedMessagePreview:'',pendingInteraction:null,
           error:null,notice:null,clearError:noop,clearNotice:noop,refreshActiveSession:asyncNoop,setPermissionMode:value=>{(window.permissionChanges??=[]).push(value);setPermission(value);},setSubagentPermissionRouting:noop,setReferencePlanMode:noop,setReasoningLevel:noop,
           cancelSending:noop,retryFailedUserMessage:asyncNoop,regenerateAssistantMessage:asyncNoop,editUserMessageAndRegenerate:asyncNoop,
           sendTurnGuidance:asyncNoop,retryTurnGuidance:asyncNoop,sendQueuedMessageAsGuidance:asyncNoop,removeQueuedMessage:noop,reorderQueuedMessage:noop,
-          replyToInteraction:asyncNoop,cancelPendingInteraction:noop,cancelActiveGoal:noop,toggleQueueLock:noop,
+          replyToInteraction:asyncNoop,cancelPendingInteraction:noop,toggleQueueLock:noop,
           sendMessage:async(text,...args)=>{if(current.current.metadata?.ui_draft){const value=await backend.createConversation({sessionId:current.current.id,title:current.current.title,projectDir:current.current.projectDir});current.current=value;setConversation(value);}window.creationSubmitted=text;const prompt=readUserPrompt(text);args[5]?.();setMessages([{id:'writing-user',role:'user',content:prompt.text,metadata:promptContextMetadata(prompt),createdAt:new Date().toISOString(),conversationId:options.activeConversationId},{id:'writing-reply',role:'assistant',content:'已更新文档，可以在左侧继续编辑。',status:'completed',createdAt:new Date().toISOString(),conversationId:options.activeConversationId}]);}
         };}`;
     },

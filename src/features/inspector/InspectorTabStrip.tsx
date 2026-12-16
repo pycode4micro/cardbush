@@ -4,25 +4,25 @@ import { Children, type CSSProperties, type ReactNode, type Ref } from 'react';
 import type { AppLanguage } from '../../types';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 
-type ReturnTarget = { title?: string; onClick(): void };
+export type InspectorViewAction = { kind: 'split' | 'back'; onClick(): void };
 
-export function InspectorReturn({ language, returnTo }: { language: AppLanguage; returnTo: ReturnTarget }) {
+export function InspectorViewButton({ language, action }: { language: AppLanguage; action: InspectorViewAction }) {
   const t = uiText(language);
-  const label = returnTo.title ? t('conversationWorkSummary.return', { name: returnTo.title }) : t('windowFrame.back');
-  return <div className="right-inspector-tab conversation-return-tab">
-    <button type="button" className="right-inspector-tab-select" onClick={returnTo.onClick} aria-label={label} title={label}>
+  const label = action.kind === 'split' ? t('inspectorTabStrip.splitView') : t('windowFrame.back');
+  return <div className="right-inspector-tab inspector-view-action">
+    <button type="button" className="right-inspector-tab-select" onClick={action.onClick} aria-label={label} title={label}>
       <Minimize aria-hidden="true"/>
     </button>
   </div>;
 }
 
-export function InspectorTabStrip({ language, stripRef, onNewTab, returnTo, children }: {
-  returnTo?: ReturnTarget;
+export function InspectorTabStrip({ language, stripRef, onNewTab, viewAction, children }: {
+  viewAction?: InspectorViewAction;
   language: AppLanguage; stripRef?: Ref<HTMLDivElement>; onNewTab: () => void; children: ReactNode;
 }) {
   const shortcuts = useKeyboardShortcuts();
   return <div className="right-inspector-tab-strip">
-    {returnTo && <InspectorReturn language={language} returnTo={returnTo}/>}
+    {viewAction && <InspectorViewButton language={language} action={viewAction}/>}
     <div className="right-inspector-tabs" ref={stripRef} role="tablist" style={{ '--inspector-tab-count': Children.count(children) } as CSSProperties}
       aria-label={uiText(language)('inspectorTabStrip.openInspectorTabs')}>{children}</div>
     <button type="button" className="right-inspector-new-tab" onClick={onNewTab}

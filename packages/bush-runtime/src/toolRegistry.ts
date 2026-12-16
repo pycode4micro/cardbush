@@ -17,6 +17,7 @@ import {
 } from "@cardbush/bush-protocol";
 import type { ToolNameScope } from './toolReferenceNames.js';
 import type { ToolDefinitionProjector } from './toolPresentation.js';
+import { safeDisplayTitleAliases, type DisplayTitleAlias } from './toolDisplay.js';
 import type { ToolResourceScheduler } from './toolResourceScheduler.js';
 import { presetAllows, hasPresetRoute } from './registeredAgentPresets.js';
 
@@ -82,6 +83,8 @@ export interface ToolHandlerContext<TInput = unknown>
 }
 
 export interface ToolRegistration<TInput = unknown> {
+  /** Host-only spelling corrections for direct workspace calls. Never part of the model schema. */
+  displayTitleAliases?: readonly DisplayTitleAlias[];
   /** Old declarations remain callable in already bound conversations. */
   supersededBy?: string;
   /** New-catalog presentation only. Frozen declarations are never passed here. */
@@ -304,6 +307,8 @@ export class ToolRegistry {
 
 function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): AnyToolRegistration {
   return {
+    displayTitleAliases: candidate.registrationOwner || candidate.mcpHook || candidate.mcpApp || candidate.forwardToolCall
+      ? undefined : safeDisplayTitleAliases(candidate.definition, candidate.displayTitleAliases),
     supersededBy: candidate.supersededBy,
     projectModelDefinition: candidate.projectModelDefinition,
     childDispatchRecovery: candidate.childDispatchRecovery,

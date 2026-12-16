@@ -14,6 +14,7 @@ import {
   LIST_RUNTIME_TURN_TOOL_EXECUTIONS_COMMAND,
 } from "@cardbush/bush-protocol";
 import { InMemoryRuntimeHost, ToolRegistry } from "../dist/index.js";
+import { modelReplayMessageHash } from '../dist/modelReplay.js';
 
 const toolDefinition = {
   name: "fixture_tool",
@@ -65,6 +66,47 @@ test("executes a registered tool and continues the same Turn to a final model re
   assert.equal(provider.requests[1].messages.at(-2).role, "assistant");
   assert.equal(provider.requests[1].messages.at(-1).role, "tool");
   assert.match(provider.requests[1].messages.at(-1).content, /fixture-result/);
+});
+
+test('a corrected title only affects execution metadata, preserving provider replay and the entire cache prefix', async () => {
+  const raw = '{ "value": "fixture", "display_title": "Check fixture" }';
+  const first = toolRound({ argumentsText: raw });
+  const replay = { format: 'opaque', model: 'fixture-model', data: { signedArguments: raw },
+    messageHash: modelReplayMessageHash({ content: '', toolCalls: [{ id: 'call_fixture', name: 'fixture_tool', argumentsText: raw }] }) };
+  first[2].providerReplay = structuredClone(replay);
+  const second = toolRound();
+  second[0].providerResponseId = 'resp_second';
+  second[1].toolCallId = 'call_second';
+  const provider = providerWithRounds([first, second, answerRound('done')]);
+  const inputs = [];
+  const registry = new ToolRegistry().register({
+    definition: toolDefinition, manifest, displayTitleAliases: ['display_title'], decodeInput: input => input,
+    execute: ({ input }) => { inputs.push(input); return { value: 'fixture-result' }; },
+  });
+  const host = createHost(provider, registry);
+  const end = await host.runModelTurn(request());
+  assert.equal(end.payload.status, 'completed');
+  assert.deepEqual(inputs, [{ value: 'fixture' }, { value: 'fixture' }]);
+  assert.equal(provider.requests.length, 3);
+  const [before, after, final] = provider.requests;
+  assert.deepEqual(after.messages.map(m => m.role), ['user', 'assistant', 'tool', 'developer']);
+  assert.equal(after.messages[1].toolCalls[0].argumentsText, raw);
+  assert.deepEqual(after.messages[1].providerReplay, replay);
+  assert.equal(after.messages[3].name, 'tool_display_guidance');
+  assert.equal(after.providerState.inputMessageOffset, 2);
+  assert.equal(final.providerState.inputMessageOffset, after.messages.length + 1);
+  assert.equal(final.messages.filter(m => m.name === 'tool_display_guidance').length, 1);
+  for (const [prior, next] of [[before, after], [after, final]]) {
+    assert.equal(JSON.stringify(next.tools), JSON.stringify(prior.tools));
+    assert.deepEqual(next.messages.slice(0, prior.messages.length), prior.messages);
+  }
+  const events = host.events('session_tools', 'turn_tools');
+  assert.equal(events.find(e => e.kind === 'tool_returned').payload.display.title, 'Check fixture');
+  assert.equal(events.filter(e => e.kind === 'cache_chain_observed').length, 3);
+  for (const e of events.filter(e => e.kind === 'cache_chain_observed')) {
+    assert.equal(e.payload.frozenPrefixBreak, false);
+    assert.equal(e.payload.parametersChanged, false);
+  }
 });
 
 test("cancels one active Tool without stopping the Turn", async () => {

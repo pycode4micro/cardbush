@@ -17,6 +17,7 @@ import {
   numericOrderValue,
   normalizeLoopContent,
   createAssistantTranscriptGroupKey,
+  isArchivedSelfCheck,
   isTurnGuidanceMessage,
   turnTranscriptKey,
 } from './messageFacts';
@@ -42,9 +43,6 @@ import {
 import {
   hydrateAssistantTurnTiming,
 } from '../assistantTurnTiming';
-import {
-  isGoalSelfCheckMessage,
-} from '../../../shared/goalState';
 
 // Admission adds the durable messageId to the optimistic row. Later snapshots
 // use that id as their own id. Carry the mounted row across that handoff using
@@ -587,7 +585,7 @@ export function normalizeChatMessagesForDisplay(messages: ChatMessage[]) {
     }));
   const visibleMessages = timedMessages.filter(
     (message) =>
-      !isGoalSelfCheckMessage(message) && !isBackendSupersededMessage(message),
+      !isArchivedSelfCheck(message) && !isBackendSupersededMessage(message),
   );
   const hasIntermediateSegments = hasIntermediateAssistantSegments(visibleMessages);
   if (isStableVisibleTranscript(visibleMessages) && !hasIntermediateSegments) {
@@ -602,17 +600,6 @@ export function normalizeChatMessagesForDisplay(messages: ChatMessage[]) {
   ));
   normalizedChatMessageDisplayCache.set(messages, normalized);
   return normalized;
-}
-
-export function mergePolledMessagesPreservingLocalState(
-  existing: ChatMessage[],
-  loaded: ChatMessage[],
-) {
-  if (loaded.length === 0) {
-    return existing;
-  }
-  const hydrated = mergeLoadedMessagesPreservingLocalState(existing, loaded);
-  return collapseLoopTranscriptMessages([...existing, ...hydrated]);
 }
 
 /**

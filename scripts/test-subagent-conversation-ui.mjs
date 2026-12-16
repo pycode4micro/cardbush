@@ -40,9 +40,9 @@ const stream=async request=>{const {sessionId,turnId}=request; window.calls.push
 const base={
   fetchConversations:async()=>[],fetchSessionMessages:load,fetchMessages:async id=>(await load(id)).messages,
   fetchSessionWorkspaceChanges:async()=>[],fetchSessionContextWindowUsage:async id=>({sessionId:id}),
-  fetchExperimentalGoals:async()=>[],fetchGoalRuntimeStatus:async()=>({enabled:false}),fetchPendingInteraction:async()=>null,
+  fetchPendingInteraction:async()=>null,
   onRuntimeInteractionsChanged:()=>()=>{},fetchSkills:async()=>[],fetchSkillDetail:async()=>null,
-  fetchTeamFlow:async()=>null,updateExperimentalGoal:async()=>{},replyInteraction:async()=>{},cancelInteraction:async()=>{},
+  fetchTeamFlow:async()=>null,replyInteraction:async()=>{},cancelInteraction:async()=>{},
   updateConversation:async input=>conversation(input.sessionId),
   streamTurnEvents:stream,
   streamChat:async request=>{window.calls.push({kind:'send',sessionId:request.sessionId,text:request.userInput,sourceEnabled:request.sourceEnabled,model:request.model,modelConfigId:request.modelConfig?.id});

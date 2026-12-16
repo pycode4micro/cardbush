@@ -7,7 +7,6 @@ import { openFileContextMenu } from '../../shared/fileContextMenu';
 import { localImageUnavailable, recoverLocalImage, retryLocalImage } from '../../shared/localImageRecovery';
 import type { AppLanguage, ChatToolArtifact } from '../../types';
 import { ImagePreviewDialog } from '../chatMessages/ImagePreviewDialog';
-import { ImageGalleryContext } from '../chatMessages/ImageGalleryContext';
 import { toolGalleryImage, type ImagePreviewSource } from '../chatMessages/imageGallery';
 import { ConversationHostContext } from '../conversationHost';
 import { useConversationFileSource } from '../conversationFileSource';
@@ -23,7 +22,6 @@ export function ToolImageArtifactViewer({
 }) {
   const images = (artifacts ?? []).filter((artifact) => artifact.type === 'image');
   const host = useContext(ConversationHostContext);
-  const gallery = useContext(ImageGalleryContext);
   const [loadingPath, setLoadingPath] = useState('');
   const [preview, setPreview] = useState<ImagePreviewSource | null>(null);
   const [failedPaths, setFailedPaths] = useState<Set<string>>(() => new Set());
@@ -114,8 +112,7 @@ export function ToolImageArtifactViewer({
       {preview && (
         <ImagePreviewDialog
           image={preview}
-          images={images.map(toolGalleryImage)}
-          initialScope={gallery ? 'session' : 'attachments'}
+          gallerySource={{ kind: 'tool', images: images.map(toolGalleryImage) }}
           language={language}
           onClose={() => setPreview(null)}
         />

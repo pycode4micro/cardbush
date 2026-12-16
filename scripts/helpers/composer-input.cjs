@@ -32,7 +32,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       const range = document.createRange(); range.selectNodeContents(node);
       const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
     };
-    updateChat({ language: 'zh', sending: false, stopping: false, activeTurnId: '', goalAvailable: true, draft: '',
+    updateChat({ language: 'zh', sending: false, stopping: false, activeTurnId: '', draft: '',
       skills: [inputSkill, ...Array.from({ length: 16 }, (_, i) => ({ name: 'fixture-skill-' + i, description: 'Skill ' + i, path: 'D:/skills/fixture-' + i + '/SKILL.md' }))],
       availableModels: [{ id: 'fixture', modelName: 'fixture', provider: 'fixture', enabled: true }], selectedModel: 'fixture',
       onDraftChange: draft => updateChat({ draft }), onSend: async text => { inputSent.push(text); updateChat({ draft: '' }); } });

@@ -58,14 +58,14 @@ assert.equal(
     /streamBuffer\.flushToolBoundary\(animateFinal \? route : undefined\);[\s\S]{0,300}?streamBuffer\.reset\(route,/g,
   ) ?? []).length,
   3,
-  'foreground, control, and Goal streams must preserve process boundaries without exposing the final route before terminal',
+  'foreground, control, and background streams must preserve process boundaries without exposing the final route before terminal',
 );
 assert.equal(
   (hookSource.match(
     /onAssistantSegmentCompleted: \(content, chunk\) => \{[\s\S]{0,100}?streamBuffer\.completeSegment\(content, chunk\)/g,
   ) ?? []).length,
   3,
-  'foreground, control, and Goal streams must commit loop text from the canonical segment-completed fact',
+  'foreground, control, and background streams must commit loop text from the canonical segment-completed fact',
 );
 assert.doesNotMatch(hookSource, /onToolExecution: \(execution\) => \{[\s\S]{0,100}?streamBuffer\.releaseToolBoundary\(\)\.then/,
   'tool lifecycle updates must apply in event order without waiting for reveal animation');

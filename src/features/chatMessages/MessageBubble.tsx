@@ -23,7 +23,6 @@ import {
   Presentation,
   RefreshCw,
   ShieldCheck,
-  Target,
   ThumbsDown,
   ThumbsUp,
   WrapText,
@@ -170,48 +169,6 @@ function userMessageDeliveryState(message: ChatMessage): UserMessageDeliveryStat
   }
   const delivery = String(metadata.message_delivery ?? '').trim().toLowerCase();
   return delivery === 'pending' || delivery === 'failed' ? delivery : null;
-}
-
-function userGoalCommandPresentation(
-  message: ChatMessage,
-  text: string,
-  language: AppLanguage,
-  currentGoalObjective = '',
-) {
-  const match = text.match(/^\/goal(?:[ \t]+([\s\S]*))?$/i);
-  if (match) {
-    return {
-      label: uiText(language)('turnRuntimeDetails.goal'),
-      content: (match[1] ?? '').trim(),
-      commandToken: '/goal',
-    };
-  }
-  const matchesCurrentGoal = Boolean(
-    currentGoalObjective.trim() &&
-    normalizeGoalObjective(text) === normalizeGoalObjective(currentGoalObjective),
-  );
-  if (!messageHasGoalContext(message) && !matchesCurrentGoal) {
-    return null;
-  }
-  return {
-    label: uiText(language)('turnRuntimeDetails.goal'),
-    content: text,
-    commandToken: '',
-  };
-}
-
-function normalizeGoalObjective(value: string) {
-  return value.trim().replace(/\s+/g, ' ');
-}
-
-function messageHasGoalContext(message: ChatMessage) {
-  const metadata = message.metadata ?? {};
-  const goal = metadata.experimental_goal ?? metadata.experimentalGoal;
-  return (
-    Boolean(goal && typeof goal === 'object' && !Array.isArray(goal)) ||
-    metadata.goal_auto_continuation === true ||
-    metadata.goalAutoContinuation === true
-  );
 }
 
 function assistantTimeoutPresentation(
@@ -761,7 +718,6 @@ function MessageBubbleView({
   selectedModel = '',
   readOnlyActions = false,
   canRevertWorkspace = true,
-  goalObjective = '',
   onRegenerate,
   onEditUserMessage,
   onRetryMessage = async () => undefined,
@@ -781,7 +737,6 @@ function MessageBubbleView({
   readOnlyActions?: boolean;
   guidanceAvailable?: boolean;
   canRevertWorkspace?: boolean;
-  goalObjective?: string;
   onRegenerate: (message: ChatMessage) => Promise<void>;
   onEditUserMessage: (message: ChatMessage, content: string) => Promise<void>;
   onRetryMessage?: (message: ChatMessage) => Promise<void>;
@@ -849,10 +804,6 @@ function MessageBubbleView({
     audioPaths,
     contentParts.audioPaths,
   );
-  const goalCommand =
-    message.role === 'user'
-      ? userGoalCommandPresentation(message, text, language, goalObjective)
-      : null;
   const visibleAttachments = legacyGoalCommandText
     ? (message.attachments ?? []).filter(
         (attachment) => !isGoalCommandAttachmentPath(attachment.path ?? ''),
@@ -1067,7 +1018,7 @@ function MessageBubbleView({
     return (
       <div className="message-row user">
         {attachments}
-        {Boolean(text || goalCommand || messageTeamId || message.metadata?.subagent_author || message.metadata?.automationReminder || messageDelivery === 'failed') && <UserTextBubble className="user-bubble">
+        {Boolean(text || messageTeamId || message.metadata?.subagent_author || message.metadata?.automationReminder || messageDelivery === 'failed') && <UserTextBubble className="user-bubble">
           {Boolean(message.metadata?.subagent_author) && <div className="subagent-message-author">
             {message.metadata?.subagent_author === 'parent' ? (uiText(language)('messageBubble.parentAgent')) : (uiText(language)('quickContextRail.you'))}
           </div>}
@@ -1076,19 +1027,9 @@ function MessageBubbleView({
               <PromptReferenceLink reference={{ kind: 'team', id: messageTeamId, title: messageTeamName || messageTeamId }} />
             </div>
           )}
-          {goalCommand && (
-            <div className={`user-command-heading goal${goalCommand.content ? ' has-content' : ''}`}>
-              <Target size={14} />
-              <strong>{goalCommand.label}</strong>
-              {goalCommand.commandToken && (
-                <span className="user-command-token">{goalCommand.commandToken}</span>
-              )}
-            </div>
-          )}
-          {(goalCommand?.content ?? text) && (
+          {text && (
             <UserMessageDisclosure key={`${host?.id ?? ''}:${message.renderKey ?? message.id}`} language={language}>
-              {goalCommand ? <MarkdownContent content={goalCommand.content} language={language}/>
-                : <UserMessageContent content={text} language={language}/>}
+              <UserMessageContent content={text} language={language}/>
             </UserMessageDisclosure>
           )}
           <AutomationReminderCard value={message.metadata?.automationReminder} language={language} ResultContent={MarkdownContent}/>
@@ -2977,7 +2918,6 @@ function sameMessageBubbleProps(
     previous.readOnlyActions !== next.readOnlyActions ||
     previous.guidanceAvailable !== next.guidanceAvailable ||
     previous.canRevertWorkspace !== next.canRevertWorkspace ||
-    previous.goalObjective !== next.goalObjective ||
     previous.onRegenerate !== next.onRegenerate ||
     previous.onEditUserMessage !== next.onEditUserMessage ||
     previous.onRetryMessage !== next.onRetryMessage ||

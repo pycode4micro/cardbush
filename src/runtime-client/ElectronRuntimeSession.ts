@@ -22,12 +22,6 @@ import {
 } from '@cardbush/bush-runtime-electron';
 
 import { ProtocolRuntimeClient } from './ProtocolRuntimeClient';
-import {
-  GoalContinuationRunner,
-  type GoalContinuationResult,
-  type GoalContinuationRunInput,
-  type GoalContinuationTurnResult,
-} from './GoalContinuationRunner';
 import type { RuntimeTerminalView } from './RuntimeTurnProjection';
 import { RuntimeTurnStore } from './RuntimeTurnStore';
 import { settleRuntimeTurn } from './settleRuntimeTurn';
@@ -59,7 +53,6 @@ export class ElectronRuntimeSession {
   readonly client: ElectronProtocolRuntimeClient;
   readonly store: RuntimeTurnStore;
   #operationController?: AbortController;
-  #goalController?: AbortController;
   readonly #createId: (kind?: string) => string;
 
   constructor(
@@ -96,36 +89,6 @@ export class ElectronRuntimeSession {
       (operationSignal) => this.client.runSessionTurn(request, operationSignal),
       signal,
     );
-  }
-
-  async runGoal(
-    input: GoalContinuationRunInput,
-    options: {
-      onTurnCompleted?: (result: GoalContinuationTurnResult) => void | Promise<void>;
-    } = {},
-  ): Promise<GoalContinuationResult> {
-    if (this.#goalController) throw new Error('An Electron Runtime Goal is already active.');
-    const controller = new AbortController();
-    this.#goalController = controller;
-    const runner = new GoalContinuationRunner({
-      client: this.client,
-      runTurn: async (request, signal) => {
-        const result = await this.runSessionTurn(request, signal);
-        if (!result.commandTerminal) {
-          throw result.commandError ?? new Error('Goal Turn returned no terminal command fact.');
-        }
-        return result.commandTerminal;
-      },
-      createId: (kind) => this.#createId(kind),
-    });
-    try {
-      return await runner.run(input, {
-        signal: controller.signal,
-        onTurnCompleted: options.onTurnCompleted,
-      });
-    } finally {
-      if (this.#goalController === controller) this.#goalController = undefined;
-    }
   }
 
   async #runCommand(
@@ -183,7 +146,6 @@ export class ElectronRuntimeSession {
   }
 
   stop() {
-    this.#goalController?.abort();
     this.#operationController?.abort();
   }
 

@@ -31,7 +31,7 @@ export function QueuedPromptPreview({ text, language }: { text: string; language
         onClick={() => setPreview(content.images[1])}>{t('queue.moreImages', { count: content.images.length - 1 })}</button>}
     </div>}
     <p className="runtime-queue-prompt" title={content.label}>{content.label}</p>
-    {preview && <ImagePreviewDialog image={preview} images={content.images} initialScope="attachments"
+    {preview && <ImagePreviewDialog image={preview} gallerySource={{ kind: 'attachments', images: content.images }}
       language={language} onClose={() => setPreview(null)} />}
   </div>;
 }

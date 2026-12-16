@@ -153,7 +153,7 @@ app.whenReady().then(async () => {
             settings ? h('div', { style:{padding:32} }, '通过视图菜单切换玻璃 / 纯色与浅色 / 深色。') :
             h(views.WelcomeComposer, null, h(views.Composer, { language:'zh', draft, onDraftChange:setDraft, sending:false, stopping:false, guidanceDeliveryMode:'immediate', cancelEnabled:false,
               queuedMessageCount:0, queuedMessagePreview:'', queuedMessages:[], selectedModel:'preview', availableModels:[{id:'preview',provider:'preview',modelName:'CardBush 预览'}],
-              goalAvailable:false, referencePlanAvailable:false, referencePlanMode:'off', permissionMode:'full-access', subagentPermissionRouting:'inherit', reasoningLevelAvailable:false, reasoningLevel:'medium', reasoningLevels:[],
+              referencePlanAvailable:false, referencePlanMode:'off', permissionMode:'full-access', subagentPermissionRouting:'inherit', reasoningLevelAvailable:false, reasoningLevel:'medium', reasoningLevels:[],
               selectedProjectDir:'', availableProjects:[], skills:[], disabledSkillNames:new Set(), onProjectChange:async()=>{}, onToggleSkill:noop, onModelChange:noop, onReferencePlanModeChange:noop,
               onPermissionModeChange:noop, onSubagentPermissionRoutingChange:noop, onReasoningLevelChange:noop, onConfigureModels:noop, onEditQueuedMessage:noop, onGuideQueuedMessage:async()=>{},
               onRemoveQueuedMessage:noop, onSend:async()=>{}, onCancel:async()=>{} }))))));

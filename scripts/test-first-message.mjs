@@ -49,7 +49,7 @@ function fixture(scope) {
     modelConfigFor: () => ({}), selectedModelName: () => 'fixture', normalizeDisabledToolNames: () => [],
     resolveConversationSource: () => true,
     streamChat: async request => { streams.push(request); await completion.promise; },
-    loadTeamFlow: async () => null, beginHistoryRead: () => ({}), fetchMessages: async () => [], refreshGoal: async () => null,
+    loadTeamFlow: async () => null, beginHistoryRead: () => ({}), fetchMessages: async () => [],
     markSessionAttention() {}, markTurnAttention: async () => {}, reloadConversations: async () => {}, truncateText: text => text,
     isPendingInteractionConflictError: () => false,
     markOptimisticChatRequestFailed: (all, id, userId, assistantId) => ({ ...all, [id]: all[id].filter(message => message.id !== assistantId)

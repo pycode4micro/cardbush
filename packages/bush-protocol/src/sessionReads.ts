@@ -57,7 +57,7 @@ export const sessionHistoryPageSchema = z.object({
 export type SessionHistoryPage = z.infer<typeof sessionHistoryPageSchema>;
 
 const internalUserNames = new Set(['runtime_context', 'tool_image_observation', 'task_plan_continuation', 'empty_stop_recovery', 'subagent_result']);
-const internalDeveloperNames = new Set(['output_limit_continuation', 'context_pressure', 'context_compaction_correction']);
+const internalDeveloperNames = new Set(['output_limit_continuation', 'context_pressure', 'context_compaction_correction', 'tool_display_guidance']);
 export function isInternalSessionMessage(entry: Pick<SessionMessage, 'message'>): boolean {
   const message = entry.message;
   return message.role === 'developer' ? !!message.name && internalDeveloperNames.has(message.name)

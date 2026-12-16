@@ -117,7 +117,6 @@ export function CreationConversation({ sessionId, root, language, visible, befor
         activeConversationId={sessionId} activeProjectDir={workspaceRoot || undefined} projectPathAliases={[]} selectedProjectDir={conversationProjectDir(chat.activeConversation)} availableProjects={[]} onWelcomeProjectChange={async () => {}}
         messages={chat.activeMessages} changeReports={reports} activeTurnId={chat.activeTurnId} loading={chat.loading || chat.messagesLoading} historyLoading={chat.messagesLoading} historyPages={chat.historyPages} sending={chat.sending} stopping={chat.stopping}
         subagentObservabilityAvailable={false} thinkingVisible guidanceDeliveryMode="queue"
-        activeGoal={chat.activeGoal} goalAvailable={chat.goalAvailable} goalCancelling={chat.activeGoalCancelling} goalWaiting={chat.activeGoalWaiting}
         shadowAvailable={false} shadowAccentColor="" shadowThemeVariables={{}}
         queueLocked={chat.queueLocked} queueLockPending={chat.queueLockPending} onToggleQueueLock={chat.toggleQueueLock}
         queuedMessageCount={chat.queuedMessageCount} queuedMessagePreview={chat.queuedMessagePreview} queuedMessages={chat.queuedMessages}
@@ -132,7 +131,7 @@ export function CreationConversation({ sessionId, root, language, visible, befor
         onSend={send} submissionPending={pending} onCancel={chat.cancelSending} onRefreshActiveSession={chat.refreshActiveSession} onCreateConversation={none}
         onRetryMessage={chat.retryFailedUserMessage} onRegenerate={chat.regenerateAssistantMessage} onEditUserMessage={chat.editUserMessageAndRegenerate}
         onGuideMessage={chat.sendTurnGuidance} onRetryGuidance={chat.retryTurnGuidance} onGuideQueuedMessage={chat.sendQueuedMessageAsGuidance} onRemoveQueuedMessage={chat.removeQueuedMessage} onReorderQueuedMessage={chat.reorderQueuedMessage}
-        onRevertChangeReport={revert} onOpenChangeReview={(path = '', turnId) => onOpenChangeReview ? onOpenChangeReview(sessionId, path, turnId) : setReview({ path, turnId })} onReplyInteraction={chat.replyToInteraction} onCancelInteraction={chat.cancelPendingInteraction} onCancelGoal={chat.cancelActiveGoal}/>
+        onRevertChangeReport={revert} onOpenChangeReview={(path = '', turnId) => onOpenChangeReview ? onOpenChangeReview(sessionId, path, turnId) : setReview({ path, turnId })} onReplyInteraction={chat.replyToInteraction} onCancelInteraction={chat.cancelPendingInteraction}/>
       </ComposerPortalContext.Provider>
     </section>
       {review && <ConversationChangeDialog language={language} conversation={chat.activeConversation ?? { id: sessionId, title: '', preview: '', updatedAt: '' }} reports={reports} turns={recentReviewTurns(chat.activeMessages)}

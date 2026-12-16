@@ -97,63 +97,8 @@ try {
     'turn_terminal',
   );
 
-  const goalTurns = [];
-  let goalRead = 0;
-  const goalRunner = new runtimeClientModule.GoalContinuationRunner({
-    client: {
-      async createGoal(input) {
-        return goalState(input, 'active', 1);
-      },
-      async getGoal(sessionId) {
-        goalRead += 1;
-        return goalState(
-          { goalId: 'goal_1', sessionId, objective: 'finish' },
-          goalRead === 1 ? 'active' : 'complete',
-          goalRead + 1,
-        );
-      },
-    },
-    async runTurn(request) {
-      goalTurns.push(request);
-      return terminalEvent(request, 'completed');
-    },
-    createId: sequentialGoalId(),
-  });
-  const goalResult = await goalRunner.run({
-    goalId: 'goal_1',
-    objective: 'finish',
-    initialTurn: sessionTurnRequest(),
-    continuationPrompt: 'Check the objective; continue if it is not complete.',
-  });
-  assert.equal(goalResult.goal.status, 'complete');
-  assert.equal(goalResult.turns.length, 2);
-  assert.equal(goalTurns[0].metadata.goalManagement, true);
-  assert.equal(goalTurns[1].inputMessages[0].message.visibility, 'internal');
-  assert.equal(goalTurns[1].inputMessages[0].message.name, 'goal_continuation');
-  assert.equal(goalTurns[1].metadata.goalContinuation.goalId, goalResult.goal.goalId);
-  assert.equal(goalTurns[1].metadata.goalContinuation.afterTurnId, goalTurns[0].turnId);
-  assert.equal(
-    goalTurns[1].inputMessages[0].message.content,
-    'Check the objective; continue if it is not complete.',
-  );
-  assert.notEqual(goalTurns[0].turnId, goalTurns[1].turnId);
-
-  let waitingTurns = 0;
-  const waitingRunner = new runtimeClientModule.GoalContinuationRunner({
-    client: {
-      async createGoal(input) { return goalState(input, 'active', 1); },
-      async getGoal(sessionId) { return goalState({ goalId: 'goal_waiting', sessionId, objective: 'finish' }, 'active', 1); },
-    },
-    async runTurn(request) {
-      assert.equal(++waitingTurns, 1, 'an external dependency must not trigger another automatic turn');
-      const event = terminalEvent(request, 'completed');
-      event.payload.reason = 'task_plan_waiting';
-      return event;
-    },
-  });
-  const handoff = await waitingRunner.run({ goalId: 'goal_waiting', objective: 'finish', initialTurn: sessionTurnRequest(), continuationPrompt: 'Continue.' });
-  assert.equal(handoff.goal.status, 'active', 'a handoff preserves the unfinished goal');
-  assert.equal(handoff.turns.length, 1);
+  for (const name of ['getGoal', 'createGoal', 'updateGoal']) assert.equal(typedSessionClient[name], undefined);
+  assert.equal(runtimeClientModule.GoalContinuationRunner, undefined);
 
   const projection = new runtimeClientModule.RuntimeTurnProjection();
   const eventKinds = [];
@@ -728,43 +673,4 @@ function sessionTurnRequest() {
     }],
     tools: [],
   };
-}
-
-function goalState(input, status, revision) {
-  return {
-    protocol: 'bush.goal.v1',
-    goalId: input.goalId,
-    sessionId: input.sessionId,
-    objective: input.objective,
-    status,
-    statusReason: '',
-    consumedTokens: 0,
-    revision,
-    createdAt: '2026-08-29T00:00:00.000Z',
-    updatedAt: '2026-08-29T00:00:00.000Z',
-    ...(status === 'active' ? {} : { completedAt: '2026-08-29T00:00:00.000Z' }),
-  };
-}
-
-function terminalEvent(request, status) {
-  return {
-    protocol: 'bush.runtime_event.v1',
-    eventId: `event_${request.turnId}`,
-    sequence: 1,
-    requestId: request.requestId,
-    sessionId: request.sessionId,
-    turnId: request.turnId,
-    createdAt: '2026-08-29T00:00:00.000Z',
-    kind: 'turn_terminal',
-    payload: {
-      status,
-      reason: 'model_response_completed',
-      details: {},
-    },
-  };
-}
-
-function sequentialGoalId() {
-  let id = 0;
-  return (kind) => `${kind}_goal_${++id}`;
 }

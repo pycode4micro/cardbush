@@ -17,7 +17,6 @@ import { workerConnectionStatus } from './workerConnectionStatus.mjs';
 import { compactConversationTitle, readUserPrompt, remoteWorkerSchema, promptContextMetadata, collectTurnAttachments, MESSAGE_ATTACHMENT_LIMIT, RESOLVE_RUNTIME_FILE_RECEIPT_COMMAND, type RuntimeFileReceipt } from '@cardbush/bush-protocol';
 import { ModelImageStore } from '@cardbush/bush-runtime';
 import { sessionSummarySchema, sessionHistoryPageSchema } from '@cardbush/bush-protocol';
-import { goalContinuation, isGoalTool, type GoalState } from '@cardbush/bush-protocol';
 import { webToolAllowed, webToolDefinition } from '@cardbush/bush-runtime/web-policy';
 import { callWebRemoteAgent } from './agentWebRemoteAgents.mjs';
 import { AgentWebPolicy } from './agentWebPolicy.mjs';
@@ -37,7 +36,7 @@ import { z } from 'zod';
 import { runtimeSessionReadRequestSchema, networkProxySchema, capPermissionMode, permissionModeSchema, type RuntimePermissionMode } from '@cardbush/bush-protocol';
 import { PluginNetwork } from './pluginNetwork.mjs';
 import { createHeadlessProxySession } from './headlessProxySession.mjs';
-import { createProductAgentTurnRequest, GOAL_CONTINUATION_PROMPT } from '@cardbush/bush-product-agent';
+import { createProductAgentTurnRequest } from '@cardbush/bush-product-agent';
 import { DEFAULT_CHILD_AGENT_DISABLED_TOOLS, sessionSupersessionSchema, reasoningEffortSchema, decodeSessionSnapshot, type SessionSnapshot, type RuntimeEvent, type RuntimeProviderBindingRef, type ConversationExtractSource, type ToolDefinition } from '@cardbush/bush-protocol';
 import { AgentRuntimeHost, type AgentRuntimeDiagnosticSink } from './agentRuntimeHost.mjs';
 import { AgentDesktop } from './agentDesktop.mjs';
@@ -70,7 +69,7 @@ const sendSchema = z.object({
   sourceEnabled: z.boolean().optional(),
   individuation: individuationSettingsSchema.optional(),
   conversationStyle: z.object({ mode: z.enum(['natural', 'professional', 'concise', 'custom']), customTone: z.string().max(100_000) }).strict().optional(),
-  turnId: id.optional(), supersession: sessionSupersessionSchema.extend({ expectedRevision: z.number().int().nonnegative() }).optional(), files: z.array(z.string()).optional(), images: z.array(z.string()).optional(), goalObjective: z.string().trim().min(1).optional(),
+  turnId: id.optional(), supersession: sessionSupersessionSchema.extend({ expectedRevision: z.number().int().nonnegative() }).optional(), files: z.array(z.string()).optional(), images: z.array(z.string()).optional(),
   requestId: id, sessionId: id, text: z.string().trim().min(1).max(1_000_000), modelId: id,
   permissionMode: permissionModeSchema.default('ask_for_approval'),
   language: z.string().trim().min(1).max(64).refine(value => {
@@ -127,6 +126,8 @@ export class AgentService {
   #mutations: Promise<unknown> = Promise.resolve();
   #busy = new Map<string, AbortController>();
   #assigned = new Map<string, string>();
+  // Undo receipts are private to the deleting client and expire with this host.
+  #queueRemovals = new Map<string, string>();
   #waitingForHost = new Set<string>();
   #closing = false;
   readonly #mcpStartup = new AbortController();
@@ -325,6 +326,10 @@ export class AgentService {
         if (options.name?.trim()) next.name = options.name.trim();
         // A crash is not permission to repeat side effects. Queued work can resume;
         // interrupted turns remain inspectable through the Runtime recovery API.
+        // Never submit a retired self-check as a new human-authored message after restart.
+        for (const job of next.jobs) if (job.status === 'queued' && 'goalContinuation' in job && job.goalContinuation === true) {
+          job.status = 'stopped'; job.completedAt = new Date().toISOString();
+        }
         for (const job of next.jobs) if (job.status === 'running') {
           const terminal = terminals.get(job.id);
           if (terminal && terminal.payload.reason !== 'runtime_restart_interrupted') {
@@ -573,7 +578,7 @@ export class AgentService {
     if (!this.#toolsEnabled) {
       const allowed = ['info', 'sessions.list', 'sessions.get', 'sessions.page', 'sessions.create', 'sessions.rename', 'sessions.update', 'sessions.fork', 'sessions.delete', 'chat.send', 'chat.jobs', 'chat.stop', 'chat.events'];
       if (!allowed.includes(operation) && !(operation === 'product.command' && ['models.get', 'models.update'].includes(String(data.kind)))) throw new Error('Tools and host commands are disabled on this service.');
-      if (operation === 'chat.send' && (data.goalObjective || data.files || data.images || data.planEnabled || data.supersession ||
+      if (operation === 'chat.send' && (data.files || data.images || data.planEnabled || data.supersession ||
         collectTurnAttachments({ messageId: 'validation', attachments: (data.userMessageMetadata as Record<string, unknown> | undefined)?.attachments }).length)) throw new Error('Only text conversations are enabled on this service.');
       if (operation === 'sessions.create' && data.projectId) throw new Error('Project binding is disabled on this service.');
     }
@@ -584,7 +589,7 @@ export class AgentService {
       if (!allowed.includes(operation) && !safeProduct && !safeRuntime) throw new Error('Operation unavailable in restricted web mode.');
       if (operation === 'sessions.create' && data.projectId) throw new Error('Project binding is unavailable.');
       if (operation === 'chat.send') {
-        if (data.goalObjective || data.supersession || data.planEnabled) throw new Error('This capability is unavailable.');
+        if (data.supersession || data.planEnabled) throw new Error('This capability is unavailable.');
         const metadataPaths = collectTurnAttachments({ messageId: 'validation',
           attachments: (data.userMessageMetadata as Record<string, unknown> | undefined)?.attachments }).flatMap(item => item.path ? [item.path] : []);
         for (const path of new Set([...(Array.isArray(data.files) ? data.files : []), ...(Array.isArray(data.images) ? data.images : []), ...metadataPaths])) await this.#webFiles!.describe(String(path));
@@ -842,6 +847,23 @@ export class AgentService {
           return { locked: this.#state.sessions?.[value.sessionId]?.queueLocked === true, revision: this.#state.revision,
             jobs: this.#state.jobs.filter(job => job.sessionId === value.sessionId).map(publicJob) };
         }
+        if (data.action === 'restore') {
+          const value = z.object({ action: z.literal('restore'), sessionId: id, id, undoToken: id }).strict().parse(data);
+          if (this.#queueRemovals.get(value.id) !== value.undoToken ||
+              !await this.#command('runtime.get_session', { sessionId: value.sessionId })) throw Error('queue_restore_unavailable');
+          await this.#write(state => {
+            const job = state.jobs.find(item => item.id === value.id && item.sessionId === value.sessionId);
+            if (!job || job.status !== 'stopped' || job.startedAt || job.completedAt || job.guidance || job.delegation || job.botSourceRef) {
+              throw Error('queue_restore_unavailable');
+            }
+            // Removal leaves the original job in place. Resume it under the current lock.
+            job.status = 'queued';
+            delete job.manualRelease;
+          });
+          this.#queueRemovals.delete(value.id);
+          this.#pump();
+          return { accepted: true };
+        }
         const value = z.object({ action: z.enum(['remove', 'reorder', 'guide']), id, targetId: id.optional(), turnId: id.optional(),
           mode: z.enum(['append_context', 'interrupt_and_continue']).optional() }).strict().parse(data);
         const job = this.#state.jobs.find(item => item.id === value.id);
@@ -859,8 +881,19 @@ export class AgentService {
         if (job.status !== 'queued' || this.#assigned.get(job.sessionId) === job.id && (value.action === 'reorder' || !this.#waitingForHost.has(job.id))) throw new Error('This message has already started. Refresh before changing it.');
         if (job.guidance && value.action !== 'guide') throw new Error('Guidance delivery is pending. Retry delivery before changing this message.');
         if (value.action === 'remove') {
-          await this.#write(state => { state.jobs.find(item => item.id === job.id)!.status = 'stopped'; });
+          await this.#write(state => {
+            const current = state.jobs.find(item => item.id === job.id)!;
+            if (current.status !== 'queued' || current.guidance) throw Error('queue_remove_unavailable');
+            current.status = 'stopped';
+          });
           if (this.#assigned.get(job.sessionId) === job.id) this.#busy.get(job.sessionId)?.abort();
+          if (!job.delegation && !job.botSourceRef) {
+            const undoToken = randomUUID();
+            this.#queueRemovals.set(job.id, undoToken);
+            if (this.#queueRemovals.size > 256) this.#queueRemovals.delete(this.#queueRemovals.keys().next().value!);
+            this.#pump();
+            return { accepted: true, undoToken };
+          }
         } else if (value.action === 'reorder') {
           await this.#write(state => {
             const from = state.jobs.findIndex(item => item.id === job.id);
@@ -909,6 +942,7 @@ export class AgentService {
         const jobId = id.parse(data.id);
         const job = this.#state.jobs.find(item => item.id === jobId);
         if (!job) throw new Error('Unknown task.');
+        this.#queueRemovals.delete(jobId);
         if (this.#assigned.get(job.sessionId) === job.id) this.#busy.get(job.sessionId)?.abort();
         if (job.status === 'queued') await this.#write(state => { state.jobs.find(item => item.id === jobId)!.status = 'stopped'; });
         else if (job.status === 'running') { this.#busy.get(job.sessionId)?.abort(); await this.#command('runtime.stop_turn', { sessionId: job.sessionId, turnId: job.turnId }); }
@@ -1001,6 +1035,7 @@ export class AgentService {
     // still present; otherwise old queue entries can resurrect deleted history.
     const remaining = new Set((await this.#command('runtime.list_sessions', {}) as Array<{ sessionId: string }>).map(session => session.sessionId));
     const removed = (sessionId: string) => (!target || target === sessionId) && !remaining.has(sessionId);
+    for (const job of this.#state.jobs) if (removed(job.sessionId)) this.#queueRemovals.delete(job.id);
     await this.#write(state => {
       state.jobs = state.jobs.filter(job => !removed(job.sessionId));
       for (const sessionId of Object.keys(state.sessions ?? {})) if (removed(sessionId)) delete state.sessions![sessionId];
@@ -1040,7 +1075,7 @@ export class AgentService {
     if (this.#closing || this.#storageFailure) return;
     for (const job of this.#state.jobs) {
       if (job.status !== 'queued' || job.guidance || this.#busy.has(job.sessionId) ||
-          this.#state.sessions?.[job.sessionId]?.queueLocked && !job.manualRelease && !job.goalContinuation) continue;
+          this.#state.sessions?.[job.sessionId]?.queueLocked && !job.manualRelease) continue;
       const abort = new AbortController(); this.#busy.set(job.sessionId, abort);
       this.#assigned.set(job.sessionId, job.id);
       void this.#run(job.id, abort.signal).catch(error => {
@@ -1067,7 +1102,7 @@ export class AgentService {
     await this.#write(state => {
       const job = state.jobs.find(item => item.id === jobId)!;
       if (signal.aborted || job.guidance) return;
-      if (state.sessions?.[job.sessionId]?.queueLocked && !job.manualRelease && !job.goalContinuation) return;
+      if (state.sessions?.[job.sessionId]?.queueLocked && !job.manualRelease) return;
       if (job.status === 'queued') { job.status = 'running'; job.startedAt = new Date().toISOString(); }
     });
     const job = this.#state.jobs.find(item => item.id === jobId)!;
@@ -1082,24 +1117,13 @@ export class AgentService {
       const workspace = snapshot.metadata?.runtimeWorkspace as { workspaceDir?: string; sourceDir?: string } | undefined;
       const projectDir = typeof snapshot.metadata?.projectDir === 'string' ? snapshot.metadata.projectDir : undefined;
       const workspaceDir = workspace?.workspaceDir || workspace?.sourceDir || projectDir;
-      const goalManagement = this.#toolsEnabled && !this.#webRestricted && !job.delegation && !job.botSourceRef &&
-        job.sessionId !== PERSONAL_ASSISTANT_SESSION && catalog.some(tool => tool.name === 'update_goal');
-      if (job.input.goalObjective && !goalManagement) throw new Error(uiText()('goalRuntime.unavailable'));
-      if (job.input.goalObjective) await this.#command('runtime.create_goal', { goalId: `goal-${job.id}`, sessionId: job.sessionId, objective: job.input.goalObjective });
-      const activeGoal = job.goalContinuation ? await this.#command('runtime.get_goal', { sessionId: job.sessionId }) as GoalState | null : undefined;
-      if (job.goalContinuation && (!goalManagement || !job.goalSource || activeGoal?.status !== 'active' ||
-          activeGoal.goalId !== job.goalSource.goalId || activeGoal.continuationTurnId !== job.goalSource.afterTurnId)) {
-        await this.#write(state => { const current = state.jobs.find(item => item.id === jobId)!; current.status = 'stopped'; current.completedAt = new Date().toISOString(); });
-        return;
-      }
       let request = createProductAgentTurnRequest({
         requestId: job.id, sessionId: job.sessionId, turnId: job.turnId, messageId: `message-${job.id}`, createdAt: job.createdAt,
         userText: job.delegation ? withoutReportDeliveryPreface(job.input.text) : job.input.text,
-        userMessageName: job.goalContinuation ? 'goal_continuation' : job.input.goalObjective ? 'goal_request' : undefined,
         maxImageAttachments: this.#webRestricted ? MESSAGE_ATTACHMENT_LIMIT : undefined,
         sourceEnabled: job.input.sourceEnabled ?? (job.input.userMessageMetadata?.sourceEnabled !== false), individuation: job.input.individuation, conversationStyle: job.input.conversationStyle, files: job.input.files, images: job.input.images, visionEnabled: job.input.visionEnabled, userMessageMetadata: job.input.userMessageMetadata, uiLanguage: job.input.language, model: selected.model, providerBinding: selected.binding,
         maxContextTokens: selected.maxContextTokens, maxOutputTokens: selected.maxOutputTokens,
-        goalManagement, tools: catalog.filter(tool => goalManagement || !isGoalTool(tool.name)), projectDir, workspaceDir,
+        tools: catalog, projectDir, workspaceDir,
         instructionDocuments: await readAgentInstructionDocuments(this.instructions, projectDir ?? workspaceDir, workspaceDir),
       teamInstructions: this.#local
         ? 'This is CardBush CLI running locally as the current user. The workspace is the directory selected in this terminal. Determine desktop and browser capabilities from available tools and actual observations.'
@@ -1110,7 +1134,6 @@ export class AgentService {
         reasoningEffort: job.input.reasoningEffort === null ? undefined : job.input.reasoningEffort ?? selected.reasoningEffort, disabledSkills: job.input.disabledSkills, subagentPermissionRouting: job.input.subagentPermissionRouting ?? subagents.permissionRouting,
         sessionTitle: String(snapshot.metadata?.title ?? ''),
       });
-      if (job.goalContinuation) request.metadata.goalContinuation = job.goalSource;
       if (this.#webRestricted) {
         const roots = [join(this.root, 'workspaces'), join(this.root, 'plugins')];
         await Promise.all(roots.map(root => mkdir(root, { recursive: true })));
@@ -1152,22 +1175,6 @@ export class AgentService {
         current.status = result.payload.status === 'completed' ? 'completed' : result.payload.status === 'stopped' ? 'stopped' : 'failed';
         current.completedAt = new Date().toISOString(); if (current.status === 'failed') current.error = result.payload.reason;
       });
-      const goal = goalManagement ? await this.#command('runtime.get_goal', { sessionId: job.sessionId }) as GoalState | null : undefined;
-      const goalSource = goalContinuation(goal, { turnId: job.turnId, payload: result.payload });
-      if (!signal.aborted && goalSource) {
-        const requestId = randomUUID();
-        await this.#write(state => {
-          // A user's queued message is the next turn. That turn can schedule
-          // continuation afterward; never insert automatic work ahead of it.
-          if (signal.aborted || state.jobs.some(item => item.sessionId === job.sessionId && item.status === 'queued' && !item.guidance)) return;
-          state.jobs.push({
-            id: requestId, sessionId: job.sessionId, turnId: `turn-${randomUUID()}`, createdAt: new Date().toISOString(), status: 'queued', goalContinuation: true, goalSource,
-            ...(job.botSourceRef ? { botSourceRef: job.botSourceRef } : {}),
-            input: { ...job.input, requestId, text: GOAL_CONTINUATION_PROMPT, goalObjective: undefined, supersession: undefined, turnId: undefined, files: undefined, images: undefined,
-              userMessageMetadata: job.input.userMessageMetadata?.userTimeZone ? { userTimeZone: job.input.userMessageMetadata.userTimeZone } : undefined },
-          });
-        });
-      }
     } catch (error) {
       if (!signal.aborted && (error as { code?: string }).code === 'runtime_session_busy') {
         // A host wake may win the small gap between observation and admission.
@@ -1176,7 +1183,7 @@ export class AgentService {
         await delay(100);
         return;
       }
-      const stopped = signal.aborted || (error as { code?: string }).code === 'stale_goal_continuation';
+      const stopped = signal.aborted;
       await this.#write(state => { const current = state.jobs.find(item => item.id === jobId)!; current.status = stopped ? 'stopped' : 'failed'; current.completedAt = new Date().toISOString(); current.error = error instanceof Error ? error.message : String(error); });
     }
   }

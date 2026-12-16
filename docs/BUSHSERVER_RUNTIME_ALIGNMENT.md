@@ -84,7 +84,6 @@ terminal_stop
 parallel_tools
 inject_image_input
 update_task_plan
-update_goal
 schedule_task
 search_skills
 read_archived_tool_result

@@ -33,6 +33,52 @@ async function fixture(t) {
   return {root,a,b,store,registry,turn,call};
 }
 
+test('opening a library version preserves names and dependencies without checking it out or granting arbitrary path access',async t=>{
+  const {a,b,store,call}=await fixture(t);
+  await writeFile(join(a,'report.html'),'report');
+  await writeFile(join(a,'tex','notes.txt'),'notes');
+  const ref=await call(a,'asset_submit',{name:'report',entry:'report.html',files:['report.html','tex/notes.txt']});
+  const entry=await store.openFile(ref,b);
+  assert.equal(entry,join(b,ref.asset_id,'v1','report.html'));
+  assert.equal(await readFile(join(dirname(entry),'tex','notes.txt'),'utf8'),'notes');
+  assert.equal(await readFile(await store.openFile(ref,b,'tex/notes.txt'),'utf8'),'notes');
+  assert.deepEqual(store.get(ref.asset_id).usedBy,[]);
+  for (const name of ['../report.html','other.html',join(a,'report.html')])
+    await assert.rejects(store.openFile(ref,b,name),/asset_unavailable/);
+  await writeFile(entry,'local edit');
+  await assert.rejects(store.openFile(ref,b),/asset_checkout_modified/);
+  assert.equal(await readFile(entry,'utf8'),'local edit');
+});
+
+test('desktop renames and replacements retain project, creator and history, removal hides the head but keeps pinned references',async t=>{
+  const {a,b,store,call}=await fixture(t);
+  await writeFile(join(a,'book.xlsx'),'first');
+  const original=await call(a,'asset_submit',{name:'book',entry:'book.xlsx',files:['book.xlsx']});
+  const category=store.saveCategory({project:a,name:'Reports',parent_id:null});
+  store.categorize({project:a,category_id:category.id,assets:[{...original,category_id:null}]});
+  const renamed=store.edit(original,'finance',['accounting'],true,'Ledger');
+  assert.throws(()=>store.remove(original),/asset_version_conflict/);
+  assert.throws(()=>store.edit(renamed,'',[],true,'   '));
+  assert.equal(store.search({query:'Ledger'}).items[0].version,2);
+  await writeFile(join(a,'book.xlsx'),'second');
+  const updated=await store.replace(renamed,['book.xlsx'],'book.xlsx',a,'replace');
+  const head=store.get(original.asset_id);
+  assert.deepEqual([head.name,head.project,head.category_id,head.creator,head.tags,head.description,head.shared],
+    ['Ledger',a,category.id,'artist',['accounting'],'finance',true]);
+  assert.equal(await readFile(await store.openFile(updated,b),'utf8'),'second');
+  assert.equal(await readFile(await store.openFile(original,b),'utf8'),'first');
+  assert.equal((await call(b,'asset_search',{query:'Ledger'})).items.length,1);
+  store.remove(updated);
+  assert.equal(store.search({}).items.length,0);
+  assert.equal((await call(b,'asset_search',{query:'Ledger'})).items.length,0);
+  assert.throws(()=>store.get(original.asset_id),/asset_unavailable/);
+  assert.throws(()=>store.edit(updated,'',[],true),/asset_unavailable/);
+  assert.throws(()=>store.categorize({project:a,category_id:null,assets:[{...updated,category_id:category.id}]}),/asset_unavailable/);
+  await assert.rejects(call(b,'asset_checkout',original),/asset_unavailable/);
+  assert.equal(await readFile((await call(b,'asset_checkout',renamed)).entry,'utf8'),'first');
+  assert.equal(await readFile(join(a,'book.xlsx'),'utf8'),'second');
+});
+
 test('independent level Agent discovers a light by purpose, opens its versioned engine files and reuses them after the source disappears',async t=>{
   const {root,a,b,store,call}=await fixture(t);
   const mesh='mtllib lamp.mtl\no SM_Lamp_03\nv 0 0 0\nv 0 1 0\nv 1 0 0\nusemtl emissive\nf 1 2 3\n';

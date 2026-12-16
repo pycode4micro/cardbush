@@ -8,7 +8,6 @@ import vm from 'node:vm';
 
 import ts from 'typescript';
 import { isInternalSessionMessage } from '@cardbush/bush-protocol';
-import * as i18n from '@cardbush/platform/i18n';
 import { loadChatTranscript } from './helpers/load-chat-transcript.mjs';
 
 const modulePath = path.join(
@@ -480,25 +479,9 @@ const historyProjectionPath = path.join(
   'chat',
   'workSummaryHistory.ts',
 );
-const historyProjectionSource = readSourceFile(historyProjectionPath, 'utf8');
-const historyProjectionTranspiled = ts.transpileModule(historyProjectionSource, {
-  compilerOptions: {
-    module: ts.ModuleKind.CommonJS,
-    target: ts.ScriptTarget.ES2022,
-  },
+const { groupWorkSummaryHistoryByTurn, historyTurnLabel } = await loadChatTranscript({
+  source: `export * from ${JSON.stringify(historyProjectionPath)};`,
 });
-const historyProjectionModule = { exports: {} };
-vm.runInNewContext(historyProjectionTranspiled.outputText, {
-  require: name => { assert.equal(name, '../../i18n'); return i18n; },
-  module: historyProjectionModule,
-  exports: historyProjectionModule.exports,
-  Date,
-  Intl,
-  Map,
-  Set,
-  Number,
-});
-const { groupWorkSummaryHistoryByTurn, historyTurnLabel } = historyProjectionModule.exports;
 const persistedGroups = groupWorkSummaryHistoryByTurn(toolCallAttached);
 assert.equal(persistedGroups.length, 1, 'Raw persisted assistant rounds must be replayable.');
 assert.equal(persistedGroups[0].turnId, 'turn-tool-call');
@@ -532,6 +515,7 @@ assert.equal(collapsedGroups[0].history.length, 1);
 assert.equal(collapsedGroups[0].history[0].id, 'assistant-collapsed-process');
 
 const guidedGroups = groupWorkSummaryHistoryByTurn([
+  { id: 'archived-check', role: 'user', content: 'Hidden', turnId: 'turn-guided', metadata: { runtime_user_label: 'goal_self_check' } },
   { id: 'user-original', role: 'user', content: '检查并修复项目', turnId: 'turn-guided' },
   {
     id: 'user-guidance',

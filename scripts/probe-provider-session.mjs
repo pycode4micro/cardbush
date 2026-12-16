@@ -1,6 +1,5 @@
 // Explicit, single-request diagnostic. Reads journals; never resumes a Turn or executes tools.
 import assert from 'node:assert/strict';
-import { isGoalTool } from '@cardbush/bush-protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -47,7 +46,7 @@ try {
       .map(name => ({ id: name.toLowerCase(), name, path: name === 'Home' ? homedir() : join(homedir(), name) }))
       .filter(location => existsSync(location.path)),
     permissionMode: 'ask_for_approval', planEnabled: true, visionEnabled: true,
-    tools: registry.definitions().filter(tool => tool.name !== 'request_permission' && !isGoalTool(tool.name)),
+    tools: registry.definitions().filter(tool => tool.name !== 'request_permission'),
     maxOutputTokens: model.maxOutputTokens, maxContextTokens: model.maxContextTokens,
     reasoningEffort: 'high',
   });

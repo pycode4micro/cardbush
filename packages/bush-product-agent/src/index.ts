@@ -26,8 +26,6 @@ export const ROOT_AGENT_SYSTEM_PROMPT = renderPromptTemplate('root-agent-system-
 // Keep one stable policy for both roles; child identity belongs to the appended assignment.
 export const CHILD_AGENT_SYSTEM_PROMPT = ROOT_AGENT_SYSTEM_PROMPT;
 
-export const GOAL_CONTINUATION_PROMPT = renderPromptTemplate('goal-continuation-prompt');
-
 export { DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS } from '@cardbush/bush-protocol';
 
 export function sourcePreferenceText(enabled = true): string {
@@ -54,8 +52,6 @@ export interface ProductAgentTurnInput {
   userText: string;
   userMessageMetadata?: Record<string, unknown>;
   userMessageName?: string;
-  /** Only conversational hosts that own a continuation queue opt in. */
-  goalManagement?: boolean;
   /** UI locale is a fallback, never an override of the user's language. */
   uiLanguage?: string;
   conversationStyle?: ConversationStyleSettings;
@@ -136,7 +132,6 @@ function createBaseProductAgentTurnRequest(
         message: {
           role: "user",
           ...(input.userMessageName ? { name: input.userMessageName } : {}),
-          ...(input.userMessageName === "goal_continuation" ? { visibility: "internal" } : {}),
           content: input.userText,
           ...(images?.length
             ? { images: images.map((url) => ({ url })) }
@@ -164,7 +159,6 @@ function createBaseProductAgentTurnRequest(
     permissionMode: input.permissionMode,
     metadata: {
       source: "cardbush_product_agent",
-      ...(input.goalManagement ? { goalManagement: true } : {}),
       ...(input.desktopConversation ? { desktopConversation: true } : {}),
       environmentContext: true,
       systemPolicy: { id: 'cardbush.product', version: '10' },

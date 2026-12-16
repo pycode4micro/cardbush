@@ -27,7 +27,8 @@ import { SettingsDropdown } from './settings/SettingsDropdown';
 import { NetworkProxySettings } from './settings/NetworkProxySettings';
 import { SettingsAppearancePanel } from './settings/SettingsAppearancePanel';
 import { UsageStatisticsPanel } from './settings/UsageStatisticsPanel';
-import { SettingsCard, SettingsDivider, SettingsSwitch, SettingsInput, InfoRow } from './settings/SettingsControls';
+import { SettingsCard, SettingsDivider, SettingsInput, InfoRow } from './settings/SettingsControls';
+import { MaintenanceActions, type MaintenanceTarget } from './settings/MaintenanceActions';
 import './settings/settingsLayout.css';
 import { SettingsFormDialog } from './settings/SettingsFormDialog';
 import type { SettingsPage, VisibleSettingsSection } from './settings/settingsNavigation';
@@ -37,7 +38,6 @@ import type { WindowMaterialPreference } from './appearance/windowAppearance';
 import { useCapabilityCatalogRefresh } from '../hooks/useCapabilityCatalogRefresh';
 import {
   AlertCircle,
-  Archive,
   Check,
   CheckCircle2,
   Clipboard,
@@ -454,7 +454,7 @@ export function CacheMaintenancePanel({
   runtimeBusy,
   onRuntimeAssetsReloaded,
 }: {
-  scopeName?: string; clear?: (target: 'conversation' | 'logs' | 'cache') => Promise<MaintenanceClearResult>;
+  scopeName?: string; clear?: (target: MaintenanceTarget) => Promise<MaintenanceClearResult>;
   inventory?: () => Promise<StorageInventory>;
   language: AppLanguage;
   capabilities: BackendCapabilities;
@@ -463,14 +463,14 @@ export function CacheMaintenancePanel({
   runtimeBusy: boolean;
   onRuntimeAssetsReloaded?: (categories: RuntimeAssetCategory[]) => Promise<void>;
 }) {
-  const [busyTarget, setBusyTarget] = useState<'conversation' | 'logs' | 'cache' | ''>('');
+  const [busyTarget, setBusyTarget] = useState<MaintenanceTarget | ''>('');
   const [clearBrowserCookies, setClearBrowserCookies] = useState(false);
   const [result, setResult] = useState<MaintenanceClearResult | null>(null);
   const [error, setError] = useState('');
   const [inventoryRevision, setInventoryRevision] = useState(0);
 
   const runClear = useCallback(
-    async (target: 'conversation' | 'logs' | 'cache') => {
+    async (target: MaintenanceTarget) => {
       if (busyTarget || (runtimeBusy && target === 'conversation')) {
         return;
       }
@@ -532,7 +532,6 @@ export function CacheMaintenancePanel({
   );
   const conversationClearSupported = capabilities.maintenanceConversationHistoryClear;
   const logsClearSupported = capabilities.maintenanceLogsCacheClear;
-  const cacheClearDisabled = Boolean(busyTarget) || !logsClearSupported;
 
   return (
     <div className="settings-stack">
@@ -542,78 +541,14 @@ export function CacheMaintenancePanel({
           uiText(language)('settingsView.manageHistoryLogsAndCachesInThis')
         }
       >
-        <div className="maintenance-action-list">
-          <div className="maintenance-action-row">
-            <Archive size={18} />
-            <span>
-              <strong>
-                {uiText(language)('settingsView.clearConversationHistory')}
-              </strong>
-              <small>
-                {uiText(language)('settingsView.deleteConversationsMessagesAndSummariesKeepProject')}
-              </small>
-            </span>
-            <button
-              className="secondary-button"
-              type="button"
-              disabled={Boolean(busyTarget) || runtimeBusy || !conversationClearSupported}
-              onClick={() => void runClear('conversation')}
-              title={
-                conversationClearSupported
-                  ? undefined
-                  : uiText(language)('settingsView.thisApiIsNotAvailableInThe')
-              }
-            >
-              {busyTarget === 'conversation' ? (
-                <LoaderCircle size={14} />
-              ) : (
-                <Trash2 size={14} />
-              )}
-              {uiText(language)('common.clear')}
-            </button>
-          </div>
-          <div className="maintenance-action-row">
-            <Clipboard size={18} />
-            <span>
-              <strong>{uiText(language)('settingsView.clearLogsCache')}</strong>
-              <small>
-                {uiText(language)('settingsView.clearRuntimeLogsAndOldCrashReports')}
-              </small>
-            </span>
-            <button
-              className="secondary-button"
-              type="button"
-              disabled={Boolean(busyTarget) || !logsClearSupported}
-              onClick={() => void runClear('logs')}
-              title={
-                logsClearSupported
-                  ? undefined
-                  : uiText(language)('settingsView.thisApiIsNotAvailableInThe')
-              }
-            >
-              {busyTarget === 'logs' ? <LoaderCircle size={14} /> : <Trash2 size={14} />}
-              {uiText(language)('common.clear')}
-            </button>
-          </div>
-          <div className="maintenance-action-row">
-            <Trash2 size={18} />
-            <span>
-              <strong>{uiText(language)('settingsView.clearApplicationCache')}</strong>
-              <small>{uiText(language)('settingsView.clearApplicationCacheDescription')}</small>
-              {!clear && logsClearSupported && <SettingsSwitch
-                title={uiText(language)('settingsView.alsoClearBrowserCookies')}
-                subtitle={uiText(language)('settingsView.clearingBrowserCookiesMaySignOut')}
-                checked={clearBrowserCookies}
-                disabled={cacheClearDisabled}
-                onChange={setClearBrowserCookies}
-              />}
-            </span>
-            <button className="secondary-button" type="button" disabled={cacheClearDisabled} onClick={() => void runClear('cache')}>
-              {busyTarget === 'cache' ? <LoaderCircle size={14} /> : <Trash2 size={14} />}
-              {uiText(language)('settingsView.clear')}
-            </button>
-          </div>
-        </div>
+        <MaintenanceActions
+          language={language}
+          busyTarget={busyTarget}
+          runtimeBusy={runtimeBusy}
+          supported={{ conversation: conversationClearSupported, logs: logsClearSupported, cache: logsClearSupported }}
+          cookies={clear ? undefined : { checked: clearBrowserCookies, onChange: setClearBrowserCookies }}
+          onClear={runClear}
+        />
         {runtimeBusy && <small>{uiText(language)('settingsView.clearConversationHistoryAfterTasksFinish')}</small>}
         {(!conversationClearSupported || !logsClearSupported) && (
           <p className="settings-inline-error">

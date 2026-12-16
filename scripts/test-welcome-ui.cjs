@@ -157,7 +157,7 @@ app.whenReady().then(async () => {
                   root:routing.projectDir, disabled:running.has(activeId), onSelect:routing.changeWelcomeProject}) }),
               h('div', { className: 'chat-body' }, h('div', { className: 'chat-content-frame' }, shown && h(WelcomeComposer, {workspaceControl:h(WorkspaceLocationButton,{language:'zh',projects,root:routing.projectDir,onSelect:routing.changeWelcomeProject})}, h(Composer, {
                 key: activeId || 'new-session', language: 'zh', draft, onDraftChange: setDraft, sending: false, stopping: false, guidanceDeliveryMode: 'immediate', cancelEnabled: false,
-                queuedMessageCount: 0, queuedMessagePreview: '', queuedMessages: [], selectedModel: 'fixture', availableModels: [], goalAvailable: false, referencePlanAvailable: false,
+                queuedMessageCount: 0, queuedMessagePreview: '', queuedMessages: [], selectedModel: 'fixture', availableModels: [], referencePlanAvailable: false,
                 referencePlanMode: 'off', permissionMode: 'full-access', subagentPermissionRouting: 'inherit', reasoningLevelAvailable: false, reasoningLevel: 'medium', reasoningLevels: [],
                 selectedProjectDir:routing.projectDir, availableProjects:projects, onProjectChange:routing.changeWelcomeProject, onOpenConversation:routing.openConversation, skills: [], disabledSkillNames: new Set(), onToggleSkill: noop, onModelChange: noop,
                 onReferencePlanModeChange: noop, onPermissionModeChange: noop, onSubagentPermissionRoutingChange: noop, onReasoningLevelChange: noop, onConfigureModels: noop,

@@ -33,7 +33,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
         };
         updateChat({ activeConversationId: 'submission-' + viewTheme, messages: submissionHistory,
           sending: false, activeTurnId: '', loading: false, historyLoading: false, draft: '',
-          goalWaiting: false, pendingInteraction: null, changeReports: [], error: null,
+          pendingInteraction: null, changeReports: [], error: null,
           guidanceDeliveryMode: 'immediate', onDraftChange: draft => updateChat({ draft }),
           onSend: async text => {
             updateChat({ sending: true });

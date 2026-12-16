@@ -22,7 +22,7 @@ import { pickWorkspace } from './features/ssh/WorkspaceLocationPicker';
 import './features/agents/agents.css';
 import { withWorkspaceReference } from './shared/promptReferences';
 import { recentReviewTurns } from './features/sidebar/reviewModel';
-import { InspectorReturn, InspectorTabStrip } from './features/inspector/InspectorTabStrip';
+import { InspectorViewButton, InspectorTabStrip } from './features/inspector/InspectorTabStrip';
 import { InspectorTabLock } from './features/inspector/InspectorTabLock';
 import type { RegionConversation } from './features/inspector/InspectorRegionSelection';
 import { RegionConversationContext } from './features/inspector/RegionConversationContext';
@@ -611,7 +611,7 @@ function CardbushApp() {
   }, [inspectorWorkspaceId]);
   const {
     inspectorWidth, setInspectorWidth, inspectorLayout, setInspectorLayout,
-    inspectorCover, enterInspectorCover, returnFromInspector, revealConversation,
+    inspectorCover, enterInspectorCover, returnFromInspector, inspectorViewAction, revealConversation,
     mainStageRef, conversationCovered, inspectorControlsVisible,
     canOpenQuickInput, quickInputOpen, setQuickInputOpen, toggleMultiPage, openMultiPage,
   } = useInspectorWorkspace({
@@ -1945,7 +1945,7 @@ function CardbushApp() {
   const chatTitle = conversationDisplayTitle(chat.activeConversation?.title ?? '') || uiText(language)('chatSidebar.newChat');
   const title = titlePage === 'assistant' ? assistantProfile.name : chatTitle;
   const coverActive = inspectorControlsVisible && !settingsVisible;
-  const coverReturn = coverActive ? { title: conversationTitlebar ? title : undefined, onClick: returnFromInspector } : undefined;
+  const coverAction = coverActive ? inspectorViewAction : undefined;
   const openCoverInput = useCallback(() => {
     if (section !== 'assistant' && section !== 'md-presentation' && section !== 'team' && section !== 'chat') setSection('chat');
     setQuickInputOpen(true);
@@ -2295,11 +2295,7 @@ function CardbushApp() {
                 onWelcomeProjectChange={changeWelcomeProject}
                 messages={chat.activeMessages}
                 transcriptFooter={eventInbox(chat.activeConversationId)}
-                activeGoal={chat.activeGoal}
                 teamAvailable={backendCapabilities.teamMode}
-                goalAvailable={chat.goalAvailable}
-                goalCancelling={chat.activeGoalCancelling}
-                goalWaiting={chat.activeGoalWaiting}
                 changeReports={
                   changeReportsByConversation[chat.activeConversationId] ?? []
                 }
@@ -2367,7 +2363,6 @@ function CardbushApp() {
                 onOpenChangeReview={openActiveConversationChangeReview}
                 onReplyInteraction={chat.replyToInteraction}
                 onCancelInteraction={chat.cancelPendingInteraction}
-                onCancelGoal={chat.cancelActiveGoal}
                 onCancel={chat.cancelSending}
                 onClearError={chat.clearError}
                 onClearNotice={chat.clearNotice}
@@ -2430,7 +2425,7 @@ function CardbushApp() {
                 {displayedInspectorTab && displayedInspectorTabs.length > 0 ? (
                   <>
                     <InspectorTabStrip language={language} stripRef={inspectorTabsRef} onNewTab={openNewBrowserInspectorTab}
-                      returnTo={coverReturn}>
+                      viewAction={coverAction}>
                         {displayedInspectorTabs.map((tab) => {
                           const active = tab.id === activeInspectorTabIdentity;
                           const navigation = tab.kind === 'resource'
@@ -2504,7 +2499,7 @@ function CardbushApp() {
                       onSettings={() => openSettings('browser')}/>
                   </>
                 ) : (
-                  <>{coverReturn && <InspectorReturn language={language} returnTo={coverReturn}/>}<strong /></>
+                  <>{coverAction && <InspectorViewButton language={language} action={coverAction}/>}<strong /></>
                 )}
                 {displayedInspectorTarget && !/^about:blank(?:[?#]|$)/i.test(activeInspectorAddress) && (
                   <button

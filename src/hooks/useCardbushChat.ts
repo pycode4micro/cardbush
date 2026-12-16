@@ -29,7 +29,6 @@ import { useCapabilityCatalogRefresh } from './useCapabilityCatalogRefresh';
 import {
   isPendingInteractionConflictError,
   type TeamWorkflowStreamEvent,
-  type ExperimentalGoal,
   type SessionLatestTurn,
 } from '../backend/api';
 import type {
@@ -93,14 +92,10 @@ import { conversationTitleFromUserText } from '../shared/conversationTitle';
 import { SessionReadFence, canApplySessionSnapshot } from '../shared/sessionReadFence';
 import { adoptDraftConversationModel, readConversationModel, resolveConversationModelId, selectConversationModel, useConversationModel } from '../features/settings/conversationModel';
 import {
-  applyGoalToolUpdate,
-  goalToolUpdateFromExecution,
-} from '../shared/goalState';
-import {
   conversationProjectDir,
   conversationWorkspaceRoot,
 } from '../features/conversationWorkspace';
-import { reorderScopedQueue } from '../features/composer/queueOrdering';
+import { reorderScopedQueue, type RemoveQueuedMessage } from '../features/composer/queueOrdering';
 import {
   conversationProjectId,
   conversationProjectPathAliases,
@@ -113,7 +108,6 @@ import {
   mergeLoadedMessagesPreservingLocalState,
   mergeFinalStreamMessages,
   mergeMessages,
-  mergePolledMessagesPreservingLocalState,
 } from '../features/chatMessages/transcript/messageProjection';
 import {
   mergeWorkspaceChangeExecutions,
@@ -226,7 +220,7 @@ export function useCardbushChat(
   } = {},
   backend: ConversationBackend = localConversationBackend,
 ) {
-  const { cancelInteraction, createConversation, deleteConversationApi, editMessage, fetchConversations, fetchGoalRuntimeStatus, fetchExperimentalGoals, fetchPendingInteraction, fetchSessionContextWindowUsage, fetchSessionWorkspaceChanges, fetchSkillDetail, fetchSkills, fetchTeamFlow, replyInteraction, sendGuidance, sendTeamFlowAction, stopTurn, streamChat, streamTurnEvents, updateConversation, switchConversationWorkspace, updateExperimentalGoal, onRuntimeInteractionsChanged } = backend;
+  const { cancelInteraction, createConversation, deleteConversationApi, editMessage, fetchConversations, fetchPendingInteraction, fetchSessionContextWindowUsage, fetchSessionWorkspaceChanges, fetchSkillDetail, fetchSkills, fetchTeamFlow, replyInteraction, sendGuidance, sendTeamFlowAction, stopTurn, streamChat, streamTurnEvents, updateConversation, switchConversationWorkspace, onRuntimeInteractionsChanged } = backend;
   // A host is fixed for this hook lifetime; changing it remounts the conversation.
   const preferenceStorage = useMemo(() => ({
     getItem: (key: string) => window.localStorage.getItem(backend.scope ? `${backend.scope}:${key}` : key),
@@ -274,13 +268,6 @@ export function useCardbushChat(
   >({});
   const [contextWindowUsageByConversation, setContextWindowUsageByConversation] =
     useState<Record<string, RuntimeContextWindowUsage>>({});
-  const [goalByConversation, setGoalByConversation] = useState<
-    Record<string, ExperimentalGoal | null>
-  >({});
-  const [goalAvailable, setGoalAvailable] = useState(false);
-  const [goalCancellingByConversation, setGoalCancellingByConversation] = useState<
-    Record<string, boolean>
-  >({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => { setError(null); setNotice(null); }, [activeConversationId]);
@@ -307,12 +294,10 @@ export function useCardbushChat(
   const selectedReasoningConfig = modelConfigFor(managedModelConfigs, selectedModel) ?? modelConfigFor(availableModels, selectedModel);
   const reasoningLevel: ReasoningLevel = resolveModelReasoningEffort(selectedReasoningConfig ?? {}) ?? 'default';
   const controllersRef = useRef<Record<string, AbortController>>({});
-  const goalByConversationRef = useRef(goalByConversation);
-  goalByConversationRef.current = goalByConversation;
-  const goalTurnControllersRef = useRef<
+  const backgroundTurnControllersRef = useRef<
     Record<string, { turnId: string; controller: AbortController; resultInSource: boolean }>
   >({});
-  const goalTurnCursorRef = useRef<
+  const backgroundTurnCursorRef = useRef<
     Record<string, { sequence: number; lastEventId: string }>
   >({});
   const activeTurnIdsRef = useRef<Record<string, string>>({});
@@ -324,7 +309,7 @@ export function useCardbushChat(
   }>>(new Map());
   const contextUsageReadsRef = useRef(new SessionReadFence());
   const historyReadsRef = useRef(new SessionReadFence());
-  const goalStreamCheckpointsRef = useRef<Record<string, { turnId: string; checkpoint: FrameStreamCheckpoint }>>({});
+  const backgroundStreamCheckpointsRef = useRef<Record<string, { turnId: string; checkpoint: FrameStreamCheckpoint }>>({});
   const messagesByConversationRef = useRef(messagesByConversation);
   messagesByConversationRef.current = messagesByConversation;
   const historyPages = useConversationHistoryPages({ read: backend.fetchSessionMessages, activeId: activeConversationId,
@@ -573,12 +558,12 @@ export function useCardbushChat(
 
   useEffect(() => () => {
     if (backend.scope && !backend.keepRunningOnUnmount) for (const controller of Object.values(controllersRef.current)) controller.abort();
-    for (const [sessionId, { controller }] of Object.entries(goalTurnControllersRef.current)) {
+    for (const [sessionId, { controller }] of Object.entries(backgroundTurnControllersRef.current)) {
       // Keep an observer long enough to deliver accepted queued child input.
       if (backend.keepRunningOnUnmount && queuedMessagesRef.current.some(item => queuedMessageConversationId(item) === sessionId)) continue;
       controller.abort();
-      delete goalTurnControllersRef.current[sessionId];
-      delete goalStreamCheckpointsRef.current[sessionId];
+      delete backgroundTurnControllersRef.current[sessionId];
+      delete backgroundStreamCheckpointsRef.current[sessionId];
     }
   }, []);
 
@@ -611,14 +596,6 @@ export function useCardbushChat(
 
   const enqueueMessage = useCallback((item: QueuedChatMessage) => {
     queuedMessagesRef.current = [...queuedMessagesRef.current, item];
-    setQueuedMessages(queuedMessagesRef.current);
-  }, []);
-
-  const removeQueuedMessage = useCallback((queuedId: string) => {
-    if (backend.queue) { void backend.queue.remove(queuedId).catch(caught => setError(errorMessage(caught))); return; }
-    queuedMessagesRef.current = queuedMessagesRef.current.filter(
-      (item) => item.id !== queuedId,
-    );
     setQueuedMessages(queuedMessagesRef.current);
   }, []);
 
@@ -673,6 +650,52 @@ export function useCardbushChat(
         }).finally(() => { dispatchingLocalQueues.delete(key); });
     }, 0);
   }, [nextAutomaticQueuedMessage, getQueueLocks, queueScope, setQueuedMessages]);
+
+  const removeQueuedMessage = useCallback<RemoveQueuedMessage>((queuedId, options) => {
+    const queue = queuedMessagesRef.current;
+    const index = queue.findIndex(item => item.id === queuedId);
+    const item = queue[index];
+    if (!item || item.readOnly) return;
+    const sessionId = queuedMessageConversationId(item);
+    const isCurrent = () => !!sessionId && activeConversationIdRef.current.trim() === sessionId;
+    if (options?.undoable && !isCurrent()) return;
+    const host = backend.queue;
+    if (host) {
+      // Ctrl+Z may arrive before the host acknowledges removal. Never reconstruct
+      // a remote job from preview text or submit a second chat request.
+      const receipt = host.remove(queuedId).catch(caught => {
+        if (isCurrent()) setError(errorMessage(caught));
+        return null;
+      });
+      if (!options?.undoable) return;
+      return () => {
+        if (!isCurrent()) return;
+        void receipt.then(result => {
+          if (!result) return;
+          if (result.undoToken) return host.restore(sessionId, queuedId, result.undoToken);
+          if (isCurrent()) setError(uiText(languageRef.current)('queue.restoreUnavailable'));
+        }).catch(() => { if (isCurrent()) setError(uiText(languageRef.current)('queue.restoreUnavailable')); });
+      };
+    }
+
+    setQueuedMessages(queue.filter(entry => entry.id !== queuedId));
+    if (!options?.undoable) return;
+    // Earlier messages can finish while the item is absent. Insert before
+    // surviving successors (including new arrivals), without rewinding the queue.
+    const before = new Set(queue.slice(0, index).filter(entry => queuedMessageConversationId(entry) === sessionId).map(entry => entry.id));
+    let restored = false;
+    return () => {
+      if (restored || !isCurrent()) return;
+      restored = true;
+      const current = queuedMessagesRef.current;
+      if (current.some(entry => entry.id === queuedId)) return;
+      const next = current.findIndex(entry => queuedMessageConversationId(entry) === sessionId && !before.has(entry.id));
+      const updated = [...current];
+      updated.splice(next < 0 ? updated.length : next, 0, item);
+      setQueuedMessages(updated);
+      scheduleQueuedMessage(sessionId);
+    };
+  }, [backend.queue, queuedMessagesRef, scheduleQueuedMessage, setQueuedMessages]);
 
   const applyQueueLockState = useCallback((sessionId: string, state: { locked: boolean; revision: number }) => {
     if (state.revision < (queueLockRevisions.current.get(sessionId) ?? -1)) return;
@@ -1003,59 +1026,11 @@ export function useCardbushChat(
   const activeContextWindowUsage = activeConversationId
     ? contextWindowUsageByConversation[activeConversationId]
     : undefined;
-  const activeGoal = activeConversationId
-    ? goalByConversation[activeConversationId] ?? null
-    : null;
-  const activeGoalCancelling = activeConversationId
-    ? goalCancellingByConversation[activeConversationId] === true
-    : false;
-  const activeGoalWaiting =
-    activeGoal?.status === 'active' &&
-    !sending;
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetchGoalRuntimeStatus()
-      .then((status) => {
-        if (!cancelled) {
-          setGoalAvailable(status.enabled === true);
-          if (status.enabled !== true) {
-            setGoalByConversation({});
-          }
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setGoalAvailable(false);
-          setGoalByConversation({});
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const refreshGoal = useCallback(async (sessionId: string) => {
-    const normalized = sessionId.trim();
-    if (!normalized || !goalAvailable) {
-      return null;
-    }
-    try {
-      const goals = await fetchExperimentalGoals(normalized);
-      const current = currentExperimentalGoal(goals) ?? null;
-      setGoalByConversation((state) => ({ ...state, [normalized]: current }));
-      return current;
-    } catch {
-      // Preserve the last confirmed state across transient sidecar failures.
-      return goalByConversationRef.current[normalized] ?? null;
-    }
-  }, [goalAvailable]);
 
   const markTurnAttention = useCallback(async (
     sessionId: string,
     terminal: TurnTerminalSnapshot | null | undefined,
     body: string,
-    knownGoal?: ExperimentalGoal | null,
   ) => {
     if (!terminal?.turnId.trim() || terminal.stopped || terminal.status === 'stopped') return;
     if (terminal.status === 'failed') {
@@ -1064,34 +1039,9 @@ export function useCardbushChat(
       return;
     }
     if (terminal.status !== 'completed') return;
-    const goal = knownGoal === undefined ? await refreshGoal(sessionId) : knownGoal;
-    if (goal?.status === 'active') return;
     markSessionAttention(sessionId, 'completed', truncateText(
-      body.replace(/\s+/g, ' ').trim() || goal?.statusReason || goal?.objective || '', 180), terminal.turnId);
-  }, [markSessionAttention, refreshGoal]);
-
-  const applyGoalExecution = useCallback((
-    sessionId: string,
-    execution: ChatToolExecution,
-  ) => {
-    const update = goalToolUpdateFromExecution(execution);
-    if (!update || (update.sessionId && update.sessionId !== sessionId)) {
-      return;
-    }
-    setGoalByConversation((state) => {
-      const current = state[sessionId];
-      const next = applyGoalToolUpdate(current, update);
-      return next === current ? state : { ...state, [sessionId]: next };
-    });
-  }, []);
-
-  useEffect(() => {
-    const sessionId = activeConversationId.trim();
-    if (!sessionId || !goalAvailable) {
-      return;
-    }
-    void refreshGoal(sessionId);
-  }, [activeConversationId, goalAvailable, refreshGoal]);
+      body.replace(/\s+/g, ' ').trim(), 180), terminal.turnId);
+  }, [markSessionAttention]);
 
   const mergeContextWindowUsage = useCallback(
     (sessionId: string, usage: RuntimeContextWindowUsage) => {
@@ -1214,7 +1164,7 @@ export function useCardbushChat(
     setMessagesByConversation(prune);
     setRunningByConversation(prune);
     setTeamFlowsByConversation(prune); setTeamFlowLoadingByConversation(prune); setTeamFlowActionByConversation(prune);
-    setContextWindowUsageByConversation(prune); setGoalByConversation(prune); setGoalCancellingByConversation(prune);
+    setContextWindowUsageByConversation(prune);
     setConnectionRecoveryByConversation(prune);
     setMessageHistoryLoadingIds(current => new Set([...current].filter(id => keep.has(id))));
     setConversations((current) =>
@@ -1307,13 +1257,13 @@ export function useCardbushChat(
     [],
   );
 
-  const subscribeGoalTurn = useCallback((sessionId: string, turnId: string, resultInSource = false) => {
+  const subscribeBackgroundTurn = useCallback((sessionId: string, turnId: string, resultInSource = false) => {
     const normalizedSessionId = sessionId.trim();
     const normalizedTurnId = turnId.trim();
     if (!normalizedSessionId || !normalizedTurnId || controllersRef.current[normalizedSessionId]) {
       return;
     }
-    const current = goalTurnControllersRef.current[normalizedSessionId];
+    const current = backgroundTurnControllersRef.current[normalizedSessionId];
     if (current?.turnId === normalizedTurnId) {
       if (resultInSource) current.resultInSource = true;
       return;
@@ -1321,12 +1271,12 @@ export function useCardbushChat(
     current?.controller.abort();
     const controller = new AbortController();
     const subscription = { turnId: normalizedTurnId, controller, resultInSource };
-    goalTurnControllersRef.current[normalizedSessionId] = subscription;
-    const assistantId = `goal-turn-${normalizedTurnId}`;
+    backgroundTurnControllersRef.current[normalizedSessionId] = subscription;
+    const assistantId = `background-turn-${normalizedTurnId}`;
     let terminalSnapshot: TurnTerminalSnapshot | null = null;
     let finalAssistantText = '';
     let terminalAttentionPromise: Promise<void> | undefined;
-    const initialCursor = goalTurnCursorRef.current[normalizedTurnId] ?? {
+    const initialCursor = backgroundTurnCursorRef.current[normalizedTurnId] ?? {
       sequence: 0,
       lastEventId: '',
     };
@@ -1356,8 +1306,8 @@ export function useCardbushChat(
         );
       },
       { shouldAnimate: () => viewActiveRef.current && activeConversationIdRef.current === normalizedSessionId,
-        checkpoint: initialCursor.sequence > 0 && goalStreamCheckpointsRef.current[normalizedSessionId]?.turnId === normalizedTurnId
-          ? goalStreamCheckpointsRef.current[normalizedSessionId].checkpoint : undefined,
+        checkpoint: initialCursor.sequence > 0 && backgroundStreamCheckpointsRef.current[normalizedSessionId]?.turnId === normalizedTurnId
+          ? backgroundStreamCheckpointsRef.current[normalizedSessionId].checkpoint : undefined,
         replace: (content, route) => setMessagesByConversation(state =>
           replaceAssistantStreamContent(state, normalizedSessionId, assistantId, content, route)),
       },
@@ -1370,8 +1320,8 @@ export function useCardbushChat(
       lastEventId: initialCursor.lastEventId,
       signal: controller.signal,
       onEventCursor: (cursor) => {
-        const previous = goalTurnCursorRef.current[normalizedTurnId];
-        goalTurnCursorRef.current[normalizedTurnId] = {
+        const previous = backgroundTurnCursorRef.current[normalizedTurnId];
+        backgroundTurnCursorRef.current[normalizedTurnId] = {
           sequence: Math.max(previous?.sequence ?? 0, cursor.sequence),
           lastEventId: cursor.eventId || previous?.lastEventId || '',
         };
@@ -1431,7 +1381,6 @@ export function useCardbushChat(
       onToolExecution: (execution) => {
         streamBuffer.flushToolBoundary();
         ensureAssistant();
-        applyGoalExecution(normalizedSessionId, execution);
         setMessagesByConversation((state) =>
           appendToolExecution(state, normalizedSessionId, assistantId, execution),
         );
@@ -1481,8 +1430,8 @@ export function useCardbushChat(
           terminalAttentionPromise ??= markTurnAttention(normalizedSessionId, terminalSnapshot, finalAssistantText);
         }
         terminalTurnIdsRef.current.add(normalizedTurnId);
-        if (goalStreamCheckpointsRef.current[normalizedSessionId]?.turnId === normalizedTurnId) {
-          delete goalStreamCheckpointsRef.current[normalizedSessionId];
+        if (backgroundStreamCheckpointsRef.current[normalizedSessionId]?.turnId === normalizedTurnId) {
+          delete backgroundStreamCheckpointsRef.current[normalizedSessionId];
         }
         clearConnectionRecovery(normalizedSessionId);
         markSessionDone(normalizedSessionId);
@@ -1532,12 +1481,12 @@ export function useCardbushChat(
         }));
       },
       onReplayReset: () => {
-        delete goalTurnCursorRef.current[normalizedTurnId];
+        delete backgroundTurnCursorRef.current[normalizedTurnId];
       },
     })
       .catch((caught) => {
         if (!controller.signal.aborted) {
-          console.warn('[cardbush:goal] turn event stream ended', {
+          console.warn('[cardbush:background] turn event stream ended', {
             sessionId: normalizedSessionId,
             turnId: normalizedTurnId,
             error: errorMessage(caught),
@@ -1548,8 +1497,8 @@ export function useCardbushChat(
         await terminalAttentionPromise;
         await streamBuffer.flushAllStreaming();
         if (!terminalTurnIdsRef.current.has(normalizedTurnId) &&
-            goalTurnControllersRef.current[normalizedSessionId]?.controller === controller) {
-          goalStreamCheckpointsRef.current[normalizedSessionId] = { turnId: normalizedTurnId, checkpoint: streamBuffer.checkpoint() };
+            backgroundTurnControllersRef.current[normalizedSessionId]?.controller === controller) {
+          backgroundStreamCheckpointsRef.current[normalizedSessionId] = { turnId: normalizedTurnId, checkpoint: streamBuffer.checkpoint() };
         }
         streamBuffer.dispose();
         const historyRead = beginHistoryRead(normalizedSessionId);
@@ -1560,11 +1509,10 @@ export function useCardbushChat(
         if (loaded && isHistoryReadCurrent(historyRead, undefined, allowLive)) {
           applyHistoryRead(historyRead, loaded.messages, undefined, allowLive);
         }
-        const refreshedGoal = await refreshGoal(normalizedSessionId);
         if (
-          goalTurnControllersRef.current[normalizedSessionId]?.controller === controller
+          backgroundTurnControllersRef.current[normalizedSessionId]?.controller === controller
         ) {
-          delete goalTurnControllersRef.current[normalizedSessionId];
+          delete backgroundTurnControllersRef.current[normalizedSessionId];
           if (!controllersRef.current[normalizedSessionId]) {
             clearSessionRunning(normalizedSessionId);
           }
@@ -1573,8 +1521,7 @@ export function useCardbushChat(
           await markTurnAttention(
             normalizedSessionId,
             matchingTerminalSnapshot(loaded?.latestTurn, normalizedTurnId),
-            finalAssistantText || refreshedGoal?.statusReason || refreshedGoal?.objective || '',
-            refreshedGoal,
+            finalAssistantText,
           );
         }
         if (backend.keepRunningOnUnmount && terminalTurnIdsRef.current.has(normalizedTurnId) && !controllersRef.current[normalizedSessionId]) {
@@ -1583,7 +1530,6 @@ export function useCardbushChat(
       });
   }, [
     applyConnectionRecoveryUpdate,
-    applyGoalExecution,
     applyConversationTitle,
     clearConnectionRecovery,
     clearSessionRunning,
@@ -1595,7 +1541,6 @@ export function useCardbushChat(
     markSessionRunning,
     mergeContextWindowUsage,
     mergeTeamFlowStreamEvent,
-    refreshGoal,
     beginHistoryRead,
     isHistoryReadCurrent,
     applyHistoryRead,
@@ -1611,7 +1556,6 @@ export function useCardbushChat(
     try {
       if (!await loadSessionHistory(sessionId)) return;
       void loadTeamFlow(sessionId, { silent: true }).catch(() => null);
-      void refreshGoal(sessionId).catch(() => undefined);
       void reloadConversations().catch(() => undefined);
       if (!options?.silent && activeConversationIdRef.current === sessionId) {
         setError(null);
@@ -1627,7 +1571,6 @@ export function useCardbushChat(
   }, [
     activeConversationId,
     loadTeamFlow,
-    refreshGoal,
     reloadConversations,
     loadSessionHistory,
     beginHistoryLoading,
@@ -1685,14 +1628,14 @@ export function useCardbushChat(
       if (reading) return;
       const changed = revision !== state.revision;
       const attach = state.activeTurnId && !controllersRef.current[sessionId] &&
-        goalTurnControllersRef.current[sessionId]?.turnId !== state.activeTurnId;
+        backgroundTurnControllersRef.current[sessionId]?.turnId !== state.activeTurnId;
       if (!changed && !attach) return;
       reading = true;
       void (async () => {
         if (changed && !controllersRef.current[sessionId]) await refreshActiveSession({ silent: true });
         if (!alive) return;
         revision = state.revision;
-        if (state.activeTurnId) subscribeGoalTurn(sessionId, state.activeTurnId);
+        if (state.activeTurnId) subscribeBackgroundTurn(sessionId, state.activeTurnId);
       })().catch(caught => { if (alive) setError(errorMessage(caught)); }).finally(() => { reading = false; });
     }, caught => {
       if (!alive) return;
@@ -1704,7 +1647,7 @@ export function useCardbushChat(
       setConnectionRecoveryByConversation(current => ({ ...current, [sessionId]: failure }));
     });
     return () => { alive = false; stop(); clearWatchFailure(); };
-  }, [backend, activeConversationId, requestContext.viewActive, requestContext.runtimeReady, refreshActiveSession, subscribeGoalTurn, markSessionRunning, applyQueueLockState]);
+  }, [backend, activeConversationId, requestContext.viewActive, requestContext.runtimeReady, refreshActiveSession, subscribeBackgroundTurn, markSessionRunning, applyQueueLockState]);
 
   // Notifications can arrive while the previous read is in flight, or after a
   // short turn has already finished. Preserve both updates and committed history.
@@ -1730,10 +1673,10 @@ export function useCardbushChat(
         const sessionId = run?.sessionId ?? job.sessionId;
         if (run?.status === 'running') {
           const resultInSource = sessionId !== job.sessionId && state.sessions.some(source => source.id === job.sessionId);
-          subscribeGoalTurn(sessionId, run.turnId, resultInSource);
+          subscribeBackgroundTurn(sessionId, run.turnId, resultInSource);
         }
         if (!run || run.status === 'running' || run.status === 'queued' || sessionId !== activeConversationId ||
-            controllersRef.current[sessionId] || goalTurnControllersRef.current[sessionId]) continue;
+            controllersRef.current[sessionId] || backgroundTurnControllersRef.current[sessionId]) continue;
         const key = `${run.id}:${run.status}`;
         if (automationHistoryRef.current.get(job.id) !== key) refreshHistory = true;
       }
@@ -1745,7 +1688,7 @@ export function useCardbushChat(
         }
       } else if (reloadList) await reloadConversations();
     });
-  }, [backend.scope, requestContext.runtimeReady, activeConversationId, refreshActiveSession, subscribeGoalTurn, reloadConversations, receiveEventResults, clearSessionAttention]);
+  }, [backend.scope, requestContext.runtimeReady, activeConversationId, refreshActiveSession, subscribeBackgroundTurn, reloadConversations, receiveEventResults, clearSessionAttention]);
 
   useEffect(() => {
     const sessionId = activeConversationId.trim();
@@ -1776,92 +1719,6 @@ export function useCardbushChat(
       unsubscribe();
     };
   }, [activeConversationId, syncInteractionAttention]);
-
-  useEffect(() => {
-    const sessionId = activeConversationId.trim();
-    const goalId = activeGoal?.goalId.trim() ?? '';
-    if (
-      !goalAvailable ||
-      !sessionId ||
-      !goalId ||
-      activeGoal?.status !== 'active'
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    let timer: number | undefined;
-
-    const schedule = (delay = goalPollingDelayMs()) => {
-      if (cancelled) return;
-      timer = window.setTimeout(() => void poll(), delay);
-    };
-
-    const poll = async () => {
-      const historyRead = beginHistoryRead(sessionId);
-      try {
-        const [sessionRequest, goalsRequest, interactionRequest] =
-          await Promise.allSettled([
-            fetchSessionMessages(sessionId, { includeSuperseded: true }),
-            fetchExperimentalGoals(sessionId),
-            fetchPendingInteraction(sessionId),
-          ]);
-        if (cancelled) return;
-
-        if (sessionRequest.status === 'fulfilled' && isHistoryReadCurrent(historyRead)) {
-          const sessionResult = sessionRequest.value;
-          applyHistoryRead(historyRead, sessionResult.messages, mergePolledMessagesPreservingLocalState);
-          if (!controllersRef.current[sessionId]) {
-            clearSessionRunning(sessionId);
-          }
-        }
-
-        if (goalsRequest.status === 'fulfilled') {
-          const goals = goalsRequest.value;
-          const latestGoal =
-            goals.find((item) => item.goalId === goalId) ??
-            currentExperimentalGoal(goals) ??
-            null;
-          setGoalByConversation((current) => ({
-            ...current,
-            [sessionId]: latestGoal,
-          }));
-        }
-
-        if (interactionRequest.status === 'fulfilled') {
-          const interaction = interactionRequest.value;
-          setPendingInteraction((current) =>
-            !current || current.sessionId === sessionId ? interaction : current,
-          );
-        }
-      } finally {
-        schedule();
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      if (timer) window.clearTimeout(timer);
-      schedule(document.visibilityState === 'visible' ? 0 : goalPollingDelayMs());
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    schedule(goalPollingDelayMs());
-    return () => {
-      cancelled = true;
-      if (timer) window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [
-    activeConversationId,
-    activeGoal?.goalId,
-    activeGoal?.status,
-    clearSessionRunning,
-    goalAvailable,
-    markSessionRunning,
-    subscribeGoalTurn,
-    beginHistoryRead,
-    isHistoryReadCurrent,
-    applyHistoryRead,
-  ]);
 
   useEffect(() => {
     if (requestContext.teamModeEnabled !== true) {
@@ -2606,7 +2463,6 @@ export function useCardbushChat(
             streamStarted = true;
             onAccepted?.();
             markSessionRunning(sessionId, start.turnId);
-            void refreshGoal(sessionId);
             setMessagesByConversation((current) =>
               markOptimisticChatRequestAccepted(
                 assignTurnToLocalMessages(current, sessionId, start.turnId, [
@@ -2671,7 +2527,6 @@ export function useCardbushChat(
           },
           onToolExecution: (execution) => {
             streamBuffer.flushToolBoundary();
-            applyGoalExecution(sessionId, execution);
             setMessagesByConversation((current) =>
               appendToolExecution(current, sessionId, assistantId, execution),
             );
@@ -2887,7 +2742,6 @@ export function useCardbushChat(
       availableModels,
       backend.scope,
       defaultModelId,
-      applyGoalExecution,
       beginHistoryRead,
       applyHistoryRead,
       applyConnectionRecoveryUpdate,
@@ -2905,7 +2759,6 @@ export function useCardbushChat(
       mergeTeamFlowStreamEvent,
       mergeContextWindowUsage,
       reloadConversations,
-      refreshGoal,
       recoverInterruptedSession,
       managedModelConfigs,
       messagesByConversation,
@@ -3154,7 +3007,6 @@ export function useCardbushChat(
           onStart: (start) => {
             streamStarted = true;
             markSessionRunning(sessionId, start.turnId);
-            void refreshGoal(sessionId);
             const startedAt = start.createdAt;
             setMessagesByConversation((current) => ({
               ...current,
@@ -3225,7 +3077,6 @@ export function useCardbushChat(
           },
           onToolExecution: (execution) => {
             streamBuffer.flushToolBoundary();
-            applyGoalExecution(sessionId, execution);
             setMessagesByConversation((current) =>
               appendToolExecution(current, sessionId, tempAssistant.id, execution),
             );
@@ -3414,7 +3265,6 @@ export function useCardbushChat(
       applyConnectionRecoveryUpdate,
       beginHistoryRead,
       applyHistoryRead,
-      applyGoalExecution,
       clearConnectionRecovery,
       loadTeamFlow,
       markSessionAttention,
@@ -3425,7 +3275,6 @@ export function useCardbushChat(
       mergeContextWindowUsage,
       mergeTeamFlowStreamEvent,
       reloadConversations,
-      refreshGoal,
       recoverInterruptedSession,
     ],
   );
@@ -4202,55 +4051,6 @@ export function useCardbushChat(
     }
   }, [activeConversationId, clearSessionAttention, pendingInteraction]);
 
-  const cancelActiveGoal = useCallback(async () => {
-    const sessionId = activeConversationId.trim();
-    const goal = sessionId ? goalByConversation[sessionId] : null;
-    if (!sessionId || !goal || goal.status !== 'active') {
-      return;
-    }
-    setGoalCancellingByConversation((current) => ({
-      ...current,
-      [sessionId]: true,
-    }));
-    try {
-      // Runtime validates goal identity and revision before aborting its owning turn.
-      const cancel = (expectedRevision: number) => updateExperimentalGoal({
-        sessionId, goalId: goal.goalId, expectedRevision, status: 'cancelled',
-        statusReason: uiText(languageRef.current)('useCardbushChat.cancelledByUser'),
-      });
-      let latestGoal: ExperimentalGoal;
-      try {
-        latestGoal = await cancel(goal.revision);
-      } catch {
-        const refreshed = await refreshGoal(sessionId);
-        if (!refreshed || refreshed.goalId !== goal.goalId || refreshed.status !== 'active') return;
-        latestGoal = await cancel(refreshed.revision);
-      }
-      setGoalByConversation((current) => ({
-        ...current,
-        [sessionId]: latestGoal,
-      }));
-      clearSessionRunning(sessionId);
-      setPendingInteraction((current) =>
-        current?.sessionId === sessionId ? null : current,
-      );
-      setError(null);
-    } catch (caught) {
-      setError(errorMessage(caught));
-      await refreshGoal(sessionId);
-    } finally {
-      setGoalCancellingByConversation((current) => ({
-        ...current,
-        [sessionId]: false,
-      }));
-    }
-  }, [
-    activeConversationId,
-    clearSessionRunning,
-    goalByConversation,
-    refreshGoal,
-  ]);
-
   const reconcileTerminalTurn = useCallback(async (
     sessionId: string,
     turnId: string,
@@ -4366,11 +4166,6 @@ export function useCardbushChat(
     activeTeamFlowLoading,
     activeTeamFlowAction,
     activeContextWindowUsage,
-    goalAvailable,
-    activeGoal,
-    activeGoalCancelling,
-    activeGoalWaiting,
-    cancelActiveGoal,
     queuedMessages: activeQueuedMessages,
     queueLocked: Boolean(queueLocks[activeConversationIdForState]),
     queueLockPending: queueLockPending && queueLockRequests.current.has(activeConversationIdForState),
@@ -4749,14 +4544,6 @@ function mergeLayerNodeList(nodes: TeamFlowNode[], attached: TeamFlowNode[]) {
     byId.set(node.id, { ...(byId.get(node.id) ?? node), ...node });
   }
   return Array.from(byId.values());
-}
-
-function currentExperimentalGoal(goals: ExperimentalGoal[]) {
-  return goals.find((goal) => goal.status === 'active') ?? goals[0];
-}
-
-function goalPollingDelayMs() {
-  return document.visibilityState === 'hidden' ? 7_000 : 2_000;
 }
 
 function isNotFoundLikeError(error: unknown) {

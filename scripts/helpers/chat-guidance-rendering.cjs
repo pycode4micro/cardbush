@@ -29,7 +29,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
             ? message : { ...message, status });
           updateChat({ activeConversationId: 'guide-session', messages,
             sending: status === 'streaming', stopping: false, activeTurnId: status === 'streaming' ? 'guide-turn' : '',
-            loading: false, historyLoading: false, goalWaiting: false, error: null, draft: '',
+            loading: false, historyLoading: false, error: null, draft: '',
             pendingInteraction: null, changeReports: [] });
         };
         window.guidanceToolMessage = guidanceFixture.find(message => message.id === 'guide-seal');

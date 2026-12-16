@@ -5,7 +5,8 @@ import { projectArchivedToolResult } from './archivedToolResultProjection.js';
 import { withFileSourceLocator } from './fileSourceReceipt.js';
 import { archivedResultBudget, DEFAULT_TOOL_RESULT_MAX_CHARS } from './toolResultBudget.js';
 import { diagnosticExcerpt, DIAGNOSTIC_CHARS, failurePreview, projectFailure } from './toolResultProjection.js';
-import { toolCallDisplay } from './toolDisplay.js';
+import { displayTitleGuidance, TOOL_DISPLAY_GUIDANCE, TOOL_DISPLAY_TITLE, toolCallPresentation } from './toolDisplay.js';
+import { boundModelTools } from './toolPresentation.js';
 import { silentChildApproval } from './childApproval.js';
 import { isChildDelegationApproval } from './childAgentPolicy.js';
 import { modelMcpAppReference } from './mcpAppReference.js';
@@ -39,6 +40,8 @@ import { ModelImageInputError, ModelImageStore } from "./modelImageStore.js";
 import { snapshotMcpImages, omitToolImageData, omitToolImageDataFromText, type ToolImageObservation } from './toolImageContent.js';
 
 export interface RuntimeToolLoopOptions {
+  /** Already emitted messages of this turn only, for checkpoint recovery. */
+  resumedMessages?: readonly ModelMessage[];
   externalPermissions?: PermissionResolver & { handles?(input: Parameters<PermissionResolver['request']>[0]): boolean };
   eventLog: InMemoryRuntimeEventLog;
   identity: RuntimeEventIdentity;
@@ -98,6 +101,7 @@ export class RuntimeToolLoop {
   readonly #permissionEventIdentity: RuntimeEventIdentity;
   readonly #permissionSource?: RuntimeToolLoopOptions["permissionSource"];
   readonly #humanPermissions = new Set<string>();
+  readonly #displayReminders = new Set<string>();
   readonly #delegationApprovals = new Set<string>();
   readonly #nestedExecutingCalls = new Map<string, ToolCall>();
   readonly #activeToolControllers = new Map<
@@ -106,6 +110,9 @@ export class RuntimeToolLoop {
   >();
 
   constructor(options: RuntimeToolLoopOptions) {
+    for (const message of options.resumedMessages ?? []) {
+      if (message.role === 'developer' && message.name === TOOL_DISPLAY_GUIDANCE) this.#displayReminders.add(message.content);
+    }
     this.#eventLog = options.eventLog;
     this.#identity = options.identity;
     this.#registry = options.registry;
@@ -270,10 +277,21 @@ export class RuntimeToolLoop {
     try {
     const schedulingTurn = input.request ? { request: input.request, contextMessages: input.contextMessages ?? [], toolNameScope: input.toolNameScope } : undefined;
     const targetFor = (call: ToolCall) => scheduledToolName(call, schedulingTurn);
-    const executionIdentities = toolCalls.map((toolCall, ordinal) => ({
-      ...this.#executionIdentity(input, ordinal),
-      display: toolCallDisplay(toolCall, this.#registry.resolve(toolCall.name)?.definition),
-    }));
+    const reminders = new Map<string, ModelMessage>();
+    const executedCalls: ToolCall[] = [...toolCalls];
+    const executionIdentities = toolCalls.map((toolCall, ordinal) => {
+      const tool = this.#registry.resolve(toolCall.name);
+      const { display, missing, executionCall } = toolCallPresentation(toolCall, tool?.definition, tool?.displayTitleAliases);
+      if (executionCall) executedCalls[ordinal] = executionCall;
+      if (missing && tool?.displayTitleAliases?.length && input.request) {
+        const schema = boundModelTools(input.request).find(entry => entry.name === toolCall.name)?.inputSchema;
+        if (Array.isArray(schema?.required) && schema.required.includes(TOOL_DISPLAY_TITLE)) {
+          const guidance = displayTitleGuidance(toolCall.name);
+          if (!this.#displayReminders.has(guidance.content)) reminders.set(guidance.content, guidance);
+        }
+      }
+      return { ...this.#executionIdentity(input, ordinal), display };
+    });
     toolCalls.forEach((toolCall, ordinal) => {
       this.#eventLog.append(this.#identity, {
         kind: "tool_queued",
@@ -284,7 +302,6 @@ export class RuntimeToolLoop {
     const imageObservations: ToolImageObservation[][] = [];
     const renderedResults: Array<string | undefined> = [];
     const appReferences: Array<string | undefined> = [];
-    const executedCalls: ToolCall[] = [...toolCalls];
     let hookStopTurn: string | undefined;
     const executeOne = async (toolCall: ToolCall, ordinal: number) => {
       const executionIdentity = executionIdentities[ordinal]!;
@@ -307,7 +324,7 @@ export class RuntimeToolLoop {
       }
       try {
         const outcome = await this.#coordinator.execute(
-          toolCall,
+          executedCalls[ordinal]!,
           executionIdentity,
           controller.signal,
           input.request && input.contextMessages
@@ -324,7 +341,7 @@ export class RuntimeToolLoop {
         hookStopTurn ??= outcome.hookStopTurn;
         // Forwarded calls keep their wire identity; result handling and journals
         // use the native executor, including Team activity and bounded previews.
-        const executedCall = this.#activeToolControllers.get(toolCall.id)?.executedCall ?? toolCall;
+        const executedCall = this.#activeToolControllers.get(toolCall.id)?.executedCall ?? executedCalls[ordinal]!;
         executedCalls[ordinal] = executedCall;
         // Snapshot before the next sequential Tool can remove or overwrite the source.
         // Keep the native Tool outcome untouched: image delivery is a separate observation.
@@ -487,8 +504,9 @@ export class RuntimeToolLoop {
     const approvals = successful.map((outcome, index) => outcome && executedCalls[index]?.name === 'subagent'
       ? silentChildApproval(outcome.result) : undefined);
     const delivered = successful.map(outcome => outcome ? resultDelivery(outcome.result) : undefined);
+    for (const content of reminders.keys()) this.#displayReminders.add(content);
     return {
-      messages: [...toolMessages, ...hookMessages],
+      messages: [...toolMessages, ...hookMessages, ...reminders.values()],
       successfulTools: successful.flatMap((outcome, index) => outcome ? [executedCalls[index]!.name] : []),
       ...(approvals.length && !hookMessages.length && approvals.every((id): id is string => id !== undefined) ? { childApprovals: approvals } : {}),
       taskResultReferences: delivered.map((delivery, index) => delivery?.references(String(toolMessages[index]?.content ?? '')) ?? []),

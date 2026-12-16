@@ -72,11 +72,9 @@ separate “recovered” message.
 
 ## Coordination checkpoint
 
-Plan, Goal, Subagent and Team updates need independent IDs, revisions and
+Plan, Subagent and Team updates need independent IDs, revisions and
 lifecycle states. In particular:
 
-- Plan progress is not Goal completion;
-- a Turn terminal event is not Goal completion;
 - a Subagent report is not accepted until the Runtime records its review state;
 - historical and live updates use the same decoded structures.
 

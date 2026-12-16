@@ -18,6 +18,7 @@ import { UserMessageDisclosure, UserTextBubble } from '../chatMessages/UserMessa
 import { LiveReply } from '../chatMessages/richBlockReveal';
 import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { FileMemoScope } from '../chatMessages/FileMemoScope';
+import { ImageGalleryProvider } from '../chatMessages/ImageGalleryContext';
 import { AssistantComposer, type AssistantComposerControls } from './AssistantComposer';
 import { AssistantCharacter } from './AssistantCharacter';
 import { setAssistantActivity, useAssistantEventExecution } from './assistantActivity';
@@ -523,5 +524,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       </div><ScrollBottomButton language={language} visible={viewport.scrollBottomVisible && !management?.permissions.length} running={busy} onClick={viewport.scrollToBottom}/>
     </div></div>
   </section>;
-  return <MessageFileReferenceScope workspaceRoot={workspaceRoot}>{view}</MessageFileReferenceScope>;
+  return <ImageGalleryProvider sessionId={sessionId} messages={pageMessages} workspaceRoot={workspaceRoot} language={language}>
+    <MessageFileReferenceScope workspaceRoot={workspaceRoot}>{view}</MessageFileReferenceScope>
+  </ImageGalleryProvider>;
 }

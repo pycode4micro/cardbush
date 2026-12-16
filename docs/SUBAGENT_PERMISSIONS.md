@@ -28,7 +28,6 @@ Default configuration:
     "subagent",
     "team_delegate",
     "request_user_input_async",
-    "update_goal",
     "schedule_task"
   ]
 }

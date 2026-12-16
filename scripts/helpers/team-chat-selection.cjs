@@ -20,7 +20,6 @@ module.exports = async ({ run, until, pause }) => {
       request.onMessages?.(teamHistory[sessionId],true);
     };
     window.teamChatBackend={scope:'team-chat-selection',
-      fetchGoalRuntimeStatus:async()=>({enabled:false}),fetchExperimentalGoals:async()=>[],
       fetchPendingInteraction:async()=>null,onRuntimeInteractionsChanged:()=>()=>{},fetchTeamFlow:async()=>null,
       fetchConversations:async()=>teamConversations,
       createConversation:async input=>{const value={id:input.sessionId,title:input.title||'Team test',preview:'',updatedAt:new Date().toISOString()};teamConversations.push(value);return value;},

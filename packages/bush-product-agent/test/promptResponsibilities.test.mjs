@@ -94,7 +94,7 @@ test('execution-specific guidance is discoverable on the tool or its parameter',
   assert.equal(receipt.inputSchema.additionalProperties, false);
   assert.match(receipt.description, /original tool.*wait or timeout/);
   assert.match(receipt.description, /never starts or synchronously waits for work/);
-  assert.match(tool('update_goal').description, /parent must call this before completing the Turn; children report/);
+  assert.equal(registry.resolve('update_goal'), undefined);
   assert.match(tool('request_user_input_async').description, /dismissal|dismissed/);
   assert.equal(tool('request_user_input_async').inputSchema.properties.questions.items.properties.prompt.maxLength, 500);
   assert.match(tool('edit_file').description, /After a match failure.*read_file.*instead of repeating/);
@@ -104,7 +104,8 @@ test('execution-specific guidance is discoverable on the tool or its parameter',
   assert.match(tool('tasks').description, /stop is a stop request.*cancel_observation removes only a subscription/);
   const presented = tool('terminal_exec');
   const title = presented.inputSchema.properties._display_title;
-  assert.match(title.description, /Brief UI action purpose in the user’s current language/);
+  assert.match(title.description, /Write _display_title first\. State the purpose of this action briefly in the user’s current language/);
+  assert.match(title.description, /No status, reasoning, counters, secrets or success claims/);
   assert.match(title.description, /outer call only, never third-party arguments/);
   assert.equal(title.type, 'string');
   assert.equal(title.properties, undefined, 'do not request a second language');

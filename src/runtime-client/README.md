@@ -21,7 +21,7 @@ Allowed responsibilities:
 Forbidden responsibilities:
 
 - infer state from assistant text or tool names;
-- decide whether a Turn, Goal or Subagent is complete;
+- decide whether a Turn or Subagent is complete;
 - retry model or tool requests;
 - reorder, merge or fabricate Runtime events;
 - access Runtime SQLite storage;
@@ -70,9 +70,3 @@ Session history is exposed only through typed Runtime commands.
 journal or assemble messages in the renderer. The Runtime owns append order,
 explicit supersession, crash recovery and atomic Turn commit. The existing
 product chat path is not switched by merely exposing these methods.
-
-`GoalContinuationRunner` composes ordinary durable Session Turns. It uses the same
-`goalContinuation` check as desktop and service chat. A completed turn with
-an active, eligible Goal can append one internal continuation bound to that
-goal and turn. Runtime validates the binding again at admission and owns all
-metering and stop decisions.

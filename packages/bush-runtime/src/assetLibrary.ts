@@ -19,6 +19,7 @@ function searchText(s: AssetSummary) {
 }
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const denied = () => assetFailure('asset_unavailable');
+const inLibrary = 'NOT EXISTS (SELECT 1 FROM removed_assets WHERE removed_assets.id=assets.id)';
 
 function portablePath(path: string) {
   const parts = path.split('/');
@@ -46,6 +47,7 @@ export class AssetLibrary {
     try {
       db.exec(`PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY, scope TEXT NOT NULL, shared INTEGER NOT NULL, current INTEGER NOT NULL, summary TEXT NOT NULL, search TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS removed_assets(id TEXT PRIMARY KEY REFERENCES assets(id));
         CREATE TABLE IF NOT EXISTS revisions(id TEXT NOT NULL, version INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(id,version));
         CREATE TABLE IF NOT EXISTS receipts(key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS uses(id TEXT NOT NULL, version INTEGER NOT NULL, scope TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY(id,version,scope));
@@ -55,8 +57,9 @@ export class AssetLibrary {
       return operation(db);
     } finally { db.close(); }
   }
-  private row(db: DatabaseSync, id: string, actor?: AssetActor): Row {
-    const row = db.prepare("SELECT id,scope,shared,current,category_id,json_extract(summary,'$.project') AS project FROM assets LEFT JOIN asset_placement ON asset_id=id WHERE id=?").get(id) as Row | undefined;
+  private row(db: DatabaseSync, id: string, actor?: AssetActor, pinned = false): Row {
+    const row = db.prepare("SELECT id,scope,shared,current,category_id,json_extract(summary,'$.project') AS project FROM assets LEFT JOIN asset_placement ON asset_id=id WHERE id=?" +
+      (pinned ? '' : ' AND '+inLibrary)).get(id) as Row | undefined;
     if (!row || actor && !actor.libraryOwner && row.scope !== actor.scope && row.scope !== actor.unassignedScope && !row.shared) throw denied();
     return row;
   }
@@ -108,7 +111,7 @@ export class AssetLibrary {
     });
   }
   search(raw: unknown, actor?: AssetActor, projectMatch: 'text' | 'exact' = 'text'): AssetPage {
-    const q = assetQuerySchema.parse(raw), where: string[] = [], args: (string | number)[] = [];
+    const q = assetQuerySchema.parse(raw), where = [inLibrary], args: (string | number)[] = [];
     if (actor) { where.push('(scope IN (?,?) OR shared=1)'); args.push(actor.scope, actor.unassignedScope ?? actor.scope); }
     if (q.category_id === null) where.push('category_id IS NULL');
     else if (q.category_id) { where.push('category_id IN ('+categorySubtree+')'); args.push(q.category_id); }
@@ -130,7 +133,7 @@ export class AssetLibrary {
       // The inner page applies visibility and all filters before pagination. Limit path evidence per hit;
       // callers can inspect the immutable manifest to see every dependency.
       const pageSql = 'SELECT id,summary,shared,category_id FROM assets LEFT JOIN asset_placement ON asset_id=id ' +
-        (where.length ? 'WHERE '+where.join(' AND ') : '') + " ORDER BY summary->>'$.updatedAt' DESC,id LIMIT ? OFFSET ?";
+        'WHERE '+where.join(' AND ') + " ORDER BY summary->>'$.updatedAt' DESC,id LIMIT ? OFFSET ?";
       const matches = terms.length ? `, (SELECT json_group_array(path) FROM (
         SELECT asset_paths.path FROM asset_paths JOIN json_each(?) AS term ON instr(searchable,term.value)>0
         WHERE owner=page.id GROUP BY asset_paths.path ORDER BY count(*) DESC,asset_paths.path LIMIT 5)) AS hits` : '';
@@ -147,7 +150,7 @@ export class AssetLibrary {
   }
   get(id: string, version?: number, actor?: AssetActor): AssetDetail {
     return this.db(db => {
-      const row = this.row(db, id, actor), record = this.revision(db, { asset_id: id, version: version ?? row.current });
+      const row = this.row(db, id, actor, version !== undefined), record = this.revision(db, { asset_id: id, version: version ?? row.current });
       const external = Boolean(actor && !actor.libraryOwner && actor.scope !== row.scope && actor.unassignedScope !== row.scope);
       if (external && !record.summary.shared) throw denied();
       return { ...record.summary, project: row.project, category_id:row.category_id, category_path:row.category_id ? categoryPath(db,row.category_id) : [], files: record.files, sourceSession: record.sourceSession,
@@ -187,14 +190,34 @@ export class AssetLibrary {
       }
     });
   }
-  edit(ref: AssetRef, description: string, tags: string[], shared: boolean) {
+  // Retire the catalog entry without invalidating pinned revisions or deleting shared blobs.
+  remove(ref: AssetRef) {
+    this.db(db => {
+      db.exec('BEGIN IMMEDIATE');
+      const row = this.row(db,ref.asset_id);
+      if (row.current !== ref.version) throw assetFailure('asset_version_conflict');
+      placeAsset(db,ref.asset_id,null);
+      db.prepare('INSERT INTO removed_assets VALUES(?)').run(ref.asset_id);
+      db.exec('COMMIT');
+    });
+  }
+  replace(ref: AssetRef, files: string[], entry: string, directory: string, operationId: string) {
+    const {scope,project} = this.db(db => this.row(db,ref.asset_id));
+    const prior = this.get(ref.asset_id,ref.version);
+    return this.submit({base:ref, files, entry, name:prior.name, description:prior.description, tags:prior.tags,
+      kind:extname(prior.entry) === extname(entry) ? prior.kind : undefined, engine:prior.engine,
+      preview:prior.preview && files.includes(prior.preview) ? prior.preview : undefined},
+      {scope,project,creator:'user',session:'desktop'},directory,operationId);
+  }
+  edit(ref: AssetRef, description: string, tags: string[], shared: boolean, name?: string) {
     return this.db(db => {
       db.exec('BEGIN IMMEDIATE');
       const row = this.row(db,ref.asset_id);
       if (row.current !== ref.version) throw assetFailure('asset_version_conflict');
       const revision = this.revision(db,ref);
       const version = ref.version + 1;
-      const summary = { ...revision.summary,project:row.project,version,description,tags,shared,submittedBy:'user',updatedAt:new Date().toISOString() };
+      const summary = { ...revision.summary, name:name === undefined ? revision.summary.name : assetSubmissionSchema.shape.name.parse(name),
+        project:row.project,version,description,tags,shared,submittedBy:'user',updatedAt:new Date().toISOString() };
       db.prepare('UPDATE assets SET current=?,shared=?,summary=?,search=? WHERE id=?')
         .run(version,Number(shared),JSON.stringify(summary),searchText(summary),ref.asset_id);
       db.prepare('INSERT INTO revisions(id,version,record) VALUES(?,?,?)')
@@ -297,6 +320,20 @@ export class AssetLibrary {
   async checkout(ref: AssetRef, actor: AssetActor, directory: string, signal?: AbortSignal) {
     const detail = this.get(ref.asset_id,ref.version,actor);
     const target = join(directory,'.cardbush-assets',ref.asset_id,'v'+ref.version);
+    await this.materialize(detail,target,signal);
+    this.db(db => db.prepare('INSERT OR IGNORE INTO uses VALUES(?,?,?,?)').run(ref.asset_id,ref.version,actor.scope,actor.project));
+    return { ...ref, directory: target, entry: join(target,detail.entry), files: detail.fileCount };
+  }
+  async openFile(ref: AssetRef, directory: string, path?: string, signal?: AbortSignal) {
+    const detail = this.get(ref.asset_id,ref.version);
+    const file = path ?? detail.entry;
+    if (!detail.files.some(item => item.path === file)) throw denied();
+    // Keep relative dependencies intact without registering a checkout against a project.
+    const target = join(directory,detail.asset_id,'v'+detail.version);
+    await this.materialize(detail,target,signal);
+    return join(target,file);
+  }
+  private async materialize(detail: AssetDetail, target: string, signal?: AbortSignal) {
     const paths = detail.files.map(file => join(target,portablePath(file.path)));
     await withWorkspaceFileAccess(paths,true,async () => {
       for (const [i,path] of paths.entries()) {
@@ -316,8 +353,6 @@ export class AssetLibrary {
         }
       }
     },{ signal });
-    this.db(db => db.prepare('INSERT OR IGNORE INTO uses VALUES(?,?,?,?)').run(ref.asset_id,ref.version,actor.scope,actor.project));
-    return { ...ref, directory: target, entry: join(target,detail.entry), files: detail.fileCount };
   }
   async preview(id: string, version: number, thumbnail = false) {
     const {summary,files} = this.db(db=>{

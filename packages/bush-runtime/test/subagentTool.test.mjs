@@ -156,7 +156,7 @@ test("forks the exact pre-dispatch context and tool declarations and returns the
   assert.equal(childRequest.providerBinding.bindingId, "binding_reviewer");
   assert.equal(childRequest.metadata.childAgentModelId, "reviewer");
   assert.ok(childRequest.metadata.disabledTools.includes("subagent"));
-  assert.ok(childRequest.metadata.disabledTools.includes("update_goal"));
+  assert.ok(!childRequest.tools.some(tool => tool.name === "update_goal"));
   assert.equal(outcome.result.status, "completed");
   assert.equal(outcome.result.finalResponse, "child result");
   assert.equal(tasks.get("parent_session", "task_1").status, "completed");

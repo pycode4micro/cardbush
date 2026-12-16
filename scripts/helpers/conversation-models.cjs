@@ -18,9 +18,9 @@ module.exports = async ({ run, until, pause }) => {
     window.modelRequests=[];window.modelQueued=[];window.finishModelStreams=[];
     window.modelSession=id=>({id,title:id,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
     window.makeModelBackend=scope=>({
-      scope,fetchGoalRuntimeStatus:async()=>({enabled:false}),
+      scope,
       fetchPendingInteraction:async()=>null,onRuntimeInteractionsChanged:()=>()=>{},
-      fetchConversations:async()=>[],fetchMessages:async()=>[],fetchExperimentalGoals:async()=>[],
+      fetchConversations:async()=>[],fetchMessages:async()=>[],
       createConversation:async input=>modelSession(input.sessionId),updateConversation:async input=>modelSession(input.sessionId),
       queue:{enqueue:async request=>{modelQueued.push({sessionId:request.sessionId,id:request.modelConfig.id,reasoning:request.reasoningLevel});}},
       streamChat:request=>{

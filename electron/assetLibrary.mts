@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, relative, sep } from 'node:path';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { z } from 'zod';
 import { assetRefSchema, type DesktopAssetRequest } from '@cardbush/bush-protocol';
 import { AssetLibrary, assetProjectScope } from '@cardbush/bush-runtime';
@@ -7,7 +10,17 @@ import { AssetLibrary, assetProjectScope } from '@cardbush/bush-runtime';
 /** Selections are issued by the native picker. Renderer-supplied paths never authorize a read. */
 export class DesktopAssetLibrary {
   private selection?: { token:string; paths:string[]; root:string; names:string[] };
+  private previewRoot?: string;
+  private readonly previews = new Set<Promise<string>>();
+  private readonly shutdown = new AbortController();
   constructor(private library: AssetLibrary) {}
+  async dispose() {
+    this.shutdown.abort();
+    await Promise.allSettled(this.previews);
+    if (!this.previewRoot) return;
+    await rm(this.previewRoot,{recursive:true,force:true,maxRetries:4});
+    this.previewRoot = undefined;
+  }
   async command(input: DesktopAssetRequest, pick: (folder:boolean) => Promise<string[]>) {
     switch (input.action) {
       case 'search': { const {action:_,...query} = input; return this.library.search(query, undefined, 'exact'); }
@@ -19,6 +32,15 @@ export class DesktopAssetLibrary {
         return this.library.get(ref.asset_id,ref.version);
       }
       case 'preview': return this.library.preview(input.asset_id,input.version,input.thumbnail);
+      case 'open': {
+        this.shutdown.signal.throwIfAborted();
+        const ref = assetRefSchema.parse({asset_id:input.asset_id,version:input.version});
+        this.previewRoot ??= mkdtempSync(join(tmpdir(),'cardbush-asset-preview-'));
+        const preview = this.library.openFile(ref,this.previewRoot,input.path,this.shutdown.signal);
+        this.previews.add(preview);
+        try { return await preview; } finally { this.previews.delete(preview); }
+      }
+      case 'remove': return this.library.remove(assetRefSchema.parse({asset_id:input.asset_id,version:input.version}));
       case 'select': {
         const selected = await pick(false);
         if (!selected.length) return null;
@@ -34,9 +56,14 @@ export class DesktopAssetLibrary {
         this.selection = {token:randomUUID(),paths,root,names};
         return {selection:this.selection.token,files:names};
       }
+      case 'replace':
       case 'import': {
         const files = this.selection;
         if (!files || input.selection !== files.token) throw Error('asset_selection_expired');
+        if (input.action === 'replace') {
+          const ref = assetRefSchema.parse({asset_id:input.asset_id,version:input.version});
+          return this.library.replace(ref,files.names,input.entry,files.root,files.token);
+        }
         const project = z.string().max(4096).parse(input.project);
         const originalAuthor = z.string().trim().max(300).default('').parse(input.originalAuthor);
         const result = await this.library.submit({name:input.name,description:input.description,entry:input.entry,
@@ -46,7 +73,7 @@ export class DesktopAssetLibrary {
       }
       case 'edit': {
         const payload = z.object({description:z.string().max(2000),tags:z.array(z.string().min(1).max(80)).max(32),shared:z.boolean()}).parse(input);
-        return this.library.edit(assetRefSchema.parse({asset_id:input.asset_id,version:input.version}),payload.description,payload.tags,payload.shared);
+        return this.library.edit(assetRefSchema.parse({asset_id:input.asset_id,version:input.version}),payload.description,payload.tags,payload.shared,input.name);
       }
       case 'checkout': {
         const [directory] = await pick(true);

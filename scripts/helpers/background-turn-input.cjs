@@ -13,7 +13,6 @@ module.exports = async ({ run, until }) => {
     window.externalInputStart={sessionId:'external-session',turnId:'external-turn',userMessageId:'external-user',
       userMessages:[externalInputUser],createdAt:'2026-11-04T07:00:01Z'};
     window.externalInputBackend={scope:'external-input-fixture',
-      fetchGoalRuntimeStatus:async()=>({enabled:false}),fetchExperimentalGoals:async()=>[],
       fetchPendingInteraction:async()=>null,onRuntimeInteractionsChanged:()=>()=>{},fetchTeamFlow:async()=>null,
       fetchSkills:async()=>[],fetchSessionContextWindowUsage:async()=>null,fetchSessionWorkspaceChanges:async()=>[],
       fetchConversations:async()=>[externalInputConversation],updateConversation:async(id,change)=>({...externalInputConversation,...change}),

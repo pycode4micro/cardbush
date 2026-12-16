@@ -40,15 +40,35 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
   await pause(450);
   await read("taskParent.dispatchEvent(new WheelEvent('wheel',{deltaY:-360,bubbles:true,cancelable:true})); taskParent.scrollTop=140;void 0");
   await pause(200);
-  const before = await read('taskParent.scrollTop');
-  assert.ok(before > 0, 'parent is scrolled away from the bottom');
+  // Earlier messages wrap differently in a split. Compare the visible message
+  // and its pixel offset across widths, and scrollTop at the original width.
+  const readingPosition = () => read(`(() => {
+    const top = taskParent.getBoundingClientRect().top;
+    const row = [...taskParent.querySelectorAll('[data-message-id]')].find(el => el.getBoundingClientRect().bottom > top + 20);
+    return { id: row.dataset.messageId, offset: row.getBoundingClientRect().top - top,
+      scroll: taskParent.scrollTop, width: taskParent.clientWidth };
+  })()`);
+  const before = await readingPosition();
+  assert.ok(before.scroll > 0, 'parent is scrolled away from the bottom');
+  const checkSplit = async () => {
+    const layout = await read(`(() => {
+      const main = document.querySelector('.main-stage'), right = document.querySelector('#right-inspector');
+      const child = right?.querySelector('.right-inspector-tab-page.active .subagent-conversation');
+      const a = main.getBoundingClientRect(), b = right?.getBoundingClientRect();
+      return { chat: !main.inert && a.width > 0, child: !!child && child.checkVisibility() && !child.closest('[inert]'),
+        adjacent: !!b && b.width > 0 && Math.abs(a.right - b.left) < 2, sameChild: child === window.taskChild };
+    })()`);
+    assert.deepEqual(layout, { chat: true, child: true, adjacent: true, sameChild: true },
+      'split keeps the same task visible and interactive beside the parent');
+  };
   const checkReturn = async () => {
     await wait(() => read("!document.querySelector('.main-stage').inert"), 'conversation restored');
     await pause(450);
     assert.ok(await read(`taskParent===document.querySelector('${selector}') && taskDraft.isConnected`));
     assert.equal(await read('taskDraft.value'), '未发出的草稿');
-    const after = await read('taskParent.scrollTop');
-    assert.ok(Math.abs(after - before) < 3, panel + ' parent scroll position ' + before + ' -> ' + after);
+    const after = await readingPosition();
+    assert.equal(after.id, before.id, panel + ' parent reading anchor');
+    assert.ok(Math.abs(after.offset - before.offset) < 3, panel + ' parent message offset ' + before.offset + ' -> ' + after.offset);
   };
   const point = await read(`(() => {
     const box = document.querySelector('.window-conversation-name').getBoundingClientRect();
@@ -59,6 +79,7 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
   win.webContents.sendInputEvent({ type: 'mouseMove', ...point });
   await pause(400);
   assert.equal(await read("!!document.querySelector('.conversation-summary-popup')"), false, 'hovering never opens the task manager');
+  assert.equal(await read("!!document.querySelector('#right-inspector[aria-hidden=false]')"), false, 'open a task directly with the inspector closed');
   await click(summary);
   await visible('.summary-thread-list button');
   await visible('.summary-graph button');
@@ -75,17 +96,19 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
     win.webContents.sendInputEvent({ type, button: 'left', clickCount: 1, ...row });
   }
   await visible('.right-inspector-tab-page.active .subagent-conversation');
-  await visible('.conversation-return-tab');
+  await visible('.inspector-view-action');
+  assert.equal(await read('document.querySelector(".inspector-view-action button").getAttribute("aria-label")'),
+    require('../../src/i18n/locales/zh.json').messages['inspectorTabStrip.splitView'], 'the toolbar describes splitting the view');
   if (lockSidebar) {
     await wait(() => read(`(() => {
       const side = document.querySelector('.desktop-shell[data-sidebar-locked] > .sidebar');
-      const back = document.querySelector('.conversation-return-tab button').getBoundingClientRect();
+      const back = document.querySelector('.inspector-view-action button').getBoundingClientRect();
       return side && side.getBoundingClientRect().right <= back.left &&
-        document.elementFromPoint(back.x+back.width/2, back.y+back.height/2)?.closest('.conversation-return-tab') != null;
+        document.elementFromPoint(back.x+back.width/2, back.y+back.height/2)?.closest('.inspector-view-action') != null;
     })()`), 'locked sidebar leaves the child workspace restore control accessible');
   }
   assert.ok(await read(`(() => {
-    const button=document.querySelector('.conversation-return-tab button');
+    const button=document.querySelector('.inspector-view-action button');
     const rect=button.getBoundingClientRect();
     return !button.textContent.trim() && button.querySelector('svg.lucide-minimize') &&
       !!button.getAttribute('aria-label') && (button.getAttribute('data-global-tooltip-title')||button.getAttribute('data-tooltip')||button.title)===button.getAttribute('aria-label') &&
@@ -94,8 +117,10 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
   assert.equal(await read('!!document.querySelector(".inspector-cover-capsule")'), false, 'no parent overlay on child input');
   await pause(350);
   fs.writeFileSync(path.join(root, 'task-workspace.png'), (await win.webContents.capturePage()).toPNG());
-  await click('.conversation-return-tab button');
+  await read("window.taskChild = document.querySelector('.right-inspector-tab-page.active .subagent-conversation');void 0");
+  await click('.inspector-view-action button');
   await checkReturn();
+  await checkSplit();
   await click(summary);
   await click('.summary-thread-list button');
   await visible('.right-inspector-tab-page.active .subagent-conversation');
@@ -138,6 +163,8 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
   assert.equal(await read("document.querySelector('.inspector-quick-input textarea').value"), '未发出的草稿', 'input targets the original parent');
   for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Escape' });
   await wait(() => read("!document.querySelector('.inspector-quick-input')"), 'Escape closes only quick input');
+  // Moving the composer out of the quick-input portal remounts its textarea.
+  await read(`window.taskDraft = document.querySelector('${panel} .composer-surface textarea');void 0`);
   await visible('.right-inspector-tab-page.active .team-flow-run-caption');
   await click('[data-inspector-tab-id^=subagent] .right-inspector-tab-select');
   const child = '.right-inspector-tab-page.active .subagent-conversation';
@@ -150,13 +177,34 @@ async function verifyTaskTabs({ win, read, wait, click, visible, pause, summary,
   }
   assert.equal(await read(`document.querySelector('${child} .composer-stack textarea').value`), '', 'the child never adopts the parent draft');
   fs.writeFileSync(path.join(root, 'child-input.png'), (await win.webContents.capturePage()).toPNG());
-  await click('.conversation-return-tab button');
-  await wait(() => read("!document.querySelector('.main-stage').inert"), 'conversation restored after quick input');
-  await pause(450);
-  assert.equal(await read(`document.querySelector('${panel} .composer-surface textarea').value`), '未发出的草稿');
-  assert.ok(await read(`taskParent===document.querySelector('${selector}') && Math.abs(taskParent.scrollTop-${before})<3`));
+  await click('.inspector-view-action button');
+  await checkReturn();
+  await checkSplit();
+  await click('.window-conversation-actions [data-inspector-toggle]');
+  await wait(() => read("document.querySelector('#right-inspector').inert"), 'close the split');
+  await checkReturn();
+  const restored = await readingPosition();
+  assert.equal(restored.width, before.width, 'parent returned to the original width');
+  assert.ok(Math.abs(restored.scroll - before.scroll) < 3, panel + ' parent scroll position ' + before.scroll + ' -> ' + restored.scroll);
   if (lockSidebar) await toggleLock();
-  console.log('Task workspace passed:', panel, 'draft, reading position, live update, task reuse, Team selection and return.');
+  else {
+    const size = win.getContentSize();
+    await click(summary);
+    await click('.summary-thread-list button');
+    await visible('.inspector-view-action button');
+    win.setContentSize(640, size[1]);
+    await wait(() => read("innerWidth<=640 && !!document.querySelector('.desktop-shell[data-sidebar-layout=drawer]')"), 'narrow task cover');
+    await click('.inspector-view-action button');
+    await pause(450);
+    await checkSplit();
+    assert.equal(await read('taskDraft.value'), '未发出的草稿');
+    win.setContentSize(...size);
+    await wait(() => read('innerWidth>1280'), 'restore the wide split');
+    await wait(() => read("!!document.querySelector('.desktop-shell[data-sidebar-layout=docked]:not(.sidebar-is-collapsed)')"), 'restore the docked sidebar after splitting in drawer mode');
+    await click('.window-conversation-actions [data-inspector-toggle]');
+    await wait(() => read("document.querySelector('#right-inspector').inert"), 'close the restored split');
+  }
+  console.log('Task workspace passed:', panel, 'draft, reading position, live update, task reuse, Team selection and explicit split.');
 }
 
 module.exports = { taskFixture, verifyTaskTabs };

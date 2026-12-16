@@ -3,7 +3,6 @@ import test from 'node:test';
 import { AGENT_CORE_POLICY } from '@cardbush/bush-protocol';
 import {
   createProductAgentTurnRequest,
-  GOAL_CONTINUATION_PROMPT,
 } from '../packages/bush-product-agent/dist/index.js';
 import {
   assembleContext,
@@ -109,10 +108,10 @@ test('children inherit human language evidence and fallback even when assignment
   }
 });
 
-test('continuations are internal; explicit language and artifact requests remain unmodified', () => {
-  const continuation = request({ uiLanguage: 'en', userText: GOAL_CONTINUATION_PROMPT, userMessageName: 'goal_continuation' });
-  assert.equal(continuation.inputMessages.at(-1).message.visibility, 'internal');
-  assert.ok(continuation.inputMessages.some(m => m.message.content.includes('ui_language_fallback: en')));
+test('explicit language and artifact requests remain unmodified', () => {
+  const ordinary = request({ uiLanguage: 'en', userText: '/goal probe' });
+  assert.equal(ordinary.inputMessages.at(-1).message.content, '/goal probe');
+  assert.ok(ordinary.inputMessages.some(m => m.message.content.includes('ui_language_fallback: en')));
   for (const userText of ['Please respond in English from now on.', '用中文解释，帮我写一封英文邮件。', '继续', 'https://example.com', 'const foo = 1;']) {
     const turn = request({ userText });
     assert.equal(turn.inputMessages.at(-1).message.content, userText);
@@ -152,5 +151,4 @@ test('built-in declarations use English while new titles use one user language a
   const display = toolCallDisplay({ name: native.name, argumentsText: JSON.stringify({ _display_title: title }) }, native);
   assert.equal(display.title, 'Check files');
   assert.deepEqual(display.titles, title);
-  assert.doesNotMatch(GOAL_CONTINUATION_PROMPT, /\p{Script=Han}/u);
 });

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { toolDefinitionSchema, type ModelMessage, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
 import type { ToolRegistry } from './toolRegistry.js';
 import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
-import { withToolDisplayTitle } from './toolDisplay.js';
+import { TOOL_DISPLAY_TITLE, withToolDisplayTitle } from './toolDisplay.js';
 import { resolveToolReferenceName, unknownToolReferenceError } from './toolReferenceNames.js';
 import { loadMcpToolSchema, mcpInvocationTarget, synchronizeMcpDiscovery, TOOL_SCHEMA_BATCH_LIMIT } from './mcpToolDiscovery.js';
 import { presetAllows, presetToolRoute } from './registeredAgentPresets.js';
@@ -71,6 +71,20 @@ export function builtinSchemaRequiredError(name: string, action?: string) {
   });
 }
 
+// Older frozen catalogs put the host's text title last. Compare all native
+// fields exactly, including any extension-owned _display_title, without rebinding.
+function matchesNativeDeclaration(declared: ToolDefinition, native: ToolDefinition): boolean {
+  const current = withToolDisplayTitle(native);
+  if (revision(declared) === revision(current)) return true;
+  if (current === native) return false;
+  const title = { type: 'string',
+    description: 'Brief UI action purpose in the user’s current language. No status, reasoning, counters, secrets or success claims. Reuse for repeated checks; batches: outer call only, never third-party arguments.' };
+  const schema = native.inputSchema;
+  return revision(declared) === revision({ ...native, inputSchema: { ...schema,
+    properties: { ...(schema.properties as object), [TOOL_DISPLAY_TITLE]: title },
+    required: [...(Array.isArray(schema.required) ? schema.required : []), TOOL_DISPLAY_TITLE] } });
+}
+
 /** A live extension can change while its provider declaration remains frozen. */
 export function nativeToolSchemaIsCurrent(registry: ToolRegistry, request: ModelRequest, name: string): boolean {
   const registration = registry.resolve(name);
@@ -79,7 +93,7 @@ export function nativeToolSchemaIsCurrent(registry: ToolRegistry, request: Model
   const snapshot = request.metadata.mcpModelToolSnapshot as { tools?: ToolDefinition[] } | undefined;
   if (!snapshot?.tools) return true;
   const declared = snapshot.tools.find(tool => tool.name === name);
-  return !!declared && revision(declared) === revision(withToolDisplayTitle(registration.definition)) ||
+  return !!declared && matchesNativeDeclaration(declared, registration.definition) ||
     (request.metadata.builtinToolSchemas as Record<string, string> | undefined)?.[name] === revision(registration.definition);
 }
 

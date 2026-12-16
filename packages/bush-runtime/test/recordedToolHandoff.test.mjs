@@ -39,6 +39,17 @@ function projected(messages = facts()) {
 }
 const entries = messages => messages.filter(m => m.content.startsWith('<recorded_tool_exchange>'))
   .flatMap(m => JSON.parse(m.content.split('\n')[1]).entries);
+
+test('a turn-local title reminder is not task evidence and leaves adjacent tool receipts and other guidance intact', () => {
+  const messages = facts();
+  const guidance = { role: 'developer', name: 'plugin_hook_feedback', content: 'Keep the task scoped.' };
+  messages.splice(-1, 0, { role: 'developer', name: 'tool_display_guidance', content: 'Temporary title reminder' }, guidance);
+  const result = projected(messages);
+  assert.equal(result.some(m => m.name === 'tool_display_guidance'), false);
+  assert.deepEqual(result.find(m => m.name === guidance.name), guidance);
+  assert.deepEqual(entries(result), entries(projected()));
+  assert.equal(result.at(-1).content, final);
+});
 function temp(t) { const root = mkdtempSync(join(tmpdir(), 'cardbush-recorded-'));
   t.after(() => { assert.equal(dirname(resolve(root)), resolve(tmpdir())); rmSync(root, { recursive: true, force: true }); }); return root; }
 const event = (request, sequence, kind, payload = {}) => ({ protocol: 'bush.model_event.v1',

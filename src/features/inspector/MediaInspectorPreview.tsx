@@ -84,7 +84,7 @@ export function MediaInspectorPreview({ kind, source: rawSource, path, name: dis
           </button>
         </div>
       )}
-      {preview && <ImagePreviewDialog image={preview} language={language} initialScope="directory" onClose={() => setPreview(null)} />}
+      {preview && <ImagePreviewDialog image={preview} language={language} gallerySource={{ kind: 'directory' }} onClose={() => setPreview(null)} />}
     </div>
   );
 }

@@ -7,7 +7,6 @@ module.exports = async ({ run, until, pause, window, root }) => {
     window.layoutOriginal = { ...chatProps };
     window.layoutMotionPreference = document.documentElement.dataset.motionPreference;
     document.documentElement.dataset.motionPreference = 'off';
-    window.goalCancelled = 0;
     window.turnReviews = [];
     window.layoutTool = { id: 'layout-tool', name: 'terminal_exec', state: 'completed', success: true,
       summary: '检查布局', output: 'layout verification passed', durationMs: 250,
@@ -24,15 +23,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
       role: 'assistant', status: 'streaming', content: '正在调整布局。', createdAt: '2026-09-28T05:00:04Z',
       taskPlan: layoutPlan, loopHistory: [layoutHistory] };
     window.layoutUser = { id: 'layout-user', role: 'user', turnId: 'layout-turn', content: '优化会话布局', createdAt: '2026-09-28T05:00:00Z' };
-    window.layoutGoal = { protocol: 'bush.goal.v1', goalId: 'layout-goal', sessionId: 'layout-session',
-      objective: '完成会话布局优化', status: 'active', statusReason: '', consumedTokens: 100, revision: 1,
-      createdAt: '2026-09-28T05:00:01Z', updatedAt: '2026-09-28T05:00:02Z' };
     updateChat({ activeConversationId: 'layout-session', conversation: { id: 'layout-session', title: '会话布局' },
       language: 'zh', messages: [layoutUser, layoutAssistant], sending: true, activeTurnId: 'layout-turn',
-      activeGoal: layoutGoal, thinkingVisible: true, queuedMessageCount: 0, queuedMessages: [],
+      thinkingVisible: true, queuedMessageCount: 0, queuedMessages: [],
       changeReports: [{ id: 'layout-change', messageId: 'layout-assistant', turnId: 'layout-turn', fileCount: 1,
         additions: 8, deletions: 3, files: [{ path: 'src/layout.ts', additions: 8, deletions: 3, diff: '', lines: [] }] }],
-      onCancelGoal: async () => { goalCancelled++; }, onOpenChangeReview: (...args) => turnReviews.push(args) });
+      onOpenChangeReview: (...args) => turnReviews.push(args) });
   `);
   await until("!!document.querySelector('[data-work-summary-toggle]')", 'summary entry');
   assert.equal(await run("document.querySelector('.message-list .runtime-plan-detail')"), null, 'live plan does not occupy the transcript');
@@ -50,11 +46,10 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await run("document.querySelector('.message-row.assistant .message-actions')"), null,
     'running loops mount no copy, retry or feedback actions');
   assert.equal(await run("document.querySelector('.composer-runtime-rail')"), null, 'empty queue leaves no status rail');
-  await run(`document.querySelector('.runtime-goal-cancel').click();
-    document.querySelector('.turn-change-review').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));`);
+  assert.equal(await run("document.querySelector('.runtime-goal-detail')"), null);
+  await run(`document.querySelector('.turn-change-review').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));`);
   await until("!!document.querySelector('.turn-change-file-action')", 'hover exposes the changed-file action');
   await run("document.querySelector('.turn-change-file-action').click()");
-  assert.equal(await run('goalCancelled'), 1);
   assert.equal((await run('turnReviews'))[0][1], 'layout-turn', 'review targets this turn');
   await run(`window.layoutThinking = document.querySelector('.assistant-active-transcript > .assistant-activity-line > .turn-thinking-detail');
     window.sendLayoutThinking = (delta, overrides = {}) => window.dispatchEvent(new CustomEvent('cardbush:thinking', { detail: {
@@ -74,6 +69,9 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run("sendLayoutThinking('，保持展开内容实时更新。'); sendLayoutThinking('其他会话不可见', { sessionId: 'other' }); sendLayoutThinking('旧轮次不可见', { turnId: 'old-turn' })");
   await until("layoutThinking.querySelector('.turn-thinking-content').textContent.endsWith('实时更新。')", 'expanded reasoning receives streamed content');
   assert.equal(await run("layoutThinking.querySelector('.turn-thinking-content').textContent"), '核对记录和队列的归属，保持展开内容实时更新。', 'other sessions and turns cannot overwrite live reasoning');
+  assert.equal(await run("document.querySelector('.turn-runtime-details')"), null, "ordinary turns have no empty progress area");
+  await run("updateChat({ stopping: true })");
+  await until("!!document.querySelector('.turn-runtime-details [role=status]')", "stopping still shows progress");
   // The isolated ChatPanel has no main-stage ancestor providing this token.
   await run("document.querySelector('.chat-panel').style.setProperty('--chat-track-width', '780px')");
   for (const width of [1200, 900, 440, 330]) {
@@ -101,7 +99,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.ok(alignment.jumpGap >= 7,
       `${width}px the scroll button stays above the capsule without overlap: ${JSON.stringify(alignment)}`);
   }
-  await run("document.querySelector('.chat-panel').style.width = ''; document.querySelector('.chat-panel').style.removeProperty('--chat-track-width')");
+  await run("updateChat({ stopping: false }); document.querySelector('.chat-panel').style.width = ''; document.querySelector('.chat-panel').style.removeProperty('--chat-track-width')");
   await pause(150);
   fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
   fs.writeFileSync(path.join(root, 'tmp', 'turn-layout-thinking.png'), (await window.webContents.capturePage()).toPNG());
@@ -127,9 +125,9 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until("document.querySelectorAll('.conversation-work-summary .runtime-plan-detail li.completed').length === 5",
     'completed plan remains available in the summary');
   assert.equal(await run("getComputedStyle(document.querySelector('.assistant-thinking-label')).animationName"), 'thinking-mask-sweep', 'finishing the plan preserves the thinking animation while work continues');
-  assert.ok(await run("!!document.querySelector('.runtime-goal-detail') && !!document.querySelector('.turn-change-review')"),
-    'plan completion preserves the goal and changed-files entry');
-  await run("updateChat({ activeGoal: null, changeReports: [] })");
+  assert.ok(await run("!document.querySelector('.runtime-goal-detail') && !!document.querySelector('.turn-change-review')"),
+    'plan completion preserves the changed-files entry');
+  await run("updateChat({ changeReports: [] })");
   await until("!document.querySelector('.turn-runtime-details')", 'a completed plan alone leaves no empty progress container');
   await run("updateChat({ messages: [layoutUser, layoutAssistant] })");
   await until("!!document.querySelector('.runtime-plan-detail')", 'new unfinished work restores the plan board');
@@ -138,7 +136,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     taskPlan: undefined, loopHistory: [{ ...layoutHistory, taskPlan: { ...completedLayoutPlan, active: false } }],
     metadata: { cardbush_turn_started_at: '2026-09-28T05:00:00Z',
       completed_at: '2026-09-28T05:01:24Z', cardbush_turn_duration_ms: 84000 } };
-    updateChat({ messages: [layoutUser, layoutAssistant], sending: false, activeTurnId: '', activeGoal: null,
+    updateChat({ messages: [layoutUser, layoutAssistant], sending: false, activeTurnId: '',
       queuedMessages: [], queuedMessageCount: 0 });`);
   await until("!!document.querySelector('.assistant-completed-summary')", 'completed history is attached to reply');
   await until("getComputedStyle(document.querySelector('.message-row.assistant .message-actions')).opacity === '1'",
@@ -257,8 +255,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
     'only the newest completed task keeps actions visible');
   await until("getComputedStyle(document.querySelector('[data-message-id=layout-assistant] .message-actions')).opacity === '0'",
     'older actions fade out after keyboard focus leaves');
-  await run("updateChat({ activeConversationId: 'layout-other', messages: [], activeGoal: null })");
+  await run("updateChat({ activeConversationId: 'layout-other', messages: [] })");
   await until("!document.querySelector('.turn-runtime-details') && !document.querySelector('.composer-runtime-rail')", 'switching sessions clears live state');
   await run("if (layoutMotionPreference === undefined) delete document.documentElement.dataset.motionPreference; else document.documentElement.dataset.motionPreference=layoutMotionPreference;updateChat(layoutOriginal);");
-  console.log('Turn layout passed: concurrent plan and thinking animations, theme-aware thinking masks, inline history, archived plans, live reasoning, goal cancellation, scoped review, queue-only rail and stable input position.');
+  console.log('Turn layout passed: concurrent plan and thinking animations, theme-aware thinking masks, inline history, archived plans, live reasoning, scoped review, queue-only rail and stable input position.');
 };

@@ -23,7 +23,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
         queueOrders.push(queueFixture.map(item => item.id));
       },
       onGuideQueuedMessage: async id => { queueGuided.push(id); setQueueFixture(queueFixture.filter(item => item.id !== id)); },
-      onRemoveQueuedMessage: id => setQueueFixture(queueFixture.filter(item => item.id !== id)),
+      onRemoveQueuedMessage: (id, options) => {
+        const index = queueFixture.findIndex(item => item.id === id);
+        const removed = queueFixture[index];
+        setQueueFixture(queueFixture.filter(item => item.id !== id));
+        if (options?.undoable) return () => setQueueFixture(queueFixture.toSpliced(index, 0, removed));
+      },
     });
     setQueueFixture(queueFixture);
     window.queuePoint = (id, handle = true, fraction = 0.5) => {
@@ -51,6 +56,22 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await clickMenuTrigger(selector);
     await until("!!document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock]')", 'queue overflow opens in the top layer');
   };
+  const deleteItem = id => clickMenuTrigger('[data-queue-item-id="' + id + '"] .runtime-queue-actions button:nth-child(2)');
+  const undoKey = (modifiers = {}) => run(`!document.querySelector('[data-composer-input]').dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true, ...${JSON.stringify(modifiers)} }))`);
+  await deleteItem('q2');
+  await until("queueFixture.length===2 && document.activeElement.matches('[data-composer-input]')", 'deleting keeps keyboard focus in this composer');
+  await deleteItem('q1');
+  await until("queueFixture.length===1", 'two consecutive removals');
+  assert.equal(await undoKey({ shiftKey: true }), false, 'redo is not a deletion undo');
+  assert.equal(await undoKey({ isComposing: true }), false, 'IME owns its keyboard events');
+  assert.equal(await undoKey(), true);
+  assert.deepEqual(await run('queueFixture.map(item => item.id)'), ['q1', 'q3']);
+  assert.equal(await undoKey({ repeat: true }), true);
+  assert.equal(await run('queueFixture.length'), 2, 'key repeat cannot restore a second message');
+  assert.equal(await undoKey(), true);
+  assert.deepEqual(await run('queueFixture.map(item => item.id)'), ['q1', 'q2', 'q3']);
+  assert.equal(await undoKey(), false, 'no deletion pending leaves native undo untouched');
   await openMenu('.runtime-queue-actions .queue-actions-trigger');
   assert.equal(await run("document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock]').getAttribute('aria-checked')"), 'false');
   await clickMenuTrigger('.runtime-queue-actions .queue-actions-trigger');
@@ -232,6 +253,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run(`updateChat({ activeConversationId: 'idle-locked-session', sending: false, activeTurnId: '', draft: '', queueLocked: true });
     setQueueFixture([{ id: 'locked-idle', text: '锁定后保留的原文', createdAt: '2026-09-29T00:00:00Z' }]);`);
   await until("!!document.querySelector('[data-composer-input]') && !!document.querySelector('.composer-runtime-rail[data-queue-locked=true] .queue-actions-trigger')", 'idle locked queue');
+  await deleteItem('locked-idle');
+  await until("!document.querySelector('.runtime-queue-item')", 'last queued message removed');
+  for (const type of ['keyDown', 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: 'Z', modifiers: ['control'] });
+  await until("!!document.querySelector('[data-queue-item-id=locked-idle]')", 'native Ctrl+Z restores the last queued message');
+  assert.equal(await run('chatProps.queueLocked'), true);
   const previousGuided = await run('queueGuided.length');
   await run("document.querySelector('[data-composer-input]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))");
   await until(`queueGuided.length === ${previousGuided + 1}`, 'manual shortcut sends a locked message after the loop ends');
@@ -244,6 +270,14 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run("document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock]').dispatchEvent(new KeyboardEvent('keydown', { key: 'L', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))");
   await until('chatProps.queueLocked === false', 'lock shortcut works while a confirmation replaces the composer');
   await run('updateChat({ interactionContent: null })');
+  await run("setQueueFixture([{id: 'edited', text: 'keep draft'}])");
+  await until("!!document.querySelector('[data-queue-item-id=edited]')", 'queue and draft undo fixture');
+  await deleteItem('edited');
+  await until('queueFixture.length === 0', 'delete before typing');
+  await run("updateChat({ draft: 'new draft' })");
+  await until("document.querySelector('[data-composer-input]').value === 'new draft' || document.querySelector('[data-composer-input]').innerText === 'new draft'", 'draft changed');
+  assert.equal(await undoKey(), false, 'text editing takes priority over queue undo');
+  assert.equal(await run('queueFixture.length'), 0);
   await run('window.queueLeavingList = document.querySelector(".message-list"); updateChat(queueOriginalProps)');
   await until('document.querySelector(".message-list") !== queueLeavingList', 'restored session has committed before the next view test');
   console.log('Queue interaction passed: full-card hold and pointer tracking, live gap, drop-only commit, cancel, keyboard, autoscroll, guidance, session isolation and narrow layout.');

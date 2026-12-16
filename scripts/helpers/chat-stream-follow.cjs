@@ -9,7 +9,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       content: Array.from({length: 32}, (_, i) => '已完成检查 ' + i + '，继续处理后续内容。').join('\\n\\n') }];
     window.renderFollow = () => updateChat({ activeConversationId: 'follow-fixture',
       messages: [{ id: 'follow-user', role: 'user', content: '检查连续输出', turnId: 'follow-turn' }, ...followSegments],
-      sending: true, activeTurnId: 'follow-turn', activeGoal: null, changeReports: followReports });
+      sending: true, activeTurnId: 'follow-turn', changeReports: followReports });
     renderFollow();
   `);
   await until("!!document.querySelector('.message-row.streaming .assistant-activity-line')", 'stream tail');

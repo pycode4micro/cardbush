@@ -47,17 +47,18 @@ const delegationProtocol = read('packages', 'bush-protocol', 'src', 'delegation.
 const teamProtocol = read('packages', 'bush-protocol', 'src', 'team.ts');
 const coordinationTools = read('packages', 'bush-runtime', 'src', 'coordinationTools.ts');
 
-assert.match(protocol, /CREATE_RUNTIME_GOAL_COMMAND/);
-assert.match(protocol, /UPDATE_RUNTIME_GOAL_COMMAND/);
-assert.match(coordinationTools, /UPDATE_GOAL_TOOL/);
-assert.match(coordinationTools, /visibleToChild:\s*true/);
+assert.doesNotMatch(protocol, /CREATE_RUNTIME_GOAL_COMMAND/);
+assert.doesNotMatch(protocol, /UPDATE_RUNTIME_GOAL_COMMAND/);
+assert.doesNotMatch(coordinationTools, /UPDATE_GOAL_TOOL/);
+assert.match(coordinationTools, /name:\s*UPDATE_TASK_PLAN_TOOL/);
 assert.match(delegationProtocol, /BUSH_SUBAGENT_TASK_PROTOCOL/);
 assert.match(teamProtocol, /BUSH_TEAM_SNAPSHOT_PROTOCOL/);
 
 const packageJson = JSON.parse(read('package.json'));
 assert.equal(packageJson.scripts['test:product-a2a'], undefined);
 assert.equal(packageJson.scripts['test:goal-a2a'], undefined);
-assert.equal(typeof packageJson.scripts['test:goal'], 'string');
+assert.equal(packageJson.scripts['test:goal'], undefined);
+assert.equal(packageJson.scripts['test:goal-command'], undefined);
 assert.match(read('electron-builder.yml'), /'!dist-electron\/productA2A\.js'/);
 
 console.log('A2A removal boundary contract tests passed');

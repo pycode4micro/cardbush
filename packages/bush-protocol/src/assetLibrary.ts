@@ -64,10 +64,13 @@ export type DesktopAssetRequest =
   | { action:'preview'; asset_id:string; version:number; thumbnail?:boolean }
   | { action:'select'; selection?:string }
   | { action:'import'; selection:string; entry:string; name:string; description:string; originalAuthor?:string; project:string; shared:boolean; category_id?:string|null }
-  | { action:'edit'; asset_id:string; version:number; description:string; tags:string[]; shared:boolean }
+  | ({ action:'open'; path?:string } & AssetRef)
+  | ({ action:'remove' } & AssetRef)
+  | ({ action:'replace'; selection:string; entry:string } & AssetRef)
+  | { action:'edit'; asset_id:string; version:number; name?:string; description:string; tags:string[]; shared:boolean }
   | { action:'checkout'; asset_id:string; version:number };
 export type AssetSelection = { selection:string; files:string[] };
 export type DesktopAssetResponse = {search:AssetPage; inspect:AssetDetail; preview:string|null; select:AssetSelection|null;
   categories:AssetCategory[]; saveCategory:AssetCategory; categorize:void;
-  import:AssetRef; edit:AssetRef; checkout:{entry:string}|null};
+  open:string; remove:void; replace:AssetRef; import:AssetRef; edit:AssetRef; checkout:{entry:string}|null};
 export type DesktopAssetApi = <T extends DesktopAssetRequest>(request:T) => Promise<DesktopAssetResponse[T['action']]>;

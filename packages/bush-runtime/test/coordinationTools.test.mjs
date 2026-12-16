@@ -9,15 +9,10 @@ import {
   registerCoordinationTools,
 } from "../dist/index.js";
 
-test("model-facing Plan and Goal tools return their native coordination records", async () => {
+test("the Plan tool returns native coordination facts and removed tools cannot run", async () => {
   const store = new CoordinationStore({
     now: () => "2026-08-29T00:00:00.000Z",
     createNodeId: () => "node_runtime",
-  });
-  store.createGoal({
-    goalId: "goal_runtime",
-    sessionId: "session_1",
-    objective: "finish",
   });
   const registry = new ToolRegistry();
   registerCoordinationTools(registry, store, { createPlanId: () => "plan_runtime" });
@@ -45,10 +40,8 @@ test("model-facing Plan and Goal tools return their native coordination records"
     }),
     identity(1),
   );
-  assert.equal(goalOutcome.kind, "returned");
-  assert.equal(goalOutcome.result.goalId, "goal_runtime");
-  assert.equal(goalOutcome.result.status, "complete");
-  assert.equal(store.getGoal("session_1").revision, 2);
+  assert.equal(goalOutcome.kind, "failed");
+  assert.equal(goalOutcome.error.code, "tool_not_registered");
 });
 
 test("Tool Catalog exposes the coordination schemas registered by the Host", async () => {
@@ -56,7 +49,7 @@ test("Tool Catalog exposes the coordination schemas registered by the Host", asy
   registerCoordinationTools(registry, new CoordinationStore());
   assert.deepEqual(
     registry.definitions().map((definition) => definition.name),
-    ["update_task_plan", "get_goal", "create_goal", "update_goal"],
+    ["update_task_plan"],
   );
   assert.equal(registry.definitions()[0].inputSchema.additionalProperties, false);
 });

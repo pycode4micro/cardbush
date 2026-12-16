@@ -57,8 +57,6 @@ import {
 } from './toolExecutionDisclosure';
 import { toolChangeReportFromExecutions, type ConversationChangeReport } from './toolChangeReports';
 import { asRecord } from './toolPayload';
-import { goalToolUpdateFromExecution } from '../../shared/goalState';
-import { GoalUpdateNotice } from './GoalUpdateNotice';
 import { ToolImageArtifactViewer } from './ToolImageArtifactViewer';
 import { ToolLogo } from './ToolLogo';
 import { isContextCompactionPresentationExecution } from '../../backend/contextCompactionPresentation';
@@ -774,10 +772,9 @@ function ToolExecutionDetail({
     summary !== execution.metadata.displayTitle;
   const error = asRecord(execution.metadata.error);
   const failureMessage = typeof error.message === 'string' ? error.message : '';
-  const goalUpdate = goalToolUpdateFromExecution(execution);
   const output = execution.output;
-  const showSummary = hasSummary && !goalUpdate && summary !== failureMessage;
-  const showOutput = Boolean(output.trim()) && !goalUpdate;
+  const showSummary = hasSummary && summary !== failureMessage;
+  const showOutput = Boolean(output.trim());
   const childExecutions = subagentChildToolExecutions(execution);
   const runtimeInfo = runtimeProfileInfoFromExecution(execution);
   const terminal = asRecord(execution.metadata.nativeResult);
@@ -819,7 +816,6 @@ function ToolExecutionDetail({
       )}
       {failureMessage && failureMessage !== output && <p className="tool-execution-error">{failureMessage}</p>}
       {asRecord(error.details).resultValidationFailed === true && <p className="tool-execution-error">{uiText(language)('toolExecutionBlock.theServerReturnedAResultButClient')}</p>}
-      {goalUpdate && <GoalUpdateNotice update={goalUpdate} language={language} />}
       <RuntimeProfileBadge info={runtimeInfo} />
       <WorkerProfileBadge info={workerInfo} />
       {planningAssessment && (

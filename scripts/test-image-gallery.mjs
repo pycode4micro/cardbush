@@ -90,7 +90,7 @@ return <div className={'app '+theme}><ImageGalleryProvider sessionId={session} m
 </ImageGalleryProvider>
 :mode==='inspector'?<MediaInspectorPreview kind="image" source={galleryImage(files.second).src} path={files.second} language="zh" onLoadingChange={no}/>
 :<button id="open-attachments" onClick={()=>setOpen(true)}>附件</button>}
-{open&&<ImagePreviewDialog language="zh" image={galleryImage(files.first)} images={[galleryImage(files.first),galleryImage(files.external)]} initialScope="attachments" onClose={()=>setOpen(false)}/>}
+{open&&<ImagePreviewDialog language="zh" image={galleryImage(files.first)} gallerySource={{kind:'attachments',images:[galleryImage(files.first),galleryImage(files.external)]}} onClose={()=>setOpen(false)}/>}
 </ImageGalleryProvider></div>}
 createRoot(document.getElementById('root')).render(<Fixture/>);`;
   const result = await build({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"production"' }, plugins: [{

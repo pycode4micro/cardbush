@@ -24,7 +24,7 @@ module.exports = async ({ run, until, pause }) => {
     });
     batchFlush(() => updateChat({ activeConversationId: 'batch-session', activeTurnId: 'batch-turn',
       messages: batchState['batch-session'], sending: true, stopping: false, pendingInteraction: null,
-      loading: false, historyLoading: false, goalWaiting: false, error: null }));
+      loading: false, historyLoading: false, error: null }));
     window.batchLabel = () => document.querySelector('.tool-execution-label')?.textContent;
     window.batchStatus = () => document.querySelector('.tool-execution-summary')?.getAttribute('aria-label')?.split(' · ').at(-1);
     window.batchObservations = [];

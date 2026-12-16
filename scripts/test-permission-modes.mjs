@@ -27,15 +27,14 @@ function sourceModule(path) {
 const { normalizePermissionMode, permissionModeOptions } = sourceModule('src/shared/permissionModes.ts');
 const { selectRuntimeToolDefinitions } = sourceModule('src/backend/runtimeToolCatalog.ts');
 
-test('the main chat catalog includes all Goal tools and respects per-channel tool restrictions', () => {
-  const catalog = protocol.GOAL_TOOL_NAMES.map(name => ({ definition: { name }, manifest: { operation: name } }));
+test('the main chat catalog respects per-channel tool restrictions', () => {
+  const catalog = ['read_file', 'update_task_plan', 'edit_file'].map(name => ({ definition: { name }, manifest: { operation: name } }));
   const names = overrides => Array.from(selectRuntimeToolDefinitions(catalog, {
-    interactiveRequests: true, vision: false, goalAvailable: true, ...overrides,
+    interactiveRequests: true, vision: false, ...overrides,
   }), tool => tool.name);
-  assert.deepEqual(names({}), ['get_goal', 'create_goal', 'update_goal']);
-  assert.deepEqual(names({ goalAvailable: false }), []);
-  assert.deepEqual(names({ disabledTools: ['create_goal'] }), ['get_goal', 'update_goal']);
-  assert.deepEqual(names({ allowedTools: ['update_goal'] }), ['update_goal']);
+  assert.deepEqual(names({}), ['read_file', 'update_task_plan', 'edit_file']);
+  assert.deepEqual(names({ disabledTools: ['update_task_plan'] }), ['read_file', 'edit_file']);
+  assert.deepEqual(names({ allowedTools: ['edit_file'] }), ['edit_file']);
 });
 
 test('saved full access survives, legacy home access migrates conservatively, and only two modes are offered', () => {
@@ -77,7 +76,7 @@ for (const compatibilityMode of [false, true]) test(`approval switches and rejec
   t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
   const catalog = registry.definitions().map(definition => ({ definition, manifest: registry.resolve(definition.name).manifest }));
   const tools = structuredClone(selectRuntimeToolDefinitions(catalog, {
-    interactiveRequests: true, vision: false, goalAvailable: false, referencePlanMode: 'off',
+    interactiveRequests: true, vision: false, referencePlanMode: 'off',
   }));
   assert.ok(tools.some(tool => tool.name === 'approval_fixture'));
   assert.ok(!tools.some(tool => tool.name === 'request_permission'), 'runtime authorization does not expose a second approval tool');

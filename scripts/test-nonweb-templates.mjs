@@ -24,7 +24,7 @@ test('model policies match reviewed text, slots and CommonJS packaging', async (
   }
   assert.throws(() => renderPromptTemplate('__proto__'), /Unknown/);
   assert.throws(() => renderPromptTemplate('assistant-system'), /Missing/);
-  assert.throws(() => renderPromptTemplate('goal-continuation-prompt', { extra: 'x' }), /Unexpected/);
+  assert.throws(() => renderPromptTemplate('source-disabled', { extra: 'x' }), /Unexpected/);
 });
 
 test('Friends starts from recognition and learns gradually without making habits or model polling prerequisites', () => {

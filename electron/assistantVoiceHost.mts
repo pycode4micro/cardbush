@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { isGoalTool } from '@cardbush/bush-protocol';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assistantProfileSchema, permissionModeSchema, PERSONAL_ASSISTANT_SESSION, type RuntimeSessionTurnRequest, type SubagentTask, type ConversationEntry } from '@cardbush/bush-protocol';
@@ -75,7 +74,7 @@ export async function createAssistantVoiceExecutor(host: AssistantVoiceRuntime, 
       model: selected.model, providerBinding: selected.binding, maxContextTokens: selected.maxContextTokens, maxOutputTokens: selected.maxOutputTokens,
       reasoningEffort: selected.reasoningEffort, permissionMode: settings.permissionMode,
       subagentPermissionRouting: settings.subagentPermissionRouting ?? subagents.permissionRouting,
-      tools: catalog.filter((tool: { name: string }) => !isGoalTool(tool.name) && (!settings.disabledTools.includes(tool.name) || tool.name === 'checkpoint_context')),
+      tools: catalog.filter((tool: { name: string }) => (!settings.disabledTools.includes(tool.name) || tool.name === 'checkpoint_context')),
       disabledSkills: settings.disabledSkills, interactiveRequestsEnabled: true, planEnabled: settings.planEnabled,
       instructionDocuments: await host.instructions(), teamInstructions: host.environment,
     });

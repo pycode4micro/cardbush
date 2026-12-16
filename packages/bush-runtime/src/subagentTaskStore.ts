@@ -34,8 +34,6 @@ function settlementDetails(receipt: Pick<SubagentTask, 'usage' | 'submission' | 
 }
 
 export class SubagentTaskStore {
-  /** Local child usage is already observed on the provider dispatch path. */
-  onRemoteCompletion?: (task: SubagentTask) => void;
   readonly delivery = new TaskResultDelivery({
     watch: (sessionId, task) => this.#setResultWatch(sessionId, task.taskId, true),
     forget: sessionId => { for (const task of this.list(sessionId)) if (task.resultWatched) this.#setResultWatch(sessionId, task.taskId, false); },
@@ -220,7 +218,6 @@ export class SubagentTaskStore {
     const live = this.#liveByParent.get(input.parentSessionId);
     live?.delete(input.taskId);
     if (!live?.size) this.#liveByParent.delete(input.parentSessionId);
-    if (task.remote) this.onRemoteCompletion?.(task);
     return structuredClone(task);
   }
 

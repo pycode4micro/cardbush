@@ -4,14 +4,11 @@ import test from "node:test";
 import {
   BUSH_MODEL_EVENT_PROTOCOL,
   BUSH_MODEL_REQUEST_PROTOCOL,
-  CREATE_RUNTIME_GOAL_COMMAND,
   GET_RUNTIME_CAPABILITIES_COMMAND,
-  GET_RUNTIME_GOAL_COMMAND,
   GET_RUNTIME_PLAN_COMMAND,
   GET_RUNTIME_TOOL_CATALOG_COMMAND,
   RUN_MODEL_TURN_COMMAND,
   SET_RUNTIME_PLAN_COMMAND,
-  UPDATE_RUNTIME_GOAL_COMMAND,
   STOP_RUNTIME_TURN_COMMAND,
 } from "@cardbush/bush-protocol";
 import { InMemoryRuntimeHost } from "../dist/index.js";
@@ -94,7 +91,7 @@ test("is structurally usable as the product RuntimeTransport", async () => {
   );
 });
 
-test("exposes Plan and Goal as explicit typed command facts", async () => {
+test("exposes Plan and retires Goal commands and capabilities", async () => {
   const host = hostWithAttempts([]);
   const plan = await host.sendCommand({
     kind: SET_RUNTIME_PLAN_COMMAND,
@@ -121,39 +118,17 @@ test("exposes Plan and Goal as explicit typed command facts", async () => {
     1,
   );
 
-  const goal = await host.sendCommand({
-    kind: CREATE_RUNTIME_GOAL_COMMAND,
-    payload: {
-      goalId: "goal_1",
-      sessionId: "session_coordination",
-      objective: "finish",
-    },
-  });
-  const updated = await host.sendCommand({
-    kind: UPDATE_RUNTIME_GOAL_COMMAND,
-    payload: {
-      goalId: goal.goalId,
-      sessionId: goal.sessionId,
-      expectedRevision: goal.revision,
-      status: "complete",
-      statusReason: "declared by the caller",
-      consumedTokens: 1,
-    },
-  });
-  assert.equal(updated.status, "complete");
-  assert.equal(
-    (await host.sendCommand({
-      kind: GET_RUNTIME_GOAL_COMMAND,
-      payload: { sessionId: "session_coordination" },
-    })).revision,
-    2,
-  );
-  assert.ok(host.capabilities().features.includes("explicit_goal_facts"));
+  assert.ok(!host.capabilities().features.includes("explicit_goal_facts"));
+  for (const kind of ["runtime.get_goal", "runtime.create_goal", "runtime.update_goal"]) {
+    assert.ok(!host.capabilities().supportedCommands.includes(kind));
+    await assert.rejects(host.sendCommand({ kind, payload: { sessionId: "session_coordination" } }));
+  }
   const catalog = await host.sendCommand({
     kind: GET_RUNTIME_TOOL_CATALOG_COMMAND,
     payload: {},
   });
   const names = catalog.map((definition) => definition.name);
+  for (const name of ["get_goal", "create_goal", "update_goal"]) assert.ok(!names.includes(name));
   for (const required of [
     "read_archived_tool_result",
     "inject_image_input",

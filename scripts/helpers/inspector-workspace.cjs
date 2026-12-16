@@ -54,6 +54,20 @@ module.exports = async ({ run, until, pause }) => {
     }
     await run('workspaceFixture.setInspectorOpen(false)');
     await until('!workspaceFixture.inspectorCover','closing inspector releases cover');
+    await run('workspaceFixture.enterInspectorCover()');
+    await until('workspaceFixture.inspectorCover && workspaceFixture.inspectorOpen','direct task opened');
+    await run("workspaceFixture.setSection('assistant')");
+    await until('workspaceFixture.section==="assistant"','current conversation changed');
+    await run('workspaceFixture.inspectorViewAction.onClick()');
+    await until('!workspaceFixture.inspectorCover','split leaves cover');
+    assert.equal(await run('workspaceFixture.inspectorOpen && workspaceFixture.section==="assistant"'),true,
+      'split preserves the current section and does not restore the old closed state');
+    await run('workspaceFixture.setInspectorOpen(false)');
+    await until('!workspaceFixture.inspectorOpen','inspector closed before a fresh task');
+    await run('workspaceFixture.enterInspectorCover()');
+    await until('workspaceFixture.inspectorCover','fresh task covered');
+    await run("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
+    await until('!workspaceFixture.inspectorCover && !workspaceFixture.inspectorOpen','Escape still restores the prior closed state');
     await run('renderView(null)'); await pause();
     assert.equal(await run('document.body.classList.contains("window-right-edge-resizing")'),false);
     console.log('Inspector workspace ownership passed: immediate pane creation without confirmation, Escape, section/sidebar/width restore and close cleanup.');

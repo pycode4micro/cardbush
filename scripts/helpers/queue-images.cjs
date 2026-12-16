@@ -65,7 +65,9 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await until('document.querySelector(".image-preview-dialog")?.getAttribute("aria-label")==="Image preview: second.png"', 'image viewer uses interpolated English labels');
     await run('updateChat({language:"zh"})');
     await until('document.querySelector(".image-preview-dialog")?.getAttribute("aria-label")==="图片预览：second.png"', 'open viewer follows a language change');
-    assert.equal(await run('document.querySelector(".image-preview-scope").getAttribute("aria-label")'), '图片范围');
+    assert.equal(await run('document.querySelector(".image-preview-toolbar select, .image-preview-scope")'), null, 'the queue has a fixed batch');
+    assert.equal(await run('document.querySelector(".image-preview-position").textContent'), '2 / 3');
+    assert.equal(await run('document.querySelector(".image-preview-zoom-controls").getAttribute("aria-label")'), '图片缩放');
     await run('document.querySelector(".image-preview-close").click()');
     await until('!document.querySelector(".image-preview-dialog")', 'localized viewer closes');
     assert.equal(await run('getComputedStyle(document.querySelector("[data-queue-item-id=missing] .message-image-fallback-icon")).width'), '14px');

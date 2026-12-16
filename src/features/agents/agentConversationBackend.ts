@@ -10,7 +10,6 @@ import type { ConversationBackend } from '../../backend/conversationBackend';
 import type { ConversationRuntime } from '../../backend/conversationRuntime';
 import { readHostConversationStatus } from '../../backend/watchLocalConversation';
 import { streamRuntimeTurnEvents } from '../../backend/runtimeChat';
-import { parseGoalCommand } from '../../backend/goalCommand';
 import { ProtocolRuntimeClient } from '../../runtime-client/ProtocolRuntimeClient';
 import { createRuntimeInteractions } from '../../runtime-client/RuntimeInteractionBridge';
 import type { RuntimeStreamRequest } from '../../runtime-client/RuntimeClient';
@@ -161,7 +160,7 @@ export function createAgentConversationBackend(call: AgentCall, connectionId: st
     ...(hostOptions.visualInputAvailable && request.standardImageInputEnabled ? { visionEnabled: true } : {}),
     ...(hostOptions.sharedSettings ? { conversationStyle: resolveConversationStyle(request.sessionId, connectionId) } : {}),
     individuation: readIndividuation(),
-    goalObjective: parseGoalCommand(request.userInput)?.objective, ...options,
+    ...options,
   });
   const submit = async (request: shared.ChatStreamRequest, options?: { turnId?: string; supersession?: AgentSendInput['supersession']; queueOnly?: boolean }) => {
     const prior = uncertain.get(request.sessionId);
@@ -206,12 +205,12 @@ export function createAgentConversationBackend(call: AgentCall, connectionId: st
     if (options?.page?.cursor) return shared.fetchSessionMessages(sessionId, options, runtime);
     const [result, jobs] = await Promise.all([shared.fetchSessionMessages(sessionId, options, runtime), getJobs(sessionId)]);
     const running = jobs.find(job => job.status === 'running');
-    if (running && !running.goalContinuation && !result.messages.some(message => message.turnId === running.turnId)) {
+    if (running && !result.messages.some(message => message.turnId === running.turnId)) {
       const prompt = readUserPrompt(running.text, running.userMessageMetadata);
       const user: ChatMessage = { id: `message-${running.id}`, messageId: `message-${running.id}`, role: 'user', content: prompt.text,
         conversationId: sessionId, turnId: running.turnId, createdAt: running.createdAt,
         turnSequence: (result.latestTurn?.turnSequence ?? 0) + 1,
-        metadata: { ...promptContextMetadata(prompt), ...(running.goalContinuation ? { goal_continuation: true } : {}) } };
+        metadata: promptContextMetadata(prompt) };
       result.messages.push(user);
     }
     for (const [id, entry] of guidance) {
@@ -233,9 +232,6 @@ export function createAgentConversationBackend(call: AgentCall, connectionId: st
     fetchMessages: async (id, options) => (await load(id, options)).messages,
     fetchSessionContextWindowUsage: (id, signal) => shared.fetchSessionContextWindowUsage(id, signal, runtime),
     fetchSessionWorkspaceChanges: (id, signal) => shared.fetchSessionWorkspaceChanges(id, signal, runtime),
-    fetchExperimentalGoals: id => shared.fetchExperimentalGoals(id, runtime),
-    fetchGoalRuntimeStatus: async () => ({ enabled: true, mode: 'agent_runtime', goalProtocol: 'bush.goal.v1' }),
-    updateExperimentalGoal: request => shared.updateExperimentalGoal(request, runtime),
     fetchPendingInteraction: id => shared.fetchPendingInteraction(id, runtime),
     replyInteraction: request => shared.replyInteraction(request, runtime),
     cancelInteraction: id => shared.cancelInteraction(id, runtime),
@@ -280,7 +276,8 @@ export function createAgentConversationBackend(call: AgentCall, connectionId: st
     },
     queue: {
       enqueue: async request => { await submit(request, { queueOnly: true }); },
-      remove: async id => { await call('chat.queue', { action: 'remove', id }); },
+      remove: id => call<{ undoToken?: string }>('chat.queue', { action: 'remove', id }),
+      restore: async (sessionId, id, undoToken) => { await call('chat.queue', { action: 'restore', sessionId, id, undoToken }); },
       reorder: async (id, targetId) => { await call('chat.queue', { action: 'reorder', id, targetId }); },
       guide: async (id, turnId, mode = 'interrupt_and_continue') => { await call('chat.queue', { action: 'guide', id, mode, ...(turnId ? { turnId } : {}) }); },
       setLocked: (sessionId, locked) => call('chat.queue', { action: 'lock', sessionId, locked }),
@@ -296,7 +293,7 @@ export function createAgentConversationBackend(call: AgentCall, connectionId: st
           const running = jobs.find(job => job.status === 'running');
           if (hostStatus.activeTurnId && hostStatus.activeTurnId !== running?.turnId) observedHostTurns.set(hostStatus.activeTurnId, sessionId);
           listener({ activeTurnId: running?.turnId ?? hostStatus.activeTurnId, queueState: { locked, revision }, revision: `${locked}|${jobs.map(job => `${job.id}:${job.status}`).join('|')}|${hostStatus.revision}`,
-            queued: jobs.filter(job => job.status === 'queued' && !job.goalContinuation).map(job => ({ id: job.id, text: queuedJobText(job),
+            queued: jobs.filter(job => job.status === 'queued').map(job => ({ id: job.id, text: queuedJobText(job),
               promptContext: readUserPrompt(job.text, job.userMessageMetadata).context, createdAt: job.createdAt,
               conversation: { id: sessionId, title: '', preview: '', updatedAt: job.createdAt } })) });
         } catch (error) { if (alive) onError(error); }

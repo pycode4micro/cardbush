@@ -15,7 +15,7 @@ const callback = name => {
   assert.ok(declaration, name);
   return declaration.initializer.arguments[0];
 };
-const names = ['nextAutomaticQueuedMessage', 'scheduleQueuedMessage', 'applyQueueLockState', 'toggleQueueLock', 'sendQueuedMessageAsGuidance'];
+const names = ['nextAutomaticQueuedMessage', 'scheduleQueuedMessage', 'removeQueuedMessage', 'applyQueueLockState', 'toggleQueueLock', 'sendQueuedMessageAsGuidance'];
 const callbackSource = names.map(name => `const ${name} = ${callback(name).getText(source)};`).join('\n');
 const admission = callback('sendMessage');
 const mark = admission.body.statements.findIndex(node => node.getText(source) === 'markSessionRunning(sessionId);');
@@ -41,7 +41,6 @@ function fixture() {
     queuedMessagesRef, getQueueLocks: () => state.locks,
     setQueueLocks: update => { state.locks = update(state.locks); },
     setQueuedMessages: update => { state.queued = typeof update === 'function' ? update(state.queued) : update; },
-    removeQueuedMessage: id => { state.queued = state.queued.filter(item => item.id !== id); },
     queuedMessageConversationId: item => item.conversation.id,
     queueLockRequests: { current: new Set() }, queueLockRevisions: { current: new Map() },
     activeConversationIdRef: { current: 'a' }, sendingSessionsRef: { current: new Set() }, setQueueLockPending() {},
@@ -126,4 +125,68 @@ test('failed lock updates restore the confirmed state; stale polls cannot undo a
   assert.equal(f.state.locks.a, true);
   f.api.applyQueueLockState('a', { locked: false, revision: 4 });
   assert.equal(f.state.locks.a, false);
+});
+
+test('undo restores original queued objects in order, respects locks and cannot replay a delivery', async () => {
+  const f = fixture();
+  await f.api.toggleQueueLock();
+  const [first, second, other] = f.state.queued;
+  f.context.availableModels.push({ id: 'test-model' });
+  Object.assign(first, { modelId: 'test-model', teamId: 'team', promptContext: [{ kind: 'preview-selection', content: 'notes.md' }] });
+  const undoFirst = f.api.removeQueuedMessage('one', { undoable: true });
+  const undoSecond = f.api.removeQueuedMessage('two', { undoable: true });
+  const later = { ...second, id: 'later' };
+  f.state.queued.push(later);
+  undoSecond(); undoFirst(); f.tick(); await settle();
+  assert.deepEqual(f.state.sent, []);
+  assert.equal(f.state.locks.a, true);
+  assert.deepEqual(Array.from(f.state.queued, item => item.id), [other.id, first.id, second.id, later.id]);
+  assert.equal(f.state.queued[1], first);
+  assert.equal(f.state.queued[2], second);
+  await f.api.toggleQueueLock(); f.tick(); await settle();
+  undoFirst(); f.tick(); await settle();
+  assert.deepEqual(f.state.sent, ['a']);
+  assert.deepEqual(Array.from(f.state.queued, item => item.id), ['other', 'two', 'later']);
+});
+
+test('undo follows live queue ownership and completion, without bypassing a busy turn', async () => {
+  const f = fixture();
+  f.context.sendingSessionsRef.current.add('a');
+  assert.equal(f.api.removeQueuedMessage('other', { undoable: true }), undefined);
+  const undo = f.api.removeQueuedMessage('two', { undoable: true });
+  assert.equal(f.api.removeQueuedMessage('one'), undefined, 'ordinary consumption is not undoable');
+  f.state.queued.push({ ...f.state.queued[0], id: 'later', conversation: { id: 'a' } });
+  undo(); f.tick(); await settle();
+  assert.deepEqual(f.state.sent, []);
+  assert.deepEqual(Array.from(f.state.queued, item => item.id), ['other', 'two', 'later']);
+  f.context.sendingSessionsRef.current.clear();
+  f.api.scheduleQueuedMessage('a', 'finished'); f.tick(); await settle();
+  assert.deepEqual(f.state.sent, ['a']);
+  assert.deepEqual(Array.from(f.state.queued, item => item.id), ['other', 'later']);
+  const restoreLast = f.api.removeQueuedMessage('later', { undoable: true });
+  f.context.activeConversationIdRef.current = 'b';
+  restoreLast(); f.tick(); await settle();
+  assert.deepEqual(Array.from(f.state.queued, item => item.id), ['other']);
+});
+
+test('an idle unlocked queue resumes once and an early remote undo waits for its removal receipt', async () => {
+  const f = fixture();
+  const undo = f.api.removeQueuedMessage('one', { undoable: true });
+  undo(); undo(); f.tick(); await settle();
+  assert.deepEqual(f.state.sent, ['a']);
+  let acknowledge;
+  const restored = [];
+  f.context.backend.queue = {
+    remove: () => new Promise(resolve => { acknowledge = resolve; }),
+    restore: async (...args) => restored.push(args),
+  };
+  const undoRemote = f.api.removeQueuedMessage('two', { undoable: true });
+  undoRemote(); await settle();
+  assert.deepEqual(restored, []);
+  acknowledge({ undoToken: 'receipt' }); await settle();
+  assert.deepEqual(restored, [['a', 'two', 'receipt']]);
+  f.context.backend.queue.remove = async () => { throw Error('already started'); };
+  f.api.removeQueuedMessage('two', { undoable: true })(); await settle();
+  assert.equal(restored.length, 1);
+  assert.match(f.state.error, /already started/);
 });

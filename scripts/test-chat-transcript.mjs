@@ -17,7 +17,7 @@ const allowed = {
 };
 const adapters = new Set([
   '@cardbush/bush-protocol',
-  '../assistantTurnTiming', '../../../shared/goalState',
+  '../assistantTurnTiming',
   '../../../shared/motionPreference',
   '../../../shared/windowVisibility',
   '../../../backend/toolExecutionProjection', '../../../backend/historyToolAssociation',
@@ -174,7 +174,7 @@ assert.strictEqual(api.normalizeActiveTurnTranscriptForDisplay(history, ''), his
     api.mergeMessages({ s: local }, 's', stored).s,
     api.mergeFinalStreamMessages({ s: local }, 's', stored, { turnId: input.turnId }).s,
     api.mergeLoadedMessagesPreservingLocalState(local, stored),
-    api.normalizeChatMessagesForDisplay(api.mergePolledMessagesPreservingLocalState(local, stored)),
+    api.normalizeChatMessagesForDisplay(api.mergeLoadedMessagesPreservingLocalState(local, stored)),
   ]) {
     const refreshed = api.mergeLoadedMessagesPreservingLocalState(merged, stored);
     for (const rows of [merged, refreshed]) {

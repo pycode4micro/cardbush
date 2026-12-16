@@ -3,6 +3,41 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 module.exports = async ({ run, until, window: win, root, click }) => {
+  const checkMaintenanceLayout = async (preview) => {
+    await run("document.querySelector('.maintenance-action-list').scrollIntoView({ block: 'center', behavior: 'instant' })");
+    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    const layout = await run(`(() => {
+      const rows = [...document.querySelectorAll('.maintenance-action-row')];
+      const box = el => el.getBoundingClientRect();
+      const center = el => box(el).top + box(el).height / 2;
+      const cache = rows.at(-1);
+      const option = cache.querySelector('label');
+      const button = cache.querySelector('button');
+      const list = box(document.querySelector('.maintenance-action-list'));
+      const heading = box(cache.closest('.settings-card').querySelector('.settings-card-header'));
+      return {
+        clip: { x: Math.floor(list.left) - 12, y: Math.floor(heading.top) - 12,
+          width: Math.ceil(list.width) + 24, height: Math.ceil(list.bottom - heading.top) + 24 },
+        icons: rows.map(row => row.querySelector(':scope > svg').getAttribute('class')),
+        named: rows.every(row => row.querySelector('button').getAttribute('aria-label') === row.querySelector('strong').textContent),
+        fits: rows.every(row => row.scrollWidth <= row.clientWidth + 1),
+        aligned: rows.every(row => {
+          const text = row.querySelector(':scope > span');
+          return Math.abs(center(row.querySelector(':scope > svg')) - center(text)) <= 1 &&
+            Math.abs(center(row.querySelector('button')) - center(text)) <= 1;
+        }),
+        separate: box(option).top > box(button).bottom,
+        left: box(option.querySelector('strong')).left - box(cache.querySelector('strong')).left,
+        right: box(option.querySelector('input')).right - box(button).right,
+      };
+    })()`);
+    assert.match(layout.icons[0], /lucide-messages-square/);
+    assert.match(layout.icons[1], /lucide-file-clock/);
+    assert.match(layout.icons[2], /lucide-database/);
+    assert.ok(layout.named && layout.fits && layout.aligned && layout.separate, JSON.stringify(layout));
+    assert.ok(Math.abs(layout.left) <= 1 && Math.abs(layout.right) <= 1, JSON.stringify(layout));
+    fs.writeFileSync(path.join(root, 'tmp', preview), (await win.webContents.capturePage(layout.clip)).toPNG());
+  };
   await run(`
     window.maintenanceCommands = []; window.maintenanceReloads = []; window.maintenanceConfirmations = [];
     window.allowMaintenance = false;
@@ -91,6 +126,7 @@ module.exports = async ({ run, until, window: win, root, click }) => {
   assert.equal(await run("historyRow().querySelector('button').disabled"), true);
   await run("settingsProps.runtimeBusy = false; renderSettings()");
   await until("!historyRow().querySelector('button').disabled");
+  await checkMaintenanceLayout('settings-local-data-zh.png');
   fs.writeFileSync(path.join(root, 'tmp/settings-maintenance-dark.png'), (await win.webContents.capturePage()).toPNG());
 
   await run("document.querySelector('.runtime-asset-category-grid input').click()");
@@ -106,6 +142,9 @@ module.exports = async ({ run, until, window: win, root, click }) => {
   await run("settingsProps.language = 'en'; settingsTheme = 'bright'; renderSettings()");
   win.setContentSize(760, 850);
   await until("document.body.innerText.includes('Restore bundled runtime assets')");
+  const sidebarOpen = await run('!settingsSidebarState.collapsed');
+  if (sidebarOpen) await run("document.querySelector('.window-sidebar-toggle').click()");
+  await until("settingsSidebarState.collapsed");
   assert.match(await run('document.body.innerText'), /Also clear browser cookies/);
   await run("Array.from(document.querySelectorAll('summary')).find(node => node.textContent === 'Storage inventory').parentElement.open = true");
   await until("document.querySelector('.storage-inventory-list strong')?.textContent === views.uiText('en')('storage.category.registeredAgents')");
@@ -115,7 +154,11 @@ module.exports = async ({ run, until, window: win, root, click }) => {
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.doesNotMatch(await run("document.querySelector('.runtime-asset-reset-panel').innerText"), /\bTeams\b|Agent Profiles/);
   assert.equal(await run("document.querySelector('.runtime-asset-category-grid').scrollWidth <= document.querySelector('.runtime-asset-category-grid').clientWidth + 1"), true);
+  win.setContentSize(540, 850);
+  await until("innerWidth === 540");
+  await checkMaintenanceLayout('settings-local-data-en.png');
   fs.writeFileSync(path.join(root, 'tmp/settings-maintenance-light-narrow.png'), (await win.webContents.capturePage()).toPNG());
   win.setContentSize(1200, 850);
+  if (sidebarOpen) await run("document.querySelector('.window-sidebar-toggle').click()");
   console.log('Settings maintenance passed: bundled categories only, legacy plan/cache filtering, isolated selection, confirmed reset and responsive bilingual UI.');
 };

@@ -14,7 +14,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
         }));
         updateChat({ activeConversationId: 'disclosure-' + viewTheme, messages: disclosureHistory,
           sending: false, activeTurnId: '', loading: false, historyLoading: false,
-          draft: '', goalWaiting: false, pendingInteraction: null, changeReports: [], error: null });
+          draft: '', pendingInteraction: null, changeReports: [], error: null });
       `);
       await until('!!document.querySelector("[data-message-id=disclosure-history-7]")', 'disclosure history');
       await pause(400);

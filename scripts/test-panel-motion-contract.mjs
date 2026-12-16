@@ -206,9 +206,11 @@ assert.doesNotMatch(
 );
 assert.doesNotMatch(app, /onToggleTerminal|ConsoleDock|consoleMode|终端控制台|Terminal console/);
 assert.match(app, /openWorkSummaryTab\(detail\);[\s\S]*?enterInspectorCover\(\)/);
-assert.match(app, /const coverReturn = coverActive \? .*onClick: returnFromInspector/);
-assert.match(app, /returnTo=\{coverReturn\}/);
-assert.match(app, /conversation-return-tab[\s\S]*?onClick=\{returnTo.onClick\}/);
+assert.match(app, /const coverAction = coverActive \? inspectorViewAction : undefined/);
+assert.match(app, /viewAction=\{coverAction\}/);
+assert.match(app, /inspector-view-action[\s\S]*?onClick=\{action.onClick\}/);
+assert.match(app, /inspectorViewAction: InspectorViewAction = exitPage\s+\? \{ kind: 'back', onClick: exitPage \}\s+: \{ kind: 'split', onClick: \(\) => exitCover\('split'\) \}/);
+assert.match(app, /<WindowBackTarget onBack=\{returnFromInspector\}/);
 assert.match(app, /coverActive && quickInputOpen && <InspectorQuickInput/);
 assert.match(app, /const coverInput = canOpenQuickInput && !settingsVisible/);
 assert.match(app, /onContextMenu=\{coverMenu\.onContextMenu\}/);

@@ -15,6 +15,7 @@ import {
   CoordinationJournalCorruptionError,
   CoordinationStore,
   FileCoordinationPersistence,
+  projectCoordination,
 } from "../dist/index.js";
 
 const NOW = "2026-08-29T00:00:00.000Z";
@@ -88,37 +89,6 @@ test("rejects stale revisions and mismatched Plan identities", () => {
   );
 });
 
-test("persists explicit Goal facts without interpreting their reason text", () => {
-  const store = new CoordinationStore({ now: () => NOW });
-  const created = store.createGoal({
-    goalId: "goal_1",
-    sessionId: "session_1",
-    objective: "finish the requested work",
-  });
-  const updated = store.updateGoal({
-    goalId: "goal_1",
-    sessionId: "session_1",
-    expectedRevision: created.revision,
-    status: "blocked",
-    statusReason: "arbitrary model-declared reason; Runtime does not classify it",
-    consumedTokens: 12,
-  });
-  assert.equal(updated.status, "blocked");
-  assert.equal(updated.completedAt, NOW);
-  assert.equal(store.getGoal("session_1")?.revision, 2);
-  assert.throws(
-    () => store.updateGoal({
-      goalId: "goal_1",
-      sessionId: "session_1",
-      expectedRevision: 1,
-      status: "active",
-      statusReason: "",
-      consumedTokens: 12,
-    }),
-    /revision conflict/,
-  );
-});
-
 test("loads legacy Goal records while discarding retired external-task metadata", () => {
   const legacyEvent = {
     protocol: "bush.coordination_event.v1",
@@ -141,26 +111,20 @@ test("loads legacy Goal records while discarding retired external-task metadata"
       updatedAt: NOW,
     },
   };
-  const store = new CoordinationStore({
-    persistence: {
-      load: () => [legacyEvent],
-      append: () => {},
-    },
-  });
-
-  const goal = store.getGoal("session_legacy");
+  const { goal } = projectCoordination("session_legacy", [legacyEvent]);
   assert.equal(goal?.goalId, "goal_legacy");
   assert.equal("linkedA2ATaskIds" in goal, false);
+  const journal = [legacyEvent];
+  const persistence = { load: () => structuredClone(journal), append: e => journal.push(e) };
+  deterministicStore(persistence).setPlan({ sessionId: "session_legacy", expectedRevision: 0, plan: { ...plan([]), session_id: "session_legacy" } });
+  assert.equal(journal.at(-1).sequence, 2);
+  assert.equal(deterministicStore(persistence).getPlan("session_legacy").revision, 1);
 });
 
 test("recovers Coordination facts and only truncates an incomplete final record", (t) => {
   const root = temporaryRoot(t);
   const persistence = new FileCoordinationPersistence({ root });
-  deterministicStore(persistence).createGoal({
-    goalId: "goal_1",
-    sessionId: "session_1",
-    objective: "objective",
-  });
+  deterministicStore(persistence).setPlan({ sessionId: "session_1", expectedRevision: 0, plan: plan([]) });
   persistence.close();
   appendFileSync(journalPath(root), '{"protocol":"broken');
   const issues = [];
@@ -168,7 +132,7 @@ test("recovers Coordination facts and only truncates an incomplete final record"
     root,
     onTruncatedTail: (issue) => issues.push(issue),
   });
-  assert.equal(new CoordinationStore({ persistence: reopened }).getGoal("session_1")?.goalId, "goal_1");
+  assert.equal(new CoordinationStore({ persistence: reopened }).getPlan("session_1")?.plan.plan_id, "plan_1");
   assert.ok(issues[0].removedBytes > 0);
   reopened.close();
 });
@@ -176,17 +140,13 @@ test("recovers Coordination facts and only truncates an incomplete final record"
 test("fails closed when a complete Coordination record is mutated", (t) => {
   const root = temporaryRoot(t);
   const persistence = new FileCoordinationPersistence({ root });
-  deterministicStore(persistence).createGoal({
-    goalId: "goal_1",
-    sessionId: "session_1",
-    objective: "objective",
-  });
+  deterministicStore(persistence).setPlan({ sessionId: "session_1", expectedRevision: 0, plan: plan([]) });
   persistence.close();
   const path = journalPath(root);
-  writeFileSync(path, readFileSync(path, "utf8").replace("objective", "tampered"));
+  writeFileSync(path, readFileSync(path, "utf8").replace("inspect", "tampered"));
   const reopened = new FileCoordinationPersistence({ root });
   assert.throws(
-    () => new CoordinationStore({ persistence: reopened }).getGoal("session_1"),
+    () => new CoordinationStore({ persistence: reopened }).getPlan("session_1"),
     CoordinationJournalCorruptionError,
   );
   reopened.close();

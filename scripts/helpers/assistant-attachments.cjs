@@ -37,6 +37,8 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   for (const [index, width] of [[0, 1200], [1, 600]]) {
     await read(`document.querySelectorAll('${row} a')[${index}].click()`);
     await until(`document.querySelector('.image-preview-stage img')?.naturalWidth===${width}`);
+    assert.equal(await read('document.querySelector(".image-preview-position")?.textContent'), `${index+1} / 2`,
+      'Assistant uses its own workspace and transcript for saved image links');
     await click('.image-preview-close');
   }
   for (const index of [2, 3]) {
@@ -79,6 +81,8 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   assert.equal(input.fit, 'contain'); assert.equal(input.draft, '用这张图生成视频。');
   await click('.composer-image-preview'); await until('!!document.querySelector(".image-preview-dialog")');
   await until('document.querySelector(".image-preview-stage img")?.naturalHeight===900');
+  assert.equal(await read('document.querySelector(".image-preview-position,.image-preview-toolbar select")'), null,
+    'a single draft image remains isolated');
   await click('.image-preview-close');
   await until('!document.querySelector(".image-preview-dialog")'); await pause(100);
   fs.writeFileSync(path.join(directory, 'attachments-draft.png'), (await win.webContents.capturePage()).toPNG());
@@ -131,6 +135,11 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   const before = await bubbleBox();
   await click('.assistant-message-user .message-image-thumbnails .message-image-preview:nth-child(2)');
   await until('document.querySelector(".image-preview-stage img")?.naturalWidth===1200');
+  assert.equal(await read('document.querySelector(".image-preview-position")?.textContent'), '2 / 3',
+    'Assistant gallery excludes a different chat and the previous journal');
+  await click('.image-preview-navigation button:last-child');
+  await until('document.querySelector(".image-preview-stage img")?.naturalWidth===600');
+  assert.equal(await read('document.querySelector(".image-preview-position").textContent'), '3 / 3');
   await click('.image-preview-close');
   assert.deepEqual(await bubbleBox(), before, 'viewing a landscape original does not resize the text bubble');
   await fill('textarea', '新草稿'); await read('fixture.portal(true);void 0');

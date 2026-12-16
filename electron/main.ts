@@ -4871,6 +4871,7 @@ async function shutdownDesktopHosts() {
     ['SIWC accounts', async () => (await siwcAccountsPromise)?.close()],
     ['runtime bridges', closeRuntimeBridges],
     ['model preview', () => modelPreviewService?.dispose()],
+    ['asset previews', () => assetCatalog?.dispose()],
     ['host processes and observers', () => ownedCleanup],
     ['agent connections', async () => (await agentConnectionsPromise)?.close()],
   ]);
