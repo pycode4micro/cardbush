@@ -222,6 +222,30 @@ test('operation receipts cannot authorize another action and historical full rec
   assert.equal((await f.run('call_tool', save)).kind, 'returned');
 });
 
+test('child dispatch and await agree on async delivery across recall without rewriting a frozen provider contract', async () => {
+  const f = fixture(['subagent', 'await', 'tasks']);
+  const tools = structuredClone(f.definitions());
+  const status = tools.find(tool => tool.name === 'await');
+  assert.match(status.description, /immediate status receipt/);
+  assert.match(status.description, /never starts or synchronously waits/);
+  assert.deepEqual(Object.keys(status.inputSchema.properties), ['task_ids']);
+  const compact = tools.find(tool => tool.name === 'subagent');
+  const full = (await f.load('subagent')).matches[0];
+  for (const dispatch of [compact, full]) {
+    assert.match(dispatch.description, /result_delivery/);
+    assert.match(dispatch.description, /without polling/);
+    assert.doesNotMatch(dispatch.description, /\bawait\b/i, 'the await tool owns its wait semantics');
+  }
+  assert.deepEqual(f.definitions(), tools);
+  const legacy = structuredClone(tools);
+  legacy.find(tool => tool.name === 'subagent').description = 'Previously bound dispatch instructions.';
+  legacy.find(tool => tool.name === 'await').inputSchema.properties.yield_time_ms = { type: 'integer' };
+  f.request.metadata.mcpModelToolSnapshot.tools = structuredClone(legacy);
+  assert.deepEqual(f.definitions(), legacy, 'existing contracts retain their exact tool descriptions and order');
+  f.request.turnId = 'new-unbound-turn';
+  assert.deepEqual(f.definitions(), tools, 'a different turn cannot reuse the stale in-memory snapshot');
+});
+
 test('execution tools describe their own wait and background delivery behavior', () => {
   assert.match(nativeRegistry.resolve('terminal_exec').definition.description, /timeout_ms to limit local execution/);
   assert.match(nativeRegistry.resolve('terminal_poll').definition.description, /yield_time_ms bounds the wait/);

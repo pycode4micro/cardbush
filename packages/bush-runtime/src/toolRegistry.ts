@@ -93,6 +93,8 @@ export interface ToolRegistration<TInput = unknown> {
   };
   /** Capability availability for discovery, independent of argument validation and permission. */
   modelAvailable?: (request: ModelRequest) => boolean;
+  /** Read-only guidance on a rejected direct dispatch. Never run during catalog projection. */
+  childDispatchRecovery?: (request: ModelRequest, identity: Pick<ModelRequest, 'sessionId' | 'turnId'>) => string;
   /** History-bound maintenance/discovery calls cannot be wrapped by call_tool. */
   directInvocation?: boolean;
   /** Independent from mutation and parallel safety. Dispatchers cannot recursively nest. */
@@ -304,6 +306,7 @@ function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): Any
   return {
     supersededBy: candidate.supersededBy,
     projectModelDefinition: candidate.projectModelDefinition,
+    childDispatchRecovery: candidate.childDispatchRecovery,
     disclosureActions: candidate.disclosureActions,
     modelAvailable: hasPresetRoute(candidate)
       ? request => presetAllows(request, candidate) && candidate.modelAvailable?.(request) !== false

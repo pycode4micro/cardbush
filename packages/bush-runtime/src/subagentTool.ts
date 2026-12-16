@@ -44,13 +44,14 @@ import type { SubagentTaskStore } from "./subagentTaskStore.js";
 import type { ParentWorkspaceAuthority, ToolRegistry, ToolHandlerContext, ToolAdmissionContext } from "./toolRegistry.js";
 import { REGISTERED_AGENT_SCHEMA, activeRegistration, validateRegisteredHooks } from './registeredAgents.js';
 import { findPluginAgent, remoteTargets, type AgentSources, type RemoteAgentDirectory } from './agentCatalog.js';
-import { assertParentAgent, CHILD_DELEGATION_ACTION } from './childAgentPolicy.js';
+import { assertParentAgent, childAgentToolDenial, CHILD_DELEGATION_ACTION, nestedDelegationRestriction } from './childAgentPolicy.js';
+import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 import { ForkContextPool } from './forkContext.js';
 import { registerSubagentOptions } from './subagentOptions.js';
 import { CLEAN_AGENT_SETTINGS_SCHEMA, decodeCleanAgentSettings, decodeToolOrSkillNames, prepareResumedChildModel, type CleanAgentSettings, type SubagentModelCatalog } from './cleanAgentSettings.js';
 import { pluginAgentTools, validateAgentSkills } from './pluginExtensions.js';
 import { childConversationPage, childConversationReadHint, continuedChildTools, type ChildConversationSource } from './subagentConversation.js';
-import { presentTool } from './toolPresentation.js';
+import { boundModelTools, presentTool } from './toolPresentation.js';
 import { onlySubagentArguments, subagentDisclosureActions, subagentInputSchema } from './subagentContract.js';
 import { childApprovalReceipt } from './childApproval.js';
 import { SubagentInteractions, observationControl, queuedChild } from './subagentInteractions.js';
@@ -282,7 +283,7 @@ export function registerSubagentTool(
       const builtins = request && options.agents ? presetOptions(request) : [];
       const hints = builtins.map(agent => `agent_id="${agent.id}": ${agent.description}`).join(' ');
       const description = scope.canRecall
-        ? 'Dispatch one child per call; independent assignments can run concurrently. Saved agents and plugin roles use agent_id or agent_type. A running receipt has a taskId: await waits for its result in this turn; tasks inspect reads progress. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. For explicit clean configuration, load get_tool_schema with name=subagent. For saved configurations, load the save or delete action by name and action.'
+        ? 'Dispatch one child per call; independent assignments can run concurrently. Saved agents and plugin roles use agent_id or agent_type. Follow result_delivery for the returned taskId. Automatic results arrive separately without polling. Use tasks inspect for progress or stored results. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. For explicit clean configuration, load get_tool_schema with name=subagent. For saved configurations, load the save or delete action by name and action.'
         : definition.description;
       const fields = scope.canRecall ? ['action', 'name', 'prompt', 'agent_id', 'agent_type', 'task_id', 'recovery_mode', 'target_agent', 'run_in_background',
         'delivery', 'response', 'report_approval', 'origin_message_ids'] : Object.keys(definition.inputSchema.properties as object);
@@ -305,6 +306,20 @@ export function registerSubagentTool(
     },
     parallelSafe: true,
     visibleToChild: true,
+    childDispatchRecovery: (request, identity) => {
+      const name = 'request_subagent';
+      const nested = registry.resolve(name);
+      if (request.metadata.pluginAgentDontAsk === true)
+        return 'This role disallows the required approval request. Report the dependency to your parent Agent.';
+      if (nested?.manifest.operation !== CHILD_DELEGATION_ACTION ||
+          !request.tools.some(tool => tool.name === name) || !boundModelTools(request).some(tool => tool.name === name) ||
+          nested.modelAvailable?.(request) === false || childAgentToolDenial(request, nested) || pluginCommandDeniesTool(request, name))
+        return 'Nested delegation is unavailable under the current tool policy. Report the dependency to your parent Agent.';
+      const owner = nestedOwner(request.metadata, identity);
+      if (!owner) return 'There is no matching active parent-owned assignment. Report the dependency to your parent Agent.';
+      return nestedCapacityRestriction(owner) ??
+        'For a new local child, use request_subagent with a prompt. Your parent Agent must approve this assignment once. Do not resubmit denied work.';
+    },
     decodeInput: decodeInput,
     execute: context => dispatch(context),
   });
@@ -319,9 +334,7 @@ export function registerSubagentTool(
       manifest: { effect_kind: 'delegation', operation: CHILD_DELEGATION_ACTION, risk: 'low', owner: 'runtime_subagent', dispatch_scope: 'child_session', mutating: true },
       visibleToChild: true,
       nestedCallable: false,
-      modelAvailable: request => request.metadata.agentRole === 'child' && request.metadata.subagentDepth === 1 &&
-        !request.metadata.remoteDelegation && !request.metadata.shadowMode && !request.metadata.pluginHookEvaluation &&
-        !request.metadata.registeredAgentReadOnly && !['none', 'web_restricted'].includes(String(request.metadata.toolExecutionPolicy)),
+      modelAvailable: request => !nestedDelegationRestriction(request.metadata),
       decodeInput: value => {
         if (!value || typeof value !== 'object' || Object.keys(value).some(key => !fields.includes(key))) {
           throw new Error('Nested delegation only accepts local fork or clean assignments and interactions with their owned tasks.');
@@ -386,15 +399,20 @@ export function registerSubagentTool(
     }
   }
 
+  function nestedOwner(metadata: ModelRequest['metadata'], identity: Pick<ModelRequest, 'sessionId' | 'turnId'>) {
+    const parent = metadata.parentSessionId, id = metadata.subagentTaskId;
+    const owner = typeof parent === 'string' && typeof id === 'string' ? tasks.get(parent, id) : undefined;
+    if (owner && !owner.remote && owner.status === 'running' && owner.childSessionId === identity.sessionId &&
+        owner.childTurnId === identity.turnId) return owner;
+  }
+
   function assertNestedOwner(context: ToolAdmissionContext) {
     const metadata = context.turn?.request.metadata;
-    const parent = metadata?.parentSessionId, id = metadata?.subagentTaskId;
-    const owner = typeof parent === 'string' && typeof id === 'string' ? tasks.get(parent, id) : undefined;
-    if (!owner || owner.remote || owner.status !== 'running' || owner.childSessionId !== context.sessionId ||
-        owner.childTurnId !== context.turnId || metadata?.agentRole !== 'child' || metadata.subagentDepth !== 1 ||
-        metadata.remoteDelegation || metadata.shadowMode || metadata.pluginHookEvaluation ||
-        ['none', 'web_restricted'].includes(String(metadata.toolExecutionPolicy))) {
-      throw Object.assign(new Error('Nested delegation requires a running, parent-owned local assignment at depth one.'), { code: 'nested_delegation_unavailable' });
+    const restriction = metadata && nestedDelegationRestriction(metadata);
+    const owner = metadata && !restriction && nestedOwner(metadata, context);
+    if (!owner) {
+      throw Object.assign(new Error((restriction ?? 'Nested delegation requires a running, parent-owned local assignment.') +
+        ' Report any unmet dependency to your parent Agent.'), { code: 'nested_delegation_unavailable' });
     }
     return owner;
   }
@@ -404,14 +422,17 @@ export function registerSubagentTool(
     return `${CHILD_DELEGATION_ACTION}:${createHash('sha256').update(JSON.stringify(assignment)).digest('hex')}`;
   }
 
+  function nestedCapacityRestriction(owner: SubagentTask) {
+    const owned = tasks.list(owner.parentSessionId, owner.parentTurnId).filter(task => !task.remote)
+      .flatMap(task => tasks.list(task.childSessionId, task.childTurnId));
+    if (owned.length >= 4) return 'This root turn has used all four nested executions. Report the dependency to your parent Agent.';
+    if (owned.filter(task => task.status === 'running').length >= 2)
+      return 'Both concurrent nested executions are in use. Continue independent work or report the dependency to your parent Agent.';
+  }
+
   function checkNestedCapacity(context: ToolAdmissionContext<SubagentInput>) {
-    const owner = assertNestedOwner(context);
-    const owned = tasks.list(owner.parentSessionId).filter(task => task.parentTurnId === owner.parentTurnId && !task.remote)
-      .flatMap(task => tasks.list(task.childSessionId).filter(child => child.parentTurnId === task.childTurnId));
-    if (owned.filter(task => task.status === 'running').length >= 2 ||
-        owned.length >= 4) {
-      throw Object.assign(new Error('This root turn allows two concurrent nested executions and four total nested executions.'), { code: 'nested_delegation_limit' });
-    }
+    const restriction = nestedCapacityRestriction(assertNestedOwner(context));
+    if (restriction) throw Object.assign(new Error(restriction), { code: 'nested_delegation_limit' });
   }
 
   async function dispatch(caller: ToolHandlerContext<SubagentInput>, execution: SubagentExecutionOptions = {}, queued = false, nested = false): Promise<unknown> {

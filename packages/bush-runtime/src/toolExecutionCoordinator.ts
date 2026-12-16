@@ -212,7 +212,7 @@ export class ToolExecutionCoordinator {
       return failedResult('tool_definition_changed', message, undefined, { inputDispatched: false });
     }
 
-    const childDenial = childAgentToolDenial(turn?.request, registration);
+    const childDenial = childAgentToolDenial(turn?.request, registration, identity);
     if (childDenial) return failedResult(childDenial.code, childDenial.message, undefined,
       { agentRole: 'child', toolName: toolCall.name }, 'permission');
     if (turn && !mcpToolWasDiscovered(this.#registry, turn.request, toolCall.name)) {

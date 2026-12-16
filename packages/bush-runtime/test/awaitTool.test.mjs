@@ -126,6 +126,11 @@ test('await receipts distinguish running and queued tasks without reading output
   assert.deepEqual(await f.run({ task_ids: ['child'] }), { tasks: [
     { task_id: 'child', kind: 'subagent', status: 'running', revision: '1', result_delivery: 'automatic' },
   ] });
+  const stale = { identity: '["parent","old-turn"]', tools: [{ name: 'await', inputSchema: { properties: { yield_time_ms: {} } } }] };
+  const turn = { request: { sessionId: 's', turnId: 't', tools: f.registry.definitions(), metadata: { mcpModelToolSnapshot: stale } } };
+  const receipt = await f.run({ task_ids: ['child'] }, { turn });
+  assert.deepEqual(receipt.tasks, [{ task_id: 'child', kind: 'subagent', status: 'running', revision: '1', result_delivery: 'automatic' }],
+    'inheriting a parent snapshot cannot switch a child to legacy waits');
   queued = true;
   assert.equal((await f.run({ task_ids: ['child'] })).tasks[0].status, 'queued');
 });

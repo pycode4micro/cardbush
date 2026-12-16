@@ -35,19 +35,21 @@ function* answer(request, output) {
   yield { ...event, sequence, kind: 'response_completed', finishReason: calls.length ? 'tool_calls' : 'stop' };
 }
 
-for (const { mode, decision, assistant, firstMode = 'fork' } of [
+for (const { mode, decision, assistant, firstMode = 'fork', recover = false } of [
   { mode: 'fork', decision: 'allow_once', assistant: false, firstMode: 'clean' },
   { mode: 'clean', decision: 'allow_once', assistant: true },
   { mode: 'fork', decision: 'deny', assistant: true },
   { mode: 'clean', decision: 'stop', assistant: false },
-]) test(`${mode} nested request waits for its owning parent's ${decision} (${assistant ? 'Assistant' : 'chat'})`, { timeout: 12000 }, async t => {
+  { mode: 'fork', decision: 'allow_once', assistant: true, recover: true },
+  { mode: 'clean', decision: 'deny', assistant: false, recover: true },
+]) test(`${mode} nested request ${recover ? 'recovers from direct dispatch and ' : ''}waits for its owning parent's ${decision} (${assistant ? 'Assistant' : 'chat'})`, { timeout: 12000 }, async t => {
   const dataRoot = await mkdtemp(join(tmpdir(), 'cardbush-nesting-'));
   const sessions = new SessionStore(), tasks = new SubagentTaskStore(), registry = new ToolRegistry();
   const root = assistant ? PERSONAL_ASSISTANT_SESSION : 'nesting-root';
   sessions.ensureSession(root);
   const letParentDecide = Promise.withResolvers();
   let parentStarted = false, childStarted = false, grandchildCalls = 0, prompts = 0;
-  let reportReceipt, interaction;
+  let reportReceipt, interaction, beforeDenial, afterDenial;
   const host = new InMemoryRuntimeHost({
     dataRoot, sessionStore: sessions, subagentTaskStore: tasks, toolRegistry: registry,
     requestBackgroundPermission: async () => { prompts++; return false; },
@@ -66,7 +68,13 @@ for (const { mode, decision, assistant, firstMode = 'fork' } of [
         return;
       }
       if (request.metadata.agentRole === 'child') {
+        if (recover && !beforeDenial) {
+          beforeDenial = structuredClone(request);
+          yield* answer(request, { name: 'subagent', arguments: { prompt: 'Run the separate analysis.' } });
+          return;
+        }
         if (!childStarted) {
+          if (recover) afterDenial = structuredClone(request);
           childStarted = true;
           assert.equal(request.metadata.subagentMode, firstMode);
           assert.ok(request.tools.some(tool => tool.name === 'request_subagent'));
@@ -124,6 +132,24 @@ for (const { mode, decision, assistant, firstMode = 'fork' } of [
   const approval = await until(() => host.events(child.childSessionId, child.childTurnId)
     .find(event => event.kind === 'permission_requested' && event.payload.actions.includes('agent.delegate_child')));
   assert.equal(approval.payload.permissionRouting, 'parent');
+  if (recover) {
+    const events = host.events(child.childSessionId, child.childTurnId);
+    assert.equal(events.filter(event => event.kind === 'permission_requested').length, 1);
+    const receipt = afterDenial.messages.findLast(message => message.role === 'tool');
+    const error = JSON.parse(receipt.content).runtimeError;
+    assert.equal(error.code, 'child_agent_dispatch_unavailable');
+    assert.equal(error.details.execution.dispatch, 'not_started');
+    assert.equal(error.details.execution.effects, 'none');
+    assert.match(error.message, /use request_subagent.*parent Agent must approve/);
+    for (const convert of [req => toChatCompletionsParams(req, 'https://api.openai.com/v1'),
+      req => toResponsesCreateParams(req, { baseURL: 'https://api.openai.com/v1' })]) {
+      const first = convert(beforeDenial), next = convert(afterDenial);
+      assert.deepEqual(next.tools, first.tools);
+      assert.equal(next.prompt_cache_key, first.prompt_cache_key);
+      const prefix = first.messages ?? first.input;
+      assert.deepEqual((next.messages ?? next.input).slice(0, prefix.length), prefix);
+    }
+  }
   assert.equal(tasks.list(child.childSessionId).length, 0);
   await assert.rejects(async () => await host.sendCommand({ kind: 'runtime.answer_permission', payload: {
     protocol: 'bush.runtime_permission_answer.v1', permissionId: approval.payload.permissionId, answerId: 'forged',
@@ -235,17 +261,21 @@ test('two branches share a cumulative nested budget and a depth-two turn cannot 
     approvals++;
     return { decision: 'allow_once', answeredBy: 'parent', grantedCapabilityIds: input.capabilityIds };
   } } });
-  const invoke = (sessionId, turnId, parentSessionId, subagentTaskId, subagentDepth) => {
+  const invoke = (sessionId, turnId, parentSessionId, subagentTaskId, subagentDepth, name = 'request_subagent') => {
     const request = { sessionId, turnId, requestId: turnId, model: 'fixture', tools: registry.definitions(), permissionMode: 'all_free',
       metadata: { agentRole: 'child', parentSessionId, subagentTaskId, subagentDepth } };
     const args = { prompt: 'Independent local work.', mode: 'fork' };
-    return coordinator.execute({ protocol: 'bush.tool_call.v1', id: randomUUID(), name: 'request_subagent', argumentsText: JSON.stringify(args) },
+    return coordinator.execute({ protocol: 'bush.tool_call.v1', id: randomUUID(), name, argumentsText: JSON.stringify(args) },
       { sessionId, turnId, requestId: turnId, round: 1, ordinal: 0 }, undefined, { request, contextMessages: [] });
   };
   for (const branch of ['a', 'b', 'b', 'a']) {
     assert.equal((await invoke(branch, branch + '-turn', 'root', branch, 1)).kind, 'returned');
   }
   assert.equal((await invoke('b', 'b-turn', 'root', 'b', 1)).error.code, 'nested_delegation_limit');
+  const direct = await invoke('b', 'b-turn', 'root', 'b', 1, 'subagent');
+  assert.equal(direct.error.code, 'child_agent_dispatch_unavailable');
+  assert.match(direct.error.message, /all four nested executions.*parent Agent/);
+  assert.doesNotMatch(direct.error.message, /request_subagent/);
   const leaf = tasks.list('a')[0];
   assert.equal((await invoke(leaf.childSessionId, leaf.childTurnId, 'a', leaf.taskId, 2)).error.code, 'nested_delegation_unavailable');
   assert.equal(approvals, 4);

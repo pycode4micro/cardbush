@@ -113,6 +113,76 @@ test('direct dispatch and child construction reject nested work without allocati
   assert.equal(tasks.list(req.sessionId).length, 0);
 });
 
+test('direct dispatch recovery requires a live, visible and permitted nested route without side effects', async t => {
+  const registry = new ToolRegistry(), tasks = new SubagentTaskStore();
+  let runs = 0, approvals = 0, hooks = 0;
+  const dispatcher = registerSubagentTool(registry, tasks, async () => { runs++; throw Error('Unexpected launch'); },
+    { localControl: async () => null });
+  t.after(() => dispatcher.closeObservations());
+  const runner = new ToolExecutionCoordinator({ registry,
+    permissions: { request: async () => { approvals++; throw Error('Unexpected approval'); } },
+    hooks: { before: async () => { hooks++; return { messages: [] }; } } });
+  const metadata = { agentRole: 'child', subagentDepth: 1, parentSessionId: 'root', subagentTaskId: 'owner' };
+  const child = request(registry, { metadata });
+  tasks.start({ taskId: 'owner', parentSessionId: 'root', parentTurnId: 'root-turn',
+    childSessionId: child.sessionId, childTurnId: child.turnId, prompt: 'Lead', inheritContext: true, inheritedMessageCount: 0 });
+  const hidden = child.tools.filter(tool => tool.name !== 'request_subagent');
+  const identity = JSON.stringify([child.sessionId, child.turnId]);
+  const denied = async (changes = {}, overrides = {}) => {
+    const req = { ...child, metadata: { ...metadata, ...changes }, ...overrides };
+    const before = structuredClone(req);
+    const result = await invoke(runner, req, 'subagent', { prompt: 'Extra work' });
+    assert.equal(result.kind, 'failed');
+    assert.equal(result.execution.dispatch, 'not_started');
+    assert.equal(result.execution.effects, 'none');
+    assert.deepEqual(req, before);
+    return result.error;
+  };
+  assert.match((await denied()).message, /use request_subagent.*parent Agent must approve/);
+  assert.match((await denied({ mcpModelToolSnapshot: { identity: 'old-turn', tools: hidden } })).message, /use request_subagent/);
+  for (const [changes, reason, overrides] of [
+    [{ subagentDepth: 2 }, /maximum delegation depth.*parent Agent/],
+    [{ subagentDepth: undefined }, /first-level/],
+    [{ remoteDelegation: true }, /Remote/],
+    [{ shadowMode: 'fork' }, /Shadow/],
+    [{ pluginHookEvaluation: true }, /hook/],
+    [{ pluginAgentDontAsk: true }, /disallows.*approval/],
+    [{ childToolAllowlist: ['subagent'] }, /tool policy/],
+    [{ disabledTools: ['request_subagent'] }, /tool policy/],
+    [{ pluginCommandDisallowedTools: ['request_subagent'] }, /tool policy/],
+    [{ mcpModelToolSnapshot: { identity, tools: hidden } }, /tool policy/],
+    [{}, /tool policy/, { tools: hidden }],
+    [{ subagentTaskId: 'unknown' }, /no matching active/],
+    [{}, /no matching active/, { turnId: 'stale' }],
+    [{}, /no matching active/, { sessionId: 'sibling' }],
+  ]) {
+    const error = await denied(changes, overrides);
+    assert.equal(error.code, 'child_agent_dispatch_unavailable');
+    assert.match(error.message, reason);
+    assert.doesNotMatch(error.message, /request_subagent/);
+  }
+  assert.equal((await denied({ registeredAgentReadOnly: true })).code, 'registered_agent_read_only');
+  assert.equal((await denied({ toolExecutionPolicy: 'none' })).code, 'tools_disabled');
+  assert.deepEqual(tasks.list(child.sessionId), []);
+  for (const taskId of ['leaf1', 'leaf2']) {
+    tasks.start({ taskId, parentSessionId: child.sessionId, parentTurnId: child.turnId, childSessionId: taskId,
+      childTurnId: taskId + '-turn', prompt: 'In flight', inheritContext: true, inheritedMessageCount: 0 });
+  }
+  const full = await denied();
+  assert.match(full.message, /concurrent nested executions are in use/);
+  assert.doesNotMatch(full.message, /request_subagent/);
+  tasks.finish({ parentSessionId: child.sessionId, taskId: 'leaf1', status: 'completed', finalResponse: 'Done', errorMessage: '', usage: {} });
+  assert.match((await denied()).message, /use request_subagent/, 'capacity is checked again without changing the catalog');
+  tasks.finish({ parentSessionId: 'root', taskId: 'owner', status: 'stopped', finalResponse: '', errorMessage: '', usage: {} });
+  assert.match((await denied()).message, /no matching active/);
+  tasks.get = () => { throw Error('private store error'); };
+  const unavailable = await denied();
+  assert.equal(unavailable.code, 'child_agent_dispatch_unavailable');
+  assert.match(unavailable.message, /Report .*parent Agent/);
+  assert.doesNotMatch(unavailable.message, /private store error|request_subagent/);
+  assert.deepEqual({ runs, approvals, hooks }, { runs: 0, approvals: 0, hooks: 0 });
+});
+
 test('forking Skills and Commands reject child dispatch before dynamic context; inline Skills remain usable', async () => {
   for (const skill of [false, true]) {
     const registry = new ToolRegistry();

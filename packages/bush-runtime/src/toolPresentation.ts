@@ -1,5 +1,12 @@
 import type { ModelRequest, ToolDefinition } from '@cardbush/bush-protocol';
 
+/** A fork can inherit metadata from a different turn. Only its own snapshot describes what the model saw. */
+export function boundModelTools(request: ModelRequest): ToolDefinition[] {
+  const snapshot = request.metadata?.mcpModelToolSnapshot as { identity?: string; tools?: ToolDefinition[] } | undefined;
+  return snapshot?.identity === JSON.stringify([request.sessionId, request.turnId]) && Array.isArray(snapshot.tools)
+    ? snapshot.tools : request.tools ?? [];
+}
+
 /** Read only when binding a new model catalog. Recall never reprojects it. */
 export interface ToolPresentationScope {
   hasTool(name: string): boolean;

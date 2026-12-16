@@ -1,11 +1,11 @@
 import { TASK_WAIT_MAX_MS, TASK_BATCH_LIMIT, TASK_PAGE_DEFAULT } from './taskLimits.js';
 import type { RuntimeTaskProgress } from './runtimeTaskProgress.js';
-import { TEAM_WORKFLOW_MAX_NODES, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
+import { TEAM_WORKFLOW_MAX_NODES, type ModelRequest } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
 import { briefText, projectCatalogPage } from './catalogPage.js';
 import { taskReceiptDelivery, type ResultLease } from './taskResultDelivery.js';
-import { presentTool } from './toolPresentation.js';
+import { boundModelTools, presentTool } from './toolPresentation.js';
 
 export interface RuntimeTaskRead {
   result: unknown;
@@ -66,10 +66,7 @@ type TaskOperation = z.infer<typeof schema> | ((AwaitInput & { action: 'await' }
 });
 
 function boundLegacyAwait(request?: ModelRequest) {
-  const snapshot = request?.metadata?.mcpModelToolSnapshot as { identity?: string; tools?: ToolDefinition[] } | undefined;
-  const tools = request && snapshot?.identity === JSON.stringify([request.sessionId, request.turnId]) && Array.isArray(snapshot.tools)
-    ? snapshot.tools : request?.tools;
-  const properties = tools?.find(tool => tool.name === 'await')?.inputSchema.properties;
+  const properties = request && boundModelTools(request).find(tool => tool.name === 'await')?.inputSchema.properties;
   return !!properties && Object.hasOwn(properties, 'yield_time_ms');
 }
 

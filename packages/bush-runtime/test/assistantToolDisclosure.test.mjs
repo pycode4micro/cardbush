@@ -741,6 +741,9 @@ test('Assistant projects the ordinary native definitions without changing memory
   assert.equal(tools.find(tool => tool.name === 'subagent').inputSchema.properties.mode, undefined, 'clean is recalled with its required configuration');
   assert.equal(tools.find(tool => tool.name === 'subagent').inputSchema.properties.system_prompt, undefined);
   assert.match(tools.find(tool => tool.name === 'subagent').description, /Omitted delivery guides an active task or resumes a finished task on its original host/);
+  assert.match(tools.find(tool => tool.name === 'subagent').description, /Automatic results arrive separately without polling/);
+  assert.doesNotMatch(tools.find(tool => tool.name === 'subagent').description, /\bawait\b/i);
+  assert.match(tools.find(tool => tool.name === 'await').description, /immediate status receipt/);
   assert.equal(tools.find(tool => tool.name === 'team').inputSchema.properties.definition, undefined);
   assert.deepEqual(tools.find(tool => tool.name === 'team').inputSchema.properties.action.enum, ['list', 'get', 'run', 'resume', 'rerun', 'diagnostics']);
   for (const name of ['get_tool_schema', 'call_tool']) {

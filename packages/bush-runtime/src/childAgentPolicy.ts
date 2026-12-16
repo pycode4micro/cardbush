@@ -9,11 +9,30 @@ export function isChildDelegationApproval(request: Pick<ToolPermissionRequest, '
   return request.actions.includes(CHILD_DELEGATION_ACTION);
 }
 
-export function childAgentDispatchDenial(request?: Pick<ModelRequest, 'metadata'>) {
+/** Static eligibility only. Ownership and capacity are live and never shape the provider prefix. */
+export function nestedDelegationRestriction(metadata: ModelRequest['metadata']) {
+  if (metadata.agentRole !== 'child') return 'Nested delegation requires a child assignment.';
+  if (typeof metadata.subagentDepth === 'number' && metadata.subagentDepth >= 2) return 'This assignment has reached the maximum delegation depth.';
+  if (metadata.subagentDepth !== 1) return 'Only a first-level child assignment can request nested delegation.';
+  if (metadata.remoteDelegation) return 'Remote assignments cannot request nested delegation.';
+  if (metadata.shadowMode) return 'Shadow sessions cannot request nested delegation.';
+  if (metadata.pluginHookEvaluation) return 'Plugin hook evaluations cannot request nested delegation.';
+  if (metadata.registeredAgentReadOnly) return 'Read-only Agents cannot request nested delegation.';
+  if (['none', 'web_restricted'].includes(String(metadata.toolExecutionPolicy))) return 'This service policy prevents nested delegation.';
+}
+
+export function childAgentDispatchDenial(request?: Pick<ModelRequest, 'metadata'>, recovery?: () => string) {
   if (request?.metadata.agentRole !== 'child') return undefined;
+  const reason = nestedDelegationRestriction(request.metadata);
+  let guidance = 'Report any unmet dependency to your parent Agent.';
+  if (reason) guidance = `${reason} ${guidance}`;
+  else if (recovery) {
+    // Missing task history must never turn a denied call into an execution error.
+    try { guidance = recovery(); } catch { /* retain the safe fallback */ }
+  }
   return {
     code: 'child_agent_dispatch_unavailable',
-    message: 'You are currently a child Agent. Subagent dispatch is unavailable in child state. Complete your assigned work and report results or dependencies to the parent Agent instead of delegating again.',
+    message: `You are currently a child Agent. Direct dispatch is unavailable. ${guidance}`,
   };
 }
 
@@ -23,14 +42,16 @@ export function assertParentAgent(request?: Pick<ModelRequest, 'metadata'>): voi
 }
 
 /** Child restrictions affect admission, never the cached tool declarations. */
-export function childAgentToolDenial(request: ModelRequest | undefined, registration: ToolRegistration) {
+export function childAgentToolDenial(request: ModelRequest | undefined, registration: ToolRegistration,
+  execution?: Pick<ModelRequest, 'sessionId' | 'turnId'>) {
   if (request?.metadata.agentRole !== 'child') return undefined;
   const name = registration.definition.name;
   if (request.metadata.registeredAgentReadOnly === true && registration.manifest.mutating !== false) {
     return { code: 'registered_agent_read_only', message: 'This registered Agent has a read_only guard. This tool can mutate resources and is unavailable.' };
   }
   if (name === 'subagent' || name === 'team_delegate') {
-    return childAgentDispatchDenial(request);
+    const recover = registration.childDispatchRecovery;
+    return childAgentDispatchDenial(request, execution && recover ? () => recover(request, execution) : undefined);
   }
   const disabled: readonly unknown[] = Array.isArray(request.metadata.disabledTools)
     ? request.metadata.disabledTools : DEFAULT_CHILD_AGENT_DISABLED_TOOLS;
