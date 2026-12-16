@@ -1,5 +1,6 @@
 import type { ExperimentalGoal, ExperimentalGoalStatus } from '../backend/api';
 import type { ChatMessage, ChatToolExecution } from '../types';
+import { goalStateSchema } from '@cardbush/bush-protocol';
 
 type GoalDecision = 'continue' | 'complete' | 'blocked';
 
@@ -9,15 +10,25 @@ export interface GoalToolUpdate {
   decision: GoalDecision;
   status: ExperimentalGoalStatus;
   reason: string;
+  snapshot?: ExperimentalGoal;
 }
 
 export function goalToolUpdateFromExecution(
   execution: ChatToolExecution,
 ): GoalToolUpdate | null {
-  if (toolBasename(execution.name) !== 'update_goal') {
+  const name = toolBasename(execution.name);
+  if (execution.success === false || (name !== 'update_goal' && name !== 'create_goal')) {
     return null;
   }
   const output = parseRecord(execution.output);
+  const snapshot = goalStateSchema.safeParse(execution.metadata.nativeResult ?? output).data;
+  if (snapshot) {
+    const decision = normalizeGoalDecision(snapshot.status);
+    if (!decision) return null;
+    return { goalId: snapshot.goalId, sessionId: snapshot.sessionId, status: snapshot.status, decision,
+      reason: snapshot.statusReason, snapshot };
+  }
+  if (name !== 'update_goal') return null;
   const update = recordFromUnknown(
     output.goal_update ??
       output.goalUpdate ??
@@ -42,9 +53,16 @@ export function applyGoalToolUpdate(
   goal: ExperimentalGoal | null | undefined,
   update: GoalToolUpdate,
 ): ExperimentalGoal | null {
+  if (update.snapshot) {
+    if (goal && (goal.sessionId !== update.snapshot.sessionId ||
+        (goal.goalId === update.goalId ? goal.revision >= update.snapshot.revision : goal.createdAt >= update.snapshot.createdAt))) return goal;
+    return update.snapshot;
+  }
   if (!goal) {
     return null;
   }
+  // A legacy receipt has no revision and cannot supersede a terminal snapshot.
+  if (goal.status !== 'active') return goal;
   if (update.goalId && update.goalId !== goal.goalId) {
     return goal;
   }
@@ -86,6 +104,7 @@ export function isGoalSelfCheckMessage(message: ChatMessage) {
 
 function normalizeGoalDecision(value: unknown): GoalDecision | null {
   const normalized = String(value ?? '').trim().toLowerCase();
+  if (normalized === 'active') return 'continue';
   return normalized === 'continue' || normalized === 'complete' || normalized === 'blocked'
     ? normalized
     : null;

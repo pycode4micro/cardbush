@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { runResourceManagedCommand } from '@cardbush/bush-runtime/processes';
-import { absolute, assertFormat, fileBytes, fingerprint, officePackage, safeForOfficeConversion } from './files.mjs';
-import { validateDocument, workbookStructure } from './inspect.mjs';
+import { absolute, assertFormat, fileBytes, fingerprint, officePackage, readRevision, safeForOfficeConversion } from './files.mjs';
+import { validateDocument, validateRecalculation, workbookStructure } from './inspect.mjs';
 import { libraries, pdfReader } from './sdk.mjs';
+import { toolReference } from './toolReference.mjs';
 
 async function absent(file) {
   try { await access(file); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
@@ -71,7 +72,7 @@ export async function authorDocument(kind, request) {
     const validations = await Promise.all(outputs.map(file => validateDocument(kind, file)));
     for (const { file, hash } of originals) if (await fingerprint(file) !== hash) throw new Error('An original changed during editing; outputs were not published.');
     return { status: 'created', validations,
-      note: 'Structure was checked. Review formula results and render the output before claiming calculation or visual correctness.' };
+      note: 'Structure was checked. ' + toolReference[kind].review };
   });
 }
 
@@ -117,9 +118,7 @@ export async function convertDocument(kind, request) {
   const extension = extname(request.output).slice(1).toLowerCase();
   const allowed = kind === 'xlsx' ? ['xlsx', 'pdf'] : kind === 'docx' ? ['docx', 'pdf'] : ['pptx', 'pdf'];
   if (!allowed.includes(extension)) throw new Error('Unsupported conversion output.');
-  const hash = await fingerprint(source);
-  if (request.expected_sha256 && request.expected_sha256 !== hash) throw new Error('Document changed since inspection.');
-  const bytes = await fileBytes(source);
+  const { bytes, sha256: hash } = await readRevision(source, request.expected_sha256);
   const packageInput = extname(source).toLowerCase() !== '.doc' ? await officePackage(bytes) : null;
   if (packageInput) await safeForOfficeConversion(packageInput);
   const before = kind === 'xlsx' ? await workbookStructure(packageInput, true) : null;
@@ -133,16 +132,10 @@ export async function convertDocument(kind, request) {
       cwd: root, timeoutMs: 90_000, maxOutputBytes: 32_768 });
     if (convertedResult.exitCode !== 0) throw new Error(`LibreOffice failed (${convertedResult.exitCode}): ${convertedResult.stderr.slice(-1000)}`);
     const candidate = join(converted, `source.${extension}`);
-    const validation = await validateDocument(extension, candidate);
-    if (extension === 'xlsx' && (validation.errorCount || validation.missingCaches)) throw new Error('Recalculation left error cells or missing cached values; output was not published.');
-    if (extension === 'xlsx') {
-      const after = await workbookStructure(await officePackage(await fileBytes(candidate)), true);
-      if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error('Recalculation changed worksheet order/names or formula locations; output was not published.');
-    }
+    const validation = extension === 'xlsx' ? await validateRecalculation(candidate, before) : await validateDocument(extension, candidate);
     if (await fingerprint(source) !== hash) throw new Error('Source changed during conversion.');
     await copyFile(candidate, output, constants.COPYFILE_EXCL);
-    return { status: 'converted', engine: 'LibreOffice', validation: { ...validation,
-      ...(extension === 'xlsx' ? { calculation: 'recalculated', businessLogic: 'not_checked' } : {}) } };
+    return { status: 'converted', engine: 'LibreOffice', validation };
   });
 }
 
@@ -150,14 +143,16 @@ export async function renderPdf(request) {
   const path = absolute(request.path); assertFormat('pdf', path);
   if (extname(request.output).toLowerCase() !== '.png') throw new Error('Render output must be PNG.');
   return withOutputs([request.output], async ([output]) => {
-    const reader = await pdfReader(await fileBytes(path));
+    const { bytes, sha256 } = await readRevision(path, request.expected_sha256);
+    const reader = await pdfReader(bytes);
     try {
       const page = await reader.document.getPage(request.page ?? 1), viewport = page.getViewport({ scale: request.scale ?? 1.5 });
       if (viewport.width * viewport.height > 16_000_000) throw new Error('Page exceeds the render pixel budget. Reduce scale.');
       const canvas = reader.canvas.createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
       await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
       await writeFile(output, canvas.toBuffer('image/png'));
-      return { status: 'rendered', page: request.page ?? 1, width: canvas.width, height: canvas.height };
+      if (await fingerprint(path) !== sha256) throw new Error('PDF changed while rendering.');
+      return { status: 'rendered', sourceSha256: sha256, page: request.page ?? 1, width: canvas.width, height: canvas.height };
     } finally { await reader.close(); }
   });
 }

@@ -158,7 +158,13 @@ test('a local terminal execution deadline survives yield and delivers one failed
     const observations = request.messages.filter(message => message.name === 'background_tool_result');
     if (rounds === 1) {
       yield* response(request, { name: 'terminal_exec', args: {
-        command: command(`console.log('deadline-fixture-started');setInterval(()=>{},1000)`), cwd: root, shell, yield_time_ms: 1, timeout_ms: 2500,
+        // The deadline includes interpreter startup. Emit the marker in the shell
+        // before launching the long-running child, even on a busy Windows host.
+        shell: process.platform === 'win32' ? 'cmd' : 'posix',
+        command: process.platform === 'win32'
+          ? `echo deadline-fixture-started& "${process.execPath}" -e "setInterval(()=>{},1000)"`
+          : `echo deadline-fixture-started; ${command('setInterval(()=>{},1000)')}`,
+        cwd: root, yield_time_ms: 1, timeout_ms: 2500,
       } });
     } else if (observations.length === 0) {
       const initial = JSON.parse(request.messages.filter(message => message.role === 'tool').at(-1).content.split('\n\n')[0]);

@@ -15,6 +15,7 @@ license: Apache-2.0
 | 创建或修改已安装的主页组件、按 ID 局部更新、预览、适配深浅主题，或者接入公开 JSON 数据源 | [主页自定义组件](references/home-components.md) |
 | 更多应用、快捷方式、@ 应用引用、独立应用链接 | [更多应用](references/app-center.md) |
 | 创作文档、Team 的文档可视化、从写作到协作实践 | [创作与 Team](references/bush-it.md) |
+| 查找 PPTX、XLSX、Word 或 PDF 文件工具，了解示例、重算和预览能力 | [内置文档插件](references/mcp-management.md#内置文档插件) |
 | 按用途查找美术素材、提交多文件工程、领取固定版本或查看项目复用记录 | [资产库](references/asset-library.md) |
 | 添加 MCP 服务、检查连接、配置插件 OAuth | [MCP 接入](references/mcp-management.md) |
 | 把微信或飞书接到个人 Assistant、配置 CLI 的 Assistant 桥、排查消息或文件投递 | [通过对话配置 Webhook](references/webhook-setup.md) · [Webhook HTTP 接口](references/webhook-http.md) |

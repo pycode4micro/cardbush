@@ -1,5 +1,6 @@
 import { memoryCacheEntry, type CacheEntry } from './cacheMaintenance.js';
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { TaskResultDelivery } from './taskResultDelivery.js';
 
 import {
@@ -25,7 +26,16 @@ type ParentTasks = {
   cacheRows?: SubagentEvent[];
 };
 
+// A replay can come from JSON persistence (no undefined fields) or a remote
+// worker (different property order). Compare the actual persisted values.
+function settlementDetails(receipt: Pick<SubagentTask, 'usage' | 'submission' | 'diagnostics'>) {
+  const { usage, submission, diagnostics } = receipt;
+  return JSON.parse(JSON.stringify({ usage, submission, diagnostics }));
+}
+
 export class SubagentTaskStore {
+  /** Local child usage is already observed on the provider dispatch path. */
+  onRemoteCompletion?: (task: SubagentTask) => void;
   readonly delivery = new TaskResultDelivery({
     watch: (sessionId, task) => this.#setResultWatch(sessionId, task.taskId, true),
     forget: sessionId => { for (const task of this.list(sessionId)) if (task.resultWatched) this.#setResultWatch(sessionId, task.taskId, false); },
@@ -187,8 +197,7 @@ export class SubagentTaskStore {
         before.status === input.status &&
         before.finalResponse === input.finalResponse &&
         before.errorMessage === input.errorMessage &&
-        JSON.stringify(before.usage) === JSON.stringify(input.usage) &&
-        JSON.stringify(before.submission) === JSON.stringify(input.submission) && JSON.stringify(before.diagnostics) === JSON.stringify(input.diagnostics) &&
+        isDeepStrictEqual(settlementDetails(before), settlementDetails(input)) &&
         before.roomRelayIssue === roomRelayIssue
       ) {
         return expected;
@@ -211,6 +220,7 @@ export class SubagentTaskStore {
     const live = this.#liveByParent.get(input.parentSessionId);
     live?.delete(input.taskId);
     if (!live?.size) this.#liveByParent.delete(input.parentSessionId);
+    if (task.remote) this.onRemoteCompletion?.(task);
     return structuredClone(task);
   }
 

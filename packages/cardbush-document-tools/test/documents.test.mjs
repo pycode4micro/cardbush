@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, access } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { authorDocument, renderPdf, withOutputs, convertDocument, findOffice } from '../dist/jobs.mjs';
-import { inspectDocument, workbookStructure, validateDocument } from '../dist/inspect.mjs';
+import { inspectDocument, workbookStructure, validateDocument, validateRecalculation } from '../dist/inspect.mjs';
 import { fingerprint, officePackage, safeForOfficeConversion, xml } from '../dist/files.mjs';
 import { createDocumentServer, runDocumentJob } from '../dist/server.mjs';
 
@@ -28,6 +28,8 @@ test('XLSX roundtrip preserves identifiers and formulas, supports row/column pag
   const created = await authorDocument('xlsx', { outputs: [original], code: spreadsheet });
   assert.equal(created.validations[0].formulas, 1);
   assert.equal(created.validations[0].missingCaches, 1);
+  assert.deepEqual(created.validations[0].missingCacheCells, [{ sheet: '销售', address: 'B4' }]);
+  assert.equal(created.validations[0].issuesTruncated, false);
   assert.equal(created.validations[0].calculation, 'not_verified');
   const first = await inspectDocument('xlsx', { path: original, limit: 2 });
   assert.equal(first.nextOffset, 2);
@@ -43,6 +45,45 @@ test('XLSX roundtrip preserves identifiers and formulas, supports row/column pag
   assert.equal(await fingerprint(original), first.sha256);
   assert.equal((await inspectDocument('xlsx', { path: output, offset: 1, limit: 1 })).rows[0].cells[1].value, '99');
   assert.deepEqual(await inspectDocument('xlsx', { path: original, limit: 2 }), first, 'explicit reads are repeatable');
+});
+
+test('XLSX counts all issues and keeps independent bounded locations for missing caches and errors', async t => {
+  const file = join(await fixture(t), 'issues.xlsx');
+  const { validations: [check] } = await authorDocument('xlsx', { outputs: [file], code: `
+    const book = new tools.ExcelJS.Workbook();
+    const first = book.addWorksheet('Orders');
+    for (let i = 1; i <= 10; i++) first.getCell('A' + i).value = { formula: '1+1' };
+    first.getCell('B1').value = { formula: '1-1', result: 0 };
+    const last = book.addWorksheet('Totals');
+    last.getCell('C7').value = { formula: '1/0', result: { error: '#DIV/0!' } };
+    await book.xlsx.writeFile(outputs[0]);` });
+  assert.equal(check.formulas, 12);
+  assert.equal(check.missingCaches, 10);
+  assert.equal(check.missingCacheCells.length, 5);
+  assert.equal(check.errorCount, 1);
+  assert.deepEqual(check.errorCells, [{ sheet: 'Totals', address: 'C7', error: '#DIV/0!' }]);
+  assert.equal(check.issuesTruncated, true);
+  const before = await workbookStructure(await officePackage(await readFile(file)));
+  await assert.rejects(validateRecalculation(file, before), error => {
+    assert.equal(error.code, 'document_recalculation_failed');
+    assert.deepEqual(error.validation, check);
+    return true;
+  });
+  const view = await inspectDocument('xlsx', { path: file, limit: 1 });
+  assert.equal(view.rows[0].cells[1].cachedValuePresent, true);
+  assert.equal(view.rows[0].cells[1].value, '0');
+});
+
+test('XLSX recalculation checks cached values and rejects moved formulas before publication', async t => {
+  const file = join(await fixture(t), 'recalculated.xlsx');
+  await authorDocument('xlsx', { outputs: [file], code: `
+    const book = new tools.ExcelJS.Workbook();
+    book.addWorksheet('Sales').getCell('A1').value = { formula: '1+1', result: 2 };
+    await book.xlsx.writeFile(outputs[0]);` });
+  const check = await validateRecalculation(file, [{ name: 'Sales', formulas: ['A1'] }]);
+  assert.equal(check.calculation, 'recalculated');
+  assert.equal(check.businessLogic, 'not_checked');
+  await assert.rejects(validateRecalculation(file, [{ name: 'Sales', formulas: ['B1'] }]), /formula locations/);
 });
 
 test('PPTX creation and targeted package editing retain unrelated parts and ordered slides', async t => {
@@ -122,6 +163,24 @@ test('DOCX writes real paragraphs and tables and reads them progressively', asyn
   assert.equal(first.tableCount, 1); assert.equal(first.paragraphs[0].text, '文档标题');
   assert.equal(first.nextOffset, 2);
   assert.equal((await inspectDocument('docx', { path: file, offset: 2 })).paragraphs[0].text, '表格内容');
+});
+
+test('Word inspection and validation expose the same main-part review markers and package signature presence', async t => {
+  const root = await fixture(t), file = join(root, 'original.docx'), edited = join(root, 'copy.docx');
+  await authorDocument('docx', { outputs: [file], code: `
+    const { Document, Paragraph, Packer } = tools.docx;
+    const doc = new Document({sections:[{children:[new Paragraph('Keep this')]}]});
+    const zip = await tools.officePackage(await Packer.toBuffer(doc));
+    const body = await zip.file('word/document.xml').async('string');
+    zip.file('word/document.xml', body.replace('</w:p>', '<w:ins/><w:del/><w:moveFrom/><w:moveTo/><w:r><w:commentReference w:id="1"/></w:r></w:p>'));
+    zip.file('_xmlsignatures/sig1.xml', '<Signature/>');
+    await tools.fs.writeFile(outputs[0], await zip.generateAsync({type:'nodebuffer'}));` });
+  const view = await inspectDocument('docx', { path: file });
+  assert.deepEqual(view.reviewMarkers, { insertions: 1, deletions: 1, movesFrom: 1, movesTo: 1, commentReferences: 1, hasSignatureParts: true });
+  const copy = await authorDocument('docx', { inputs: [{path:file, sha256:view.sha256}], outputs: [edited],
+    code: 'await tools.fs.copyFile(inputs[0], outputs[0]);' });
+  assert.deepEqual(copy.validations[0].reviewMarkers, view.reviewMarkers);
+  assert.match(copy.note, /Signature validity is unverified/);
 });
 
 test('PDF can be authored, inspected, and rendered to a nonempty PNG', async t => {

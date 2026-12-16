@@ -1001,7 +1001,9 @@ if (skillRoots.length > 0 || pluginRoots.length > 0) {
 }
 
 const visualThemePath = process.env.CARDBUSH_THEME_CONTEXT_PATH?.trim();
+const autonomousGoalBudget = positiveInteger(process.env.CARDBUSH_AUTONOMOUS_GOAL_TOKEN_BUDGET, undefined);
 host = new InMemoryRuntimeHost({
+  goalPolicy: autonomousGoalBudget && Number.isSafeInteger(autonomousGoalBudget) ? { autonomousTokenBudget: autonomousGoalBudget } : undefined,
   preparePluginSearch,
   loadPluginPackages: () => loadPluginSearchPackages(pluginRoots, process.env.CARDBUSH_APPS_CONFIG_PATH?.trim()),
   prepareToolCatalog: async tool => {

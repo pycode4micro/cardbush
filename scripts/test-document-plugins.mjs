@@ -87,7 +87,9 @@ for (const kind of ids) test(`${kind} launches from the product configuration an
       assert.equal(result.structuredContent, undefined);
       return JSON.parse(result.content[0].text);
     };
-    assert.equal((await call('document_environment', {})).ready, true);
+    const environment = await call('document_environment', {});
+    assert.equal(environment.ready, true);
+    assert.equal(environment.example, undefined, 'ordinary capability checks stay small');
     const file = join(f.root, `通过 MCP 生成.${kind}`);
     const result = await call('author_document', { outputs: [file], code: scripts[kind] });
     assert.equal(result.status, 'created');
@@ -115,6 +117,64 @@ for (const kind of ids) test(`${kind} launches from the product configuration an
     assert.equal(write.error?.code, 'permission_rejected');
     assert.deepEqual(requests.map(request => request.actions), [['external_tool_call', 'read'], ['external_tool_call', 'read', 'write']]);
   } finally { await manager.close(); }
+});
+
+for (const kind of ids) test(`${kind} MCP examples create and edit a revision without a Skill directory`, { timeout: 90000 }, async t => {
+  const client = new Client({ name: 'standalone-document-examples', version: '1' });
+  // Close the process before fixture teardown removes its working directory on Windows.
+  t.after(() => client.close());
+  const f = await fixture(t), server = (await f.servers()).find(s => s.pluginId === kind);
+  const entry = join(f.root, 'server.cjs');
+  await copyFile(resolve('assets/plugins', kind, 'server.cjs'), entry);
+  await client.connect(new StdioClientTransport({ ...server.transport, args: [entry], cwd: f.root, stderr: 'pipe' }));
+  const { tools } = await client.listTools();
+  const author = tools.find(tool => tool.name === 'author_document');
+  assert.doesNotMatch([client.getInstructions(), author.description].join(' '), /skill/i);
+  assert.ok(author.description.includes({ pptx: 'tools.PptxGenJS', xlsx: 'tools.ExcelJS', docx: 'tools.docx', pdf: 'tools.PDFLib' }[kind]));
+  const inspect = tools.find(tool => tool.name === 'inspect_document');
+  const reader = server.attachmentReaders.inspect_document;
+  assert.deepEqual([reader.pathArgument, ...reader.readArguments].sort(), Object.keys(inspect.inputSchema.properties).sort());
+  assert.equal('start_column' in inspect.inputSchema.properties, kind === 'xlsx');
+  assert.equal('sheet' in inspect.inputSchema.properties, kind === 'xlsx');
+  const call = async (name, args) => {
+    const response = await client.callTool({ name, arguments: args });
+    assert.equal(response.isError, undefined, response.content[0].text);
+    return JSON.parse(response.content[0].text);
+  };
+  const runExample = async (example, inputs = []) => {
+    const { example: sample } = await call('document_environment', { example });
+    assert.ok(sample.code.includes('outputs[0]'));
+    const path = join(f.root, `${example}.${kind}`);
+    const receipt = await call('author_document', { inputs, outputs: [path], code: sample.code });
+    assert.equal(receipt.validations[0].visual, 'not_checked');
+    return call('inspect_document', { path, expected_sha256: receipt.outputs[0].sha256 });
+  };
+  const created = await runExample('create');
+  const edited = await runExample('edit', [{ path: created.path, sha256: created.sha256 }]);
+  assert.notEqual(edited.sha256, created.sha256);
+  assert.deepEqual(await call('inspect_document', { path: created.path }), created, 'editing preserves the original');
+  if (kind === 'xlsx') {
+    assert.equal(edited.rows[1].cells[0].value, '00012345678901234567');
+    assert.equal(edited.rows[1].cells[1].value, '150');
+    assert.equal(edited.rows[3].cells[0].formula, 'SUM(B2:B3)');
+    assert.equal(edited.rows[3].cells[0].cachedValuePresent, false);
+  } else if (kind === 'pdf') {
+    assert.equal(edited.pageCount, 2);
+    const output = join(f.root, 'preview.png');
+    const stale = await client.callTool({ name: 'render_pdf_page', arguments: { path: edited.path, output, expected_sha256: created.sha256 } });
+    assert.equal(stale.isError, true);
+    assert.match(stale.content[0].text, /changed since inspection/);
+    await assert.rejects(access(output));
+    const preview = await call('render_pdf_page', { path: edited.path, output, page: 2, expected_sha256: edited.sha256 });
+    assert.equal(preview.sourceSha256, edited.sha256);
+    const font = require.resolve('pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf');
+    const embedded = await runExample('font', [{ path: font }]);
+    assert.match(embedded.pages[0].text, /Project report/);
+  } else {
+    const paragraphs = doc => kind === 'docx' ? doc.paragraphs : doc.pages[0].paragraphs;
+    assert.equal(paragraphs(created)[0].text, 'Project report');
+    assert.equal(paragraphs(edited)[0].text, 'Revised report');
+  }
 });
 
 test('an admitted PDF authoring call publishes its verified output in the runtime asset library', async t => {
@@ -323,6 +383,8 @@ test('ASAR plugin and worker can create and render a PDF with a real external wo
     env: { ELECTRON_RUN_AS_NODE: '1', CARDBUSH_DOCUMENT_TOOLS_ENTRY: join(archive, 'packages/cardbush-document-tools/dist/server.mjs'),
       CARDBUSH_PROCESS_HOST_DIRECTORY: resolve('dist-native/process-guard') }, stderr: 'pipe' }));
   const file = join(root, 'from-asar.pdf'), image = join(root, 'from-asar.png');
+  const environment = await client.callTool({ name: 'document_environment', arguments: { example: 'create' } });
+  assert.match(JSON.parse(environment.content[0].text).example.code, /tools\.PDFLib/);
   const created = await client.callTool({ name: 'author_document', arguments: { outputs: [file], code: scripts.pdf } });
   assert.equal(created.isError, undefined, JSON.stringify(created));
   const rendered = await client.callTool({ name: 'render_pdf_page', arguments: { path: file, output: image, page: 1 } });

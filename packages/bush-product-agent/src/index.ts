@@ -54,6 +54,8 @@ export interface ProductAgentTurnInput {
   userText: string;
   userMessageMetadata?: Record<string, unknown>;
   userMessageName?: string;
+  /** Only conversational hosts that own a continuation queue opt in. */
+  goalManagement?: boolean;
   /** UI locale is a fallback, never an override of the user's language. */
   uiLanguage?: string;
   conversationStyle?: ConversationStyleSettings;
@@ -162,6 +164,7 @@ function createBaseProductAgentTurnRequest(
     permissionMode: input.permissionMode,
     metadata: {
       source: "cardbush_product_agent",
+      ...(input.goalManagement ? { goalManagement: true } : {}),
       ...(input.desktopConversation ? { desktopConversation: true } : {}),
       environmentContext: true,
       systemPolicy: { id: 'cardbush.product', version: '10' },

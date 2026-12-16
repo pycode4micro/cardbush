@@ -19,7 +19,7 @@
       "cardbush_attachment_readers": {
         "inspect_document": {
           "pathArgument": "path",
-          "readArguments": ["expected_sha256", "sheet", "offset", "limit", "start_column"]
+          "readArguments": ["expected_sha256", "offset", "limit"]
         }
       },
       "tool_timeout_sec": 150,

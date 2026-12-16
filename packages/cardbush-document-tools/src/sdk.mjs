@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { officePackage, part } from './files.mjs';
 // Libraries are loaded only inside a document job, not in the agent or MCP handshake.
 export async function libraries(kind) {
   const [{ default: JSZip }, xml] = await Promise.all([import('jszip'), import('@xmldom/xmldom')]);
-  const common = { JSZip, ...xml, fs: await import('node:fs/promises') };
+  const common = { JSZip, ...xml, fs: await import('node:fs/promises'), officePackage, part };
   if (kind === 'xlsx') return { ...common, ExcelJS: (await import('exceljs')).default };
   if (kind === 'pptx') return { ...common, PptxGenJS: (await import('pptxgenjs')).default };
   if (kind === 'docx') return { ...common, docx: await import('docx') };

@@ -1,6 +1,6 @@
 # 工作簿编辑与校验
 
-优先使用本插件 [运行接口](runtime.md) 中的 ExcelJS、OOXML 和重算工具。下述 [openpyxl](https://openpyxl.readthedocs.io/en/stable/) 与 Python 脚本适用于已配置 Python 的外部环境；它不是内置制作库，不需要为了普通任务临时安装。
+插件内置 ExcelJS 和 OOXML 工具。下述 [openpyxl](https://openpyxl.readthedocs.io/en/stable/) 与 Python 脚本适用于已配置 Python 的外部环境，普通任务无需临时安装。
 
 ## 编辑
 

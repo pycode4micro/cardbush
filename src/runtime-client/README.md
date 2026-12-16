@@ -71,7 +71,8 @@ journal or assemble messages in the renderer. The Runtime owns append order,
 explicit supersession, crash recovery and atomic Turn commit. The existing
 product chat path is not switched by merely exposing these methods.
 
-`GoalContinuationRunner` composes ordinary durable Session Turns. It observes only
-the typed Goal status returned by Runtime and appends a caller-supplied User
-continuation while that status remains `active`; it does not infer completion from
-assistant text, Plan nodes, Tool names, elapsed time or loop counts.
+`GoalContinuationRunner` composes ordinary durable Session Turns. It uses the same
+`goalContinuation` check as desktop and service chat. A completed turn with
+an active, eligible Goal can append one internal continuation bound to that
+goal and turn. Runtime validates the binding again at admission and owns all
+metering and stop decisions.

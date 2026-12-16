@@ -1075,7 +1075,7 @@ export function useCardbushChat(
     execution: ChatToolExecution,
   ) => {
     const update = goalToolUpdateFromExecution(execution);
-    if (!update) {
+    if (!update || (update.sessionId && update.sessionId !== sessionId)) {
       return;
     }
     setGoalByConversation((state) => {
@@ -4213,31 +4213,18 @@ export function useCardbushChat(
       [sessionId]: true,
     }));
     try {
-      const activeTurnId = activeTurnIdsRef.current[sessionId];
-      if (activeTurnId) await stopTurn(activeTurnId);
-
-      let latestGoal = goal;
+      // Runtime validates goal identity and revision before aborting its owning turn.
+      const cancel = (expectedRevision: number) => updateExperimentalGoal({
+        sessionId, goalId: goal.goalId, expectedRevision, status: 'cancelled',
+        statusReason: uiText(languageRef.current)('useCardbushChat.cancelledByUser'),
+      });
+      let latestGoal: ExperimentalGoal;
       try {
-        latestGoal = await updateExperimentalGoal({
-          goalId: goal.goalId,
-          status: 'cancelled',
-          statusReason: uiText(languageRef.current)('useCardbushChat.cancelledByUser'),
-          expectedRevision: goal.revision,
-        });
+        latestGoal = await cancel(goal.revision);
       } catch {
-        const refreshed = currentExperimentalGoal(
-          await fetchExperimentalGoals(sessionId),
-        );
-        if (!refreshed || refreshed.status !== 'active') {
-          latestGoal = refreshed ?? goal;
-        } else {
-          latestGoal = await updateExperimentalGoal({
-            goalId: refreshed.goalId,
-            status: 'cancelled',
-            statusReason: uiText(languageRef.current)('useCardbushChat.cancelledByUser'),
-            expectedRevision: refreshed.revision,
-          });
-        }
+        const refreshed = await refreshGoal(sessionId);
+        if (!refreshed || refreshed.goalId !== goal.goalId || refreshed.status !== 'active') return;
+        latestGoal = await cancel(refreshed.revision);
       }
       setGoalByConversation((current) => ({
         ...current,

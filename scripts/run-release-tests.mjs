@@ -66,6 +66,6 @@ for (const script of ['test-background-startup.mjs', 'test-first-message.mjs', '
   'test-local-path-metadata.mjs', 'test-settings-layout-contract.mjs', 'test-panel-motion-contract.mjs',
   'test-chat-scroll-contract.mjs', 'test-scroll-anchoring.mjs', 'test-keyboard-shortcuts.mjs', 'test-chrome-connector-contract.mjs',
   'test-release-cleanup-contract.mjs', 'test-visual-theme-context.mjs',
-  'test-history-tool-contract.mjs', 'test-turn-guidance-contract.mjs', 'test-assistant-timing-contract.mjs',
+  'test-history-tool-contract.mjs', 'test-turn-guidance-contract.mjs', 'test-goal-contract.mjs', 'test-assistant-timing-contract.mjs',
   'test-message-media-contract.mjs', 'test-product-skills-contract.mjs']) run(['scripts/' + script]);
 if (!process.argv.includes('--no-ui')) run(['scripts/run-desktop-regressions.mjs']);

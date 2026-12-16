@@ -30,7 +30,7 @@ const groups: Partial<Record<ToolProp, string>> = {
   picture: 'inject_image_input view_image',
   clock: 'schedule_task scheduled_results assistant_event friends_read_events friends_pause_event friends_create_event friends_watch_time friends_decide',
   team: 'subagent tasks team team_delegate list_subagent_options run_tools agent_peer_wake agent_peer_context',
-  checklist: 'update_task_plan update_goal checkpoint_context runtime_context_compaction',
+  checklist: 'update_task_plan get_goal create_goal update_goal checkpoint_context runtime_context_compaction',
   bubble: 'ask_parent request_user_input_async summary_for_user',
   hourglass: 'await await_subagents',
   plug: 'call_tool start_mcp_tool list_plugin_commands run_plugin_command mcp_app_resource_read mcp_app_status',

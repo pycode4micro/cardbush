@@ -127,6 +127,11 @@ try {
   });
   assert.equal(goalResult.goal.status, 'complete');
   assert.equal(goalResult.turns.length, 2);
+  assert.equal(goalTurns[0].metadata.goalManagement, true);
+  assert.equal(goalTurns[1].inputMessages[0].message.visibility, 'internal');
+  assert.equal(goalTurns[1].inputMessages[0].message.name, 'goal_continuation');
+  assert.equal(goalTurns[1].metadata.goalContinuation.goalId, goalResult.goal.goalId);
+  assert.equal(goalTurns[1].metadata.goalContinuation.afterTurnId, goalTurns[0].turnId);
   assert.equal(
     goalTurns[1].inputMessages[0].message.content,
     'Check the objective; continue if it is not complete.',

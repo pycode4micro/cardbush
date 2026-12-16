@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '@cardbush/bush-protocol';
+import { isGoalTool, type ToolDefinition } from '@cardbush/bush-protocol';
 
 /** Approval policy is intentionally absent: changing it must not reshape tools. */
 export function selectRuntimeToolDefinitions(
@@ -15,7 +15,7 @@ export function selectRuntimeToolDefinitions(
     (!disabled.has(entry.definition.name) || entry.definition.name === 'checkpoint_context') &&
     (entry.definition.name !== 'request_user_input_async' || options.interactiveRequests) &&
     (entry.definition.name !== 'inject_image_input' || options.vision) &&
-    (entry.definition.name !== 'update_goal' || options.goalAvailable) &&
+    (!isGoalTool(entry.definition.name) || options.goalAvailable) &&
     (options.referencePlanMode !== 'off' || entry.manifest.operation !== 'plan.update') &&
     (options.teamModeEnabled === true || entry.manifest.operation !== 'agent.team_delegate'),
   ).map(entry => entry.definition);

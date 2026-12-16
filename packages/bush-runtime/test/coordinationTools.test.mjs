@@ -56,7 +56,7 @@ test("Tool Catalog exposes the coordination schemas registered by the Host", asy
   registerCoordinationTools(registry, new CoordinationStore());
   assert.deepEqual(
     registry.definitions().map((definition) => definition.name),
-    ["update_task_plan", "update_goal"],
+    ["update_task_plan", "get_goal", "create_goal", "update_goal"],
   );
   assert.equal(registry.definitions()[0].inputSchema.additionalProperties, false);
 });

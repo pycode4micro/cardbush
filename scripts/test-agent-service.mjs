@@ -2093,6 +2093,26 @@ test('remote extraction uses the shared store, resolves on the server and export
   } finally { await f.service.close(); }
 });
 
+test('ordinary service chat can start an autonomous goal and complete it in one bound continuation', async t => {
+  const f = await openService(t, 'goal-autonomous', 60, n => {
+    if (n === 1) return { name: 'create_goal', arguments: { objective: 'Verify the requested outcome' } };
+    if (n === 3) return { name: 'update_goal', arguments: { status: 'complete', statusReason: 'Verified.' } };
+  });
+  try {
+    await f.service.call('sessions.create', { sessionId: 'goal-auto' });
+    await f.service.call('chat.send', input('goal-auto', 'start-work', 'Implement and verify'));
+    const jobs = await until(() => f.service.call('chat.jobs'), jobs => jobs.some(job => job.goalContinuation && job.status === 'completed'));
+    const goal = await f.service.call('runtime.command', { kind: 'runtime.get_goal', payload: { sessionId: 'goal-auto' } });
+    assert.equal(goal.origin, 'agent');
+    assert.equal(goal.status, 'complete');
+    assert.equal(goal.consumedTokens, 420);
+    assert.equal(jobs.length, 2);
+    assert.deepEqual(jobs[1].goalSource, { goalId: goal.goalId, afterTurnId: jobs[0].turnId });
+    assert.equal(f.model.calls.length, 4);
+    for (const call of f.model.calls) assert.deepEqual(call.tools, f.model.calls[0].tools);
+  } finally { await f.service.close(); }
+});
+
 test('explicit remote goals use the existing Runtime goal tool and stop continuing on completion', async t => {
   const f = await openService(t, 'goal', 80, { name: 'update_goal', arguments: { status: 'complete', statusReason: 'Fixture completed' } });
   try {

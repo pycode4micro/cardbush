@@ -63,6 +63,11 @@ try {
   for (const name of ['cardbush-docs', 'pptx:pptx', 'xlsx:xlsx', 'docx:docx', 'pdf:pdf']) {
     const detail = await readProductSkill(builtinRoots, name);
     assert.match(detail.content, /^license: Apache-2\.0$/m);
+    if (name !== 'cardbush-docs') {
+      assert.deepEqual(detail.requiredReads, [], `${name} guidance is optional`);
+      assert.doesNotMatch(detail.content, /references\/runtime\.md/);
+      assert.ok(detail.description.includes(`plugin_${name.split(':')[0]}_documents`), name);
+    }
     assert.equal(await fs.readFile(path.join(detail.packageDir, 'LICENSE.txt'), 'utf8'), await fs.readFile('LICENSE', 'utf8'));
   }
   const bundled = path.join(root, 'bundled');

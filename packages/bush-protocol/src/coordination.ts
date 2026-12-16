@@ -48,6 +48,13 @@ export const goalStateSchema = z.object({
   objective: z.string().min(1),
   status: goalStatusSchema,
   statusReason: z.string(),
+  // Optional for persisted v1 facts. Only Runtime writes ownership and metering.
+  origin: z.enum(['user', 'agent']).optional(),
+  ownerTurnId: z.string().min(1).optional(),
+  continuationTurnId: z.string().min(1).optional(),
+  idleTurns: z.number().int().nonnegative().optional(),
+  unmeteredRequests: z.number().int().nonnegative().optional(),
+  stopCode: z.enum(['budget_exhausted', 'usage_missing', 'no_progress', 'execution_failed', 'turn_failed', 'interrupted']).optional(),
   tokenBudget: z.number().int().positive().optional(),
   consumedTokens: z.number().int().nonnegative(),
   revision: z.number().int().positive(),
@@ -57,6 +64,19 @@ export const goalStateSchema = z.object({
 });
 
 export type GoalState = z.infer<typeof goalStateSchema>;
+
+export const GOAL_TOOL_NAMES = ['get_goal', 'create_goal', 'update_goal'] as const;
+export const isGoalTool = (name: string) => GOAL_TOOL_NAMES.some(tool => tool === name);
+
+/** Only a settled, still-current turn can hand off one continuation. */
+export function goalContinuation(goal: GoalState | null | undefined, terminal: {
+  turnId: string; payload: { status: string; reason: string };
+}) {
+  if (goal?.status !== 'active' || terminal.payload.status !== 'completed' ||
+      terminal.payload.reason === 'task_plan_waiting' ||
+      (goal.origin && goal.continuationTurnId !== terminal.turnId)) return;
+  return { goalId: goal.goalId, afterTurnId: terminal.turnId };
+}
 
 export const createRuntimeGoalRequestSchema = z.object({
   goalId: z.string().min(1),
@@ -90,6 +110,7 @@ export const coordinationEventSchema = z.discriminatedUnion("kind", [
   }),
   coordinationEventEnvelopeSchema.extend({
     kind: z.literal("goal_set"),
+    usageId: z.string().min(1).optional(),
     payload: goalStateSchema,
   }),
 ]);

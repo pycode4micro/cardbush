@@ -68,7 +68,13 @@ Utility Process 在显式 state root 的独立目录保存 Runtime、checkpoint�
 
 归档页按实际共享交付预算裁定，next_offset 只越过确实交付文字/完整搜索项，截页仍未完并留原 locator。MCP schema 整项延期，未完整交付不能调用。执行搜索独立保存有界任务 ID/本地产物路径，准确引用优先工具名；归档读取不重复入搜索索引。
 
-Plan/Goal 独立 Coordination 只追加日志，只强制身份、单调修订、稳定节点 ID、显式范围变化。语义完成是模型/调用方声明，不从文字或状态拼猜。`update_task_plan/update_goal` 普通注册，Session/identity/revision 由 Runtime 填，目录是唯一模型定义源。普通 assistant 终轮文字完成 turn，不提升成工具执行事实。
+Plan 和 Goal 共用只追加的 Coordination 日志，校验身份、修订号、目标与预算、计划节点和范围变化。模型或调用方声明目标是否完成。Runtime 负责计量、停止和续执行资格。普通 assistant 终轮文字完成 turn，不提升成工具执行事实。
+
+普通主会话首轮默认提供 `get_goal`、`create_goal`、`update_goal` 和 `update_task_plan`。目标状态变化不改已绑定的系统提示词和工具目录。旧会话可通过已有的 `get_tool_schema` 和 `call_tool` 按需获取定义。继承上下文的子线程可复用主会话的工具声明，但不能操作主会话的目标。
+
+[goalRuntime.ts](src/goalRuntime.ts) 中的 `GoalPolicy` 集中管理运行限制。自主目标默认预算为 100,000 Token，可在启动 Worker 前设置 `CARDBUSH_AUTONOMOUS_GOAL_TOKEN_BUDGET`。显式创建的目标可省略预算。按每次供应商回执的未缓存输入加输出累计，包括创建目标的请求、重试、子线程工作和最终答复。本机按请求记账，远程任务在结算时记账，按回执 ID 去重。已经在途的请求可能超出预算。
+
+续执行不设固定轮数。默认在连续 3 轮自动续执行没有工作、连续 3 轮只操作目标、连续 3 轮工具全部失败，或有预算的目标连续 3 次缺少有效用量时停止。目标执行期间也会限制原本无限的网络重试。等待子线程时复用已有唤醒信号。计划等待用户时暂停续执行。只有所属轮次正常完成才能签发一次性的 `{goalId, afterTurnId}`，在下一轮准入时核销。
 
 ## 子 Agent
 

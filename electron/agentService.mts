@@ -17,6 +17,7 @@ import { workerConnectionStatus } from './workerConnectionStatus.mjs';
 import { compactConversationTitle, readUserPrompt, remoteWorkerSchema, promptContextMetadata, collectTurnAttachments, MESSAGE_ATTACHMENT_LIMIT, RESOLVE_RUNTIME_FILE_RECEIPT_COMMAND, type RuntimeFileReceipt } from '@cardbush/bush-protocol';
 import { ModelImageStore } from '@cardbush/bush-runtime';
 import { sessionSummarySchema, sessionHistoryPageSchema } from '@cardbush/bush-protocol';
+import { goalContinuation, isGoalTool, type GoalState } from '@cardbush/bush-protocol';
 import { webToolAllowed, webToolDefinition } from '@cardbush/bush-runtime/web-policy';
 import { callWebRemoteAgent } from './agentWebRemoteAgents.mjs';
 import { AgentWebPolicy } from './agentWebPolicy.mjs';
@@ -1081,9 +1082,13 @@ export class AgentService {
       const workspace = snapshot.metadata?.runtimeWorkspace as { workspaceDir?: string; sourceDir?: string } | undefined;
       const projectDir = typeof snapshot.metadata?.projectDir === 'string' ? snapshot.metadata.projectDir : undefined;
       const workspaceDir = workspace?.workspaceDir || workspace?.sourceDir || projectDir;
+      const goalManagement = this.#toolsEnabled && !this.#webRestricted && !job.delegation && !job.botSourceRef &&
+        job.sessionId !== PERSONAL_ASSISTANT_SESSION && catalog.some(tool => tool.name === 'update_goal');
+      if (job.input.goalObjective && !goalManagement) throw new Error(uiText()('goalRuntime.unavailable'));
       if (job.input.goalObjective) await this.#command('runtime.create_goal', { goalId: `goal-${job.id}`, sessionId: job.sessionId, objective: job.input.goalObjective });
-      const activeGoal = await this.#command('runtime.get_goal', { sessionId: job.sessionId }) as { status: string } | null;
-      if (job.goalContinuation && activeGoal?.status !== 'active') {
+      const activeGoal = job.goalContinuation ? await this.#command('runtime.get_goal', { sessionId: job.sessionId }) as GoalState | null : undefined;
+      if (job.goalContinuation && (!goalManagement || !job.goalSource || activeGoal?.status !== 'active' ||
+          activeGoal.goalId !== job.goalSource.goalId || activeGoal.continuationTurnId !== job.goalSource.afterTurnId)) {
         await this.#write(state => { const current = state.jobs.find(item => item.id === jobId)!; current.status = 'stopped'; current.completedAt = new Date().toISOString(); });
         return;
       }
@@ -1094,7 +1099,7 @@ export class AgentService {
         maxImageAttachments: this.#webRestricted ? MESSAGE_ATTACHMENT_LIMIT : undefined,
         sourceEnabled: job.input.sourceEnabled ?? (job.input.userMessageMetadata?.sourceEnabled !== false), individuation: job.input.individuation, conversationStyle: job.input.conversationStyle, files: job.input.files, images: job.input.images, visionEnabled: job.input.visionEnabled, userMessageMetadata: job.input.userMessageMetadata, uiLanguage: job.input.language, model: selected.model, providerBinding: selected.binding,
         maxContextTokens: selected.maxContextTokens, maxOutputTokens: selected.maxOutputTokens,
-        tools: catalog.filter(tool => tool.name !== 'update_goal' || activeGoal?.status === 'active'), projectDir, workspaceDir,
+        goalManagement, tools: catalog.filter(tool => goalManagement || !isGoalTool(tool.name)), projectDir, workspaceDir,
         instructionDocuments: await readAgentInstructionDocuments(this.instructions, projectDir ?? workspaceDir, workspaceDir),
       teamInstructions: this.#local
         ? 'This is CardBush CLI running locally as the current user. The workspace is the directory selected in this terminal. Determine desktop and browser capabilities from available tools and actual observations.'
@@ -1105,6 +1110,7 @@ export class AgentService {
         reasoningEffort: job.input.reasoningEffort === null ? undefined : job.input.reasoningEffort ?? selected.reasoningEffort, disabledSkills: job.input.disabledSkills, subagentPermissionRouting: job.input.subagentPermissionRouting ?? subagents.permissionRouting,
         sessionTitle: String(snapshot.metadata?.title ?? ''),
       });
+      if (job.goalContinuation) request.metadata.goalContinuation = job.goalSource;
       if (this.#webRestricted) {
         const roots = [join(this.root, 'workspaces'), join(this.root, 'plugins')];
         await Promise.all(roots.map(root => mkdir(root, { recursive: true })));
@@ -1146,15 +1152,16 @@ export class AgentService {
         current.status = result.payload.status === 'completed' ? 'completed' : result.payload.status === 'stopped' ? 'stopped' : 'failed';
         current.completedAt = new Date().toISOString(); if (current.status === 'failed') current.error = result.payload.reason;
       });
-      const goal = await this.#command('runtime.get_goal', { sessionId: job.sessionId }) as { status: string } | null;
-      if (!job.delegation?.outputOnly && !signal.aborted && goal?.status === 'active' && result.payload.status === 'completed' && result.payload.reason !== 'task_plan_waiting') {
+      const goal = goalManagement ? await this.#command('runtime.get_goal', { sessionId: job.sessionId }) as GoalState | null : undefined;
+      const goalSource = goalContinuation(goal, { turnId: job.turnId, payload: result.payload });
+      if (!signal.aborted && goalSource) {
         const requestId = randomUUID();
         await this.#write(state => {
           // A user's queued message is the next turn. That turn can schedule
           // continuation afterward; never insert automatic work ahead of it.
           if (signal.aborted || state.jobs.some(item => item.sessionId === job.sessionId && item.status === 'queued' && !item.guidance)) return;
           state.jobs.push({
-            id: requestId, sessionId: job.sessionId, turnId: `turn-${randomUUID()}`, createdAt: new Date().toISOString(), status: 'queued', goalContinuation: true,
+            id: requestId, sessionId: job.sessionId, turnId: `turn-${randomUUID()}`, createdAt: new Date().toISOString(), status: 'queued', goalContinuation: true, goalSource,
             ...(job.botSourceRef ? { botSourceRef: job.botSourceRef } : {}),
             input: { ...job.input, requestId, text: GOAL_CONTINUATION_PROMPT, goalObjective: undefined, supersession: undefined, turnId: undefined, files: undefined, images: undefined,
               userMessageMetadata: job.input.userMessageMetadata?.userTimeZone ? { userTimeZone: job.input.userMessageMetadata.userTimeZone } : undefined },
@@ -1169,7 +1176,8 @@ export class AgentService {
         await delay(100);
         return;
       }
-      await this.#write(state => { const current = state.jobs.find(item => item.id === jobId)!; current.status = signal.aborted ? 'stopped' : 'failed'; current.completedAt = new Date().toISOString(); current.error = error instanceof Error ? error.message : String(error); });
+      const stopped = signal.aborted || (error as { code?: string }).code === 'stale_goal_continuation';
+      await this.#write(state => { const current = state.jobs.find(item => item.id === jobId)!; current.status = stopped ? 'stopped' : 'failed'; current.completedAt = new Date().toISOString(); current.error = error instanceof Error ? error.message : String(error); });
     }
   }
   #workerPermissionAuthority(job: AgentJob): 'parent_delegate' | 'human_required' {

@@ -27,6 +27,17 @@ function sourceModule(path) {
 const { normalizePermissionMode, permissionModeOptions } = sourceModule('src/shared/permissionModes.ts');
 const { selectRuntimeToolDefinitions } = sourceModule('src/backend/runtimeToolCatalog.ts');
 
+test('the main chat catalog includes all Goal tools and respects per-channel tool restrictions', () => {
+  const catalog = protocol.GOAL_TOOL_NAMES.map(name => ({ definition: { name }, manifest: { operation: name } }));
+  const names = overrides => Array.from(selectRuntimeToolDefinitions(catalog, {
+    interactiveRequests: true, vision: false, goalAvailable: true, ...overrides,
+  }), tool => tool.name);
+  assert.deepEqual(names({}), ['get_goal', 'create_goal', 'update_goal']);
+  assert.deepEqual(names({ goalAvailable: false }), []);
+  assert.deepEqual(names({ disabledTools: ['create_goal'] }), ['get_goal', 'update_goal']);
+  assert.deepEqual(names({ allowedTools: ['update_goal'] }), ['update_goal']);
+});
+
 test('saved full access survives, legacy home access migrates conservatively, and only two modes are offered', () => {
   for (const value of [undefined, null, '', 'user_free', 'task_free', 'ask_for_approval', 'invalid']) assert.equal(normalizePermissionMode(value), 'ask_for_approval');
   assert.equal(normalizePermissionMode('all_free'), 'all_free');

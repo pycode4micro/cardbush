@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { AGENT_CORE_POLICY } from '@cardbush/bush-protocol';
 import {
   createProductAgentTurnRequest,
   GOAL_CONTINUATION_PROMPT,
@@ -26,13 +27,13 @@ function request(overrides = {}) {
   });
 }
 function assertOneCommunicationPolicy(messages) {
-  const marker = "Use the human user's explicit language preference";
-  assert.equal(messages.filter(m => m.content.includes(marker)).length, 1);
-  const policy = messages.find(m => m.content.includes(marker)).content;
-  assert.match(policy, /all user-facing text/);
-  assert.match(policy, /explicit language preference, otherwise the latest substantive human request/);
-  assert.match(policy, /artifact's requested language independently/);
-  assert.match(policy, /children, checkpoints and summaries/);
+  const [system] = messages;
+  assert.equal(system.role, 'system');
+  assert.ok(system.content.includes(AGENT_CORE_POLICY));
+  assert.match(AGENT_CORE_POLICY, /Follow the user's request, language and explicit preferences/);
+  assert.match(system.content, /Use the user's stated language for each deliverable/);
+  assert.equal(messages.map(m => m.content).join('\n').split(AGENT_CORE_POLICY).length, 2);
+  assert.doesNotMatch(system.content, /ui_language_fallback:/);
 }
 
 test('first model context has one communication policy; locale changes do not churn the stable prefix', () => {
@@ -127,6 +128,9 @@ test('built-in declarations use English while new titles use one user language a
   const host = new InMemoryRuntimeHost({ toolRegistry: registry, registerDefaultWorkspaceTools: false });
   t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
   const definitions = registry.definitions();
+  // The assignment and summary obligations now live on the corresponding tools.
+  assert.match(registry.resolve('subagent').definition.inputSchema.properties.prompt.description, /original user's communication language/);
+  assert.match(registry.resolve('checkpoint_context').definition.description, /user authorization and language/);
   assert.ok(definitions.some(tool => tool.name === 'subagent'));
   assert.ok(definitions.some(tool => tool.name === 'summary_for_user'));
   for (const definition of definitions) {

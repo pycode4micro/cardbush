@@ -629,6 +629,7 @@ export async function fetchExperimentalGoals(
 }
 
 export async function updateExperimentalGoal(request: {
+  sessionId: string;
   goalId: string;
   status: ExperimentalGoalStatus;
   statusReason?: string;
@@ -638,16 +639,8 @@ export async function updateExperimentalGoal(request: {
 ): Promise<ExperimentalGoal> {
   const runtime = conversationRuntime(runtimeOverride);
   try {
-    const sessions = await runtime.client.listSessions();
-    let current: Awaited<ReturnType<typeof runtime.client.getGoal>> = null;
-    for (const session of sessions) {
-      const goal = await runtime.client.getGoal(session.sessionId);
-      if (goal?.goalId === request.goalId) {
-        current = goal;
-        break;
-      }
-    }
-    if (!current) {
+    const current = await runtime.client.getGoal(request.sessionId);
+    if (!current || current.goalId !== request.goalId) {
       throw new Error(
         uiText(undefined)('api.goalDoesNotExist'),
       );

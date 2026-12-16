@@ -17,6 +17,7 @@ import type {
 } from '@cardbush/bush-protocol';
 import {
   ASSISTANT_CONVERSATION_COMMAND,
+  goalContinuation, PERSONAL_ASSISTANT_SESSION,
   agentToolActivity,
   savedUserMessagePrediction,
   toolExecutionError,
@@ -64,7 +65,7 @@ import { selectRuntimeToolDefinitions } from './runtimeToolCatalog';
 import { realtimeConversationRecord } from '@cardbush/bush-runtime/realtime-conversation';
 
 export async function prepareRuntimeAgentRequest(request: ChatStreamRequest, runtime: ReturnType<typeof createDesktopRuntimeSession>,
-  options: { turnId?: string; signal?: AbortSignal; journalEntries?: ConversationEntry[]; stageFinished?: (stage: string) => void } = {}) {
+  options: { turnId?: string; signal?: AbortSignal; goalManagement?: boolean; journalEntries?: ConversationEntry[]; stageFinished?: (stage: string) => void } = {}) {
   if (!request.model.trim()) throw new Error(uiText()('runtimeChat.runtime_model_is_required'));
   const signal = options.signal;
   const turnId = options.turnId?.trim() || `turn_${crypto.randomUUID()}`;
@@ -101,9 +102,8 @@ export async function prepareRuntimeAgentRequest(request: ChatStreamRequest, run
     disabledTools: subagentConfig.disabledTools,
   };
   options.stageFinished?.('model-and-host-config');
-  const [catalog, activeGoal, existingSession] = await Promise.all([
+  const [catalog, existingSession] = await Promise.all([
     runtime.client.getToolCatalogDetails(signal),
-    runtime.client.getGoal(request.sessionId, signal),
     runtime.client.getSession(request.sessionId, signal),
   ]);
   options.stageFinished?.('catalog-and-session');
@@ -112,7 +112,8 @@ export async function prepareRuntimeAgentRequest(request: ChatStreamRequest, run
   const permissionMode = request.permissionMode ?? 'ask_for_approval';
   const interactiveRequests = request.interactiveRequestsEnabled === true;
   const vision = request.standardImageInputEnabled === true;
-  const goalAvailable = Boolean(goalCommand || activeGoal?.status === 'active');
+  const goalAvailable = options.goalManagement === true && request.sessionId !== PERSONAL_ASSISTANT_SESSION &&
+    existingSession?.metadata?.agentRole !== 'child' && !existingSession?.metadata?.delegationOwner;
   const tools = selectRuntimeToolDefinitions(catalog, {
     allowedTools: request.allowedTools, disabledTools: request.disabledTools,
     interactiveRequests, vision, goalAvailable,
@@ -143,6 +144,7 @@ export async function prepareRuntimeAgentRequest(request: ChatStreamRequest, run
     model: resolvedModel.model,
     providerBinding: resolvedModel.binding,
     desktopConversation: Boolean(window.cardbushDesktop),
+    goalManagement: goalAvailable && tools.some(tool => tool.name === 'update_goal'),
     tools,
     projectDir: request.projectDir,
     workspaceDir,
@@ -239,9 +241,10 @@ export async function streamRuntimeChat(
   let terminal: Extract<RuntimeEvent, { kind: 'turn_terminal' }> | undefined;
   let lastAssistantMessageId = '';
   try {
-    const { runtimeRequest, sharedAgentInput, maxContextTokens } = await prepareRuntimeAgentRequest(request, runtime, { turnId, signal: controller.signal });
+    const { runtimeRequest, sharedAgentInput, maxContextTokens } = await prepareRuntimeAgentRequest(request, runtime, { turnId, signal: controller.signal, goalManagement: true });
     if (options.supersession) runtimeRequest.supersession = options.supersession;
     if (goalCommand) {
+      if (!sharedAgentInput.goalManagement) throw new Error(uiText()('goalRuntime.unavailable'));
       await runtime.client.createGoal({
         goalId: `goal_${crypto.randomUUID()}`,
         sessionId: request.sessionId,
@@ -292,10 +295,9 @@ export async function streamRuntimeChat(
         unregisterTurn();
       }
 
-      const goal = await runtime.client.getGoal(request.sessionId, controller.signal);
-      if (goal?.status !== 'active' || terminal.payload.status !== 'completed' || terminal.payload.reason === 'task_plan_waiting') {
-        break;
-      }
+      if (!sharedAgentInput.goalManagement) break;
+      const continuation = goalContinuation(await runtime.client.getGoal(request.sessionId, controller.signal), terminal);
+      if (!continuation) break;
       const continuationCreatedAt = new Date().toISOString();
       currentRequest = createProductAgentTurnRequest({
         ...sharedAgentInput,
@@ -306,8 +308,14 @@ export async function streamRuntimeChat(
         createdAt: continuationCreatedAt,
         userText: GOAL_CONTINUATION_PROMPT,
         userMessageName: 'goal_continuation',
-        sessionMetadata: {},
+        // A pre-created empty session can still rely on the first request for
+        // its task workspace binding. Keep that prefix on every continuation.
+        sessionMetadata: runtimeRequest.sessionMetadata,
       });
+      currentRequest.metadata.goalContinuation = continuation;
+      for (const key of ['excludedPluginTools', 'mcpCatalogUpdates', 'mcpPluginDiscovery']) {
+        if (key in runtimeRequest.metadata) currentRequest.metadata[key] = runtimeRequest.metadata[key];
+      }
     }
 
     const snapshot = await runtime.client.getSession(request.sessionId, controller.signal);

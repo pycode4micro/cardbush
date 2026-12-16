@@ -1,6 +1,6 @@
 # 演示文稿读写
 
-本参考适用于创建 PPTX，或修改现有演示文稿。优先使用本插件 [运行接口](runtime.md) 中随包的 PptxGenJS 和 OOXML 工具；下述 python-pptx 仅供用户环境已经安装时选用，不是内置依赖。API 以当前安装版本为准：
+插件内置 PptxGenJS 和 OOXML 工具。下述 python-pptx 仅供用户环境已经安装时选用。API 以当前安装版本为准。
 
 - [python-pptx 文档](https://python-pptx.readthedocs.io/en/latest/)
 - [PptxGenJS 文档](https://gitbrent.github.io/PptxGenJS/)

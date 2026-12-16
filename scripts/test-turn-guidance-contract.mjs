@@ -112,12 +112,20 @@ const workSummaryInspectorSource = fs.readFileSync(
   path.join(process.cwd(), 'src', 'features', 'chat', 'TurnHistoryInspector.tsx'),
   'utf8',
 );
-assert.doesNotMatch(summarySource, /data-testid="work-summary-history"/);
+const summarySections = fs.readFileSync(path.join(process.cwd(), 'src/features/chat/ConversationWorkSummarySections.tsx'), 'utf8');
+const summaryExecution = fs.readFileSync(path.join(process.cwd(), 'src/features/chat/WorkSummaryExecution.tsx'), 'utf8');
+const summaryComponents = [summarySource, summarySections, summaryExecution].join('\n');
+assert.doesNotMatch(summaryComponents, /data-testid="work-summary-history"/);
 assert.match(bubbleSource, /completedHistory\.length > 0 \|\| taskPlan[\s\S]*?<AssistantCompletedDisclosure/);
-// The summary opens files and change review. Turn references own history navigation.
-assert.doesNotMatch(summarySource, /openWorkSummaryInspector/);
+// Task details share the inspector. Only turn references may open turn history.
+assert.doesNotMatch(summaryComponents, /turn-history|TurnHistoryInspector/);
+assert.match(summarySource, /\(onOpenTask \?\? host\?\.openWorkSummary \?\? openWorkSummaryInspector\)\(detail\)/);
+assert.match(summarySource, /onOpenTask=\{openTask\}/);
+for (const component of [summarySections, summaryExecution]) {
+  assert.deepEqual([...component.matchAll(/kind:\s*['"]([^'"]+)['"]/g)].map(match => match[1]).sort(), ['subagent-task', 'team-run']);
+}
 assert.match(summarySource, /onOpenOutput=\{openOutput\}/);
-assert.match(summarySource, /onOpenChangeReview=\{onOpenChangeReview\}/);
+assert.match(summarySource, /onOpenChangeReview=\{onOpenChangeReview && \(\(\) => \{ onNavigate\?\.\(\); onOpenChangeReview\(\); \}\)\}/);
 const referenceSource = fs.readFileSync(path.join(process.cwd(), 'src/features/composer/PromptReferenceLink.tsx'), 'utf8');
 const inspectorSource = fs.readFileSync(path.join(process.cwd(), 'src/features/chat/WorkSummaryInspector.tsx'), 'utf8');
 assert.match(referenceSource, /openWorkSummaryInspector\(\{ kind: 'turn-history', sessionId: reference.sessionId, turnId: reference.turnId/);

@@ -20,4 +20,4 @@ Provider 凭据仅通过 runtime.upsert_provider_binding 跨类型化 IPC。Util
 
 历史仅通过类型化命令获取。getSession、assembleSessionContext、runSessionTurn 解码 bush.session_*，renderer 不读日志或装配上下文。Runtime 拥有追加顺序、显式替换、崩溃恢复和原子提交；仅暴露方法不等于切换现有产品路径。
 
-GoalContinuationRunner 组合普通持久 Session Turn，只观察 Runtime 的 Goal 状态，在 active 时追加调用方提供的用户续做消息；不从文本、计划节点、工具名、耗时或 loop 次数猜完成。
+GoalContinuationRunner 与桌面和远程会话共用 `goalContinuation` 判断。普通持久 Session Turn 完成且当前 Goal 允许续执行时，追加一次绑定目标和来源轮次的内部消息。Runtime 在准入时复核绑定，统一处理计量和停止。

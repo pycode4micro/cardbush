@@ -13,6 +13,7 @@ export type AgentJob = {
   id: string; sessionId: string; turnId: string; createdAt: string; startedAt?: string; completedAt?: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'stopped' | 'interrupted'; error?: string; input: AgentSendInput;
   goalContinuation?: boolean;
+  goalSource?: { goalId: string; afterTurnId: string };
   manualRelease?: boolean;
   guidance?: { turnId: string; messageId: string; createdAt: string; applied?: boolean; mode?: 'append_context' | 'interrupt_and_continue' };
   delegation?: { parentSessionId: string; parentTurnId: string; permissionRouting?: 'user' | 'parent'; queue?: boolean; outputOnly?: true; worker?: import('@cardbush/bush-protocol', { with: { 'resolution-mode': 'import' } }).RemoteSubagentRequest['worker'] };

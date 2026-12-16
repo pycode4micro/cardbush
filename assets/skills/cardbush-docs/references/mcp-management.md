@@ -4,6 +4,12 @@ CardBush 已有原生 MCP 客户端。通过宿主提供的管理工具注册服
 
 本机 Assistant 和启用了子 Agent 的桌面普通会话将 MCP 配置和连接管理交给内置 [CardBush Agent](assistant.md#内置-cardbush-agent)。已经授权的第三方工具仍可通过 `search_plugins` 的 `mcp` 模式发现，并在各自的任务中使用。
 
+## 内置文档插件
+
+通过 `search_plugins` 的 `mcp` 模式查找 `plugin_pptx_documents`、`plugin_xlsx_documents`、`plugin_docx_documents` 或 `plugin_pdf_documents`。读取用对应服务的 `inspect_document`，新建用 `author_document`。设计、排版和复杂审校可按需参考同名技能。
+
+`document_environment` 可查询执行主机的能力，传 `example` 为 `create`、`edit` 或 PDF 专用的 `font` 可获取示例代码。修改时沿用读取回执的 SHA-256，写到新路径。结构检查、公式重算和视觉验收分别以实际回执为准。桌面演示预览使用 `render_presentation`，PDF 逐页查看使用 `render_pdf_page`。Office 转换和 XLSX 重算依赖执行主机的 LibreOffice。
+
 ## 安装对象
 
 根据任务涉及的组件采用对应流程：

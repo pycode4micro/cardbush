@@ -12,7 +12,7 @@
   {
     "name": "goal-continuation-prompt",
     "slots": [],
-    "sha256": "dbb622005b6e7358361527608f1dcf3e7689e12fdd0d1c94dc13ac14965d9232"
+    "sha256": "a5d81c95624644d686cf21de11c97cba23c434794b9922f07c00fa48bc81dc82"
   },
   {
     "name": "conversation-style-instructions",
@@ -66,7 +66,7 @@
     "slots": [
       "corePolicy"
     ],
-    "sha256": "6098e5c7f7d097d79f754d620945d011e16dbca3543dfba815a72c1715b00a17"
+    "sha256": "86aa8c6fb14fb1c3227a739068963833a4030a49d2a136532fc46f8ae36686b9"
   },
   {
     "name": "assistant-report",
@@ -177,7 +177,7 @@
     "slots": [
       "reportConversationPolicy"
     ],
-    "sha256": "525b757a951aebf33d7e1e6967c59e91362c71b5f75f2af9b7cefcf399844869"
+    "sha256": "1d85e88d70a1af6b7f81f0c9664bd5bc51b0571f9809e0b5669c7445d8463bda"
   },
   {
     "name": "friends-startup",
@@ -187,7 +187,7 @@
   {
     "name": "runtime-environment-observation",
     "slots": [],
-    "sha256": "7ff055e5414e18e7255c95b6645eb6b23c83f569d55fcb56195b8ecf385b64cb"
+    "sha256": "72ea12ceb01f38d400ed7f4e7cac533ef02eedd6765b4dcbe1220292f8341fbf"
   },
   {
     "name": "subagent-result-delivery",

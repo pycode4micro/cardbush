@@ -25,6 +25,13 @@ export async function fileBytes(file) {
   if (info.size > 128 * 1024 * 1024) throw new Error('Document exceeds this in-memory operation budget (128 MiB). Use a streaming workflow for this file.');
   return readFile(file);
 }
+// Bind the receipt to the bytes actually consumed, even if the path changes between reads.
+export async function readRevision(file, expected) {
+  const bytes = await fileBytes(file);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (expected && expected !== sha256) throw new Error('Document changed since inspection. Inspect again before continuing.');
+  return { bytes, sha256 };
+}
 export function xml(text) {
   if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw new Error('DTD/entity declarations are not accepted in documents.');
   return new DOMParser({ onError: level => { if (level !== 'warning') throw new Error('Malformed document XML.'); } }).parseFromString(text, 'application/xml');

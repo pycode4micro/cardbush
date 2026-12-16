@@ -1,5 +1,6 @@
 import {
   BUSH_SESSION_TURN_REQUEST_PROTOCOL,
+  goalContinuation,
   type GoalState,
   type RuntimeEvent,
   type RuntimeSessionTurnRequest,
@@ -69,7 +70,7 @@ export class GoalContinuationRunner {
       ...(input.tokenBudget === undefined ? {} : { tokenBudget: input.tokenBudget }),
     }, options.signal);
     const turns: GoalContinuationTurnResult[] = [];
-    let request = input.initialTurn;
+    let request: RuntimeSessionTurnRequest = { ...input.initialTurn, metadata: { ...input.initialTurn.metadata, goalManagement: true } };
 
     while (true) {
       if (options.signal?.aborted) throw abortError();
@@ -83,10 +84,10 @@ export class GoalContinuationRunner {
       turns.push(result);
       await options.onTurnCompleted?.(result);
 
-      if (goal.status !== 'active' || terminal.payload.status !== 'completed' || terminal.payload.reason === 'task_plan_waiting') {
-        return { goal, turns };
-      }
+      const continuation = goalContinuation(goal, terminal);
+      if (!continuation) return { goal, turns };
       request = continuationRequest(request, continuationPrompt, this.#createId);
+      request.metadata = { ...request.metadata, goalContinuation: continuation };
     }
   }
 }
@@ -101,9 +102,10 @@ function continuationRequest(
     protocol: BUSH_SESSION_TURN_REQUEST_PROTOCOL,
     requestId: createId('request'),
     turnId: createId('turn'),
+    supersession: undefined,
     inputMessages: [{
       messageId: createId('message'),
-      message: { role: 'user', content: prompt },
+      message: { role: 'user', name: 'goal_continuation', visibility: 'internal', content: prompt },
     }],
   };
 }

@@ -9,6 +9,7 @@ export * from "./pluginExtensions.js";
 export * from "./contextAssembler.js";
 export * from "./contextCompaction.js";
 export * from "./coordinationStore.js";
+export type { GoalPolicy } from './goalRuntime.js';
 export * from "./coordinationTools.js";
 export * from "./fileCoordinationPersistence.js";
 export * from "./inMemoryRuntimeHost.js";
