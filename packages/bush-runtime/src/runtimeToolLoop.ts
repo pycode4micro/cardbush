@@ -391,7 +391,7 @@ export class RuntimeToolLoop {
     // Commands can activate turn-scoped restrictions across execution channels.
     const sequential = toolCalls.some(call => ['run_plugin_command', 'run_skill'].includes(targetFor(call)));
     const outcomes: ToolExecutionOutcome[] = new Array(toolCalls.length);
-    for (const phase of toolExecutionPhases(toolCalls, targetFor)) {
+    for (const phase of toolExecutionPhases(toolCalls, targetFor, name => this.#registry.resolve(name)?.deliveryBoundary === true)) {
       const execute = (ordinal: number) => executeOne(toolCalls[ordinal]!, ordinal);
       const results = sequential ? await executeSequentially(phase, execute) : await executeByChannel(
         phase, execute,

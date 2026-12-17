@@ -197,7 +197,7 @@ import { PluginTerminalHooks } from './pluginToolHooks.js';
 import { pluginCommandDeniesTool, registerPluginCommandTools, parsePluginCommandInvocation } from './pluginCommandTools.js';
 import { buildChildTurnRequest, resolveChildTurn } from './childTurn.js';
 import { pluginAgentTools, resolvePluginForkRole, PLUGIN_AGENT_DEFAULT_MAX_TURNS, PLUGIN_INVOCATION_MAX_DEPTH } from './pluginExtensions.js';
-import { registerMcpDiscovery, modelToolDefinitions, clearMcpDiscovery, synchronizeMcpDiscovery, synchronizeMcpCatalog, mcpEntryPoints } from './mcpToolDiscovery.js';
+import { registerMcpDiscovery, modelToolDefinitions, clearMcpDiscovery, synchronizeMcpDiscovery, synchronizeMcpCatalog, mcpEntryPoints, builtinEntryPoints } from './mcpToolDiscovery.js';
 import { createToolNameScope, type ToolNameScope } from './toolReferenceNames.js';
 import { registerBuiltinToolDisclosure } from './builtinToolDisclosure.js';
 import { toolDefinitionUsage } from './toolDefinitionUsage.js';
@@ -776,7 +776,7 @@ export class InMemoryRuntimeHost {
       (session, turn, id, result, reference) => this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result, reference));
     if (options.registerDefaultWorkspaceTools !== false) {
       registerDesignTool(this.#toolRegistry);
-      registerAssetTools(this.#toolRegistry,new AssetLibrary(join(runtimeDataRoot,'asset-library')));
+      registerAssetTools(this.#toolRegistry, new AssetLibrary(join(runtimeDataRoot, 'asset-library')), this.#toolExecutions);
       registerWorkspaceTools(this.#toolRegistry, this.#workspaceObservations, { terminals: this.#workspaceTerminals, remote: options.remoteWorkspace, commandSandbox: options.commandSandbox, loadCommandSandbox: options.loadCommandSandbox,
         activeWorkspaces: sessionId => this.#agentExecutions.activeWritableWorkspaces(sessionId).filter(path => !path.startsWith('ssh:')),
         onTerminalStarted: (context, result) => this.#terminalNotifications.watch(context, result),
@@ -2620,8 +2620,8 @@ export class InMemoryRuntimeHost {
       ([...this.#eventLog.replay(request.sessionId, request.turnId)].reverse().find(event => event.kind === 'context_compaction_completed')?.sequence ?? -1);
     // Maintenance must accept the format advertised to this conversation, even
     // when a newer client supplies a different checkpoint definition.
-    const checkpointTools = input.internalTask ? request.tools : this.#sessions.modelContract(request.sessionId)?.tools ?? request.tools;
-    const checkpointRequiredFields = checkpointTools.find((tool) =>
+    const boundTools = input.internalTask ? undefined : this.#sessions.modelContract(request.sessionId)?.tools;
+    const checkpointRequiredFields = (boundTools ?? request.tools).find((tool) =>
       tool.name === CHECKPOINT_CONTEXT_TOOL)?.inputSchema.required;
     const checkpointFormat = contextCheckpointFormat(checkpointRequiredFields);
     let providerState: ModelProviderState = freshResponseChain();
@@ -3151,7 +3151,8 @@ export class InMemoryRuntimeHost {
         const bufferApprovalText = approvalInputs.length > 0 && approvalInputs.every(id => id !== undefined);
 
         if (request.metadata.environmentContext === true && !compactionTransaction && !activeContextCompaction) {
-          const observation = await this.#environment.message(request, messages, input.signal, mcpEntryPoints(this.#toolRegistry, request));
+          const observation = await this.#environment.message(request, messages, input.signal,
+            mcpEntryPoints(this.#toolRegistry, request), builtinEntryPoints(this.#toolRegistry, request, boundTools));
           if (observation) {
             messages.push(observation);
             generatedMessages.push({ messageId: `environment_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message: observation });

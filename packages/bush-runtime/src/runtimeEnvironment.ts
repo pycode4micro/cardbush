@@ -18,7 +18,7 @@ export class RuntimeEnvironment {
   private owners = new Map<string, { sources: Map<string, EnvironmentSource>; enabled: boolean; revision: number }>();
   register(section: string, source: EnvironmentSource): () => void {
     validateEnvironmentSource(section, source);
-    if (['agents', 'host', 'workspace', 'capabilities', 'plugins', 'mcpEntryPoints'].includes(section) || this.sources.has(section)) throw Error(`Environment section already owned: ${section}`);
+    if (['agents', 'host', 'workspace', 'capabilities', 'plugins', 'mcpEntryPoints', 'builtinEntryPoints'].includes(section) || this.sources.has(section)) throw Error(`Environment section already owned: ${section}`);
     this.sources.set(section, source);
     return () => { if (this.sources.get(section) === source) this.sources.delete(section); };
   }
@@ -106,9 +106,11 @@ export class RuntimeEnvironment {
       ]);
     } finally { clearTimeout(timeout); context.signal?.removeEventListener('abort', abort); observer.abort(); }
   }
-  async message(request: EnvironmentRequest, history: ModelMessage[], signal?: AbortSignal, entryPoints?: readonly string[]): Promise<ModelMessage | undefined> {
+  async message(request: EnvironmentRequest, history: ModelMessage[], signal?: AbortSignal, entryPoints?: readonly string[],
+    builtinUsage?: Readonly<Record<string, string>>): Promise<ModelMessage | undefined> {
     const snapshot = await this.snapshot(request, signal, true);
     if (entryPoints?.length) snapshot.sections.mcpEntryPoints = { names: entryPoints, guidance: renderPromptTemplate('mcp-entry-points') };
+    if (builtinUsage) snapshot.sections.builtinEntryPoints = { tools: builtinUsage, guidance: renderPromptTemplate('builtin-entry-points') };
     const previous: Record<string, unknown> = Object.create(null);
     const observation = renderPromptTemplate('runtime-environment-observation');
     const sessionFacts: ProcessFact[] = [];

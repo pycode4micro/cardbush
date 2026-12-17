@@ -147,10 +147,19 @@ export interface ToolRegistration<TInput = unknown> {
    * archive preview. At budget 0 return a minimal page that can make progress. */
   projectModelPage?: (result: unknown, maxChars: number, call?: ToolCall) => string | undefined;
   parallelSafe?: boolean;
+  /** Settle other work in the same model batch before making a delivery declaration. */
+  deliveryBoundary?: boolean;
   executionChannel?: string;
   visibleToChild?: boolean;
-  /** Optional plugin tools load through get_tool_schema/call_tool, not the default provider prefix. */
+  /** Load through get_tool_schema/call_tool outside the default provider prefix. */
   deferredSchema?: boolean;
+  /** Host-only usage hint for progressive discovery. Never part of a provider tool definition. */
+  deferredUsage?: {
+    when: string;
+    applicable?: (request: ModelRequest) => boolean;
+    /** Pure, turn-local check. Never invoke a tool or read the workspace here. */
+    needsDeliveryCheck?: (request: ModelRequest) => boolean;
+  };
   registrationOwner?: string;
 }
 
@@ -306,6 +315,8 @@ export class ToolRegistry {
 }
 
 function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): AnyToolRegistration {
+  const trustedBuiltin = !candidate.registrationOwner && !candidate.mcpHook && !candidate.mcpApp &&
+    !candidate.sessionScope && !candidate.forwardToolCall;
   return {
     displayTitleAliases: candidate.registrationOwner || candidate.mcpHook || candidate.mcpApp || candidate.forwardToolCall
       ? undefined : safeDisplayTitleAliases(candidate.definition, candidate.displayTitleAliases),
@@ -330,6 +341,8 @@ function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): Any
     visibleToChild: candidate.visibleToChild ?? true,
     registrationOwner: candidate.registrationOwner?.trim() || undefined,
     deferredSchema: candidate.deferredSchema,
+    deferredUsage: candidate.deferredSchema && trustedBuiltin ? candidate.deferredUsage : undefined,
+    deliveryBoundary: trustedBuiltin && candidate.deliveryBoundary === true,
     mcpHook: candidate.mcpHook,
     mcpApp: candidate.mcpApp,
     sessionScope: candidate.sessionScope,

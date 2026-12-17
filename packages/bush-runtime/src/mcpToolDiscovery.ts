@@ -113,19 +113,47 @@ function available(registry: ToolRegistry, request: ModelRequest, name: string, 
   return registration.definition;
 }
 
-/** Resolve complete groups against this turn's live catalog. No server lookup,
- * schema load or plugin-supplied prose enters the environment. */
-export function mcpEntryPoints(registry: ToolRegistry, request: ModelRequest): string[] {
-  const meta = request.metadata;
-  if (meta.mcpToolDiscovery !== true || meta.mcpPluginDiscovery === false ||
-      meta.toolExecutionPolicy === 'none' || meta.toolExecutionPolicy === 'web_restricted' ||
-      (Array.isArray(meta.pluginSearchModes) && !meta.pluginSearchModes.includes('mcp'))) return [];
+function entryPointScope(registry: ToolRegistry, request: ModelRequest, boundTools?: readonly ToolDefinition[]) {
+  if (['none', 'web_restricted'].includes(String(request.metadata.toolExecutionPolicy))) return;
   const visible = new Set(request.tools.map(tool => tool.name));
   const allowed = (name: string) => {
     const tool = registry.resolve(name);
     return tool && visible.has(name) && !childAgentToolDenial(request, tool) && !pluginCommandDeniesTool(request, name);
   };
-  if (!allowed('get_tool_schema') || !allowed('call_tool')) return [];
+  for (const name of ['get_tool_schema', 'call_tool']) {
+    if (!allowed(name) || (boundTools && !boundTools.some(tool => tool.name === name))) return;
+  }
+  return { visible, allowed };
+}
+
+/** Describe only admitted deferred tools. The fixed child catalog already
+ * contains full definitions. Hints neither load schemas nor authorize calls. */
+export function builtinEntryPoints(registry: ToolRegistry, request: ModelRequest, boundTools?: readonly ToolDefinition[]) {
+  if (hasFixedChildCatalog(request)) return;
+  const scope = entryPointScope(registry, request, boundTools);
+  if (!scope) return;
+  const hints: Record<string, string> = Object.create(null);
+  let count = 0;
+  for (const name of scope.visible) {
+    const tool = registry.resolve(name);
+    if (!tool?.deferredUsage || !scope.allowed(name) || !presetAllows(request, tool) ||
+        tool.modelAvailable?.(request) === false || tool.deferredUsage.applicable?.(request) === false ||
+        boundTools?.some(bound => bound.name === name)) continue;
+    hints[name] = tool.deferredUsage.when;
+    if (++count === TOOL_SCHEMA_BATCH_LIMIT) break;
+  }
+  return count ? hints : undefined;
+}
+
+/** Resolve complete groups against this turn's live catalog. No server lookup,
+ * schema load or plugin-supplied prose enters the environment. */
+export function mcpEntryPoints(registry: ToolRegistry, request: ModelRequest): string[] {
+  const meta = request.metadata;
+  if (meta.mcpToolDiscovery !== true || meta.mcpPluginDiscovery === false ||
+      (Array.isArray(meta.pluginSearchModes) && !meta.pluginSearchModes.includes('mcp'))) return [];
+  const scope = entryPointScope(registry, request);
+  if (!scope) return [];
+  const { visible, allowed } = scope;
   const names = new Set<string>();
   for (const name of visible) {
     const hook = registry.resolve(name)?.mcpHook;

@@ -7,10 +7,16 @@ export const TOOL_SCRIPT_CALL_LIMIT = 32;
 
 /** Final-display signals run only after the batch's other tools have settled.
  * Keep original ordinals so reordering execution never changes receipt identity. */
-export function toolExecutionPhases(calls: ToolCall[], nameFor: (call: ToolCall) => string = call => call.name): number[][] {
-  const work: number[] = [], summaries: number[] = [];
-  calls.forEach((call, ordinal) => (nameFor(call) === 'summary_for_user' ? summaries : work).push(ordinal));
-  return [work, summaries].filter(phase => phase.length);
+export function toolExecutionPhases(calls: ToolCall[], nameFor: (call: ToolCall) => string = call => call.name,
+  isDelivery?: (name: string) => boolean): number[][] {
+  const work: number[] = [], deliveries: number[] = [], summaries: number[] = [];
+  calls.forEach((call, ordinal) => {
+    const name = nameFor(call);
+    if (name === 'summary_for_user') summaries.push(ordinal);
+    else if (isDelivery?.(name)) deliveries.push(ordinal);
+    else work.push(ordinal);
+  });
+  return [work, deliveries, summaries].filter(phase => phase.length);
 }
 
 /** A scheduling hint only. Invocation routes, schema authority and permissions
