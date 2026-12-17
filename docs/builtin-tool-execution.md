@@ -12,14 +12,14 @@ The registry remains the authoritative capability catalog. Provider definitions 
 | Read exact files / simple edits | `read_file` / `edit_file` / `write_file` |
 | Related local text changes | `apply_patch` |
 | Observe terminal, child, Team, MCP, question or script tasks | `tasks` |
-| Confirm background task status | `await` |
+| Wait for background tasks | `await` |
 | Ask while continuing independent work | `request_user_input_async` |
 | Filter, transform or chain tool results | `run_tools` |
 | Load a complete native or MCP definition | `get_tool_schema` |
 | Invoke a loaded native or MCP business tool | `call_tool` |
 | Find MCP names | `search_plugins` |
 
-`subagent` dispatches individual children and `team` starts or resumes saved workflows. `tasks` reads progress, selected node outputs (`node_ids`) and child conversations, and can stop work. `await` confirms an existing task's status and delivery route. Load the full `team` schema to edit workflow definitions. Loading a complete schema never broadens the authoritative request scope or changes top-level declarations.
+`subagent` dispatches individual children and `team` starts or resumes saved workflows. `tasks` reads progress, selected node outputs (`node_ids`) and child conversations, and can stop work. `await` waits for existing tasks asynchronously. Load the full `team` schema to edit workflow definitions. Loading a complete schema never broadens the authoritative request scope or changes top-level declarations.
 
 `call_tool` transparently enters the existing coordinator under the selected native or MCP target name. Target validation, permissions, hooks, resource locks, scheduling, cancellation, results and UI/journal activity are reused; the wire call/result keeps its original ID. It is not another background executor or nested script. Discovery, archive reads and context-maintenance entry points remain direct calls so their history receipts retain their meaning.
 
@@ -63,13 +63,13 @@ Start receipts retain their existing handles. Team and asynchronous tools also p
 
 `tasks` supports `list`, `inspect`, `conversation`, `stop` and `cancel_observation`. Lists are bounded, show pending work first and omit results. `after` carries per-task revisions and suppresses unchanged result bodies. Unavailable sources are reported alongside tasks from available sources. Status reads have a one-second per-source timeout.
 
-`await` accepts explicit `task_ids` (the run ID for Team) and immediately returns status and `result_delivery`. Runtime sends subscribed results separately. For serial execution, call the original tool with its supported wait or timeout. `cancel_observation` removes the completion subscription. `stop` uses the executor's cancellation path, including ordinary terminal-stop permissions.
+`await` accepts explicit `task_ids` (the run ID for Team) and pauses the model until all selected tasks settle, guidance arrives or a decision is needed. The receipt includes `wake_reason`, status and `result_delivery`. Runtime sends subscribed results separately. For serial execution, call the original tool with its supported wait or timeout. `cancel_observation` removes the completion subscription. `stop` uses the executor's cancellation path, including ordinary terminal-stop permissions.
 
 Questions use the existing persistent-in-turn UI broker. They return immediately and share task observation and automatic result delivery. Only an actual selected answer resolves a dependency; dismissal or turn cancellation grants no approval. One question may be pending per conversation. Question text allows 500 Unicode characters, suggested answers 120 each.
 
 Plan nodes keep `status=waiting` with a concrete `waitingFor` and a `waitingKind`: `user` for confirmation/input, `background` for an already-started task, or `dependency` for a prerequisite step. The terminal and committed turn retain this classification for streaming, recovery and history. Only user waits trigger attention notifications; passive waits use a neutral status. Older unclassified waits remain readable as generic waiting, without inferring user action from prose. Patches clear wait fields on resume/completion; changing the reason without a category clears the old category. Multiple waits prioritize explicit user input, and a pending interactive question cannot be hidden by a passive plan state. Plan updates still do not force another model response.
 
-`await` uses existing task sources and the host's localized title. The older wait arguments are supported for compatibility with existing catalogs and callers. Plugins can use `start_mcp_tool` with their declared read-only status query and documented `repeat_while` condition. Use the returned host task ID to confirm status. For a synchronous plugin wait, call its own tool.
+`await` uses existing task sources and the host's localized title. The older wait arguments are supported for compatibility with existing catalogs and callers. Plugins can use `start_mcp_tool` with their declared read-only status query and documented `repeat_while` condition. Use the returned host task ID to wait for completion. For a synchronous plugin wait, call its own tool.
 
 ## Scheduling and recovery
 

@@ -18,7 +18,7 @@ const waitFor = async predicate => { const deadline = Date.now() + 2500; while (
   if (Date.now() > deadline) throw Error('Timed out waiting for continuation'); await new Promise(resolve => setTimeout(resolve, 5));
 } };
 
-test('new guidance wakes explicit await without stopping the child', { timeout: 8000 }, async t => {
+for (const legacy of [false, true]) test(`new guidance wakes ${legacy ? 'legacy' : 'current'} await without stopping the child`, { timeout: 8000 }, async t => {
   const tasks = new SubagentTaskStore(), registry = new ToolRegistry(), finish = Promise.withResolvers();
   let rounds = 0;
   const host = new InMemoryRuntimeHost({ subagentTaskStore: tasks, toolRegistry: registry, provider: { async *stream(input, options) {
@@ -34,7 +34,7 @@ test('new guidance wakes explicit await without stopping the child', { timeout: 
     } else if (rounds === 2) {
       const receipt = JSON.parse(input.messages.find(message => message.toolCallId === 'wait-dispatch').content);
       yield event(input.requestId, 0, 'tool_call_delta', { index: 0, toolCallId: 'open-await', nameDelta: 'await',
-        argumentsDelta: JSON.stringify({ task_ids: [receipt.taskId], yield_time_ms: 3000 }) });
+        argumentsDelta: JSON.stringify({ task_ids: [receipt.taskId], ...(legacy && { yield_time_ms: 3000 }) }) });
       yield event(input.requestId, 1, 'response_completed', { finishReason: 'tool_calls' });
     } else {
       assert.ok(input.messages.some(message => message.content === 'Correction during-wait'));

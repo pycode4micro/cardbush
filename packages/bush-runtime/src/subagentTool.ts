@@ -1,6 +1,6 @@
 import { decodeRecoveryMode, freshChildInput, recoveryModeField } from './taskRecovery.js';
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
-import { taskReceiptDelivery, withAutomaticChildResult } from './taskResultDelivery.js';
+import { taskReceiptDelivery, withTaskDelivery } from './taskResultDelivery.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { registeredAgentPreset, presetOptions, presetForProfile, assertPresetDispatch } from './registeredAgentPresets.js';
 import { registerTeamSubmission } from './teamSubmission.js';
@@ -137,13 +137,15 @@ export function registerSubagentTool(
     createTurnId?: () => string;
     createMessageId?: () => string;
     asyncDispatch?: boolean;
-    /** True when the active parent turn will consume the completion itself. */
+    /** Background execution and automatic delivery have independent owners. */
+    watchBackground?: (sessionId: string, turnId: string) => boolean;
+    /** The dispatch receipt must match the host's actual delivery scope. */
     onAsyncResult?: (input: {
       parentSessionId: string;
       parentTurnId: string;
       taskId: string;
       result: Promise<{ role: "user"; name: "subagent_result"; content: string } | null>;
-    }) => boolean;
+    }) => boolean | 'active_turn';
     onInteraction?: (parentSessionId: string, taskId: string, observation: RemoteObservation, controlTool: 'subagent' | 'request_subagent') => void;
     permissionPolicy?: SubagentPermissionPolicy;
     models?: SubagentModelCatalog;
@@ -602,9 +604,9 @@ export function registerSubagentTool(
           await Promise.race([accepted, completion]);
           const current = tasks.get(context.sessionId, taskId)!;
           if (current.status !== 'running') return taskResult(current, tasks, context.signal);
-          const automatic = !execution.serviceThread && options.onAsyncResult?.({ parentSessionId: context.sessionId, parentTurnId: context.turnId, taskId, result: completion.then(asyncResultMessage) });
+          const delivery = !execution.serviceThread && options.onAsyncResult?.({ parentSessionId: context.sessionId, parentTurnId: context.turnId, taskId, result: completion.then(asyncResultMessage) });
           const receipt = { ...submittedResult(current), remote };
-          return automatic ? withAutomaticChildResult(receipt) : receipt;
+          return delivery ? withTaskDelivery(receipt, delivery === true ? 'automatic' : delivery) : receipt;
         }
         return taskResult(await completion, tasks, context.signal);
       }
@@ -796,20 +798,20 @@ export function registerSubagentTool(
         .finally(() => { observer.abort(); localRuns.delete(taskId); });
       // Background admission can fail before run() owns terminal settlement.
       void completion.catch(() => {});
-      if (background) {
+      if (background && !options.watchBackground?.(context.sessionId, context.turnId)) {
         const task = tasks.get(context.sessionId, taskId)!;
         return { ...submittedResult(task), background: true,
           ...(!queuedChild(task) ? { instructions: 'Background task started. Continue independent work; use tasks when its result is needed.' } : {}) };
       }
       if (options.asyncDispatch && !execution.waitForResult) {
-        const automatic = !execution.serviceThread && options.onAsyncResult?.({
+        const delivery = !execution.serviceThread && options.onAsyncResult?.({
           parentSessionId: context.sessionId,
           parentTurnId: context.turnId,
           taskId,
           result: completion.then(asyncResultMessage),
         });
-        const receipt = submittedResult(tasks.get(context.sessionId, taskId)!);
-        return automatic ? withAutomaticChildResult(receipt) : receipt;
+        const receipt = { ...submittedResult(tasks.get(context.sessionId, taskId)!), ...(background && { background: true }) };
+        return delivery ? withTaskDelivery(receipt, delivery === true ? 'automatic' : delivery) : receipt;
       }
       return taskResult(await completion, tasks, context.signal);
   }

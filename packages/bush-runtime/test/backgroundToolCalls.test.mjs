@@ -63,7 +63,7 @@ async function fixture(execute, extra = {}) {
   return { registry, jobs, run, completions, controller, request };
 }
 
-test('a read-only plugin status call delivers its result even though await returned promptly', async t => {
+test('await pauses through read-only plugin renewals and delivers one result', async t => {
   const name = 'mcp__fixture__read_status'; let calls = 0;
   const f = await fixture(() => ({ structuredContent: ++calls < 3 ? { status: 'pending' } : { status: 'ready', output: 'report.html' } }), { toolName: name });
   t.after(() => f.jobs.endTurn('s', 't'));
@@ -73,7 +73,8 @@ test('a read-only plugin status call delivers its result even though await retur
   assert.equal(started.kind, 'returned');
   const result = await f.run('await', { task_ids: [started.result.task_id] });
   assert.equal(result.kind, 'returned');
-  assert.equal(result.result.tasks[0].status, 'running');
+  assert.equal(result.result.wake_reason, 'task_completed');
+  assert.equal(result.result.tasks[0].status, 'completed');
   assert.equal(result.result.tasks[0].result_delivery, 'active_turn');
   assert.equal(result.result.tasks[0].result, undefined);
   assert.equal(f.completions.length, 1, 'host renewal delivers one completion without model polling');

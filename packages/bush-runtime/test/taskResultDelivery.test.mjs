@@ -10,7 +10,7 @@ import { AssistantConversation } from '../dist/assistantConversation.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
 import { RuntimeTaskTools } from '../dist/taskTools.js';
 import { ToolRegistry } from '../dist/toolRegistry.js';
-import { assistantProfileSchema, conversationalSubagentTools, PERSONAL_ASSISTANT_SESSION as id } from '@cardbush/bush-protocol';
+import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, assistantProfileSchema, conversationalSubagentTools, PERSONAL_ASSISTANT_SESSION as id } from '@cardbush/bush-protocol';
 import { TaskResultDelivery, resultDelivery } from '../dist/taskResultDelivery.js';
 import { AssistantModelHistory } from '../dist/assistantModelHistory.js';
 import { InMemoryRuntimeHost, SubagentTaskStore, SessionStore, FileSubagentTaskPersistence } from '../dist/index.js';
@@ -178,6 +178,102 @@ async function* response(request, text = '', calls = []) {
   yield { ...base, sequence, kind: 'response_completed', finishReason: calls.length ? 'tool_calls' : 'stop' };
 }
 
+for (const sessionId of [id, 'ordinary-parent']) for (const kind of ['background', 'team', 'idle-team']) {
+  test(`${sessionId} delivers ${kind} once without polling or changing the prefix`, { timeout: 12000 }, async t => {
+    const root = temporary(t), registry = new ToolRegistry(), sessions = new SessionStore();
+    const assistant = sessionId === id, team = kind !== 'background', idle = kind === 'idle-team';
+    const release = gate(), waiting = gate(), requests = [];
+    let children = 0, taskId, inspections = 0;
+    const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, sessionStore: sessions,
+      registerDefaultWorkspaceTools: false, maxAttempts: 1, provider: { async *stream(request) {
+        if (request.metadata.agentRole === 'child') {
+          await release.promise;
+          if (++children === 1 && team) yield* response(request, '', [{ id: 'submit', name: 'team_submit',
+            args: { status: 'submitted', summary: 'evidence-42' } }]);
+          else yield* response(request, 'evidence-42');
+          return;
+        }
+        requests.push(structuredClone(request));
+        if (requests.length === 1) {
+          yield* response(request, '', [team ? { id: 'start', name: 'team', args: { action: 'run', team_id: 'inventory', input: 'Verify.' } }
+            : { id: 'start', name: 'subagent', args: { agent_id: 'clerk', prompt: 'Verify.', run_in_background: true } }]);
+        } else if (requests.length === 2) {
+          const launch = JSON.parse(request.messages.find(message => message.toolCallId === 'start').content);
+          taskId = team ? launch.run_id : launch.taskId;
+          if (idle) yield* response(request, 'Started.');
+          else yield* response(request, '', [{ id: 'wait', name: 'await', args: { task_ids: [taskId] } }]);
+        } else yield* response(request, 'Done.');
+      } } });
+    const wait = registry.resolve('await'), execute = wait.execute;
+    wait.execute = context => { waiting.release(); return execute(context); };
+    const tasks = registry.resolve('tasks'), manage = tasks.execute;
+    tasks.execute = context => { inspections++; return manage(context); };
+    const command = payload => host.sendCommand({ kind: 'runtime.assistant_conversation', payload: { sessionId, ...payload } });
+    const settled = async () => assistant ? !(await command({ action: 'read' })).busy : !host.hasActiveSession(sessionId);
+    let running;
+    try {
+      sessions.ensureSession(sessionId);
+      await host.sendCommand({ kind: AGENT_REGISTRY_COMMAND, payload: { action: 'save', expected_revision: 0,
+        definition: { id: 'clerk', name: 'Clerk', system_prompt: 'Verify the quantity.', allowed_tools: [] } } });
+      if (team) await host.sendCommand({ kind: TEAM_WORKFLOW_COMMAND, payload: { action: 'save', expected_revision: 0,
+        definition: { id: 'inventory', name: 'Inventory', nodes: [{ id: 'count', agent_id: 'clerk', prompt: 'Check.' }] } } });
+      const parent = { protocol: 'bush.session_turn_request.v1', requestId: 'r', sessionId, turnId: 'initial', model: 'fixture',
+        prefixMessages: [], inputMessages: [{ messageId: 'input', message: { role: 'user', content: 'Check orders.' } }],
+        permissionMode: 'all_free', tools: registry.definitions(), metadata: { workspaceDir: root, individuation: { habits: false, predictions: false } } };
+      running = assistant ? command({ action: 'turn', parent, profile: assistantProfileSchema.parse({}),
+        entry: { id: 'input', role: 'user', source: 'text', visibility: 'conversation', content: 'Check orders.', createdAt: new Date().toISOString() } })
+        : host.runSessionTurn(parent, { signal: t.signal });
+      if (idle) {
+        await running;
+        // An independent Team keeps hasActiveSession true even after the parent returned.
+        if (assistant) while (!(await settled())) await yieldTurn(undefined, { signal: t.signal });
+        else assert.equal(sessions.snapshot(sessionId).turns.length, 1);
+      } else await waiting.promise;
+      await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(requests.length, 2, 'no extra model request while work is gated');
+      const launch = JSON.parse(requests[1].messages.find(message => message.toolCallId === 'start').content);
+      assert.equal(launch.result_delivery, 'automatic');
+      if (team) assert.equal(launch.task_id, taskId);
+      release.release();
+      await running;
+      while (requests.length < 3 || !(await settled())) await yieldTurn(undefined, { signal: t.signal });
+      await new Promise(resolve => setTimeout(resolve, 30));
+      assert.equal(requests.length, 3); assert.equal(inspections, 0);
+      assert.equal(children, team ? 2 : 1);
+      if (assistant && idle) {
+        // Assistant reports use an isolated history. The next human request must
+        // continue the original foreground chain, even after the report was published.
+        assert.ok(requests[2].metadata.assistantReportId);
+        assert.ok(requests[2].messages.some(message => message.name === 'delegated_user_request'));
+        await command({ action: 'turn', parent: { ...parent, turnId: 'next', requestId: 'next' }, profile: assistantProfileSchema.parse({}),
+          entry: { id: 'next', role: 'user', source: 'text', visibility: 'conversation', content: 'Next.', createdAt: new Date().toISOString() } });
+        while (requests.length < 4 || !(await settled())) await yieldTurn(undefined, { signal: t.signal });
+      }
+      const foreground = requests.filter(req => !req.metadata.assistantReportId);
+      assert.equal(foreground.length, 3);
+      for (const [index, req] of foreground.entries()) {
+        if (!index) continue;
+        const previous = foreground[index - 1];
+        assert.deepEqual(req.messages.slice(0, previous.messages.length), previous.messages);
+        assert.deepEqual(req.tools, previous.tools);
+      }
+      const last = requests[2];
+      assert.equal(last.turnId === requests[1].turnId, !idle);
+      if (!idle) {
+        const receipt = JSON.parse(last.messages.find(message => message.toolCallId === 'wait').content);
+        assert.equal(receipt.wake_reason, 'task_completed');
+        assert.deepEqual(receipt.tasks.map(row => [row.task_id, row.status, row.result_delivery, row.result]),
+          [[taskId, 'completed', 'automatic', undefined]]);
+      }
+      assert.equal(last.messages.filter(message => message.content?.includes('evidence-42')).length, 1);
+    } finally {
+      release.release();
+      await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+      await running?.catch(() => {});
+    }
+  });
+}
+
 for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one child package lookup automatically while retaining explicit inspection`, async t => {
   const dataRoot = temporary(t), registry = new ToolRegistry(), sessions = new SessionStore(), tasks = new SubagentTaskStore();
   const assistant = sessionId === id;
@@ -208,8 +304,8 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
       if (parentRequests.length === 1) {
         if (assistant) {
           const system = request.messages.find(message => message.role === 'system').content;
-          assert.match(system, /use the dispatch receipt to send a one-sentence final reply and end the turn/);
-          assert.match(system, /`await` returns only an immediate status receipt/);
+          assert.match(system, /For a background handoff, acknowledge dispatch in one sentence and end the turn/);
+          assert.match(system, /use `await` once with their IDs/);
           assert.match(system, /For serial work.*call the original tool with its supported wait or timeout/);
           assert.match(system, /On wake-up, report only the new result or decision needed/);
         }
@@ -221,17 +317,17 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
         assert.equal(receipt.taskId, tasks.list(sessionId)[0].taskId);
         if (assistant) {
           assert.match(receipt.instructions, /will deliver this child's result to this conversation/);
-          assert.match(receipt.instructions, /Use this dispatch receipt to acknowledge the handoff in one sentence and end the turn/);
+          assert.match(receipt.instructions, /acknowledge dispatch in one sentence and end the turn/);
         } else {
           assert.match(receipt.instructions, /delivers the completed result/);
-          assert.match(receipt.instructions, /Continue independent work and reply when ready/);
+          assert.match(receipt.instructions, /Continue independent work.*call await once/);
         }
         yield* response(request, 'Started.');
       } else {
         const results = request.messages.filter(message => message.name === (assistant ? 'background_task_result' : 'subagent_result'));
         assert.equal(results.length, 1);
         assert.match(results[0].content, /0\.8\.0/);
-        yield* response(request, 'Version 0.8.0.');
+        yield* response(request, parentRequests.length === 3 ? 'Version 0.8.0.' : 'Already delivered.');
       }
     } } });
   let running;
@@ -272,7 +368,11 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
         ['Started.', 'Version 0.8.0.']);
     } else {
       await tasks.waitForCompletion(sessionId, task.taskId, t.signal);
-      assert.equal(parentRequests.length, 2, 'An idle project conversation picks up the result on its next turn');
+      for (let i = 0; i < 500 && sessions.snapshot(sessionId).turns.length < 2; i++) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      assert.equal(parentRequests.length, 3, 'A settled child wakes the idle parent exactly once');
+      assert.equal(parentRequests[2].metadata.peerMessageWake, true);
       const next = { ...parent, requestId: 'followup-request', turnId: 'followup', inputMessages: [
         { messageId: 'followup', message: { role: 'user', content: 'Continue with the result.' } },
       ] };
@@ -282,7 +382,7 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
       assert.equal(history.filter(message => message.content === 'Version 0.8.0.').length, 1);
     }
     assert.equal(tasks.list(sessionId).length, 1);
-    assert.equal(parentRequests.length, 3);
+    assert.equal(parentRequests.length, assistant ? 3 : 4);
     assert.equal(childRequests.length, 2);
     assert.equal(catalogReads.length, 1);
   } finally {

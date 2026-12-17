@@ -10,7 +10,7 @@ AgentChatroom is an installed-by-default **bundled native plugin**, loaded by th
 | --- | --- | --- |
 | `subagent` | Create a child assignment or follow up with its owner-bound task ID | `task_id`, owned by the parent session |
 | `tasks` | List/inspect/stop existing tasks; `action=conversation` reads one child's inputs and terminal replies | One `task_ids` entry and optional `cursor` for conversation reads |
-| `await` | Get an immediate status receipt for previously started tasks | Nonempty `task_ids` owned by this session |
+| `await` | Wait asynchronously for all selected tasks, guidance or a decision | Nonempty `task_ids` owned by this session |
 | `send_message` | Exchange short handoffs between active local children | `target` is the `agentId` of a peer marked `canMessage` |
 | `agentchatroom` | Discover, create and join rooms, invite Agents, exchange messages and share files | Host-bound `agent_id`, peer `runtime_id` and joined `room_id` |
 

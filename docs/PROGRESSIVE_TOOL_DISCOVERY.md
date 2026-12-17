@@ -10,7 +10,7 @@
 | `list_plugin_commands` | 命令用途、参数提示和调用资格 | `command` 读一个命令的完整描述与参数提示；`run_plugin_command` 执行 |
 | `team` | `list` 返回流程摘要，执行状态从 `tasks` 查询 | `get` 读流程配置，`list` + `section: "runs"` 看当前会话运行摘要，`tasks inspect` 用 `node_ids` 读选定节点输出 |
 | `tasks` | `list` 返回当前会话的后台任务状态和结果可用性 | `inspect` + `task_ids` 读取所选结果 |
-| `await` | 用 `task_ids` 立即确认已有任务的状态和送达方式 | Runtime 单独投递已订阅任务的完成结果 |
+| `await` | 用 `task_ids` 异步等待所选任务结束，新消息或待决事项可提前唤醒 | Runtime 单独投递已订阅任务的完成结果 |
 | `schedule_task` | `list` 返回任务名、触发时间、状态和最近一次运行状态 | `get` + `job_id` 读可编辑配置；结果由 `scheduled_results` 读取 |
 | `scheduled_results` | 返回执行结果的简短摘要 | `run_ids` 读取所选记录保存的完整结果 |
 

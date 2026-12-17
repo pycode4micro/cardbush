@@ -29,7 +29,7 @@ import { toolExecutionPhases } from './toolScheduling.js';
 import { toolHookMessages, type ToolExecutionOutcome } from './toolExecutionCoordinator.js';
 import type { AssistantManagement } from './assistantManagement.js';
 import { teamCompletionNotice, teamResultReference } from './teamResults.js';
-import { TaskResultDelivery, resultDelivery, taskReceiptDelivery, withAutomaticChildResult, type TaskResultLease } from './taskResultDelivery.js';
+import { TaskResultDelivery, resultDelivery, taskReceiptDelivery, withTaskDelivery, type TaskResultLease } from './taskResultDelivery.js';
 import { childTaskReceipt } from './childExecutionReceipt.js';
 import { settleAtAbort } from './abortSettlement.js';
 import { assistantRoundRequest, type AssistantRoundServices } from './assistantRoundContext.js';
@@ -1171,7 +1171,7 @@ export class AssistantConversation {
     if (task) this.results.watch(PERSONAL_ASSISTANT_SESSION, task);
     this.monitor.schedule();
     return task?.origin === 'subagent' && (receipt.status === 'running' || receipt.status === 'queued')
-      ? withAutomaticChildResult(receipt, true) : output;
+      ? withTaskDelivery(receipt, 'automatic', true) : output;
   }
   notifyPluginEvent(receipt: string, origins: string[], content: string) {
     const session = PERSONAL_ASSISTANT_SESSION, id = 'mcp-event-' + receipt;

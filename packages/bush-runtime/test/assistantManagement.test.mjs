@@ -157,7 +157,8 @@ for (const { routing = 'parent', mode = 'text', ordinary = false, report = false
             response: { kind: 'permission', interactionId: interaction.interactionId, actionDigest: interaction.actionDigest, decision } } }, 'Routine approval narration.');
           return;
         }
-        const completed = request.messages.some(message => message.name === 'background_task_result' || (message.name === 'plugin_hook_feedback' && message.content.includes('Fixture child settled.')));
+        const completed = request.messages.some(message => message.name === 'background_task_result' ||
+          (message.name === 'subagent_result' && message.content.includes('Fixture child settled.')));
         if (completed) yield* response(request, 'Fixture completion delivered.');
         else if (report && approvalIds.size && request.messages.some(message => message.role === 'tool' && /"decision":"allow_once"/.test(message.content))) {
           yield* response(request, 'I approved the component edit.');
@@ -232,12 +233,12 @@ for (const { routing = 'parent', mode = 'text', ordinary = false, report = false
     const before = ['Fixture dispatched.', ...(report ? ['I approved the component edit.'] : [])];
     assert.deepEqual(await visible(), before);
     finishChild.resolve();
-    if (ordinary) {
-      await until(() => tasks.get(sessionId, task.taskId).status === 'completed');
-      await host.runSessionTurn({ ...parent, requestId: 'next-request', turnId: 'next-turn', inputMessages: [{ messageId: 'next-user',
-        message: { role: 'user', content: 'How did it go?' } }] });
-    }
     await until(async () => (await visible()).includes('Fixture completion delivered.'));
+    if (ordinary) {
+      assert.equal(tasks.get(sessionId, task.taskId).status, 'completed');
+      assert.equal(requests.at(-1).metadata.peerMessageWake, true);
+      assert.equal(requests.at(-1).messages.filter(message => message.content?.includes('Fixture child settled.')).length, 1);
+    }
     assert.deepEqual(await visible(), [...before, 'Fixture completion delivered.']);
     assert.equal(requests.length, 3 + modelApprovals + Number(report) + Number(quotaWake));
   });

@@ -15,7 +15,7 @@ import { TeamWorkflowManager } from './teamWorkflow.js';
 import { teamCompletionNotice, teamResultReference } from './teamResults.js';
 import { AssistantConversation } from './assistantConversation.js';
 import { finalizeRuntimeTurn } from './runtimeTurnFinalization.js';
-import { bindResultDelivery, taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
+import { bindResultDelivery, childResultReference, taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
 import { registerWorkerConnectionTool } from './workerConnectionTool.js';
 import { AssistantEvents } from './assistantEvents.js';
 import { EventCollector } from './eventCollector.js';
@@ -506,6 +506,7 @@ export class InMemoryRuntimeHost {
           : session === PERSONAL_ASSISTANT_SESSION ? this.#assistant.pendingWaitWake(turn) : undefined;
     });
     this.#conversations = new RuntimeConversations({
+      delivered: reference => this.#subagentTasks.delivery.isDelivered(reference),
       busy: sessionId => this.#shuttingDown || (this.#admissions.count(sessionId) > 0) || !!this.#cache.active || this.#admissions.acting,
       signal: (sessionId, turnId) => this.#turnSignals.wake(sessionId, turnId, 'peer_message'),
       run: request => this.runSessionTurn(request),
@@ -813,6 +814,9 @@ export class InMemoryRuntimeHost {
       stop: (sessionId, turnId) => this.sendCommand({ kind: STOP_RUNTIME_TURN_COMMAND, payload: { sessionId, turnId } }),
     });
     this.#conversations.mailbox.register(this.#toolRegistry);
+    const ordinary = (session: string) => session !== PERSONAL_ASSISTANT_SESSION && session !== FRIENDS_SESSION;
+    const automaticDelivery = (session: string, turn?: string) => session === PERSONAL_ASSISTANT_SESSION ||
+      (ordinary(session) && this.#conversations.canWake(session, turn));
     const subagents = registerSubagentTool(
       this.#toolRegistry,
       this.#subagentTasks,
@@ -855,10 +859,13 @@ export class InMemoryRuntimeHost {
         loadChildRequest: session => this.#sessions.hasSession(session) ? this.#subagentResume.load(session) : Promise.resolve(undefined),
         eventWorkSignal: request => this.#assistantEvents.workSignal(request),
         runBackground: (session, turn, taskId, run) => this.#pluginBackground.start(session, turn, taskId, run),
+        watchBackground: (session, turn) => ordinary(session) && this.#conversations.canWatch(session, turn),
         onAsyncResult: ({ parentSessionId, parentTurnId, taskId, result }) => {
           const key = JSON.stringify([parentSessionId, parentTurnId]);
-          this.#trackAgentGuidance(key, taskId, result);
-          return this.#activeTurns.has(key);
+          const automatic = automaticDelivery(parentSessionId, parentTurnId);
+          this.#trackAgentGuidance(key, taskId, result, undefined, ordinary(parentSessionId) && automatic);
+          if (!this.#activeTurns.has(key)) return false;
+          return automatic ? true : 'active_turn';
         },
         permissionPolicy: subagentPermissionPolicy,
         models: options.subagentModels,
@@ -895,6 +902,7 @@ export class InMemoryRuntimeHost {
     }, { loadPluginAgents: this.#agentSources.loadPluginAgents, directory: options.dataRoot ? join(runtimeDataRoot, 'teams') : undefined,
       eventWorkSignal: request => this.#assistantEvents.workSignal(request),
       resultDelivery: this.#subagentTasks.delivery,
+      automaticDelivery,
       readConversation: subagents?.readConversation,
       remoteNodes: teamResultResolver(this.#subagentTasks, options.remoteAgents),
       resolveNodeTaskId: (run, node) => {
@@ -903,15 +911,17 @@ export class InMemoryRuntimeHost {
         return matches.length === 1 ? matches[0]!.taskId : undefined;
       },
       onResult: (run, promise) => {
-        // Do not join an independent Team at the parent's terminal barrier.
-        // Publish only a settled result to a still-active parent; idle parents can
-        // read the persisted run with team status/wait on their next turn.
+        // Only settled runs enter the owner's delivery queue. No parent terminal barrier.
+        const wake = ordinary(run.parentSessionId) && automaticDelivery(run.parentSessionId);
         void promise.then(result => {
           this.#assistant.notifyTeamResult(result);
           const notice = teamCompletionNotice(result);
           const reference = teamResultReference(result.parentSessionId, notice);
           if (!reference) return;
           const message = { role: 'user' as const, name: 'subagent_result' as const, content: JSON.stringify(notice) };
+          if (wake && this.#conversations.complete({
+            taskId: `${run.id}-${notice.result_version}`, reference, message,
+          })) return;
           for (const key of this.#activeTurns) {
             const [sessionId, turnId] = JSON.parse(key);
             if (sessionId !== run.parentSessionId || (sessionId === FRIENDS_SESSION && turnId !== run.parentTurnId)) continue;
@@ -933,11 +943,11 @@ export class InMemoryRuntimeHost {
       this.#turnSignals.wait(context.sessionId, context.turnId, promises, mode, signal, duration));
     taskTools.addSource(this.#asyncJobs.source);
     taskTools.addSource(async context => (await this.#teams.taskHandles(context.sessionId)).map(task => ({ ...task,
-      resultDelivery: context.sessionId === PERSONAL_ASSISTANT_SESSION ? 'automatic' : 'active_turn',
+      resultDelivery: automaticDelivery(context.sessionId) ? 'automatic' : 'active_turn',
     })));
     taskTools.addSource(context => { subagents?.reconcile(context.sessionId); return this.#subagentTasks.list(context.sessionId).filter(task => task.origin !== 'team').map(task => ({
       task_id: task.taskId, kind: 'subagent' as const, status: task.status, queued: queuedChild(task),
-      ...(task.resultWatched ? { resultDelivery: context.sessionId === PERSONAL_ASSISTANT_SESSION ? 'automatic' : 'next_turn' } : {}),
+      ...(task.resultWatched ? { resultDelivery: automaticDelivery(context.sessionId) ? 'automatic' : 'active_turn' } : {}),
       needsParent: () => (task.remote ? task.observation : localChildren.snapshot(task))?.interactions
         .some(item => item.kind === 'question' || item.authority === 'parent_delegate') ?? false,
       revision: task.status === 'running' && task.observation
@@ -3021,7 +3031,8 @@ export class InMemoryRuntimeHost {
           const matches = parsedInvocation ? candidates.filter(component => component.id === parsedInvocation.command || component.name === parsedInvocation.command) : [];
           const initialHookMessages: string[] = [];
           if (!child) {
-            const backgroundResults = await this.#pluginBackground.results(request.sessionId);
+            // A watched dispatch already uses versioned result delivery, including after restart.
+            const backgroundResults = (await this.#pluginBackground.results(request.sessionId)).filter(task => !task.resultWatched);
             request.metadata.pluginBackgroundDeliveries = backgroundResults.map(task => task.taskId);
             initialHookMessages.push(...backgroundResults.map(task => `Background Agent ${task.taskId} (${task.status}):\n${task.finalResponse || task.errorMessage}`));
           }
@@ -4441,8 +4452,11 @@ export class InMemoryRuntimeHost {
         if (!appliedGuidance.count && completedRound.toolCalls.length === 1 && completedRound.toolCalls[0]?.name === 'run_tools') {
           scriptBeforeNextRequest = completedRound.toolCalls[0].id;
         }
+        // A watched child can still be waiting for this approval. Its future
+        // completion has its own wake and must not force an acknowledgement round.
         if (toolRound.childApprovals && !input.signal?.aborted && completedRound.finishReason !== 'length' &&
-            !(this.#pendingAgentGuidance.get(turnKey)?.length ?? 0) && !this.#conversations.hasPending(request.sessionId, request.turnId)) {
+            !this.#pendingAgentGuidance.get(turnKey)?.some(entry => entry.settled || entry.joinOnFinal) &&
+            !this.#conversations.hasPending(request.sessionId, request.turnId)) {
           for (const id of toolRound.childApprovals) approvedInteractions.add(id);
           if (finishedChildApprovals(approvalNotices(), approvedInteractions)) {
             return await finalize({ status: 'completed', reason: 'child_approval_completed', details: { rounds: round } });
@@ -4767,6 +4781,7 @@ export class InMemoryRuntimeHost {
     taskId: string,
     result: Promise<JoinedSubagentResult["message"] | null>,
     reference?: TaskResultReference,
+    wakeParent = false,
   ): void {
     const [sessionId, turnId] = JSON.parse(turnKey) as [string, string];
     if (reference && this.#subagentTasks.delivery.isDelivered(reference)) return;
@@ -4790,6 +4805,9 @@ export class InMemoryRuntimeHost {
       .then((message) => {
         entry.message = message;
         entry.settled = true;
+        if (wakeParent && task && task.origin !== 'team') {
+          this.#conversations.complete({ taskId, reference: childResultReference(task), message });
+        }
         return message;
       });
     const pending = this.#pendingAgentGuidance.get(turnKey) ?? [];

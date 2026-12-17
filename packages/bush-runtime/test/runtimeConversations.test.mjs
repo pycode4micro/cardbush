@@ -113,6 +113,59 @@ test('room notices coalesce, wake active waits, and remain internal user data', 
   assert.deepEqual(f.bus.take('a'), []);
 });
 
+test('result wake coalesces by version and yields to committed receipts, user turns and stop', async () => {
+  const result = (attempt = '1') => ({ taskId: 'job', reference: { sessionId: 'a', taskId: 'job', attempt },
+    message: { role: 'user', name: 'subagent_result', content: 'result-' + attempt } });
+  for (const race of ['idle', 'user', 'inspect', 'stop', 'forget', 'close']) {
+    const runs = [];
+    let committed = false;
+    const bus = new RuntimeConversations({ busy: () => false, signal: () => assert.fail('no peer interrupt'),
+      delivered: () => committed, run: async req => { runs.push(req); }, error: assert.fail });
+    bus.begin(request());
+    bus.complete(result()); bus.complete(result());
+    assert.equal(bus.hasPending('a', 't-a'), false);
+    bus.end('a', 't-a', false); bus.complete(result('2'));
+    if (race === 'user') bus.begin({ ...request(), turnId: 'human' });
+    if (race === 'inspect') committed = true;
+    if (race === 'stop') bus.stop('a');
+    if (race === 'forget') bus.forget('a');
+    if (race === 'close') bus.close();
+    await tick();
+    assert.equal(runs.length, Number(race === 'idle'), race);
+    if (race === 'idle') bus.begin(runs[0]);
+    if (race === 'idle' || race === 'user') {
+      assert.deepEqual(bus.take('a').map(item => item.message.content), ['result-1', 'result-2']);
+      assert.deepEqual(bus.take('a'), []);
+    }
+    if (race === 'inspect') assert.deepEqual(bus.take('a'), []);
+    bus.close();
+  }
+});
+
+test('completion wakes cannot create unbounded redispatch, but already accepted siblings still deliver', async () => {
+  const f = fixture(); f.bus.begin(request());
+  const complete = taskId => f.bus.complete({ taskId, reference: { sessionId: 'a', taskId, attempt: '1' },
+    message: { role: 'user', name: 'subagent_result', content: taskId } });
+  f.bus.end('a', 't-a', false);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(f.bus.canWake('a'), true);
+    complete('work-' + i);
+    await tick();
+    const req = f.runs[i];
+    f.bus.begin(req);
+    assert.equal(f.bus.take('a').length, 1);
+    f.bus.end('a', req.turnId, false);
+  }
+  assert.equal(f.bus.canWake('a'), false, 'new dispatches must use active-turn delivery');
+  complete('earlier-sibling');
+  await tick();
+  assert.equal(f.runs.length, 4);
+  f.bus.begin({ ...request(), turnId: 'human' });
+  assert.equal(f.bus.canWake('a'), true);
+  assert.equal(f.bus.take('a')[0].taskId, 'earlier-sibling');
+  f.bus.close();
+});
+
 test('idle wake retains session config and uses at most three background turns until new human input', async () => {
   const f = fixture(); f.bus.begin(request());
   f.bus.end('a', 't-a', false);

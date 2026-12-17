@@ -12,7 +12,7 @@ AgentChatroom 是默认安装的**内置原生插件**，经普通插件目录�
 | --- | --- | --- |
 | `subagent` | 创建子任务，或针对原有任务继续分派 | 父会话拥有的 `task_id` |
 | `tasks` | 列表、检查、停止；`action=conversation` 读取一个子会话的输入和终轮回复 | 单个 `task_ids`，可带分页 `cursor` |
-| `await` | 立即返回已启动任务的状态回执 | 当前会话拥有的非空 `task_ids` |
+| `await` | 异步等待所选任务全部结束，收到新消息或需要决策时提前唤醒 | 当前会话拥有的非空 `task_ids` |
 | `send_message` | 在执行中的本地子线程间传递简短交接信息 | `target` 使用标有 `canMessage` 的同伴的 `agentId` |
 | `agentchatroom` | 发现、创建及加入房间，邀请同伴、收发消息及分享文件 | 宿主绑定的 `agent_id`、对端 `runtime_id` 和已加入的 `room_id` |
 

@@ -32,7 +32,7 @@ test('development desk Team updates through real child tools after the parent fi
           content: [{ id: 'changes', content: { kind: 'markdown', markdown: '## Actual changes\n\nUpdated through the existing Team child tools.' } }] }];
         else { assert.equal(request.metadata.registeredAgentReadOnly, true); assert.match(receipt.content, /Updated through/); }
       }
-    } else if (round === 1) call = ['team', { action: 'run', team_id: 'desk', input: 'Update the development desk', canvas_path: path }];
+    } else if (round === 1 && !request.metadata.peerMessageWake) call = ['team', { action: 'run', team_id: 'desk', input: 'Update the development desk', canvas_path: path }];
     if (!call && request.metadata.registeredAgentId && !request.messages.some(message => message.role === 'tool' && message.content.includes('bush.team_submission.v1'))) call = ['team_submit', { status: 'submitted', summary: 'Desk result available.' }];
     if (call) {
       yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: `${request.turnId}-${round}`, nameDelta: call[0], argumentsDelta: JSON.stringify(call[1]) };
@@ -88,7 +88,7 @@ test('native Team passes dependency results between independent sessions without
         yield tool('team_submit', { status: 'submitted', summary: request.metadata.teamMemberId === 'prepare' ? 'Warehouse dispatch requires a verified order number.' : 'Order checked.' });
         yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'tool_calls' }; return;
       }
-    } else if (round === 1) {
+    } else if (round === 1 && !request.metadata.peerMessageWake) {
       yield tool('team', { action: 'run', team_id: 'warehouse', input: 'Order 42' });
       yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'tool_calls' }; return;
     }

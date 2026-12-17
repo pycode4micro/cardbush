@@ -14,7 +14,7 @@ import { assertParentAgent } from './childAgentPolicy.js';
 import { settleAtAbort } from './abortSettlement.js';
 import { briefText, catalogPage, catalogPageProperties, decodeCatalogQuery, projectCatalogPage, type CatalogQuery } from './catalogPage.js';
 import { teamResultNodeIds, teamResultReference, teamRunResult } from './teamResults.js';
-import type { TaskResultDelivery } from './taskResultDelivery.js';
+import { withTaskDelivery, type TaskResultDelivery } from './taskResultDelivery.js';
 import type { RuntimeTaskHandle } from './taskTools.js';
 import { presentTool } from './toolPresentation.js';
 import { actionFieldSchema, validateActionFields } from './toolActionRules.js';
@@ -64,6 +64,7 @@ export class TeamWorkflowManager {
     private readonly options: { directory?: string; loadPluginAgents?: AgentSources['loadPluginAgents']; onResult?: (run: TeamRun, result: Promise<TeamRun>) => void;
       eventWorkSignal?: (request?: ModelRequest) => AbortSignal | undefined;
       resultDelivery?: TaskResultDelivery;
+      automaticDelivery?: (sessionId: string) => boolean;
       readConversation?: SubagentDispatcher['readConversation'];
       remoteNodes?: ReturnType<typeof teamResultResolver>;
       resolveNodeTaskId?: (run: TeamRun, node: TeamRun['nodes'][number]) => string | undefined } = {}) {
@@ -427,7 +428,7 @@ export class TeamWorkflowManager {
         ...(canvas ? { canvas: { path: canvas.path, assignments: Object.fromEntries(team.definition.nodes.map(node => [node.id, canvas.document.items.filter(item => !item.fixed && item.assignment?.teamId === team.definition.id && item.assignment.nodeId === node.id).map(item => item.id)])) } } : {}),
         nodes: initialTeamNodes(team.definition, source, input.reuse_node_ids), error: '' };
       await this.launch(run, context);
-      return { task_id: run.id, run_id: run.id, status: 'running', team_id: run.teamId,
+      return { ...this.launchReceipt(run), team_id: run.teamId,
         ...(source && { recovered_from_run_id: source.id, reused_node_ids: input.reuse_node_ids ?? [] }) };
     }
     const run = await this.readRun(input.run_id!, context.sessionId);
@@ -435,7 +436,7 @@ export class TeamWorkflowManager {
     const origins = assistantDelegationOrigins(context.turn.request, undefined, run.originMessageIds);
     if (this.active.has(run.id)) {
       if (input.action === 'rerun') rejectTeamLaunch('team_run_active', 'The Team run is still executing.');
-      return { run_id: run.id, status: 'running' };
+      return this.launchReceipt(run);
     }
     const selectedNodes = input.action === 'rerun' ? teamRerunScope(run.workflow, input.node_ids!) : undefined;
     await this.assertRecoverable(run, selectedNodes, context.signal);
@@ -455,7 +456,12 @@ export class TeamWorkflowManager {
       this.archiveAttempt(node); node.status = 'pending'; node.error = '';
     }
     await this.launch(run, context, selectedNodes);
-    return { run_id: run.id, status: 'running' };
+    return this.launchReceipt(run);
+  }
+  private launchReceipt(run: TeamRun) {
+    const receipt = { task_id: run.id, run_id: run.id, status: 'running' };
+    return withTaskDelivery(receipt, this.options.automaticDelivery?.(run.parentSessionId) ? 'automatic'
+      : this.options.onResult ? 'active_turn' : 'manual');
   }
   private launch(run: TeamRun, context: Context, selectedNodes?: Set<string>) {
     const controller = new AbortController();

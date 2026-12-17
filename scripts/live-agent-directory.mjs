@@ -96,6 +96,7 @@ function hasLink(text, reference) {
   return !!expected && links(fromMarkdown(text)).includes(expected);
 }
 async function turn(text) {
+  const before = requests.length, start = performance.now();
   const turnId = randomUUID();
   const request = createProductAgentTurnRequest({ sessionId, turnId, requestId: randomUUID(), messageId: randomUUID(),
     model: model.model, providerBinding: binding.binding, createdAt: new Date().toISOString(), uiLanguage: 'zh', workspaceDir: work,
@@ -105,10 +106,15 @@ async function turn(text) {
   const result = await host.runSessionTurn(request, { signal: AbortSignal.timeout(180000) });
   assert.equal(result.payload.status, 'completed', String(result.payload.reason || result.payload.status));
   const history = sessions.snapshot(sessionId).turns.find(t => t.turnId === turnId).messages.map(record => record.message);
-  const calls = history.flatMap(message => message.toolCalls ?? []).map(call => ({ name: call.name, args: JSON.parse(call.argumentsText) }));
+  const calls = history.flatMap(message => message.toolCalls ?? []).map(call => ({ id: call.id, name: call.name, args: JSON.parse(call.argumentsText) }));
   const receipts = history.filter(message => message.role === 'tool').map(message => message.content);
   const final = history.findLast(message => message.role === 'assistant' && !message.toolCalls?.length && message.content.trim())?.content || '';
-  log('tools', calls.map(c => [c.name, c.args.action, c.args.agent_id].filter(Boolean).join('/')).join(' '));
+  log('tools', calls.map(({ name, args }) => [name, ...(name === 'call_tool' ? [args.name, args.arguments?.action] : [args.action, args.agent_id])].filter(Boolean).join('/')).join(' '));
+  const waitIds = new Set(calls.filter(call => call.name === 'await').map(call => call.id));
+  const waits = history.filter(message => message.role === 'tool' && waitIds.has(message.toolCallId));
+  log('turn', { requests: requests.length - before, elapsedMs: Math.round(performance.now() - start),
+    waits: waits.map(message => JSON.parse(message.content).wake_reason),
+    deliveries: history.filter(message => message.name === 'subagent_result').length });
   log('reply', final.slice(0, 580));
   for (const receipt of receipts) {
     let value;

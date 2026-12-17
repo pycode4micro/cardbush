@@ -26,9 +26,9 @@ export function transferResultDelivery(source: unknown, target: unknown) {
   if (delivery && target && typeof target === 'object') deliveries.set(target, delivery);
 }
 
-export function withAutomaticChildResult<T extends object>(receipt: T, assistant = false) {
-  const result = { ...receipt, result_delivery: 'automatic', instructions: renderPromptTemplate(
-    assistant ? 'assistant-subagent-result-delivery' : 'subagent-result-delivery').trim() };
+export function withTaskDelivery<T extends object>(receipt: T, route: 'automatic' | 'active_turn' | 'manual', assistant = false) {
+  const result = { ...receipt, result_delivery: route, ...(route === 'automatic' && { instructions: renderPromptTemplate(
+    assistant ? 'assistant-subagent-result-delivery' : 'subagent-result-delivery').trim() }) };
   transferResultDelivery(receipt, result);
   return result;
 }
@@ -47,6 +47,9 @@ type State = {
 };
 
 export const taskResultKey = (reference: TaskResultReference) => JSON.stringify([reference.sessionId, reference.taskId, reference.attempt]);
+export const childResultReference = (task: SubagentTask): TaskResultReference => ({
+  sessionId: task.parentSessionId, taskId: task.taskId, attempt: JSON.stringify([task.childSessionId, task.childTurnId, task.createdAt]),
+});
 
 /** Execution and delivery are separate lifecycles. Only a committed parent
  * context owns a delivered result; failed reads return ownership to the queue. */
@@ -64,7 +67,7 @@ export class TaskResultDelivery {
   private state(sessionId: string, task: SubagentTask): State {
     let session = this.sessions.get(sessionId);
     if (!session) this.sessions.set(sessionId, session = new Map());
-    const attempt = JSON.stringify([task.childSessionId, task.childTurnId, task.createdAt]);
+    const { attempt } = childResultReference(task);
     let state = session.get(task.taskId);
     if (!state || state.attempt !== attempt) {
       if (state) this.claims.get(sessionId)?.delete(taskResultKey(this.reference(sessionId, state)));

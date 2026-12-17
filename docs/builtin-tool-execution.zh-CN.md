@@ -12,14 +12,14 @@ Registry 是能力权威目录，Provider 定义只是展示，不是授权。�
 | 精确读写 | `read_file/edit_file/write_file` |
 | 多文件关联修改 | `apply_patch` |
 | 终端、子任务、Team、MCP、提问、脚本观察 | `tasks` |
-| 确认后台任务状态 | `await` |
+| 异步等待后台任务 | `await` |
 | 询问并继续独立工作 | `request_user_input_async` |
 | 过滤、转换、串联结果 | `run_tools` |
 | 读取完整原生/MCP 定义 | `get_tool_schema` |
 | 调用已加载业务工具 | `call_tool` |
 | 搜索 MCP 名称 | `search_plugins` |
 
-`subagent` 派发独立子任务，`team` 启动或续接已保存的流程。`tasks` 查看进度，指定 `node_ids` 读结果，也可停止任务或读取子会话。`await` 即时确认已有任务的状态和送达方式。编辑 Team 先加载完整定义。
+`subagent` 派发独立子任务，`team` 启动或续接已保存的流程。`tasks` 查看进度，指定 `node_ids` 读结果，也可停止任务或读取子会话。`await` 异步等待已有任务结束。编辑 Team 先加载完整定义。
 
 `call_tool` 以目标名进入原协调器，复用校验、权限、Hook、资源锁、调度、取消、结果及 UI/日志，wire call/result ID 不变，不是第二个后台执行器或脚本。发现、归档读取、上下文维护仍直接调用，保留回执语义。
 
@@ -49,13 +49,13 @@ checkpoint 的 Markdown `summary` 保留 `<skill_constraints>`，每条约束写
 
 Team 和异步工具提供任务 ID，终端可用会话 ID 或完成通知 ID，子任务使用原 `taskId`。`tasks` 支持 `list`、`inspect`、`conversation`、`stop` 和 `cancel_observation`。列表有界并优先展示待处理任务。`after` 携每项任务的修订，跳过未变化正文。状态读取每源最多一秒，返回可用结果及不可用的来源。
 
-`await` 接收明确的 `task_ids`，即时返回状态和 `result_delivery`。已订阅的结果由 Runtime 单独发回。串行执行直接使用原工具支持的等待或超时。`cancel_observation` 取消完成订阅。`stop` 走执行器取消及原终端权限。[远程子任务](SUBAGENT_REMOTE_PROTOCOL.zh-CN.md)另有所有权绑定的观察、消息和停止协议。
+`await` 接收明确的 `task_ids`，暂停模型请求，直到所选任务全部结束、收到新消息或需要决策。回执包含 `wake_reason`、任务状态和 `result_delivery`。已订阅的结果由 Runtime 单独发回。串行执行直接使用原工具支持的等待或超时。`cancel_observation` 取消完成订阅。`stop` 走执行器取消及原终端权限。[远程子任务](SUBAGENT_REMOTE_PROTOCOL.zh-CN.md)另有所有权绑定的观察、消息和停止协议。
 
 问题复用本 turn 持久 broker，立即返回，共用任务观察和结果投递；真实选择/文字答案才解决依赖，关闭/取消不授权。每会话同时一组问题，文字最多 500 Unicode 字符、建议答案每项 120。
 
 计划等待节点保存 `status:waiting`、具体 `waitingFor` 和 `waitingKind:user|background|dependency`，流/恢复/历史同样持有。只有 user 触发注意通知，被动等待中性；旧未分类状态不从文字猜人类动作。恢复/完成清等待字段，只改原因不带类别则清旧类别。多等待优先明确用户输入，未答问题不能被被动计划隐藏；更新计划不强迫额外模型轮。
 
-`await` 复用现有任务来源和本地化标题。旧等待参数用于兼容已有工具定义和调用方。插件可通过 `start_mcp_tool` 启动声明为只读的状态查询，按文档指定 `repeat_while`，再用宿主返回的任务 ID 确认状态。同步等待由插件自己的工具执行。
+`await` 复用现有任务来源和本地化标题。旧等待参数用于兼容已有工具定义和调用方。插件可通过 `start_mcp_tool` 启动声明为只读的状态查询，按文档指定 `repeat_while`，再用宿主返回的任务 ID 等待完成。同步等待由插件自己的工具执行。
 
 ## 调度、失败与恢复
 

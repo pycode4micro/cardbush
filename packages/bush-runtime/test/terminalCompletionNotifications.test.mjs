@@ -105,15 +105,6 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
         }
         yield* response(request, { name: 'tasks', args: { action, task_ids: [taskId] } });
       } else yield* response(request, { name: action, args: { task_ids: [taskId] } });
-    } else if (action === 'await' && rounds === 4) {
-      const receipt = request.messages.filter(m => m.role === 'tool').at(-1);
-      const [task] = JSON.parse(receipt.content).tasks;
-      assert.equal(task.status, 'running', 'the terminal is still held until after the status receipt');
-      assert.equal(task.result_delivery, 'active_turn');
-      assert.ok(!('result' in task));
-      assert.equal(request.messages.filter(m => m.name === 'background_tool_result').length, 0);
-      await writeFile(join(root, 'release'), '');
-      yield* response(request);
     } else {
       const notices = request.messages.filter(m => m.name === 'background_tool_result');
       let observation;
@@ -124,6 +115,11 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
         assert.match(rows[0].result.completion_reference, /tool-result:\/\//);
         observation = rows[0].result.completion_observation;
       } else {
+        const receipt = JSON.parse(request.messages.filter(m => m.role === 'tool').at(-1).content);
+        assert.equal(receipt.wake_reason, 'task_completed');
+        assert.equal(receipt.tasks[0].status, 'failed');
+        assert.equal(receipt.tasks[0].result_delivery, 'active_turn');
+        assert.ok(!('result' in receipt.tasks[0]));
         assert.equal(notices.length, 1); assert.equal(notices[0].role, 'user'); assert.equal(notices[0].visibility, 'internal');
         observation = notices[0].content;
       }
@@ -132,12 +128,18 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
       yield* response(request);
     }
   } } });
+  const waiter = registry.resolve('await'), execute = waiter.execute;
+  waiter.execute = async context => {
+    const pending = execute(context);
+    await writeFile(join(root, 'release'), '');
+    return pending;
+  };
   try {
     const result = await host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: 'r', sessionId: 's', turnId: 't', model: 'fixture', permissionMode: 'all_free',
       prefixMessages: [], inputMessages: [{ messageId: 'user', message: { role: 'user', content: 'test a long command' } }], tools: registry.definitions(),
       metadata: { workspaceDir: root, individuation: { habits: false, predictions: false } } });
     assert.equal(result.payload.status, 'completed', JSON.stringify(result));
-    assert.equal(rounds, action === 'await' ? 5 : 4); assert.equal(worked, true);
+    assert.equal(rounds, 4); assert.equal(worked, true);
     assert.equal(store.listByTool('s', 'terminal_poll').length, 0);
     assert.equal(store.listByTool('s', 'terminal_completion').length, 1);
     const session = await host.sendCommand({ kind: 'runtime.get_session', payload: { sessionId: 's' } });

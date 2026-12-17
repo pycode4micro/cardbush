@@ -1,1 +1,1 @@
-The Runtime delivers the completed result to this conversation when it can next process the result. Continue independent work and reply when ready. Use tasks inspect when progress is requested. Reuse the original task ID when the result arrives to finish the original request.
+The Runtime delivers the completed result to this conversation automatically. Continue independent work, then call await once with all outstanding task IDs if your answer depends on them. Do not poll. Use tasks inspect for requested progress.

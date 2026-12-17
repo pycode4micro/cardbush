@@ -226,8 +226,8 @@ test('child dispatch and await agree on async delivery across recall without rew
   const f = fixture(['subagent', 'await', 'tasks']);
   const tools = structuredClone(f.definitions());
   const status = tools.find(tool => tool.name === 'await');
-  assert.match(status.description, /immediate status receipt/);
-  assert.match(status.description, /never starts or synchronously waits/);
+  assert.match(status.description, /Asynchronously wait for all selected tasks/);
+  assert.match(status.description, /already started.*instead of polling.*For synchronous steps call the original tool/);
   assert.deepEqual(Object.keys(status.inputSchema.properties), ['task_ids']);
   const compact = tools.find(tool => tool.name === 'subagent');
   const full = (await f.load('subagent')).matches[0];

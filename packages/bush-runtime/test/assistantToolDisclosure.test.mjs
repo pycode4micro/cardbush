@@ -333,15 +333,20 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
     prefixMessages: [{ role: 'system', content: userMarker }], inputMessages: [{ messageId: turnId, message: { role: 'user', content: turnId } }],
     permissionMode: 'all_free', tools, metadata: { desktopConversation: true, workspaceDir: workspace, individuation: { habits: false, predictions: false } },
   });
+  const waiter = registry.resolve('await'), execute = waiter.execute;
+  waiter.execute = context => {
+    const pending = execute(context);
+    releaseChild.resolve();
+    return pending;
+  };
   assert.equal((await run('desktop-write')).payload.status, 'completed');
   const id = captured.get('desktop-dispatch').taskId;
   assert.deepEqual(captured.get('desktop-await').tasks.map(({ task_id, status, result_delivery }) => [task_id, status, result_delivery]),
-    [[id, 'running', 'next_turn']]);
+    [[id, 'completed', 'automatic']]);
   assert.ok(!('result' in captured.get('desktop-await').tasks[0]));
   assert.deepEqual(captured.get('asset-parent-schema').matches.map(tool => tool.name), ['asset_search', 'asset_checkout']);
   assert.match(JSON.stringify(captured.get('desktop-direct-write')), /tool_not_exposed/);
-  releaseChild.resolve();
-  await tasks.waitForCompletion(session, id, AbortSignal.timeout(5000));
+  assert.equal(captured.get('desktop-await').wake_reason, 'task_completed');
   assert.equal(captured.get('assign-desktop-asset').project, project);
   assert.ok(tasks.list(session).some(task => task.status === 'completed' && !task.inheritContext));
   assert.equal((await run('desktop-read', registry.definitions().filter(tool => tool.name !== 'subagent'))).payload.status, 'completed');
@@ -353,7 +358,7 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
   assert.equal(await readFile(join(workspace, 'source.txt'), 'utf8'), 'original asset');
 });
 
-test('Assistant await resumes for a child approval and receives the result in the same turn', async t => {
+for (const legacy of [false, true]) test(`Assistant ${legacy ? 'legacy' : 'current'} await resumes for a child approval and receives the result in the same turn`, async t => {
   const waiting = Promise.withResolvers();
   let writes = 0;
   t.after(() => waiting.resolve());
@@ -371,7 +376,7 @@ test('Assistant await resumes for a child approval and receives the result in th
   });
   const observation = f.registry.resolve('await'), execute = observation.execute;
   observation.execute = context => { waiting.resolve(); return execute(context); };
-  const wait = id => call(id, 'await', { task_ids: [f.results.get('dispatch-and-wait').taskId], yield_time_ms: 3000 });
+  const wait = id => call(id, 'await', { task_ids: [f.results.get('dispatch-and-wait').taskId], ...(legacy && { yield_time_ms: 3000 }) });
   const seen = await f.run([request => {
     assert.equal(request.tools.find(tool => tool.name === 'subagent').inputSchema.properties.wait_in_turn, undefined);
     return [call('dispatch-and-wait', 'subagent', { prompt: 'Save the fixture after approval.' })];
@@ -388,9 +393,15 @@ test('Assistant await resumes for a child approval and receives the result in th
     }, () => [wait('await-output')]], { metadata: { ...f.parent().metadata, subagentPermissionRouting: 'parent' } });
   assert.equal(f.results.get('await-approval').wake_reason, 'peer_message');
   assert.equal(writes, 1);
-  assert.match(JSON.stringify(f.results.get('await-output')), /Saved with parent approval/);
   assert.deepEqual((await f.read()).management.permissions, []);
-  assert.equal(seen.filter(request => request.messages.some(message => message.name === 'background_task_result')).length, 0);
+  const deliveries = seen.at(-1).messages.filter(message => message.name === 'background_task_result');
+  assert.equal(deliveries.length, legacy ? 0 : 1);
+  if (legacy) assert.match(JSON.stringify(f.results.get('await-output')), /Saved with parent approval/);
+  else {
+    assert.equal(f.results.get('await-output').wake_reason, 'task_completed');
+    assert.equal(f.results.get('await-output').tasks[0].result, undefined);
+    assert.match(deliveries[0].content, /Saved with parent approval/);
+  }
 });
 
 for (const arrival of ['at the limit', 'before the limit']) test(`Assistant wakes in the original conversation for the third approval arriving ${arrival}`, async t => {
@@ -631,6 +642,8 @@ test('ordinary final reply leaves pending work running and receives its later re
   assert.equal(tasks.get(session, task.taskId).status, 'running');
   finish.resolve();
   await until(() => tasks.get(session, task.taskId).status === 'completed');
+  await until(() => seen.some(req => req.metadata.peerMessageWake === true) && !host.hasActiveSession(session));
+  assert.equal(seen.length, 4, 'one automatic result round follows the independent question');
   assert.equal((await run('read-result')).payload.status, 'completed');
   const notices = seen.at(-1).messages.filter(message => message.name === 'subagent_result' && message.content.includes(task.taskId));
   assert.equal(notices.length, 1);
@@ -664,14 +677,14 @@ test('Assistant returns at the requested wait deadline and can inspect the still
   assert.equal(f.tasks.get(sessionId, id).status, 'completed');
 });
 
-test('new Assistant input wakes a legacy await without cancelling the owned child', async t => {
+for (const legacy of [false, true]) test(`new Assistant input wakes ${legacy ? 'legacy' : 'current'} await without cancelling the owned child`, async t => {
   const gate = Promise.withResolvers(), waiting = Promise.withResolvers();
   t.after(() => gate.resolve('Child finished separately.'));
   const f = await fixture(t, { child: () => gate.promise });
   const observation = f.registry.resolve('await'), execute = observation.execute;
   observation.execute = context => { waiting.resolve(); return execute(context); };
   const running = f.run([[call('dispatch-for-interrupt', 'subagent', { prompt: 'Work independently.' })], () => [
-    call('await-guidance', 'await', { task_ids: [f.results.get('dispatch-for-interrupt').taskId], mode: 'any' }),
+    call('await-guidance', 'await', { task_ids: [f.results.get('dispatch-for-interrupt').taskId], ...(legacy && { mode: 'any' }) }),
   ]]);
   await waiting.promise;
   await f.command({ action: 'turn', entry: { id: 'guidance-during-await', role: 'user', source: 'text', visibility: 'conversation',
@@ -744,7 +757,7 @@ test('Assistant projects the ordinary native definitions without changing memory
   assert.match(tools.find(tool => tool.name === 'subagent').description, /Omitted delivery guides an active task or resumes a finished task on its original host/);
   assert.match(tools.find(tool => tool.name === 'subagent').description, /Automatic results arrive separately without polling/);
   assert.doesNotMatch(tools.find(tool => tool.name === 'subagent').description, /\bawait\b/i);
-  assert.match(tools.find(tool => tool.name === 'await').description, /immediate status receipt/);
+  assert.match(tools.find(tool => tool.name === 'await').description, /Asynchronously wait for all selected tasks/);
   assert.equal(tools.find(tool => tool.name === 'team').inputSchema.properties.definition, undefined);
   assert.deepEqual(tools.find(tool => tool.name === 'team').inputSchema.properties.action.enum, ['list', 'get', 'run', 'resume', 'rerun', 'diagnostics']);
   for (const name of ['get_tool_schema', 'call_tool']) {
