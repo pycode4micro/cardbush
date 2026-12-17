@@ -1,7 +1,7 @@
 import type { FunctionTool, ResponseInputItem, Tool } from "openai/resources/responses/responses";
 import { toolDefinitionSchema, type ModelRequest, type ToolDefinition } from "@cardbush/bush-protocol";
 import { mcpDiscoveryResults } from "@cardbush/bush-runtime";
-import { responsesToolInputSchema } from './toolSchemas.js';
+import { responsesToolInputSchema, strictToolSchema } from './toolSchemas.js';
 import { replayToolSearchMode, type ResponsesToolSearchMode } from "./responsesReplay.js";
 import { providerToolName } from "./toolNames.js";
 import { discoveryReceipt } from './modelInputs.js';
@@ -24,19 +24,20 @@ export function historicalToolSearchMode(request: ModelRequest): ResponsesToolSe
   return undefined;
 }
 
-export function responseFunctionTool(tool: ToolDefinition): FunctionTool {
+export function responseFunctionTool(tool: ToolDefinition, strictSupported = false): FunctionTool {
+  const parameters = responsesToolInputSchema(tool);
   return { type: "function", name: providerToolName(tool.name), description: tool.description,
-    parameters: responsesToolInputSchema(tool), strict: false };
+    parameters, strict: strictSupported && strictToolSchema(parameters) };
 }
 
-export function responseTools(request: ModelRequest, mode: ResponsesToolSearchMode): Tool[] | undefined {
+export function responseTools(request: ModelRequest, mode: ResponsesToolSearchMode, strictSupported = false): Tool[] | undefined {
   if (!request.tools.length) return undefined;
   return request.tools.flatMap((tool): Tool[] => {
     if (mode === "native" && tool.name === "mcp_search") return [{
       type: "tool_search", execution: "client", parameters: tool.inputSchema,
       description: tool.description + ' In native search mode, loaded tools can be called directly.',
     }];
-    return [responseFunctionTool(tool)];
+    return [responseFunctionTool(tool, strictSupported)];
   });
 }
 

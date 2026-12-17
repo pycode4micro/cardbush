@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ToolRegistry } from '../dist/index.js';
 import { AssistantEvents } from '../dist/assistantEvents.js';
+import { AgentThreadService } from '../dist/agentThreadService.js';
 import { FRIENDS_SESSION, PERSONAL_ASSISTANT_SESSION as sessionId } from '@cardbush/bush-protocol';
 
 const at = '2026-12-12T16:50:00+08:00';
@@ -24,16 +25,18 @@ const configure = { action: 'configure', assistant: { name: 'Assistant' },
     model: 'fixture', tools: [], metadata: {}, permissionMode: 'ask_for_approval', prefixMessages: [],
     inputMessages: [{ messageId: 'cfg', message: { role: 'user', content: 'configure' } }] } };
 
-async function fixture(t) {
+async function fixture(t, services) {
   const root = await mkdtemp(join(tmpdir(), 'assistant-timing-'));
   const timers = new Map(), requests = [], deliveries = [], errors = [];
   let now = Date.parse('2026-12-12T15:14:59+08:00'), service, tools;
   const f = {
     requests, deliveries, errors, fault: '', timers,
+    observe: key => service.observeRuntime({ kind: 'turn_terminal', nowMs: now, status: 'completed' }, key),
+    stored: async () => JSON.parse(await readFile(join(root, 'events.json'), 'utf8')),
     async open(restore = false) {
       tools = new ToolRegistry();
       service = new AssistantEvents(join(root, 'events.json'), {
-        tools, now: () => now, clock: {
+        tools, services, now: () => now, clock: {
           schedule(wake, delay) { timers.set(wake, now + delay); },
           cancel(wake) { timers.delete(wake); },
         },
@@ -64,8 +67,9 @@ async function fixture(t) {
     },
     async manage(input) {
       const tool = tools.resolve('assistant_event');
-      return tool.execute({ sessionId, toolCall: { id: crypto.randomUUID() },
-        turn: { request: { turnId: 'fixture', metadata: { assistantUserRequest: true } } }, input: tool.decodeInput(input) });
+      const context = { sessionId, toolCall: { id: crypto.randomUUID() },
+        turn: { request: { sessionId, turnId: 'fixture', metadata: { assistantUserRequest: true } } }, input: tool.decodeInput(input) };
+      return tool.execute({ ...context, capabilityIds: (await tool.authorize(context)).request?.capabilityIds });
     },
     async wait(check) {
       for (let i = 0; i < 200; i++) {
@@ -86,6 +90,117 @@ async function fixture(t) {
   t.after(async () => { await service.close(); await rm(root, { recursive: true, force: true }); });
   return f;
 }
+
+async function monitoredAssignments(t, fail = false) {
+  const calls = [], release = Promise.withResolvers();
+  const f = await fixture(t, {
+    scheduledGrant: async (_, target) => ({ capability: 'approval', grant: { ...target, contextId: 'local' } }),
+    async dispatchScheduled(_, __, occurrence) {
+      calls.push(occurrence.eventId.split(':').at(-1));
+      await release.promise;
+      if (fail && calls.length === 1) throw Error('event_test_incomplete');
+      return { id: occurrence.id, text: occurrence.eventId };
+    },
+  });
+  const { eventId } = await f.manage({ action: 'subscribe', topic: 'Outcomes', text: 'Handle one terminal event',
+    trigger: { source: 'runtime', code: "return Number(observation.kind === 'turn_terminal')" },
+    event_target: { target: 'child', task_id: 'child' } });
+  try {
+    await f.observe('one');
+    await f.wait(() => calls.length === 1);
+    return { f, eventId, calls, release };
+  } catch (error) { release.resolve(); throw error; }
+}
+
+test('a targeted subscription keeps distinct runtime occurrences while the first one is still running', async t => {
+  const { f, calls, release } = await monitoredAssignments(t);
+  try {
+    for (const key of ['two', 'two', 'three', 'four']) await f.observe(key);
+  } finally { release.resolve(); }
+  await f.wait(() => f.deliveries.length === 1);
+  for (let minute = 15; minute < 18; minute++) {
+    const event = await f.wait(e => e.status === 'watching' || f.timers.size);
+    if (event.status === 'watching') break;
+    await f.fire('2026-12-12T15:' + minute + ':00+08:00');
+  }
+  await f.wait(e => e.status === 'watching');
+  assert.deepEqual(calls, ['one', 'two', 'three', 'four']);
+});
+
+test('a failed assignment cannot discard later admissions or silently restart them', async t => {
+  const { f, eventId, calls, release } = await monitoredAssignments(t, true);
+  try { await f.observe('two'); await f.observe('three'); }
+  finally { release.resolve(); }
+  await f.wait(e => e.status === 'failed');
+  await f.restart(at);
+  assert.equal((await f.stored()).signals.length, 2);
+  assert.deepEqual(calls, ['one']);
+  await f.manage({ action: 'resume', eventId });
+  await f.wait(() => f.deliveries.length === 1);
+  await f.fire(late);
+  await f.wait(e => e.status === 'watching');
+  assert.deepEqual(calls, ['one', 'two', 'three']);
+});
+
+test('overflow stops the monitor visibly without discarding the 100 accepted assignments', async t => {
+  const { f, calls, release } = await monitoredAssignments(t);
+  try {
+    for (let index = 2; index <= 101; index++) await f.observe(String(index));
+    const saved = await f.stored();
+    assert.equal(saved.events[0].error, 'FRIENDS_QUEUE_FULL');
+    assert.equal(saved.signals.length, 100);
+    assert.equal(saved.signals.at(-1).id.endsWith(':100'), true);
+    assert.ok(f.deliveries.some(d => d.text.includes('FRIENDS_QUEUE_FULL')));
+  } finally { release.resolve(); }
+  await f.wait(e => e.status === 'failed' && e.result);
+  assert.equal((await f.stored()).signals.length, 99);
+  assert.deepEqual(calls, ['one']);
+});
+
+test('a targeted subscription lifetime stops future occurrences after an offline deadline', async t => {
+  const calls = [];
+  const services = new AgentThreadService(undefined, {
+    get: () => ({ childSessionId: 'private' }),
+  }, { enqueue: async () => calls.push('unexpected') });
+  t.after(() => services.close());
+  const f = await fixture(t, services);
+  const { eventId } = await f.manage({ action: 'subscribe', topic: 'temporary', text: 'Review',
+    trigger: { source: 'runtime', code: "return Number(observation.kind === 'turn_terminal')" },
+    event_target: { target: 'child', task_id: 'worker', lifetime: { until: at } } });
+  await f.restart(late);
+  await f.wait(e => e.status === 'expired');
+  await f.observe('after');
+  assert.deepEqual(calls, []);
+  await assert.rejects(f.manage({action:'resume',eventId}), /event_target_requires_new_grant/);
+});
+
+test('a targeted clock keeps its authorized child across restart and cannot be rerouted to a Team task', async t => {
+  const calls = [], tasks = new Map([['child', { childSessionId: 'saved' }], ['member', { childSessionId: 'team', origin: 'team' }]]);
+  const services = new AgentThreadService(undefined, {
+    get: (owner, id) => owner === sessionId && tasks.get(id), waitForCompletion: async () => {},
+  }, { enqueue: async (parent, anchor, id, text, claim) => {
+    claim(); calls.push({ parent, anchor, id, data: JSON.parse(text) });
+    tasks.set(id, { status: 'completed', finalResponse: 'On schedule' });
+  } });
+  t.after(() => services.close());
+  const f = await fixture(t, services);
+  const job = { action: 'create', at, text: 'Prepare a draft', event_target: { target: 'child', task_id: 'child' } };
+  await assert.rejects(f.manage({ ...job, event_target: { target: 'child', task_id: 'member' } }), /thread_not_owned/);
+  await assert.rejects(f.manage({ ...job, destination: 'external' }));
+  const { eventId } = await f.manage(job);
+  await f.restart(late);
+  const result = await f.wait(e => e.result || e.error);
+  assert.equal(result.result?.text, 'On schedule', result.error);
+  assert.equal(calls[0].anchor, 'child');
+  assert.deepEqual(calls[0].parent.tools, []);
+  assert.deepEqual(calls[0].parent.messages, []);
+  assert.equal(calls[0].data.intent, job.text);
+  assert.equal(calls[0].data.timing.scheduledAt, iso(at));
+  await assert.rejects(f.manage({ action: 'resume', eventId }), /event_target_requires_new_grant/);
+  await f.restart(tomorrow);
+  assert.equal(calls.length, 1);
+  assert.equal(f.requests.length, 0);
+});
 
 for (const [name, time] of [['on time', at], ['seven minutes late', late]]) {
   test('Major reminder delivered ' + name + ' with one durable receipt and no inference', async t => {

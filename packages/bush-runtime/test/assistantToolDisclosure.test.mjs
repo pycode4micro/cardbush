@@ -21,7 +21,7 @@ const workflow = { id: 'inventory', name: 'Inventory', nodes: [{ id: 'check', ag
 async function* response(request, calls = [], text = 'Done.') {
   const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() }; let sequence = 0;
   for (const [index, value] of calls.entries()) yield { ...base, sequence: sequence++, kind: 'tool_call_delta', index,
-    toolCallId: value.id, nameDelta: value.name, argumentsDelta: JSON.stringify(value.args) };
+    toolCallId: value.id, nameDelta: value.name, argumentsDelta: value.rawArgs ?? JSON.stringify(value.args) };
   if (!calls.length) yield { ...base, sequence: sequence++, kind: 'text_delta', delta: text };
   yield { ...base, sequence, kind: 'response_completed', finishReason: calls.length ? 'tool_calls' : 'stop' };
 }
@@ -651,6 +651,36 @@ test('ordinary final reply leaves pending work running and receives its later re
   assert.equal(tasks.list(session).length, 1);
 });
 
+test('two completed child handoffs leave the tenth execution round available for registration', async t => {
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  t.after(() => { for (const gate of gates) gate.resolve('Released.'); });
+  let started = 0, waiting = 0;
+  const f = await fixture(t, { child: () => gates[started++].promise });
+  const observation = f.registry.resolve('await'), execute = observation.execute;
+  observation.execute = context => { gates[waiting++].resolve('Delivered.'); return execute(context); };
+  const seen = await f.run([
+    [load('contract', 'subagent', 'save')],
+    ...gates.flatMap((_, i) => [
+      [call('dispatch-' + i, 'subagent', { prompt: 'Inspect item ' + i })],
+      () => [call('observe-' + i, 'await', { task_ids: [f.results.get('dispatch-' + i).taskId], yield_time_ms: 3000 })],
+    ]),
+    ...Array.from({ length: 7 }, (_, i) => [call('progress-' + i, 'tasks', { action: 'list' })]),
+    [invoke('register', 'subagent', { action: 'save', expected_revision: 0, agent })],
+    [call('final-check', 'tasks', { action: 'list' })],
+  ]);
+  for (const i of [0, 1]) {
+    const result = f.results.get('observe-' + i);
+    assert.equal(result.wake_reason, 'task_completed');
+    assert.deepEqual(result.tasks.map(t => [t.task_id, t.status]), [[f.results.get('dispatch-' + i).taskId, 'completed']]);
+  }
+  assert.equal(f.results.get('register')?.agent_id, agent.id);
+  assert.equal(seen.length, 15);
+  assert.ok(f.results.has('final-check'));
+  assert.deepEqual(seen.at(-1).tools, []);
+  assert.equal(JSON.parse(seen.at(-1).messages.at(-1).content).toolRoundsExecuted, 14);
+  assert.equal(f.tasks.list(sessionId).length, 2);
+});
+
 test('Assistant returns at the requested wait deadline and can inspect the still-running task without redispatch', async t => {
   const finish = Promise.withResolvers();
   t.after(() => finish.resolve('Late result.'));
@@ -747,6 +777,10 @@ test('Assistant projects the ordinary native definitions without changing memory
   const f = await fixture(t);
   const original = structuredClone(f.registry.definitions());
   const seen = await f.run([[call('options', 'list_subagent_options'), call('active', 'tasks', { action: 'list' })]]);
+  assert.deepEqual(f.results.get('options').registration, {
+    tool: 'subagent', action: 'save', required: ['agent', 'expected_revision'], create_revision: 0,
+    flat_required: ['id', 'name', 'expected_revision', 'system_prompt'], batch_field: 'agents',
+  });
   assert.equal(seen.length, 2);
   const tools = seen[0].tools;
   assert.ok(seen[0].messages.some(message => message.role === 'system' && message.content.includes('Give each independent assignment its own origin')));
@@ -840,6 +874,160 @@ test('a capability lookup starts one child and only that child searches the cata
   assert.equal(f.forbidden.length, 0, 'catalog lookup did not execute the discovered tool');
 });
 
+test('batch contracts preserve action boundaries and report unsupported actions independently', async t => {
+  const f = await fixture(t);
+  const requests = [
+    { name: 'subagent', action: 'save' }, { name: 'team', action: 'save' },
+    { name: 'assistant_event', action: 'list' }, { name: 'assistant_event', action: 'subscribe' },
+    { name: 'subagent', action: 'save' }, { name: 'team', action: 'unavailable' },
+  ];
+  const seen = await f.run([
+    [call('schemas', 'get_tool_schema', { requests })],
+    [invoke('save-agent', 'subagent', { action: 'save', expected_revision: 0, agent })],
+    [invoke('save-team', 'team', { action: 'save', expected_revision: 0, definition: workflow })],
+    [invoke('remove', 'subagent', { action: 'delete', agent_id: agent.id, expected_revision: 1 })],
+  ]);
+  const { matches, errors } = f.results.get('schemas');
+  assert.deepEqual(matches.map(m => ({ name: m.name, action: m.toolAction })), requests.slice(0, 4));
+  assert.deepEqual(errors.map(({ name, action }) => ({ name, action })), [requests.at(-1)]);
+  const fields = matches[0].inputSchema.oneOf[2].properties;
+  assert.ok(matches[0].inputSchema.oneOf[1].properties.agents);
+  assert.deepEqual(Object.keys(fields), ['action', 'expected_revision', 'agent']);
+  assert.equal(Object.keys(matches[0].inputSchema.$defs.role.properties).at(-1), 'system_prompt');
+  assert.equal(f.results.get('save-agent').agent_id, agent.id);
+  assert.equal(f.results.get('save-team').team_id, workflow.id);
+  assert.equal(f.results.get('remove').code, 'builtin_schema_required');
+  assert.deepEqual(f.executed.map(c => c.name), ['subagent', 'team']);
+  for (const request of seen) assert.deepEqual(request.tools, seen[0].tools);
+});
+
+test('flat and batch saves isolate errors, preserve revisions and never launch children', async t => {
+  const f = await fixture(t);
+  const row = { ...agent, expected_revision: 0, allowed_tools: [], guards: ['read_only'] };
+  const seen = await f.run([
+    [load('schema', 'subagent', 'save')],
+    [invoke('flat', 'subagent', { action: 'save', ...row })],
+    [load('same-schema', 'subagent', 'save')],
+    [invoke('batch', 'subagent', { action: 'save', agents: [
+      row, { ...row, id: 'lead' }, { ...row, id: 'invalid', expected_revision: -1 },
+      { ...row, id: 'duplicate' }, { ...row, id: 'duplicate' }, { ...row, id: 'last' },
+    ] })],
+    [call('after', 'list_subagent_options')],
+    [invoke('extra', 'subagent', { action: 'save', agents: [row], prompt: 'No dispatch' })],
+  ]);
+  assert.equal(f.results.get('flat').revision, 1);
+  const repeated = f.results.get('same-schema').matches[0];
+  assert.equal(repeated.unchanged_from, 'schema');
+  assert.equal(repeated.inputSchema, undefined);
+  const batch = f.results.get('batch');
+  assert.equal(batch.saved, 2);
+  assert.deepEqual(batch.items.map(i => i.status), ['rejected', 'saved', 'rejected', 'rejected', 'rejected', 'saved']);
+  assert.equal(batch.items[0].current_revision, 1);
+  assert.equal(batch.items[0].path, 'agents[0].expected_revision');
+  assert.equal(batch.items[2].path, 'agents[2].expected_revision');
+  assert.equal(batch.items[4].code, 'duplicate_agent_id');
+  assert.deepEqual(f.results.get('after').registered_agents.map(r => r.id).sort(), [agent.id, 'last', 'lead']);
+  assert.equal(f.results.get('extra').status, 'failed');
+  assert.equal(f.children.length, 0);
+  for (const [i, req] of seen.slice(1).entries()) {
+    assert.deepEqual(req.tools, seen[0].tools);
+    assert.deepEqual(req.messages.slice(0, seen[i].messages.length), seen[i].messages);
+  }
+});
+
+test('invalid batched formats and malformed registration calls cannot mutate the roster', async t => {
+  const f = await fixture(t);
+  const requests = [{ name: 'subagent', action: 'save' }];
+  const valid = invoke('good', 'subagent', { action: 'save', expected_revision: 0, agent });
+  await f.run([
+    [call('conflicting', 'get_tool_schema', { requests, names: ['team'] }),
+      call('oversize', 'get_tool_schema', { requests: Array(17).fill(requests[0]) })],
+    [call('load', 'get_tool_schema', { requests })],
+    Array.from({ length: 4 }, (_, i) => ({ ...valid, id: 'bad-' + i, rawArgs: JSON.stringify(valid.args) + '}' })),
+    [invoke('misplaced', 'subagent', { ...valid.args.arguments, enabled: true, allowed_tools: [] })],
+    [valid],
+  ]);
+  for (const id of ['conflicting', 'oversize'])
+    assert.equal(f.results.get(id).code, 'tool_arguments_schema_invalid');
+  for (const id of ['bad-0', 'bad-1', 'bad-2', 'bad-3'])
+    assert.equal(f.results.get(id).code, 'invalid_tool_arguments');
+  assert.equal(f.results.get('misplaced').status, 'failed');
+  assert.equal(f.results.get('good').agent_id, agent.id);
+  assert.equal(f.results.get('good').revision, 1);
+  assert.equal(f.executed.length, 1);
+});
+
+test('after changing a manual Team to a local role, the subscription operation is still available in round 19', async t => {
+  const f = await fixture(t);
+  const first = { ...workflow, nodes: [{ ...workflow.nodes[0], agent_id: 'builtin.cardbush' }] };
+  const seen = await f.run([
+    [call('schema', 'get_tool_schema', { requests: [
+      { name: 'team', action: 'save' }, { name: 'subagent', action: 'save' }, { name: 'assistant_event', action: 'subscribe' },
+    ] })],
+    ...['get', 'run', 'resume', 'list', 'diagnostics', 'rerun', 'delete'].map(action =>
+      [load('catalog-' + action, 'team', action)]),
+    [invoke('initial', 'team', { action: 'save', definition: first, expected_revision: 0 })],
+    ...Array.from({ length: 7 }, (_, i) => [call('progress-' + i, 'tasks', { action: 'list' })]),
+    [invoke('register', 'subagent', { action: 'save', expected_revision: 0, agent })],
+    [invoke('changed', 'team', { action: 'save', definition: workflow, expected_revision: 1 })],
+    [invoke('subscribe', 'assistant_event', { action: 'subscribe', service: { id: 'not-a-service', routes: [] } })],
+    [call('inspect', 'team', { action: 'get', team_id: workflow.id })],
+  ]);
+  assert.equal(f.results.get('changed').revision, 2);
+  assert.equal(f.results.get('register').team_event_eligible, true);
+  assert.equal(f.results.get('subscribe').code, 'tool_arguments_schema_invalid', 'invalid subscriptions still require validation');
+  assert.equal(f.results.get('inspect').definition.nodes[0].agent_id, agent.id);
+  assert.equal(seen.length, 21);
+  assert.equal(JSON.parse(seen.at(-1).messages.at(-1).content).toolRoundsExecuted, 20);
+  assert.deepEqual(seen.at(-1).tools, []);
+  assert.deepEqual((await f.read()).management.permissions, []);
+});
+
+test('nine catalog and list rounds followed by registration still allow assembly and subscription discovery', async t => {
+  const f = await fixture(t);
+  const seen = await f.run([
+    [call('find', 'search_plugins', { mode: 'mcp', query: 'fixture' })],
+    [call('capabilities', 'search_plugins', { mode: 'mcp', query: '*' })],
+    [load('events', 'assistant_event')],
+    [invoke('sources', 'assistant_event', { action: 'list', service: {} })],
+    [load('team-schema', 'team')],
+    [call('roles', 'list_subagent_options')],
+    [load('agent-schema', 'subagent')],
+    [load('save-schema', 'subagent', 'save')],
+    [call('teams', 'team', { action: 'list' })],
+    [invoke('save-agent', 'subagent', { action: 'save', expected_revision: 0, agent })],
+    [invoke('save-team', 'team', { action: 'save', expected_revision: 0, definition: workflow })],
+    [load('subscribe', 'assistant_event', 'subscribe')],
+  ]);
+  assert.equal(seen.length, 13);
+  assert.equal(f.results.get('save-agent').agent_id, agent.id);
+  assert.equal(f.results.get('save-team').team_id, workflow.id);
+  assert.ok(f.results.has('subscribe'));
+  for (const req of seen) assert.deepEqual(req.tools, seen[0].tools);
+  assert.deepEqual(f.executed.filter(c => ['subagent', 'team'].includes(c.name)).map(c => c.name), ['team', 'subagent', 'team']);
+  assert.equal(seen.at(-1).messages.filter(m => ['save-agent', 'save-team'].includes(m.toolCallId)).length, 2);
+});
+
+for (const [scenario, count, step] of [
+  ['discovery alone', 10, i => [load('load-' + i, 'team')]],
+  ['multiple catalog reads alone', 10, i => [load('load-' + i, 'team'), call('teams-' + i, 'team', { action: 'list' })]],
+  ['Team definition and run lists alone', 10, i => i % 2 ? [call('runs-' + i, 'team', { action: 'list', section: 'runs' })] : [load('load-' + i, 'team')]],
+  ['mixed batches', 10, i => [load('load-' + i, 'team'), call('tasks-' + i, 'tasks', { action: 'list' })]],
+  ['failed discovery', 10, i => i ? [call('invalid-' + i, 'get_tool_schema', { names: 1 })] : [call('teams', 'team', { action: 'list' })]],
+  ['alternating catalog tools alone', 10, i => i % 2 ? [call('teams-' + i, 'team', { action: 'list' })] : [load('load-' + i, 'team')]],
+  ['independent catalogs plus actions', 18, i => i % 2 || i === 16 ? [call('tasks-' + i, 'tasks', { action: 'list' })]
+    : [load('load-' + i, 'team', ['get', 'run', 'resume', 'list', 'diagnostics', 'rerun', 'save', 'delete'][i / 2])]],
+  ['repeated catalog plus actions', 11, i => i % 2 ? [call('tasks-' + i, 'tasks', { action: 'list' })] : [load('load-' + i, 'team')]],
+]) test('Assistant bounds tool rounds for ' + scenario, async t => {
+  const f = await fixture(t);
+  const seen = await f.run(Array.from({ length: count }, (_, i) => step(i)));
+  assert.equal(seen.length, count + 1);
+  assert.deepEqual(seen.at(-1).tools, []);
+  const fact = seen.at(-1).messages.at(-1);
+  assert.equal(fact.name, 'assistant_round_limit');
+  assert.equal(JSON.parse(fact.content).toolRoundsExecuted, count);
+});
+
 test('complete recalled schemas preserve employee and Team create/update/delete with one execution per outer call', async t => {
   const f = await fixture(t);
   const seen = await f.run([
@@ -863,7 +1051,7 @@ test('complete recalled schemas preserve employee and Team create/update/delete 
     assert.deepEqual(seen[i + 1].messages.slice(0, previous.messages.length), previous.messages);
   }
   for (const [id, value] of f.results) assert.notEqual(value.status, 'failed', `${id}: ${JSON.stringify(value)}`);
-  assert.deepEqual(f.results.get('save-schema').matches[0].inputSchema.required, ['action', 'agent', 'expected_revision']);
+  assert.deepEqual(f.results.get('save-schema').matches[0].inputSchema.oneOf[2].required, ['action', 'agent', 'expected_revision']);
   assert.deepEqual(f.results.get('delete-schema').matches[0].inputSchema.required, ['action', 'agent_id', 'expected_revision']);
   assert.deepEqual(f.results.get('team-schema').matches[0].inputSchema, f.registry.resolve('team').definition.inputSchema);
   assert.ok(seen.every(request => JSON.stringify(request.tools) === JSON.stringify(seen[0].tools)));
@@ -928,6 +1116,11 @@ test('saved and built-in Agent references survive discovery and detail reads wit
     assert.equal(detail.reference, item.reference);
     assert.equal(detail.definition.reference, undefined);
   }
+  assert.equal(f.results.get('builtin-detail').team_event_eligible, false);
+  assert.equal(f.results.get('agents').builtin_agents[0].team_event_eligible, false);
+  assert.equal(f.results.get('agents').registered_agents[0].team_event_eligible, true);
+  assert.equal(f.results.get('agent-detail').team_event_eligible, true);
+  assert.equal(f.results.get('saved-agent').team_event_eligible, true);
   assert.equal(f.results.get('builtin-detail').reference, f.results.get('agents').builtin_agents[0].reference);
   assert.match(f.results.get('builtin-detail').reference, /agent\?id=builtin\.cardbush&/);
 });

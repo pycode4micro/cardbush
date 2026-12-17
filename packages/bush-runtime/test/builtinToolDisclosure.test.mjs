@@ -132,6 +132,9 @@ test('ordinary conversation scheduler executes reminders directly and recalls sa
     now: () => Date.parse('2098-01-01T00:00:00Z'), run: async () => assert.fail('future reminders must stay scheduled') });
   const requests = [], results = new Map();
   const batches = new Map([
+    ['project-actions', [['project-schemas', 'get_tool_schema', {
+      requests: ['list', 'subscribe', 'delete'].map(action => ({ name: 'assistant_event', action })),
+    }]]],
     ['direct', [['remind', 'assistant_event', { action: 'create', at: '2099-01-01T00:00:00Z', text: 'Review the report' }]]],
     ['history', [['load', 'get_tool_schema', { name: 'assistant_event' }],
       ['results', 'call_tool', { name: 'assistant_event', arguments: { action: 'results' } }]]],
@@ -159,11 +162,37 @@ test('ordinary conversation scheduler executes reminders directly and recalls sa
   assert.equal(requests.filter(request => request.turnId === 'direct').length, 2);
   assert.equal(requests.filter(request => request.turnId === 'history').length, 3);
   assert.match(results.get('remind').eventId ?? '', /^session-event:/, JSON.stringify(results.get('remind')));
-  assert.ok(results.get('load').matches[0].inputSchema.properties.action.enum.includes('results'));
+  assert.ok(results.get('load').matches?.[0].inputSchema.properties.action.enum.includes('results'), JSON.stringify(results.get('load')).slice(0, 600));
+  const eventFields = results.get('load').matches[0].inputSchema.properties;
+  assert.ok(eventFields.session_hook && eventFields.run_ids && eventFields.recurrence);
+  for (const key of ['service', 'event_target', 'targetAt', 'expiresAt', 'trigger', 'presentation', 'reminderText', 'destination', 'source_ref'])
+    assert.equal(eventFields[key], undefined, key);
+  const result = results.get('project-schemas');
+  assert.equal(result.matches.length, 3);
+  for (const { inputSchema, toolAction } of result.matches) {
+    assert.equal(inputSchema.oneOf, undefined);
+    assert.deepEqual(inputSchema.properties.action.enum, [toolAction]);
+    assert.equal(inputSchema.properties.service, undefined);
+    assert.equal(inputSchema.properties.event_target, undefined);
+    assert.equal(Boolean(inputSchema.properties.session_hook), toolAction === 'subscribe');
+  }
   assert.deepEqual(results.get('results').results, []);
   const initial = requests[0].tools.find(tool => tool.name === 'assistant_event');
   assert.ok(!initial.inputSchema.properties.action.enum.includes('results'));
   for (const request of requests) assert.deepEqual(request.tools.find(tool => tool.name === 'assistant_event'), initial);
+});
+
+test('recalling specific event actions cannot restore service fields in a project conversation', async () => {
+  const f = fixture(['assistant_event'], 'project');
+  const requests = ['list', 'subscribe', 'delete'].map(action => ({ name: 'assistant_event', action }));
+  const { result } = await f.run('get_tool_schema', { requests });
+  assert.deepEqual(result.matches, []);
+  assert.equal(result.errors.length, 3, 'a project without a scheduler cannot load any action');
+  const personal = fixture(['assistant_event'], PERSONAL_ASSISTANT_SESSION);
+  const live = await personal.run('get_tool_schema', { requests });
+  assert.equal(live.result.matches.length, 3);
+  for (const { inputSchema } of live.result.matches)
+    assert.ok(inputSchema.oneOf.some(schema => schema.properties.service));
 });
 
 test('Team editing and node recovery stay discoverable while task observation stays on tasks', async () => {
@@ -174,6 +203,10 @@ test('Team editing and node recovery stay discoverable while task observation st
   assert.ok(compact.properties.run_id);
   assert.equal(compact.properties.node_ids.minItems, 1, 'exposed node recovery can carry its required target');
   const receipt = await f.load('team'), full = receipt.matches[0].inputSchema;
+  const save = (await f.run('get_tool_schema', { name: 'team', action: 'save' })).result.matches[0];
+  assert.deepEqual(save.inputSchema.required, ['action', 'definition', 'expected_revision']);
+  assert.deepEqual(Object.keys(save.inputSchema.properties).sort(), ['action', 'definition', 'expected_revision']);
+  assert.deepEqual(save.inputSchema.properties.action.enum, ['save']);
   for (const action of ['status', 'wait', 'stop']) assert.ok(!full.properties.action.enum.includes(action));
   for (const action of ['rerun', 'diagnostics']) assert.ok(full.properties.action.enum.includes(action));
   assert.ok(full.properties.definition); assert.ok(full.properties.expected_revision);

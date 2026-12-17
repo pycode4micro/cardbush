@@ -122,6 +122,7 @@ export async function executeModelRound(
 
   const stream = provider.stream(request, {
     signal: options.signal, onInputProjection: options.onInputProjection,
+    ...(!request.tools.length && options.readOnlyTools?.length && { readOnlyTools: options.readOnlyTools }),
     readImage: options.readImage,
     attempts: options.attempts ?? new ModelRequestAttempts(),
     onRequestBodyBudget: options.onRequestBodyBudget,

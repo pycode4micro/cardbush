@@ -21,8 +21,13 @@ export function eventSource(client: EventsClient, type: EventType, stdio: boolea
     const args = route.arguments ?? {};
     await validate(args);
     let cursor = route.cursor;
+    const gap = () => { route.gap?.(); report('mcp_events_gap'); };
     const checkpoint = (position: string | null) => {
       signal.throwIfAborted();
+      if (position === null) {
+        gap();
+        return;
+      }
       if (position !== cursor) route.checkpoint(position);
       cursor = position;
     };
@@ -33,6 +38,13 @@ export function eventSource(client: EventsClient, type: EventType, stdio: boolea
       const text = JSON.stringify({ name, timestamp, eventId, data });
       if (text.length > 16_000) return report('invalid_mcp_event');
       try { await payload(data); } catch { return report('invalid_mcp_event'); }
+      // Only a declared payload predicate is meaningful here. Subscription arguments
+      // belong to the remote API and need not share names or values with the payload.
+      if (route.match && !Object.entries(route.match).every(([field, value]) =>
+          Object.hasOwn(data, field) && data[field] === value)) {
+        if (position !== undefined && type.delivery.includes('push')) checkpoint(position);
+        return;
+      }
       signal.throwIfAborted();
       // The grant selects the destination. Never use a thread or task id from external data.
       try { await dispatch({ threadId: route.threadId, eventId, text }); }
@@ -47,11 +59,11 @@ export function eventSource(client: EventsClient, type: EventType, stdio: boolea
       const params = { name, arguments: args, cursor };
       try {
         if (type.delivery.includes('push')) {
-          const ended = await listen(client, params, stdio, signal, deliver, checkpoint, report);
+          const ended = await listen(client, params, stdio, signal, deliver, checkpoint, report, gap);
           if (ended === 'terminated') return;
         } else {
           const result = await client.request({ method: 'events/poll', params: { ...params, maxEvents: 128 } }, batch, { signal });
-          if (result.truncated) report('mcp_events_gap');
+          if (result.truncated) gap();
           for (const event of result.events) await deliver(event);
           const progress = result.cursor !== cursor && result.events.length > 0;
           checkpoint(result.cursor);
@@ -63,6 +75,7 @@ export function eventSource(client: EventsClient, type: EventType, stdio: boolea
       } catch (error) {
         if (signal.aborted) return;
         const code = (error as { code?: unknown })?.code;
+        if (code === 'event_target_changed') { report(code); return; }
         report('mcp_events_delivery_failed');
         if (typeof code === 'number' || code === 'CLIENT_HTTP_FORBIDDEN' || code === 'CLIENT_HTTP_AUTHENTICATION') return;
       }
@@ -76,12 +89,12 @@ export function eventSource(client: EventsClient, type: EventType, stdio: boolea
       if (!signal.aborted) report('mcp_events_subscription_failed');
     });
   };
-  return { event: { name, description, inputSchema, validate }, listen: listenRoutes };
+  return { event: { name, description, inputSchema, payloadSchema: type.payloadSchema, validate }, listen: listenRoutes };
 }
 
 // Serialize checkpoints behind delivery (including final ACK). A heartbeat must never skip pending work.
 async function listen(client: EventsClient, params: Record<string, unknown>, stdio: boolean, signal: AbortSignal,
-  deliver: (event: unknown) => Promise<void>, checkpoint: (cursor: string | null) => void, report: Report) {
+  deliver: (event: unknown) => Promise<void>, checkpoint: (cursor: string | null) => void, report: Report, gap: () => void) {
   signal.throwIfAborted();
   type Reason = 'closed' | 'terminated';
   let resolve!: (reason: Reason) => void, reject!: (error: unknown) => void;
@@ -116,7 +129,7 @@ async function listen(client: EventsClient, params: Record<string, unknown>, std
       signal.throwIfAborted();
       if (method === 'notifications/events/active') {
         const ack = active.parse(value);
-        if (ack.truncated) report('mcp_events_gap');
+        if (ack.truncated) gap();
         ready = true;
         timeout = Math.max(1000, Math.min(2_147_483_647, 3 * ack.heartbeatMs));
         reset();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RegisteredAgentStore, ToolRegistry, ToolExecutionCoordinator } from '../dist/index.js';
+import { eventTools } from '../dist/teamEvent.js';
 import { registerSubagentOptions } from '../dist/subagentOptions.js';
 
 const manifest = { effect_kind: 'observation', operation: 'fixture.read', risk: 'low', owner: 'fixture', dispatch_scope: 'turn', mutating: false };
@@ -241,6 +242,32 @@ test('tool discovery searches and pages without loading agents, hooks or provide
   const denied = await f.call({ section: 'tools', query: 'write_000' });
   assert.equal(denied.tools[0].child_available, false);
   assert.ok(denied.tools[0].restriction);
+});
+
+test('tool availability reflects host policy, background support and actual event read admission', async () => {
+  const f = fixture({ background: true }, 0);
+  const read = (name, overrides = {}) => f.registry.register({
+    definition: { name, description: 'Read', inputSchema: { type: 'object' } }, manifest,
+    visibleToChild: true, eventRead: true, decodeInput: value => value, execute: () => ({}), ...overrides,
+  });
+  read('eligible', { authorize: () => ({ kind: 'allow' }) });
+  read('interactive', { eventRead: false, modelAvailable: request => !request.metadata.pluginBackground });
+  read('third_party', { registrationOwner: 'fixture', activity: () => ({ kind: 'commit', keys: ['fake'] }) });
+  f.request.tools = f.registry.definitions();
+  const tool = async name => (await f.call({ section: 'tools', query: name })).tools[0];
+  const first = await tool('eligible');
+  assert.equal(first.child_available && first.background_available && first.team_available, true);
+  assert.equal(first.scheduled_event_read && first.mcp_event_read, true);
+  assert.equal(first.approval, 'argument_dependent');
+  assert.equal(eventTools(f.registry, { allowed_tools: ['eligible'] }, f.request).length, 1);
+  assert.equal((await tool('interactive')).background_available, false);
+  assert.equal((await tool('third_party')).mcp_event_read, false);
+  assert.equal(f.registry.resolve('third_party').activity, undefined);
+  f.request.metadata.childAgentPolicy = { disabledTools: ['eligible'] };
+  const denied = await tool('eligible');
+  for (const key of ['child_available', 'team_available', 'background_available', 'scheduled_event_read', 'mcp_event_read'])
+    assert.equal(denied[key], false);
+  assert.throws(() => eventTools(f.registry, { allowed_tools: ['eligible'] }, f.request), /event_tool_not_allowed/);
 });
 
 test('settings are explicit and invalid discovery combinations fail before loading data', async () => {

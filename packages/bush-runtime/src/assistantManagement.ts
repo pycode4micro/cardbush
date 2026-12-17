@@ -15,7 +15,7 @@ import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 const allowed = new Set<string>(ASSISTANT_MANAGEMENT_TOOLS);
 const disclosureNames = ['get_tool_schema', 'call_tool'] as const;
 const disclosureDescriptions = {
-  get_tool_schema: 'Read complete definitions for Assistant-owned management tools and advanced actions. Pass one exact name or up to 16 names. For one tool, action selects an operation listed in availableActions. Use the returned invocation.',
+  get_tool_schema: 'Read Assistant-owned tool contracts. Use name with optional action, names for default definitions, or requests for up to 16 {name, action} pairs in one call. Actions have separate schemas. MCP entries marked catalog_only are not callable here.',
   call_tool: 'Invoke an Assistant-owned management tool or advanced action using its exact name and the arguments returned by the complete definition. Load that definition in an earlier round. All existing permissions and receipts apply.',
 } satisfies Record<(typeof disclosureNames)[number], string>;
 
@@ -158,7 +158,7 @@ export class AssistantManagement {
       if (disclosure) return outcome.result;
       // Page-aware tools keep continuation cursors instead of dumping catalogues.
       const page = call.name === 'search_plugins' && !outcome.resultError
-        ? modelPluginSearchResult(outcome.result, executionRequest, request.messages) : outcome.result;
+        ? modelPluginSearchResult(outcome.result, executionRequest, request.messages, name => this.isBridgeTool(name)) : outcome.result;
       const rendered = this.options.registry.projectModelPage(call.name, page, 12000, call);
       return rendered ? JSON.parse(rendered) : outcome.result;
     } finally { this.identities.delete(call.id); this.executions.delete(call.id); }

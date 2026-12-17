@@ -9,12 +9,14 @@ export function InteractionCard({
   onReply,
   onCancel,
   permissionDecisions,
+  selection,
 }: {
   language: AppLanguage;
   interaction: PendingInteraction;
   onReply: (reply: InteractionReplyAnswer[]) => Promise<void>;
   onCancel: () => Promise<void>;
   permissionDecisions?: readonly PermissionDecision[];
+  selection?: React.ComponentProps<typeof PermissionRequestCard>['selection'];
 }) {
   const questions = interaction.questions ?? [];
   const [busy, setBusy] = useState(false);
@@ -61,6 +63,7 @@ export function InteractionCard({
       busy={busy}
       error={error}
       permissionDecisions={permissionDecisions}
+      selection={selection}
       onChoose={(optionId) => void submitPermission(optionId)}
       onCancel={() => void cancel()}
     />

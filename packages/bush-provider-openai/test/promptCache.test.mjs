@@ -20,6 +20,89 @@ const chatCompleted = () => sse([{ id: 'completion-1', object: 'chat.completion.
   choices: [{ index: 0, delta: { content: 'Done' }, finish_reason: 'stop' }],
   usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 80 } } }]);
 
+const closeoutTools = [{ name: 'lookup', description: 'Look up a record',
+  inputSchema: { type: 'object', additionalProperties: false, properties: { id: { type: 'string' } }, required: ['id'] } }];
+
+for (const [Provider, response] of [[OpenAIResponsesProvider, completed], [OpenAIChatCompletionsProvider, chatCompleted]]) {
+  const run = async (baseURL, fail, maxRequestBodyBytes) => {
+    const bodies = [], projections = [];
+    const provider = new Provider({ apiKey: 'fixture', baseURL, maxRequestBodyBytes, fetch: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      if (fail && bodies.length === 2) return new Response(JSON.stringify({ error: {
+        code: 'invalid_request_error', message: 'Unsupported parameter', type: 'invalid_request_error', param: fail,
+      } }), { status: 400, headers: { 'content-type': 'application/json' } });
+      return response();
+    } });
+    const tools = structuredClone(closeoutTools);
+    const observe = projection => projections.push(projection);
+    if (!maxRequestBodyBytes) await executeModelRound(provider, request({ tools }), { onInputProjection: observe });
+    const close = request();
+    const result = await executeModelRound(provider, close, { readOnlyTools: tools, onInputProjection: observe });
+    assert.deepEqual(close.tools, []);
+    assert.deepEqual(tools, closeoutTools);
+    return { bodies, projections, result };
+  };
+
+  test(Provider.name + ' keeps read-only client declarations on known endpoints only', async () => {
+    for (const baseURL of [ARK, 'https://api.openai.com/v1']) {
+      const { bodies, projections, result } = await run(baseURL);
+      assert.equal(result.status, 'completed');
+      assert.equal(bodies.length, 2);
+      assert.equal(bodies[0].tool_choice, undefined);
+      const clientOnly = baseURL === ARK && Provider === OpenAIResponsesProvider;
+      assert.equal(bodies[1].tool_choice, clientOnly ? undefined : 'none');
+      assert.equal(bodies[1].tools.length, 1);
+      assert.deepEqual(bodies[1].tools, bodies[0].tools);
+      assert.equal(bodies[1].prompt_cache_key, bodies[0].prompt_cache_key);
+      assert.equal(projections[0].parameterDigests.tools, projections[1].parameterDigests.tools);
+      if (clientOnly) assert.deepEqual(projections[0].parameterDigests, projections[1].parameterDigests);
+      else assert.ok(projections[1].parameterDigests.tool_choice);
+      assert.deepEqual(projections[0].inputDigests, projections[1].inputDigests);
+      const max = Buffer.byteLength(JSON.stringify(bodies[1])) - 1;
+      const limited = await run(baseURL, undefined, max);
+      assert.equal(limited.result.status, 'completed');
+      assert.equal(limited.bodies[0].tools, undefined);
+    }
+    for (const baseURL of ['https://custom.example/v1', 'https://ark.cn-beijing.volces.com.example/v1', 'https://ark.cn-beijing.volces.com:8443/api/v3']) {
+      const { bodies } = await run(baseURL);
+      assert.equal(bodies[1].tools, undefined);
+      assert.equal(bodies[1].tool_choice, undefined);
+    }
+  });
+
+  test(Provider.name + ' retries a rejected tool_choice once with no declarations, never on unrelated errors', async () => {
+    const { bodies, projections, result } = await run('https://api.openai.com/v1', 'tool_choice');
+    assert.equal(result.status, 'completed');
+    assert.equal(bodies.length, 3);
+    assert.equal(bodies[1].tool_choice, 'none');
+    assert.equal(bodies[2].tools, undefined);
+    assert.equal(bodies[2].tool_choice, undefined);
+    assert.equal(projections.length, 3);
+    assert.equal(projections.at(-1).parameterDigests.tool_choice, undefined);
+    const unrelated = await run('https://api.openai.com/v1', 'model');
+    assert.equal(unrelated.result.status, 'failed');
+    assert.equal(unrelated.bodies.length, 2);
+  });
+}
+
+test('closeout declarations cannot activate hosted search or change compatibility requests', () => {
+  const close = request({ requestCapabilities: { webSearch: true, vision: false } });
+  const params = toResponsesCreateParams(close, { baseURL: ARK, readOnlyTools: closeoutTools });
+  const normal = toResponsesCreateParams({ ...close, tools: closeoutTools }, { baseURL: ARK });
+  assert.deepEqual(normal.tools.map(tool => tool.type), ['function', 'web_search']);
+  assert.deepEqual(params.tools, normal.tools.filter(t => t.type === 'function'));
+  assert.deepEqual(params.tools.map(tool => tool.type), ['function']);
+  assert.equal(toResponsesInputTokenCountParams(params).tool_choice, undefined);
+  const stored = toResponsesCreateParams({ ...close, providerState: { strategy: 'response_chain' } },
+    { baseURL: ARK, readOnlyTools: closeoutTools });
+  assert.equal(toResponsesInputTokenCountParams(stored).tool_choice, 'none');
+  assert.deepEqual(stored.tools.map(tool => tool.type), ['function']);
+  for (const mode of [{ chatGpt: true }, { compatibilityMode: true }]) {
+    assert.deepEqual(toResponsesCreateParams(close, { ...mode, readOnlyTools: closeoutTools }), toResponsesCreateParams(close, mode));
+  }
+});
+
 test('cache routing is opt-in by supported endpoint, never inferred from an OpenAI-compatible protocol', () => {
   for (const baseURL of [undefined, 'https://api.openai.com/v1', ARK, 'https://ark.cn-shanghai.volces.com/api/v3']) {
     const responses = toResponsesCreateParams(request(), { baseURL });

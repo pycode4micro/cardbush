@@ -463,6 +463,47 @@ function eventTool(registry, args) {
     turn: { request: { turnId: 'user-turn', metadata: { assistantUserRequest: true } } }, input: tool.decodeInput(args) });
 }
 
+test('approved proactive observations dispatch clean Team roles without recursive terminal events', async t => {
+  const log = new InMemoryRuntimeEventLog(), sessions = new SessionStore();
+  sessions.ensureSession(PERSONAL_ASSISTANT_SESSION);
+  const f = await fixture(t, (_request, round) => round === 1 ? { calls: [{
+    name: 'team_submit', input: { status: 'submitted', summary: 'Draft ready', checks: [], artifacts: [] },
+  }] } : { text: 'Local draft' }, { host: { eventLog: log, sessionStore: sessions } });
+  await f.command(assistantConfiguration());
+  const save = (kind, definition) => f.host.sendCommand({ kind, payload: { action: 'save', expected_revision: 0, definition } });
+  await save('runtime.agent_registry', { id: 'analyst', name: 'Analyst', system_prompt: 'Analyze event data.' });
+  await save('runtime.team_workflow', { id: 'ops', name: 'Operations',
+    nodes: [{ id: 'review', agent_id: 'analyst', prompt: 'Review event' }] });
+  const tool = f.registry.resolve('assistant_event');
+  const input = tool.decodeInput({ action: 'subscribe', topic: 'Monitor', text: 'Draft a report.',
+    trigger: { source: 'runtime', code: "return Number(observation.kind === 'turn_terminal')" },
+    event_target: { target: 'team_member', team_id: 'ops', node_id: 'review' } });
+  const context = { sessionId: PERSONAL_ASSISTANT_SESSION, toolCall: { id: 'register' }, input,
+    turn: { request: { sessionId: PERSONAL_ASSISTANT_SESSION, turnId: 'turn', tools: f.registry.definitions(),
+      messages: [{ role: 'user', content: 'PRIVATE_CHAT' }], metadata: { assistantUserRequest: true } } } };
+  const admission = await tool.authorize(context);
+  assert.equal(admission.request.requiresHuman, true);
+  await assert.rejects(tool.execute(context), /event_service_changed/);
+  const capabilityIds = admission.request.capabilityIds;
+  await assert.rejects(tool.execute({ ...context, capabilityIds, input: { ...input, text: 'changed' } }), /event_service_changed/);
+  const { eventId } = await tool.execute({ ...context, capabilityIds });
+  await assert.rejects(eventTool(f.registry, { action: 'continue', eventId, text: 'Change the job' }), /event_target_requires_new_grant/);
+  const emit = () => log.append({ sessionId: PERSONAL_ASSISTANT_SESSION, turnId: crypto.randomUUID(), requestId: crypto.randomUUID() },
+    { kind: 'turn_terminal', payload: { status: 'completed', reason: 'PRIVATE_OUTCOME' } });
+  emit();
+  const state = await until(f.read, s => s.events[0]?.result || s.events[0]?.error);
+  assert.equal(state.events[0].result?.text, 'Local draft', state.events[0].error);
+  assert.match(state.events[0].decision.basis, /^team-run-/);
+  await sleep(75);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[0].metadata.registeredAgentId, 'analyst');
+  assert.doesNotMatch(JSON.stringify(f.requests[0].messages), /PRIVATE_CHAT|PRIVATE_OUTCOME/);
+  assert.match(JSON.stringify(f.requests[0].messages), /turn_terminal/);
+  await eventTool(f.registry, { action: 'pause', eventId });
+  emit(); await sleep(50);
+  assert.equal(f.requests.length, 2);
+});
+
 test('local predicate sees only Assistant-owned outcome metadata and wakes without a clock', async t => {
   const log = new InMemoryRuntimeEventLog(), sessions = new SessionStore();
   for (const [id, parent] of [['other', undefined], ['local-child', PERSONAL_ASSISTANT_SESSION], ['event-child', FRIENDS_SESSION]]) {

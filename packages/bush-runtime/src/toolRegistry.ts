@@ -83,6 +83,8 @@ export interface ToolHandlerContext<TInput = unknown>
 }
 
 export interface ToolRegistration<TInput = unknown> {
+  /** Accounting evidence from a completed built-in operation, never model-authored. */
+  activity?: (input: TInput, result: unknown) => import('./toolActivity.js').ToolActivity | undefined;
   /** Host-only spelling corrections for direct workspace calls. Never part of the model schema. */
   displayTitleAliases?: readonly DisplayTitleAlias[];
   /** Old declarations remain callable in already bound conversations. */
@@ -91,7 +93,12 @@ export interface ToolRegistration<TInput = unknown> {
   projectModelDefinition?: ToolDefinitionProjector;
   /** Optional operation-specific definitions for schema discovery. Execution keeps the canonical decoder. */
   disclosureActions?: {
-    defaultAction: string;
+    /** Restrict both full and action-specific schema receipts to this session. */
+    forSession?: (definition: ToolDefinition, sessionId: string) => ToolDefinition;
+    /** Compact only the recalled receipt, never the frozen provider declaration or decoder. */
+    projectReceipt?: (definition: ToolDefinition) => ToolDefinition;
+    /** Omit to keep the full schema for unqualified and batch requests. */
+    defaultAction?: string;
     project: Record<string, (definition: ToolDefinition) => ToolDefinition>;
   };
   /** Capability availability for discovery, independent of argument validation and permission. */
@@ -151,6 +158,9 @@ export interface ToolRegistration<TInput = unknown> {
   deliveryBoundary?: boolean;
   executionChannel?: string;
   visibleToChild?: boolean;
+  /** Host opt-in for read operations on explicitly authorized event assignments.
+   * A non-mutating manifest alone is insufficient for gateways and external tools. */
+  eventRead?: boolean;
   /** Load through get_tool_schema/call_tool outside the default provider prefix. */
   deferredSchema?: boolean;
   /** Host-only usage hint for progressive discovery. Never part of a provider tool definition. */
@@ -324,6 +334,7 @@ function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): Any
     projectModelDefinition: candidate.projectModelDefinition,
     childDispatchRecovery: candidate.childDispatchRecovery,
     disclosureActions: candidate.disclosureActions,
+    activity: trustedBuiltin ? candidate.activity as AnyToolRegistration['activity'] : undefined,
     modelAvailable: hasPresetRoute(candidate)
       ? request => presetAllows(request, candidate) && candidate.modelAvailable?.(request) !== false
       : candidate.modelAvailable,
@@ -339,6 +350,7 @@ function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): Any
     parallelSafe: candidate.parallelSafe ?? false,
     executionChannel: candidate.executionChannel?.trim() || undefined,
     visibleToChild: candidate.visibleToChild ?? true,
+    eventRead: trustedBuiltin && !candidate.delegatesToolExecution && candidate.eventRead === true,
     registrationOwner: candidate.registrationOwner?.trim() || undefined,
     deferredSchema: candidate.deferredSchema,
     deferredUsage: candidate.deferredSchema && trustedBuiltin ? candidate.deferredUsage : undefined,

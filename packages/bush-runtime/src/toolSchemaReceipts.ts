@@ -4,17 +4,17 @@ export const TOOL_SCHEMA_PROTOCOL = 'bush.tool_schema.v1';
 
 /** Only a retained call and its corresponding tool message establish delivery. */
 export function* pairedToolReceipts(messages: ModelMessage[], names: ReadonlySet<string>) {
-  const calls = new Map<string, string>();
+  const calls = new Map<string, { name: string; argumentsText: string }>();
   for (const [messageIndex, message] of messages.entries()) {
     if (message.role === 'assistant') {
       for (const call of message.toolCalls) {
-        if (names.has(call.name)) calls.set(call.id, call.name);
+        if (names.has(call.name)) calls.set(call.id, call);
         else calls.delete(call.id);
       }
     } else if (message.role === 'tool') {
-      const name = calls.get(message.toolCallId);
+      const call = calls.get(message.toolCallId);
       calls.delete(message.toolCallId);
-      if (name) yield { messageIndex, message, name };
+      if (call) yield { messageIndex, message, name: call.name, argumentsText: call.argumentsText };
     }
   }
 }

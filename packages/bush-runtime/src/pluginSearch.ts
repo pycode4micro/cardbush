@@ -1,3 +1,4 @@
+import { catalogActivity } from './toolActivity.js';
 import { createHash } from 'node:crypto';
 import { searchLimitParameter, searchResultLimitSchema, type McpDiscoveryIssue, type ModelMessage, type ModelRequest } from '@cardbush/bush-protocol';
 import { z } from 'zod';
@@ -9,6 +10,8 @@ import { resolveSearchResultLimit, type SearchResultLimitProvider } from './sear
 import type { ToolAdmissionContext, ToolRegistry } from './toolRegistry.js';
 import { fitToolResultPage } from './toolResultBudget.js';
 import { presetOptions } from './registeredAgentPresets.js';
+import type { AgentThreadService } from './agentThreadService.js';
+import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 
 const modeSchema = z.enum(['mcp', 'skill', 'plugins', 'all']);
 const querySchema = z.string().trim().min(1).max(MCP_SEARCH_QUERY_LIMIT);
@@ -37,15 +40,19 @@ function decode(input: unknown) {
 
 type BaseCard = { name: string; description: string; descriptionTruncated?: boolean };
 type SkillCard = BaseCard & { kind: 'skill'; mainResource: string; environment: 'local'; invocation?: string };
-type McpCard = BaseCard & { kind: 'mcp'; server: string; tool: string; loaded: boolean };
+type McpCard = BaseCard & { kind: 'mcp'; server: string; tool: string; loaded: boolean; assistant_access?: 'catalog_only' };
+type EventCard = BaseCard & { kind: 'mcp_event'; server: string; service_id: string; status: string;
+  connected: true; subscription_status: string; requires_tool_access: false;
+  subscription: { tool: 'assistant_event'; action: 'subscribe' }; inputSchema?: Record<string, unknown>; inputSchemaTruncated?: true };
 export type PluginPackage = BaseCard & { displayName: string; source: 'bundled' | 'user'; keywords?: string;
   version: string; installed: boolean; enabled: boolean };
 type PackageCard = Omit<PluginPackage, 'keywords'> & { kind: 'plugin' };
-type Card = SkillCard | McpCard | PackageCard;
+type Card = SkillCard | McpCard | EventCard | PackageCard;
 type Ranked<T> = { score: number; card: T };
 export type PluginPackageSource = () => Promise<{ packages: PluginPackage[] }>;
 type Server = { server: string; description: string };
 export interface PluginSearchSources {
+  events?: AgentThreadService['discoverEvents'];
   skills?: (context: Pick<ToolAdmissionContext, 'turn'>, query: string) => Promise<Ranked<SkillCard>[]>;
   mcp?: (request: ModelRequest, query: string, server?: string, signal?: AbortSignal) => Promise<{ matches: Ranked<McpCard>[]; standby: Server[]; unavailable?: McpDiscoveryIssue[]; catalogScope?: 'current_turn' }>;
   packages?: PluginPackageSource;
@@ -119,10 +126,12 @@ function visibleDirectory(history: ModelMessage[]) {
 
 /** Diff only query-independent lists, against complete pages still in the model
  * prefix. Native results, matches, live tool access and cursor versions stay independent. */
-export function modelPluginSearchResult(value: unknown, request: ModelRequest, history: ModelMessage[]) {
-  const result = value as Result;
+export function modelPluginSearchResult(value: unknown, request: ModelRequest, history: ModelMessage[], assistantCanInvoke?: (name: string) => boolean) {
+  let result = value as Result;
+  if (assistantCanInvoke && result?._page) result = { ...result, matches: result.matches.map(card =>
+    card.kind === 'mcp' && !assistantCanInvoke(card.name) ? { ...card, assistant_access: 'catalog_only' } : card) };
   if (!result?._page || result._page.server || !['mcp', 'all'].includes(result.mode) ||
-      !scopeAllows(request, 'mcp') || result.unavailable_modes?.includes('mcp')) return value;
+      !scopeAllows(request, 'mcp') || result.unavailable_modes?.includes('mcp')) return result;
   const scope = result.mcp_scope === 'current_turn' ? request.turnId : null;
   const revision = (field: DirectoryField, entries: unknown[]) => catalogRevision([request.sessionId, scope, field, entries]);
   const { delivered, previous } = visibleDirectory(history);
@@ -156,10 +165,11 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
   registry.register({
     directInvocation: true, parallelSafe: true,
     definition: { name: 'search_plugins',
-      description: "Discover capabilities on this Runtime host. mode=mcp finds tools; get_tool_schema loads the exact returned name and describes its invocation. Pass an available_servers ID as server to load that MCP catalog. mode=skill finds guidance; read mainResource and relevant references on this Runtime host (environment=local in an SSH workspace), or use the returned invocation ID with run_skill. mode=plugins lists bundled and user-installed packages, including disabled ones; it is not a marketplace search. A clear installed match provides its version and enabled state. Answer from that entry without repeating the search unless a relevant fact is missing. mode=all searches across available types. Use * to browse and pass next_cursor as cursor alone. A match does not grant execution permission.",
+      description: "Discover capabilities on this Runtime host. mode=mcp includes tools and local Assistant event sources. mcp_event identifies a subscription source with a service_id and filter schema. get_tool_schema loads the exact returned name for tools except catalog_only entries. Event read permissions are listed separately in assistant_event service results. Pass an available_servers ID as server to load that MCP catalog. mode=skill finds guidance; read mainResource and relevant references on this Runtime host (environment=local in an SSH workspace), or use the returned invocation ID with run_skill. mode=plugins lists bundled and user-installed packages, including disabled ones; it is not a marketplace search. A clear installed match provides its version and enabled state. Answer from that entry without repeating the search unless a relevant fact is missing. mode=all searches across available types. Use * to browse and pass next_cursor as cursor alone. A match does not grant execution permission.",
       inputSchema: { ...z.toJSONSchema(args), properties: { ...z.toJSONSchema(args).properties, limit: { ...searchLimitParameter } } } },
     manifest: { effect_kind: 'observation', operation: 'plugins.search', risk: 'low', owner: 'runtime', dispatch_scope: 'parent_session', mutating: false },
     decodeInput: decode,
+    activity: catalogActivity,
     projectModelPage: (value, budget) => {
       const { directory_revisions, ...result } = value as Result & DirectoryReceipt;
       const matches = result.matches.map(card => {
@@ -204,6 +214,24 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
         unavailableServers = result.unavailable;
         mcpScope = result.catalogScope;
         ranked.push(...result.matches);
+        // Standby servers may have just connected. Read the same live sources as assistant_event.
+        if (sources.events && request.tools.some(t => t.name === 'assistant_event') &&
+            registry.resolve('assistant_event')?.modelAvailable?.(request) !== false &&
+            !pluginCommandDeniesTool(request, 'assistant_event') &&
+            !(Array.isArray(request.metadata.disabledTools) && request.metadata.disabledTools.includes('assistant_event'))) {
+          const rank = rankPluginText(query);
+          for (const source of sources.events(request)) {
+            if ((server && server !== source.server) || unavailableServers?.some(item => item.server === source.server)) continue;
+            const filters = JSON.stringify(source.inputSchema);
+            const score = rank(source.name, [source.server, source.id, source.description, 'MCP events subscription', filters].join(' '));
+            if (!score) continue;
+            ranked.push({ score, card: { kind: 'mcp_event', name: source.name, server: source.server, service_id: source.id,
+              status: source.status, connected: true, subscription_status: source.subscription_status,
+              requires_tool_access: false, description: discoveryDescription(source.description),
+              subscription: { tool: 'assistant_event', action: 'subscribe' },
+              ...(filters.length <= 1200 ? { inputSchema: source.inputSchema } : { inputSchemaTruncated: true }) } });
+          }
+        }
       } });
       const outcomes = await Promise.allSettled(jobs.map(job => job.run()));
       context.signal?.throwIfAborted();
@@ -222,7 +250,7 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
         new Error('Plugin search results changed or belong to another conversation. Restart with query.'), { code: 'plugin_search_cursor_stale' });
       const offset = page?.offset ?? 0;
       const builtins = selected('mcp') ? presetOptions(request).filter(agent => agent.server && (!server || agent.server === server)) : [];
-      const result: Result = { query, mode, matches: ranked.slice(offset, offset + limit).map(item => item.card), total: ranked.length,
+      const result: Result = { query, mode, matches: ranked.slice(offset, offset + limit).map(({ card }) => card), total: ranked.length,
         ...(builtins.length ? { builtin_agents: builtins } : {}),
         ...(standby.length && !server ? { available_servers: standby } : {}), ...(unavailable.length ? { unavailable_modes: unavailable } : {}),
         ...(unavailableServers?.length ? { unavailable_servers: unavailableServers } : {}), ...(mcpScope ? { mcp_scope: mcpScope } : {}),

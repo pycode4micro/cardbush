@@ -32,16 +32,17 @@ import { teamCompletionNotice, teamResultReference } from './teamResults.js';
 import { TaskResultDelivery, resultDelivery, taskReceiptDelivery, withTaskDelivery, type TaskResultLease } from './taskResultDelivery.js';
 import { childTaskReceipt } from './childExecutionReceipt.js';
 import { settleAtAbort } from './abortSettlement.js';
-import { assistantRoundRequest, type AssistantRoundServices } from './assistantRoundContext.js';
+import { assistantRoundRequest, closeoutDeclarations, type AssistantRoundServices } from './assistantRoundContext.js';
 import { AssistantContextMaintenance } from './assistantContextMaintenance.js';
 import { childApprovalDecision, childApprovalDecisionSchema, childApprovalNoticeId, finishedChildApprovals, silentChildApproval } from './childApproval.js';
-import { CacheChainTracker } from './cacheChainTracker.js';
+import { AssistantCacheDiagnostics } from './assistantCacheDiagnostics.js';
 import type { InMemoryRuntimeEventLog, RuntimeEventDraft, RuntimeEventIdentity } from './runtimeEventLog.js';
 import { presetOptions } from './registeredAgentPresets.js';
 import { AssistantTaskMonitor } from './assistantTaskMonitor.js';
 import type { TurnWakeReason } from './turnSignals.js';
+import { assistantReceipt } from './assistantReceipt.js';
+import { AssistantToolBudget } from './assistantToolBudget.js';
 
-const assistantToolRoundLimit = 10;
 const assistantFallbackTools = conversationalSubagentTools.map(tool => tool.name === 'subagent'
   ? { ...tool, inputSchema: z.toJSONSchema(assistantSubagentInput, { io: 'input' }) }
   : tool);
@@ -137,7 +138,7 @@ export class AssistantConversation {
   private completionTurn?: { key: string; turnId: string; interruptDraft: boolean; accepts: (origins: string[], kind: 'task' | 'interaction' | 'bridge') => boolean; dirty: boolean; pendingInteraction: boolean };
   private readonly maintenance = new AssistantContextMaintenance();
   private readonly modelFailures = new AssistantModelFailures();
-  private cacheChain?: CacheChainTracker;
+  private cacheChain?: AssistantCacheDiagnostics;
   private requestIds = new Set<string>();
   private generation = 0;
   constructor(readonly journal: ConversationJournal, private deps: AssistantRoundServices & {
@@ -363,7 +364,7 @@ export class AssistantConversation {
     const eventLog = this.deps.eventLog;
     if (!eventLog) return;
     const identity = { requestId, sessionId, turnId };
-    let tracker = this.cacheChain ??= new CacheChainTracker(this.journal.readCacheChain(sessionId));
+    let tracker = this.cacheChain ??= new AssistantCacheDiagnostics(this.journal.readCacheChain(sessionId));
     let observed = false;
     let failureDetails: Record<string, unknown> | undefined;
     const append = (draft: RuntimeEventDraft) => {
@@ -374,7 +375,7 @@ export class AssistantConversation {
         return event.sequence;
       } catch { return undefined; }
     };
-    return { get tracker() { return tracker; }, isolate: () => { tracker = new CacheChainTracker(); }, append,
+    return { get tracker() { return tracker; }, isolate: () => { tracker = new AssistantCacheDiagnostics(); }, append,
       recordFailure: (error: ModelFailureFacts) => {
         const { code, status, stage } = error;
         failureDetails = isLocalModelInputFailure(error)
@@ -885,9 +886,11 @@ export class AssistantConversation {
     const approvedInteractions = new Set<string>();
     const directTools = this.directTools;
     let hookStopped: Error | undefined;
-    for (let round = 0; round <= assistantToolRoundLimit; round++) {
+    const budget = new AssistantToolBudget(Boolean(authored && !reportId && !spoken && !activeSources.size && !interactionTurn));
+    for (let round = 0; ; round++) {
       signal.throwIfAborted();
-      const closing = round === assistantToolRoundLimit;
+      const limit = budget.limit(round);
+      const closing = limit !== undefined;
       const roundTools = closing ? [] : modelTools;
       let request: ModelRequest;
       let result: Awaited<ReturnType<typeof executeBufferedModelRound>>;
@@ -900,7 +903,7 @@ export class AssistantConversation {
         // A journal entry can have reached the model while its broker request is
         // still open. The read-only closeout cannot settle it.
         if (closing && canHandleInteraction && !resumedApprovals.size) this.deferChildApprovals(handledInputs, decidedApprovals);
-        const roundFacts = closing ? [await this.roundLimitFact(parent, evidence, signal)] : [];
+        const roundFacts = closing ? [await this.roundLimitFact(parent, evidence, signal, round, limit)] : [];
         request = await assistantRoundRequest(this.deps, {
           parent, history, modelTools, roundTools, roundFacts, changedPreferences, signal,
           report: reportId && brief ? { id: reportId, brief } : undefined,
@@ -911,6 +914,7 @@ export class AssistantConversation {
           if (cacheTrace) cacheTrace.append({ kind: 'cache_chain_observed', payload: cacheTrace.tracker.observe(request) });
           return executeBufferedModelRound(this.deps.provider, request, {
             signal: attempt, wait: this.deps.wait, reservedToolCallIds: history.toolCallIds(),
+            readOnlyTools: closing ? closeoutDeclarations(request, modelTools) : undefined,
             readImage: this.deps.modelImageReader?.(request.messages),
             retryEmpty: () => !published,
             onHostedTool: event => {
@@ -926,10 +930,10 @@ export class AssistantConversation {
             },
             onRetry: status => { clearHosted(); if (!attempt.aborted) this.retry = status; },
             ...(cacheTrace ? {
-              onAttempt: number => { attemptNumber = number; providerInputSequence = undefined; },
+              onAttempt: number => { attemptNumber = number; providerInputSequence = undefined; cacheTrace.tracker.beginAttempt(); },
               onInputProjection: projection => {
                 providerInputSequence = cacheTrace.append({ kind: 'provider_input_observed',
-                  payload: cacheTrace.tracker.observeProviderInput(projection) });
+                  payload: cacheTrace.tracker.project(projection, attemptNumber, closing) });
               },
             } : {}),
           });
@@ -941,6 +945,8 @@ export class AssistantConversation {
         throw error;
       } finally { clearHosted(); }
       signal.throwIfAborted();
+      budget.charge(result.usage);
+      cacheTrace?.tracker.usage(result.usage);
       if (result.usage.inputTokens !== undefined) cacheTrace?.append({ kind: 'model_request_usage', payload: {
         ...result.usage, inputTokens: result.usage.inputTokens, round: round + 1, attempt: attemptNumber,
         model: request.model, providerInputSequence, providerResponseId: result.providerResponseId,
@@ -1104,7 +1110,12 @@ export class AssistantConversation {
             output = this.watchDelegation(output);
           }
           nativeResults.set(ordinal, output);
-          return { role: 'tool' as const, toolCallId: call.id, content: JSON.stringify(output) };
+          const outcome = outcomes.get(ordinal);
+          const compact = outcome?.kind === 'returned' && !outcome.resultError && !outcome.rejectToolResult &&
+            outcome.hookFeedback === undefined && (outcome.activity?.kind === 'catalog' ||
+              (call.name === 'tasks' && typeof args === 'object' && args && 'action' in args && args.action === 'list'));
+          const visible = compact ? assistantReceipt(call.name, output, id, request.messages) : output;
+          return { role: 'tool' as const, toolCallId: call.id, content: JSON.stringify(visible) };
         } catch (error) {
           if (error instanceof Error && 'code' in error && ['assistant_management_stopped', 'plugin_hook_stopped'].includes(String(error.code))) hookStopped ??= error;
           failures.add(call.id);
@@ -1139,6 +1150,7 @@ export class AssistantConversation {
           toolName: executedNames.get(ordinal) ?? call.name, status: failed ? 'failed' : 'completed' }, executionId + ':' + call.id);
       }
       if (hookStopped) throw hookStopped;
+      budget.settled(executedNames, nativeResults, outcomes, failures.size > 0);
       if (approvalBatch && !published && !live?.entries.length && finishedChildApprovals(
         handledInputs.map(item => isChildInteraction(item) ? childApprovalNoticeId(item.content) : undefined), approvedInteractions,
       )) {
@@ -1148,7 +1160,7 @@ export class AssistantConversation {
       }
     }
   }
-  private async roundLimitFact(parent: RuntimeSessionTurnRequest, evidence: ConversationEntry[], signal: AbortSignal): Promise<ModelMessage> {
+  private async roundLimitFact(parent: RuntimeSessionTurnRequest, evidence: ConversationEntry[], signal: AbortSignal, toolRoundsExecuted: number, reason: string): Promise<ModelMessage> {
     const messages = new Set(evidence.map(entry => entry.id));
     const turns = new Set([parent.turnId, ...evidence.flatMap(entry => entry.originTurnId ? [entry.originTurnId] : [])]);
     const belongs = (work: Pick<SubagentTask, 'originMessageIds' | 'parentTurnId'>) => work.originMessageIds?.length
@@ -1158,7 +1170,7 @@ export class AssistantConversation {
     const subagentTasks = this.deps.tasks(parent.sessionId).filter(task => task.origin !== 'team' && belongs(task))
       .map(task => ({ taskId: task.taskId, status: task.status }));
     return { role: 'user', name: 'assistant_round_limit', visibility: 'internal', content: JSON.stringify({
-      reason: 'tool_round_limit', toolRoundsExecuted: assistantToolRoundLimit, toolExecutionAvailable: false,
+      reason, toolRoundsExecuted, toolExecutionAvailable: false,
       subagentTasks, teamRuns: teamRuns?.filter(belongs).map(run => ({ runId: run.id, teamId: run.teamId, status: run.status })),
     }) };
   }

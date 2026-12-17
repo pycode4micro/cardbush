@@ -63,8 +63,11 @@ test('maintenance and discovery retain their authorization and evidence boundari
   const schema = tool('get_tool_schema');
   assert.match(schema.description, /Read the returned schema before calling call_tool/);
   assert.match(schema.description, /Loading executes no target and grants no permissions/);
-  assert.match(schema.description, /oversized schemas require a complete archive read/);
-  assert.match(tool('search_plugins').description, /mode=mcp finds tools; get_tool_schema loads the exact returned name/);
+  assert.match(schema.description, /oversized schemas require a complete archive read/i);
+  const discovery = tool('search_plugins').description;
+  assert.match(discovery, /mode=mcp includes tools and local Assistant event sources/);
+  assert.match(discovery, /mcp_event identifies a subscription source with a service_id and filter schema/);
+  assert.match(discovery, /get_tool_schema loads the exact returned name for tools except catalog_only entries/);
   assert.match(tool('search_plugins').description, /mode=plugins lists bundled and user-installed packages, including disabled ones; it is not a marketplace search/);
   assert.match(tool('search_plugins').description, /mode=all searches across available types/);
   assert.match(tool('search_plugins').description, /A clear installed match provides its version and enabled state/);

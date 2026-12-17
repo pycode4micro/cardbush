@@ -66,7 +66,7 @@ async function fixture(t, now) {
   };
   t.after(async () => { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); await scheduler.close(); persistence.close?.();
     assert.ok(root.startsWith(join(tmpdir(), 'assistant-management-'))); await rm(root, { recursive: true, force: true }); });
-  return { root, registry, scheduler, runs, requests, results, hooks, faults, executions, coordination, persistence, read, command, begin, complete, parent, report, configureEvents,
+  return { root, host, registry, scheduler, runs, requests, results, hooks, faults, executions, coordination, persistence, read, command, begin, complete, parent, report, configureEvents,
     readEvents: () => events({ action: 'read' }),
     environment: () => host.readEnvironment(id),
     executed: () => executed, invoke: async (name, args, patch) => complete(await begin(name, args, patch)),
@@ -75,6 +75,116 @@ async function fixture(t, now) {
 }
 const schedule = { action: 'create', name: 'Report', prompt: 'Read the fixture project and save report.html; return its path.', time_zone: 'Asia/Shanghai', trigger: { kind: 'once', at: '2099-10-30T10:00:00+08:00' } };
 const reminder = { action: 'create', text: 'Remind me to review the report.', at: schedule.trigger.at };
+
+function attachSource(f, name, server = 'fixture') {
+  const serviceId = randomUUID();
+  const handle = f.host.attachMcpThreadService({ server, serviceId, fingerprint: 'a'.repeat(64), activationHash: 'b'.repeat(64),
+    event: { name, description: 'Incoming order updates', inputSchema: { type: 'object', properties: {
+      kind: { type: 'string', enum: ['stockout', 'pickup_overdue'] } } }, validate: async () => {} },
+    actions: [], listen: () => assert.fail('Search or denied authorization opened a stream') });
+  return { serviceId, handle };
+}
+
+test('plugin search distinguishes native MCP events from catalog-only tools and keeps paging scoped to the live owner', async t => {
+  const f = await fixture(t);
+  const first = attachSource(f, 'order.exception'), second = attachSource(f, 'order.changed');
+  attachSource(f, 'private.activity', 'elsewhere');
+  const search = { mode: 'mcp', query: '*', server: 'fixture' };
+  const page = await f.invoke('search_plugins', search);
+  assert.equal(page.total, 3);
+  assert.equal(page.matches.find(c => c.kind === 'mcp').assistant_access, 'catalog_only');
+  const events = page.matches.filter(c => c.kind === 'mcp_event');
+  assert.equal(events.length, 2);
+  const match = events.find(c => c.name === 'order.exception');
+  assert.equal(match.service_id, first.serviceId);
+  assert.equal(match.connected, true);
+  assert.equal(match.subscription_status, 'unsubscribed');
+  assert.equal(match.requires_tool_access, false);
+  assert.deepEqual(match.subscription, { tool: 'assistant_event', action: 'subscribe' });
+  assert.deepEqual(match.inputSchema.properties.kind.enum, ['stockout', 'pickup_overdue']);
+  assert.ok(!('routes' in match));
+  const all = await f.invoke('search_plugins', { query: 'stockout', mode: 'all' });
+  assert.equal(all.matches.filter(c => c.kind === 'mcp_event').length, 3);
+  const partial = await f.invoke('search_plugins', { ...search, limit: 1 });
+  assert.ok(partial.next_cursor);
+  second.handle.close();
+  const stale = await f.invoke('search_plugins', { cursor: partial.next_cursor });
+  assert.equal(stale.code, 'plugin_search_cursor_stale');
+  const tool = f.registry.resolve('search_plugins');
+  for (const patch of [{ agentRole: 'child' }, { remoteDelegation: true }, { assistantReportId: 'background' },
+    { botSourceRef: 'bridge' }, { disabledTools: ['assistant_event'] }, { toolExecutionPolicy: 'web_restricted' }]) {
+    const request = { ...f.parent(), metadata: patch };
+    const result = await tool.execute({ turn: { request }, input: tool.decodeInput(search) });
+    assert.ok(!result.matches.some(c => c.kind === 'mcp_event'), JSON.stringify(patch));
+  }
+  for (const request of [{ ...f.parent(), sessionId: 'ordinary' }, { ...f.parent(), tools: [] }]) {
+    const result = await tool.execute({ turn: { request }, input: tool.decodeInput(search) });
+    assert.ok(!result.matches.some(c => c.kind === 'mcp_event'));
+  }
+  assert.equal(f.executed(), 0);
+});
+
+test('external service list supports query and paging, and service errors identify conflicting fields before approval', async t => {
+  const f = await fixture(t);
+  const { serviceId } = attachSource(f, 'order.exception');
+  const other = attachSource(f, 'order.changed');
+  attachSource(f, 'catalog.update', 'elsewhere');
+  const list = { action: 'list', service: {}, query: 'order.', limit: 1 };
+  const first = await f.invoke('assistant_event', list);
+  assert.equal(first.total, 2);
+  assert.equal(first.next_offset, 1);
+  assert.equal(first.services[0].id, serviceId);
+  const last = await f.invoke('assistant_event', { ...list, offset: first.next_offset });
+  assert.equal(last.services[0].id, other.serviceId);
+  assert.equal(last.next_offset, null);
+  const exact = await f.invoke('assistant_event', { action: 'list', service: { id: serviceId } });
+  assert.deepEqual(exact.services.map(s => s.id), [serviceId]);
+  assert.equal(exact.services[0].connected, true);
+  assert.equal(exact.services[0].subscription_status, 'unsubscribed');
+  assert.deepEqual((await f.invoke('assistant_event', { action: 'list', service: { id: randomUUID() } })).services, []);
+  assert.equal((await f.read()).management.permissions.length, 0);
+  const service = { id: serviceId, routes: [{ target: 'assistant', arguments: { kind: 'stockout' } }] };
+  for (const [input, conflict] of [
+    [{ action: 'subscribe', service, text: 'x', topic: 'y' }, /text, topic|topic, text/],
+    [{ action: 'subscribe', service, event_target: { target: 'child', task_id: 'z' } }, /event_target/],
+    [{ action: 'create', service }, /Received create/],
+    [{ action: 'subscribe', service: { id: serviceId } }, /routes/],
+    [{ action: 'delete', service }, /routes/],
+    [{ action: 'list', service, limit: 10 }, /routes/],
+    [{ action: 'subscribe', service, limit: 1 }, /limit/],
+  ]) {
+    const result = await f.invoke('assistant_event', input);
+    assert.equal(result.code, 'tool_arguments_schema_invalid', JSON.stringify(result));
+    assert.match(result.error, conflict);
+    assert.doesNotMatch(result.error, /Fixed recurrence/);
+    assert.equal((await f.read()).management.permissions.length, 0);
+  }
+});
+
+test('action disclosure separates external and scheduled subscriptions and preserves real approval', async t => {
+  const f = await fixture(t);
+  const { serviceId } = attachSource(f, 'order.exception');
+  const bind = { action: 'subscribe', service: { id: serviceId, routes: [{ target: 'assistant', arguments: { kind: 'stockout' } }] } };
+  const call = await f.begin('get_tool_schema', { name: 'assistant_event', action: 'subscribe' }, {}, [
+    { name: 'call_tool', args: { name: 'assistant_event', arguments: bind } },
+  ]);
+  await until(async () => f.results.has(call) && ((await f.read()).management.permissions.length || f.results.has(call + '-followup-0')));
+  const loaded = f.results.get(call).matches?.[0];
+  assert.ok(loaded, JSON.stringify(f.results.get(call)));
+  assert.equal(loaded.toolAction, 'subscribe');
+  const [external, scheduled] = loaded.inputSchema.oneOf;
+  assert.deepEqual(Object.keys(external.properties).sort(), ['action', 'service']);
+  assert.deepEqual(external.properties.service.required.sort(), ['id', 'routes']);
+  assert.ok(!scheduled.properties.service && scheduled.properties.recurrence && scheduled.properties.topic);
+  const permission = (await f.read()).management.permissions[0];
+  assert.ok(permission, JSON.stringify(f.results.get(call + '-followup-0')));
+  assert.deepEqual(permission.request.actions, ['assistant.event.subscribe']);
+  await f.answer(permission, 'deny');
+  await f.complete(call);
+  const state = await f.invoke('assistant_event', { action: 'list', service: {} });
+  assert.equal(state.services[0].status, 'pending');
+  assert.ok(!state.services[0].routes);
+});
 
 for (const { routing = 'parent', mode = 'text', ordinary = false, report = false, count = 1, decision = 'allow_once', hostConfirmation = false, quotaWake = false } of [
   { count: 3 }, { routing: 'user' }, { mode: 'voice' }, { report: true }, { decision: 'deny' },

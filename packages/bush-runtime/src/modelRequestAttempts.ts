@@ -1,6 +1,6 @@
 import { isLocalModelInputFailure, modelFailureAction, type ModelFailureFacts } from './modelFailurePolicy.js';
 
-export type ModelTransportRecovery = 'restart_continuation' | 'restart_image_continuation' | 'negotiate_web_search' | 'negotiate_capability' | 'discard_incompatible_replay';
+export type ModelTransportRecovery = 'restart_continuation' | 'restart_image_continuation' | 'negotiate_web_search' | 'negotiate_capability' | 'discard_incompatible_replay' | 'omit_read_only_tools';
 
 /** One unchanged model round owns transport retries and at most one wire recovery.
  * A recovery stays applied across outer retries; tools never run in this boundary. */

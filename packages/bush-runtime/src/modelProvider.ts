@@ -9,6 +9,9 @@ export interface ModelRequestBodyBudget {
 }
 
 export interface ModelStreamOptions {
+  /** Wire-only declarations from the preceding round. Legal only when the
+   * canonical catalog is empty. Unsupported transports must ignore them. */
+  readOnlyTools?: ModelRequest['tools'];
   signal?: AbortSignal;
   /** Host-issued capability for this request's admitted image observations.
    * Omission uses the ordinary sandbox source reader; failure must never fall back. */

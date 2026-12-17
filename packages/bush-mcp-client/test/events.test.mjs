@@ -1,3 +1,4 @@
+import { readFile, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -6,6 +7,27 @@ import { table, until } from './fixtures/threadTable.mjs';
 const move = (threadId, eventId, data = {}) => ({ threadId, eventId,
   text: JSON.stringify({ actionType: 'speak', secret: 'PRIVATE-' + threadId, ...data }) });
 const ready = async game => until(() => game.opens.length >= 6, () => JSON.stringify(game.errors));
+
+test('a local child can use an approved host read without service actions, writes or external delivery', async t => {
+  const game = await table(t, { events: 'push', nativeOnly: true, childTools: ['read_file','write_file'], routeReads: ['read_file'],
+    async prepare(root) { await writeFile(root + '/scope.txt', 'LOCAL-ORDER-READ'); },
+    serviceTurn(request) {
+      if (!request.messages.some(m => m.toolCallId === 'read'))
+        return [{ id: 'read', name: 'read_file', input: { _display_title: 'Read assigned order', path: 'scope.txt' } }];
+      if (!request.messages.some(m => m.toolCallId === 'write'))
+        return [{ id: 'write', name: 'write_file', input: { _display_title: 'Change order', path: 'scope.txt', content: 'changed' } }];
+      return [];
+    } });
+  await ready(game);
+  await game.send(move('seat-2','read'));
+  await until(() => game.calls.length >= 3, () => JSON.stringify([game.errors, game.calls.length, game.calls.at(-1)?.messages.at(-1)]));
+  assert.deepEqual(game.calls[0].tools.map(t => t.name), ['read_file']);
+  assert.match(game.calls[1].messages.at(-1).content, /LOCAL-ORDER-READ/);
+  assert.match(game.calls[2].messages.at(-1).content, /tool_not_exposed/);
+  assert.equal(await readFile(game.root + '/scope.txt', 'utf8'), 'LOCAL-ORDER-READ');
+  assert.equal(game.finals.length, 0);
+  assert.equal(game.actions.length, 0);
+});
 
 for (const http of [false, true]) test('MCP Events push isolates six Werewolf seats over ' + (http ? 'HTTP SSE' : 'stdio frames'), async t => {
   const game = await table(t, { http, events: 'push', beforeBind(state, permission) {

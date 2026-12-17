@@ -36,13 +36,15 @@ import { ResponseToolCalls } from "./responsesToolCalls.js";
 import { HostedWebSearch, WEB_SEARCH_CAPABILITY } from './responsesWebSearch.js';
 import { ResponseText, ResponseTextError } from "./responsesText.js";
 import { ResponseOutputIndex, ResponseOutputIdentityError } from "./responsesOutputIndex.js";
+import { readOnlyDeclarations, rejectedToolChoice } from "./readOnlyTools.js";
+import { isOpenAIEndpoint } from "./toolSchemas.js";
 import { discoveryInputProjection, hasMcpDiscovery, historicalToolSearchMode, responseTools, TOOL_SEARCH_CAPABILITY } from "./responsesToolSearch.js";
 import { compatibleToolImageProjection, responsesCompatibilityRejection, webSearchRejected, RESPONSES_COMPATIBILITY_CAPABILITY } from "./responsesCompatibility.js";
 import { imageContinuationScope, responseImageBlock, responsesContinuationMissing, responsesStoredImageRejected, storedInlineImageDigests } from "./responsesContinuation.js";
 import { providerToolAliases, providerToolName } from "./toolNames.js";
 import { uniqueToolDeclarations } from "./responsesToolDeclarations.js";
 import { responsesInputFingerprint } from "./responsesInputFingerprint.js";
-import { sessionPromptCacheKey } from './promptCache.js';
+import { cacheEndpoint, sessionPromptCacheKey } from './promptCache.js';
 import {
   InMemoryProviderCapabilityStore,
   modelProviderCapabilityScope,
@@ -51,6 +53,7 @@ import {
 } from "./providerCapabilities.js";
 
 export interface ResponseCreateProjectionOptions {
+  readOnlyTools?: ModelStreamOptions['readOnlyTools'];
   chatGpt?: boolean;
   baseURL?: string;
   disableProviderState?: boolean;
@@ -62,6 +65,7 @@ export interface ResponseCreateProjectionOptions {
 interface ResponsesProjection {
   request: ModelRequest;
   params: ResponseCreateParamsStreaming;
+  readOnlyTools?: ModelStreamOptions['readOnlyTools'];
   usesProviderState: boolean;
   toolSearchMode: ResponsesToolSearchMode;
   compatibilityMode: boolean;
@@ -267,7 +271,13 @@ export function toResponsesCreateParams(
   const projectImages = compatibilityMode ? compatibleToolImageProjection() : (items: ResponseInputItem[]) => items;
   const allowSynthesizedReasoning = !options.chatGpt &&
     (URL.parse(options.baseURL ?? OPENAI_API_ORIGIN)?.origin ?? OPENAI_API_ORIGIN) !== OPENAI_API_ORIGIN;
-  const tools = responseTools(request, toolSearchMode);
+  const retained = !options.chatGpt && !compatibilityMode && readOnlyDeclarations(request, options, options.baseURL);
+  // With Ark Responses, tool_choice=none drops the entire function prefix
+  // from the model input. A stateless request with only client functions can
+  // keep its exact prefix. Never inherit hosted tools from a stored response.
+  const clientOnly = retained && cacheEndpoint(options.baseURL) === 'ark' && !request.providerState;
+  const tools = responseTools(retained ? { ...request, tools: retained } : request,
+    retained ? 'function' : toolSearchMode, !options.chatGpt && !compatibilityMode && isOpenAIEndpoint(options.baseURL));
   if (webSearch) tools?.push({ type: 'web_search' });
   const projected = uniqueToolDeclarations(request.messages.map((message, messageIndex) => ({
     messageIndex,
@@ -287,6 +297,7 @@ export function toResponsesCreateParams(
     ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     input,
     tools: projected.tools,
+    ...(retained && !clientOnly && { tool_choice: 'none' as const }),
     max_output_tokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     temperature: request.temperature,
     top_p: request.topP,
@@ -309,6 +320,7 @@ export function toResponsesInputTokenCountParams(
     model: params.model,
     input: params.input,
     tools: params.tools,
+    ...(params.tool_choice === 'none' && { tool_choice: 'none' as const }),
     reasoning: params.reasoning,
     ...(params.previous_response_id
       ? { previous_response_id: params.previous_response_id }
@@ -424,7 +436,8 @@ export class OpenAIResponsesProvider implements ModelProvider {
     options.signal?.throwIfAborted();
     const projection = await this.#project(request, options);
     options.signal?.throwIfAborted();
-    const full = toResponsesCreateParams(projection.request, { disableProviderState: true, chatGpt: Boolean(this.#config.chatGpt), baseURL: this.#client.baseURL,
+    const full = toResponsesCreateParams(projection.request, { disableProviderState: true,
+      readOnlyTools: projection.readOnlyTools, chatGpt: Boolean(this.#config.chatGpt), baseURL: this.#client.baseURL,
       toolSearchMode: projection.toolSearchMode, compatibilityMode: projection.compatibilityMode, disableWebSearch: projection.disableWebSearch });
     const fingerprint = responsesInputFingerprint(full, full, request.providerBinding);
     options.onInputProjection?.(fingerprint);
@@ -515,7 +528,8 @@ export class OpenAIResponsesProvider implements ModelProvider {
         options.onRequestBodyBudget?.(budget);
         assertRequestBodyBudget(budget);
         if (options.onInputProjection) {
-          const full = toResponsesCreateParams(resolvedRequest, { disableProviderState: true, chatGpt: Boolean(this.#config.chatGpt), baseURL: this.#client.baseURL,
+          const full = toResponsesCreateParams(resolvedRequest, { disableProviderState: true,
+            readOnlyTools: projection.readOnlyTools, chatGpt: Boolean(this.#config.chatGpt), baseURL: this.#client.baseURL,
             toolSearchMode: projection.toolSearchMode, compatibilityMode: projection.compatibilityMode, disableWebSearch: projection.disableWebSearch });
           options.onInputProjection(responsesInputFingerprint(full, params, request.providerBinding));
         }
@@ -598,6 +612,13 @@ export class OpenAIResponsesProvider implements ModelProvider {
           if (failure.retryable) { yield failure; return; }
           const parameter = error instanceof OpenAI.APIError ? error.param :
             error instanceof ResponseAttemptFailure ? error.parameter : undefined;
+          if (params.tool_choice === 'none' && rejectedToolChoice(failure, parameter)) {
+            const retry = attempts.recover('omit_read_only_tools', { outputExposed, signal: options.signal });
+            this.#compatibilityDiagnostic(request, options, 'generation', retry ? 'retry' : 'failed', failure);
+            if (!retry) { yield failure; return; }
+            projection = await this.#project(resolvedRequest, options);
+            continue;
+          }
           const missingContinuation = responsesContinuationMissing(failure, params, parameter);
           const rejectedStoredImage = !missingContinuation && !outputExposed && error instanceof OpenAI.APIError &&
             responsesStoredImageRejected(failure, params, parameter) ? this.#storedImageRecovery(resolvedRequest) : undefined;
@@ -695,17 +716,23 @@ export class OpenAIResponsesProvider implements ModelProvider {
     const disableWebSearch = resolvedRequest.requestCapabilities?.webSearch === true &&
       (options.attempts?.hasRecovery('negotiate_web_search') === true ||
        this.#readCapability(resolvedRequest.model, WEB_SEARCH_CAPABILITY) === 'unsupported');
+    const projectionOptions: ResponseCreateProjectionOptions = {
+      readOnlyTools: options.attempts?.hasRecovery('omit_read_only_tools') ? undefined : options.readOnlyTools,
+      chatGpt: Boolean(this.#config.chatGpt), baseURL: this.#client.baseURL,
+      disableProviderState: !usesProviderState, disableWebSearch, toolSearchMode, compatibilityMode,
+    };
+    let params = toResponsesCreateParams(wireRequest, projectionOptions);
+    if (projectionOptions.readOnlyTools && params.tools?.length) {
+      const budget = requestBodyBudget(params, this.#maxRequestBodyBytes);
+      if (budget.bytes > budget.maxBytes) {
+        projectionOptions.readOnlyTools = undefined;
+        params = toResponsesCreateParams(wireRequest, projectionOptions);
+      }
+    }
     return {
       request: resolvedRequest,
       disableWebSearch,
-      params: toResponsesCreateParams(wireRequest, {
-        chatGpt: Boolean(this.#config.chatGpt),
-        baseURL: this.#client.baseURL,
-        disableProviderState: !usesProviderState,
-        disableWebSearch,
-        toolSearchMode,
-        compatibilityMode,
-      }),
+      params, readOnlyTools: projectionOptions.readOnlyTools,
       usesProviderState,
       toolSearchMode,
       compatibilityMode,

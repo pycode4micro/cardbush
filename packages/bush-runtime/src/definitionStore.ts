@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DefinitionReceipt } from '@cardbush/bush-protocol';
+import { commandNotStarted, withToolFailureFacts } from './toolFailureFacts.js';
 import { cacheFiles, temporaryCacheEntries } from './cacheMaintenance.js';
 
 // A retired ID retains only its high-water mark. Both deletion and re-creation
@@ -86,7 +87,10 @@ export class DefinitionStore<T extends { id: string }> {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('expected_revision must be a nonnegative integer; use 0 to create.');
     return this.serialize(async () => {
       let before = await this.read(definition.id);
-      if ((liveReceipt(before)?.revision ?? 0) !== expectedRevision) throw new Error('Definition changed. Read its current revision before saving.');
+      if ((liveReceipt(before)?.revision ?? 0) !== expectedRevision) throw withToolFailureFacts(
+        Object.assign(new Error('Definition changed. Read its current revision before saving.'), {
+          code: 'definition_revision_conflict', currentRevision: liveReceipt(before)?.revision ?? 0,
+        }), commandNotStarted);
       if (!before && this.options.retainDeletedRevision && this.options.recoverDeletedRevision) {
         const retired = await this.options.recoverDeletedRevision(definition.id);
         if (retired !== undefined) before = { deleted: true, revision: retired };

@@ -1,4 +1,5 @@
 import { hasFixedChildCatalog } from './hostAgentContext.js';
+import { isEventRead } from './teamEvent.js';
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import { collectAssetOutputs } from './assetTools.js';
@@ -71,6 +72,7 @@ export interface ToolExecutionObserver {
 export type ToolExecutionOutcome = { execution?: ToolExecutionFacts; hookMessages?: string[]; hookFeedback?: string; hookStopTurn?: string; rejectToolResult?: boolean } & (
   | {
       kind: "returned";
+      activity?: import('./toolActivity.js').ToolActivity;
       result: unknown;
       resultError?: RuntimeToolError;
       workspaceChanges: WorkspaceChange[];
@@ -191,7 +193,16 @@ export class ToolExecutionCoordinator {
       );
     }
     const registration = this.#registry.resolve(toolCall.name);
-    if (turn?.request.metadata.agentThreadServiceTurn &&
+    if (turn?.request.metadata.teamEventTurn) {
+      const { teamRunId, childToolAllowlist } = turn.request.metadata;
+      if (!teamRunId || !Array.isArray(childToolAllowlist) || !childToolAllowlist.includes(toolCall.name) ||
+        (toolCall.name !== 'team_submit' && !isEventRead(this.#registry, toolCall.name)))
+        return failedResult('tool_not_exposed', 'Tool outside the approved Team event scope.', undefined, {}, 'permission');
+    } else if (turn?.request.metadata.agentThreadServiceTurn && turn.request.metadata.eventChildReadTurn) {
+      const allowed = turn.request.metadata.childToolAllowlist;
+      if (!Array.isArray(allowed) || !allowed.includes(toolCall.name) || !isEventRead(this.#registry, toolCall.name))
+        return failedResult('tool_not_exposed', 'Tool outside the approved event read scope.', undefined, {}, 'permission');
+    } else if (turn?.request.metadata.agentThreadServiceTurn &&
         (registration?.registrationOwner !== 'runtime_mcp' || !registration.mcpHook)) {
       return failedResult('tool_not_exposed', 'This service turn only allows its bound MCP actions.', undefined, {}, 'permission');
     }
@@ -477,6 +488,7 @@ export class ToolExecutionCoordinator {
           isTurnAttachment: this.#isTurnAttachment,
           parentWorkspaceAuthority: this.#parentWorkspaceAuthority,
           invokeTool: async (name, input, nestedOptions) => {
+            if (turn?.request.metadata.teamEventTurn) throw Object.assign(Error('event_tool_not_allowed'), { code: 'tool_not_exposed' });
             name = resolveToolReferenceName(name, turn);
             if (this.#registry.resolve(name)?.nestedCallable === false) throw Object.assign(new Error(`Tool ${name} must be called directly, not nested.`), { code: 'nested_tool_disallowed' });
             if (nestedOrdinal >= 128 || toolCall.id.split(':child:').length > 8) throw Object.assign(new Error('Nested tool call limit exceeded.'), { code: 'nested_tool_limit' });
@@ -633,6 +645,13 @@ export class ToolExecutionCoordinator {
         outcome.rejectToolResult = post.rejectToolResult;
         outcome.hookStopTurn = post.stopTurn ?? nestedHookStopTurn;
       } catch (postError) { outcome.hookMessages = [...hookResult.messages, `Plugin hook failed after tool execution; the tool's completed result remains valid: ${errorMessage(postError)}`]; }
+    }
+    if (registration.activity && !resultError && !outcome.rejectToolResult && outcome.hookFeedback === undefined && !outcome.hookStopTurn) {
+      // Accounting failures must never change a committed tool result.
+      try {
+        const activity = registration.activity(input, stableResult);
+        if (activity) outcome.activity = activity;
+      } catch { /* No verified evidence, no extra credit. */ }
     }
     if (registration.mcpHook && !resultError && !outcome.rejectToolResult && !signal?.aborted) {
       const assets = await collectAssetOutputs(this.#registry,{turn,sessionId:identity.sessionId},stableResult,parsedArguments,identity.turnId+':'+toolCall.id,signal);

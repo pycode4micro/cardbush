@@ -1,4 +1,4 @@
-import { CARDBUSH_AGENT_ID, definitionReferenceMarkdown, PERSONAL_ASSISTANT_SESSION, type RegisteredAgent } from '@cardbush/bush-protocol';
+import { CARDBUSH_AGENT_ID, definitionReferenceMarkdown, PERSONAL_ASSISTANT_SESSION, type AgentDirectoryRecord, type RegisteredAgent } from '@cardbush/bush-protocol';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { agentInvocation } from './subagentContract.js';
 import type { ToolRegistration } from './toolRegistry.js';
@@ -31,6 +31,14 @@ const registration: RegisteredAgent = {
 // Built-in rows of RegisteredAgentStore, never written to the user's editable employee directory.
 const presets = [{ registration, revision: 4, server, direct, unavailableCode: 'cardbush_agent_unavailable' }];
 export const registeredAgentPreset = (id: unknown) => presets.find(preset => preset.registration.id === id);
+/** Informational in discovery. Re-evaluate the live definition for every grant and delivery. */
+export function teamEventEligible(role: AgentDirectoryRecord['definition']) {
+  return role.enabled && !('plugin_id' in role) && !role.remote && !registeredAgentPreset(role.id) && role.hooks?.length === 0;
+}
+export function teamEventStatus(request: AgentRequest, role: AgentDirectoryRecord['definition']) {
+  return request.sessionId === PERSONAL_ASSISTANT_SESSION && isLocalRequest(request)
+    ? { team_event_eligible: teamEventEligible(role) } : {};
+}
 export const presetForProfile = (profile?: string) => presets.find(preset => profile === `registered:${preset.registration.id}`);
 export function assertPresetDispatch(request: AgentRequest, preset: ReturnType<typeof registeredAgentPreset>) {
   if (preset && !canDelegateLocalService(request)) throw Object.assign(
@@ -44,10 +52,11 @@ export function boundPreset(request?: AgentRequest) {
 }
 export function presetOptions(request: AgentRequest, requireDispatchTool = true) {
   if (!canDelegateLocalService(request) || requireDispatchTool && !request.tools.some(tool => tool.name === 'subagent')) return [];
-  return presets.map(({ registration: { id, name, description }, server }) => ({
-    id, name, description, server, mode: 'clean' as const, invocation: agentInvocation('agent_id', id),
-    reference: definitionReferenceMarkdown('agent', { id, name }),
-  }));
+  return presets.map(({ registration, server }) => {
+    const { id, name, description } = registration;
+    return { id, name, description, server, ...teamEventStatus(request, registration), mode: 'clean' as const, invocation: agentInvocation('agent_id', id),
+      reference: definitionReferenceMarkdown('agent', { id, name }) };
+  });
 }
 
 type Tool = Pick<ToolRegistration<unknown>, 'definition' | 'mcpHook' | 'registrationOwner'>;

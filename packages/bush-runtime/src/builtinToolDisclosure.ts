@@ -1,3 +1,4 @@
+import { schemaActivity } from './toolActivity.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { toolDefinitionSchema, type ModelMessage, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
@@ -12,10 +13,19 @@ const protocol = TOOL_SCHEMA_PROTOCOL;
 const revision = (definition: ToolDefinition) => createHash('sha256').update(JSON.stringify(definition)).digest('hex');
 const schemaKey = (name: string, action?: string) => action === undefined ? name : JSON.stringify([name, action]);
 
+function scopedDefinition(registry: ToolRegistry, definition: ToolDefinition, sessionId: string) {
+  return registry.resolve(definition.name)?.disclosureActions?.forSession?.(definition, sessionId) ?? definition;
+}
+
+function receiptDefinition(registry: ToolRegistry, definition: ToolDefinition) {
+  return registry.resolve(definition.name)?.disclosureActions?.projectReceipt?.(definition) ?? definition;
+}
+
 function disclosedDefinition(registry: ToolRegistry, definition: ToolDefinition, requestedAction?: string) {
   const actions = registry.resolve(definition.name)?.disclosureActions;
   const action = requestedAction ?? actions?.defaultAction;
-  if (action === undefined) return { definition, revision: revision(definition) };
+  if (action === undefined) return { definition, revision: revision(definition),
+    ...(actions && { availableActions: Object.keys(actions.project) }) };
   const project = actions && Object.hasOwn(actions.project, action) ? actions.project[action] : undefined;
   if (!project) throw Object.assign(new Error('The requested tool action has no separate schema.'), {
     code: 'tool_schema_action_unknown', details: { toolName: definition.name, action, availableActions: Object.keys(actions?.project ?? {}) },
@@ -49,13 +59,19 @@ export function synchronizeBuiltinSchemas(registry: ToolRegistry, request: Model
       const receipt = candidate as { name?: string; revision?: string; source?: string; toolAction?: string };
       if (receipt.source !== 'native') continue;
       const parsed = toolDefinitionSchema.safeParse(receipt);
-      const definition = registry.resolve(receipt.name ?? '')?.definition;
-      if (!definition || !request.tools.some(tool => tool.name === definition.name) || !parsed.success) continue;
+      const native = registry.resolve(receipt.name ?? '')?.definition;
+      if (!native || !request.tools.some(tool => tool.name === native.name) || !parsed.success) continue;
       try {
+        const definition = scopedDefinition(registry, native, request.sessionId);
         // Receipts written before action-specific disclosure used the canonical definition.
         const expected = receipt.toolAction === undefined ? { definition, revision: revision(definition) }
           : disclosedDefinition(registry, definition, receipt.toolAction);
-        if (receipt.revision === expected.revision && JSON.stringify(parsed.data) === JSON.stringify(expected.definition))
+        if (receipt.revision !== expected.revision) continue;
+        const received = JSON.stringify(parsed.data);
+        // Both representations must be generated from the live scoped definition.
+        // Never resolve a reference supplied by the model or a plugin.
+        if (received === JSON.stringify(expected.definition) ||
+            received === JSON.stringify(receiptDefinition(registry, expected.definition)))
           loaded[schemaKey(definition.name, receipt.toolAction)] = receipt.revision;
       } catch { /* A removed action no longer satisfies the prerequisite. */ }
     }
@@ -125,38 +141,50 @@ function callableDefinition(registry: ToolRegistry, request: ModelRequest | unde
 }
 
 export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
+  const reference = z.object({
+    name: z.string().min(1), action: z.string().min(1).max(100).optional(),
+  }).strict();
   const schema = z.object({
-    name: z.string().min(1).optional(),
-    names: z.array(z.string().min(1)).min(1).max(TOOL_SCHEMA_BATCH_LIMIT).optional(),
-    action: z.string().min(1).max(100).optional(),
-  }).strict().refine(value => (value.name !== undefined) !== (value.names !== undefined), 'Provide name or names, not both.')
+    name: reference.shape.name.optional(), action: reference.shape.action,
+    names: z.array(reference.shape.name).min(1).max(TOOL_SCHEMA_BATCH_LIMIT).optional(),
+    requests: z.array(reference).min(1).max(TOOL_SCHEMA_BATCH_LIMIT).optional()
+      .describe('Batch of exact tool names with an optional action per item. Multiple actions of the same tool are independent.'),
+  }).strict().refine(value => [value.name, value.names, value.requests].filter(item => item !== undefined).length === 1,
+    'Provide exactly one of name, names, or requests.')
     .refine(value => !value.action || value.name !== undefined, 'An action requires one tool name.');
   registry.register({
     directInvocation: true,
-    definition: { name: 'get_tool_schema', description: 'Load complete current tool definitions: name for one exact native/MCP name, or names for up to 16. For one tool, action selects an operation when availableActions is present. Read the returned schema before calling call_tool({name, arguments}); direct controls use their returned invocation. Use search_plugins only to discover names. Batch errors are per name; oversized schemas require a complete archive read. Loading executes no target and grants no permissions.', inputSchema: z.toJSONSchema(schema, { io: 'input' }) },
+    definition: { name: 'get_tool_schema', description: 'Load current native/MCP definitions by name and optional action. Batch up to 16 with requests:[{name,action?}] or names:[name]. Each operation has its own schema and errors. Read the returned schema before calling call_tool({name, arguments}); direct controls use their returned invocation. Oversized schemas require a complete archive read. Loading executes no target and grants no permissions.', inputSchema: z.toJSONSchema(schema, { io: 'input' }) },
     manifest: { effect_kind: 'observation', operation: 'tools.schema', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
     parallelSafe: true, decodeInput: value => schema.parse(value),
+    activity: schemaActivity,
     execute: context => {
       const matches = [], errors = [];
       let hostCapabilities;
-      for (const reference of new Set(context.input.names ?? [context.input.name!])) {
+      const { name: single, names, requests, action: singleAction } = context.input;
+      const targets = requests ?? names?.map(name => ({ name, action: undefined })) ?? [{ name: single!, action: singleAction }];
+      const seen = new Set<string>();
+      for (const { name: reference, action } of targets) {
+        const key = JSON.stringify([reference, action]);
+        if (seen.has(key)) continue;
+        seen.add(key);
         let name: string | undefined;
         try {
           name = resolveToolReferenceName(reference, context.turn);
-          const definition = callableDefinition(registry, context.turn?.request, name, true);
-          if (registry.resolve(definition.name)?.mcpHook && context.input.action === undefined) {
+          const definition = scopedDefinition(registry, callableDefinition(registry, context.turn?.request, name, true), context.sessionId);
+          if (registry.resolve(definition.name)?.mcpHook && action === undefined) {
             const loaded = loadMcpToolSchema(registry, context.turn!.request, definition.name);
             if (loaded.hostCapabilities) hostCapabilities = loaded.hostCapabilities;
             matches.push({ ...loaded.matches[0]!, invocation: loaded.invocation });
           } else {
-            const { definition: presented, ...facts } = disclosedDefinition(registry, definition, context.input.action);
-            matches.push({ ...presented, ...facts, source: 'native', invocation: nativeToolInvocation(registry, definition.name, context.turn?.request) });
+            const { definition: presented, ...facts } = disclosedDefinition(registry, definition, action);
+            matches.push({ ...receiptDefinition(registry, presented), ...facts, source: 'native', invocation: nativeToolInvocation(registry, definition.name, context.turn?.request) });
           }
         } catch (error) {
-          if (!context.input.names) throw error;
+          if (single !== undefined) throw error;
           const registration = name && registry.resolve(name);
           const agent = registration && context.turn && presetToolRoute(context.turn.request, registration);
-          errors.push({ name: reference, error: error instanceof Error ? error.message : String(error), ...(agent ? { agent } : {}) });
+          errors.push({ name: reference, ...(action && { action }), error: error instanceof Error ? error.message : String(error), ...(agent ? { agent } : {}) });
         }
       }
       return { protocol, sessionId: context.sessionId, action: 'load', matches,
@@ -185,6 +213,7 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
       synchronizeMcpDiscovery(registry, context.turn!.request, context.turn!.contextMessages);
       if (registry.resolve(name)?.mcpHook) mcpInvocationTarget(registry, context.turn, name);
       else {
+        definition = scopedDefinition(registry, definition, context.sessionId);
         const loaded = context.turn!.request.metadata.builtinToolSchemas as Record<string, string>;
         const action = registry.resolve(name)?.disclosureActions && typeof context.input.arguments.action === 'string'
           ? context.input.arguments.action : undefined;

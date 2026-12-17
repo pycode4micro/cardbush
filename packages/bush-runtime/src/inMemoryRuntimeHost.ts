@@ -30,6 +30,7 @@ import { withToolDisplayTitle } from './toolDisplay.js';
 import { REALTIME_AGENT_TOOL_COMMAND, realtimeAgentToolRequestSchema } from '@cardbush/bush-protocol';
 import { AGENT_THREAD_SERVICE_COMMAND } from '@cardbush/bush-protocol';
 import { RuntimeShutdown } from './runtimeShutdown.js';
+import { eventTools } from './teamEvent.js';
 import { AgentThreadService, type McpThreadEndpoint } from './agentThreadService.js';
 import { REALTIME_CONTEXT_COMPACTION_COMMAND, realtimeContextRequestSchema } from '@cardbush/bush-protocol';
 import { compactRealtimeContext } from './realtimeContextCompaction.js';
@@ -198,6 +199,7 @@ import { pluginCommandDeniesTool, registerPluginCommandTools, parsePluginCommand
 import { buildChildTurnRequest, resolveChildTurn } from './childTurn.js';
 import { pluginAgentTools, resolvePluginForkRole, PLUGIN_AGENT_DEFAULT_MAX_TURNS, PLUGIN_INVOCATION_MAX_DEPTH } from './pluginExtensions.js';
 import { registerMcpDiscovery, modelToolDefinitions, clearMcpDiscovery, synchronizeMcpDiscovery, synchronizeMcpCatalog, mcpEntryPoints, builtinEntryPoints } from './mcpToolDiscovery.js';
+import { configurePluginSearch } from './pluginSearch.js';
 import { createToolNameScope, type ToolNameScope } from './toolReferenceNames.js';
 import { registerBuiltinToolDisclosure } from './builtinToolDisclosure.js';
 import { toolDefinitionUsage } from './toolDefinitionUsage.js';
@@ -450,6 +452,7 @@ export class InMemoryRuntimeHost {
   readonly #workspaceObservations: WorkspaceObservationStore;
   readonly #onRecoveryError?: (error: Error) => void;
   readonly #activeTurns = new Set<string>();
+  readonly #eventDeliveryTurns = new Set<string>();
   readonly #finalizingTurns = new Set<string>();
   readonly #activeTurnControllers = new Map<string, AbortController>();
   readonly #modelRequests = new ModelRequestInterruption();
@@ -879,10 +882,12 @@ export class InMemoryRuntimeHost {
     });
     this.#agentThreads = new AgentThreadService(options.dataRoot ? join(runtimeDataRoot, 'agent-threads', 'services.json') : undefined, this.#subagentTasks, {
       notifyAssistant: (id, origins, content) => this.#assistant.notifyPluginEvent(id, origins, content),
+      teams: () => this.#teams,
+      reads: (names, parent) => eventTools(this.#toolRegistry, { allowed_tools: names }, parent),
       enqueue: (parent, anchor, task, text, claim, endpoint) => this.#withTurnAdmission(parent.sessionId, () => {
         if (this.#shuttingDown || !subagents || !this.#sessions.hasSession(parent.sessionId)) throw Error('thread_service_unavailable');
         if (endpoint) {
-          const tools = endpoint.actions.map(name => {
+          const tools = endpoint.reads ? eventTools(this.#toolRegistry, { allowed_tools: endpoint.reads }) : endpoint.actions.map(name => {
             const tool = this.#toolRegistry.resolve(name);
             if (!tool?.visibleToChild || tool.registrationOwner !== 'runtime_mcp' || tool.mcpHook?.server !== endpoint.server ||
                 tool.mcpHook.modelVisible === false) throw Error('thread_action_unavailable');
@@ -890,7 +895,7 @@ export class InMemoryRuntimeHost {
           });
           parent = { ...parent, tools };
         }
-        return subagents.enqueueThread(parent, anchor, task, text, claim);
+        return subagents.enqueueThread(parent, anchor, task, text, claim, endpoint?.grantSignal, endpoint?.reads);
       }),
       reconcile: (owner, task) => subagents?.reconcile(owner, task),
     });
@@ -1054,6 +1059,7 @@ export class InMemoryRuntimeHost {
       background: this.#backgroundTools.list(request.sessionId, request.turnId).map(job => ({ id: job.id, name: job.name, status: job.status })),
     }));
     for (const [section, source] of Object.entries(options.environmentSources ?? {})) this.#environment.register(section, source);
+    if (subagents) configurePluginSearch(this.#toolRegistry, { events: request => this.#agentThreads.discoverEvents(request) });
     this.#assistantEvents = new AssistantEvents(join(runtimeDataRoot, 'friends', 'events.json'), {
       services: subagents ? this.#agentThreads : undefined,
       preferredName: readPreferredName,
@@ -1115,7 +1121,7 @@ export class InMemoryRuntimeHost {
       if (event.kind !== 'tool_failed' && event.kind !== 'tool_returned' && event.kind !== 'turn_terminal') return;
       // Observe Assistant-owned work only. Deliveries and their descendants
       // cannot trigger themselves; tool arguments, outputs and paths stay private.
-      if (!this.#assistantEvents.hasRuntimeObservers() ||
+      if (!this.#assistantEvents.hasRuntimeObservers() || this.#eventDeliveryTurns.has(JSON.stringify([event.sessionId, event.turnId])) ||
         (event.sessionId !== PERSONAL_ASSISTANT_SESSION && this.#botRootSession(event.sessionId, false) !== PERSONAL_ASSISTANT_SESSION)) return;
       const observation = event.kind === 'turn_terminal' ? { kind: event.kind, status: event.payload.status }
         : { kind: event.kind, toolName: event.payload.toolName, status: event.kind === 'tool_failed' || event.payload.resultError ? 'failed' : 'completed' };
@@ -4746,7 +4752,14 @@ export class InMemoryRuntimeHost {
   }
 
   async #withPluginChildEnvironment(request: RuntimeSessionTurnRequest, signal: AbortSignal | undefined, run: () => Promise<RuntimeEvent>): Promise<RuntimeEvent> {
-    if (request.metadata.agentThreadServiceTurn === true) return run();
+    if (request.metadata.agentThreadServiceTurn === true) {
+      // A service assignment runs under Assistant ownership. Its own results
+      // must not recursively fire the proactive detector that launched it.
+      const key = JSON.stringify([request.sessionId, request.turnId]);
+      this.#eventDeliveryTurns.add(key);
+      try { return await run(); }
+      finally { this.#eventDeliveryTurns.delete(key); }
+    }
     const employee = request.metadata.registeredAgent as DefinitionReceipt<RegisteredAgent> | undefined;
     if (employee) {
       await activeRegistration(this.#agentSources.agents, employee.definition.id, employee.revision);

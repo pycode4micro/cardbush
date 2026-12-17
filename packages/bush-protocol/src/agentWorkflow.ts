@@ -97,6 +97,8 @@ export const workflowNodeStateSchema = nodeAttemptSchema.extend({
   id, attempts: z.array(nodeAttemptSchema).optional(),
 });
 export const teamRunSchema = z.object({
+  event: z.object({ source: z.string(), eventId: z.string(), route: z.string(),
+    nodeId: id.optional(), reportTo: id.optional(), allowedTools: names }).strict().optional(),
   launchFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   recoveredFromRunId: z.string().min(1).optional(),
   // Display-only replacement. A restart never reads the predecessor's inputs or outputs.

@@ -143,6 +143,7 @@ export function createRuntimeInteractions() {
   async function answerRuntimeInteraction(
     interactionId: string,
     decision: 'allow_once' | 'allow_session' | 'deny' | 'cancel',
+    selectedCapabilities?: readonly string[],
   ): Promise<void> {
     const entry = permissions.get(interactionId);
     if (!entry) throw interactionNotPendingError(
@@ -156,7 +157,7 @@ export function createRuntimeInteractions() {
       decision,
       grantedCapabilityIds:
         decision === 'allow_once' || decision === 'allow_session'
-          ? [...entry.requestedCapabilityIds]
+          ? [...(selectedCapabilities ?? entry.requestedCapabilityIds)]
           : [],
     };
     await entry.answer(answer);

@@ -1,13 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { threadOutcome } from './agentThreadClient.js';
 import type { ModelRequest } from '@cardbush/bush-protocol';
-import { fault, type AgentThreadStore, type ChildBinding, type Service } from './agentThreadStore.js';
+import { receiptGeneration, fault, type AgentThreadStore, type ChildBinding, type Service } from './agentThreadStore.js';
 import type { SubagentTaskStore } from './subagentTaskStore.js';
 import { KeyedSerialQueue } from './keyedSerialQueue.js';
 
 export interface ThreadRuntime {
   enqueue(parent: ModelRequest, anchor: string, taskId: string, text: string, claim: () => void,
-    actions?: { server: string; actions: string[] }): Promise<unknown>;
+    actions?: { server: string; actions: string[]; reads?: string[]; grantSignal?: AbortSignal }): Promise<unknown>;
   reconcile(parentId: string, taskId?: string): void;
 }
 
@@ -32,10 +32,10 @@ export class AgentThreadTurns {
   }
 
   enqueue(service: Service, thread: ChildBinding, taskId: string, text: string,
-    endpoint?: { server: string; actions: string[]; signal: AbortSignal }) {
+    endpoint?: { server: string; actions: string[]; reads?: string[]; signal: AbortSignal; grantSignal?: AbortSignal }) {
     const previous = this.admissions.get(taskId);
     if (previous && !previous.signal?.aborted) return;
-    const parent = service.parent!;
+    const parent = thread.parent ?? service.parent!;
     const key = JSON.stringify([parent.sessionId, thread.contextId]);
     const validate = () => {
       this.lifetime.signal.throwIfAborted();
@@ -44,7 +44,7 @@ export class AgentThreadTurns {
       if (!current?.parent || current.revoked || current.authHash !== service.authHash || current.generation !== service.generation ||
           current.parent.sessionId !== parent.sessionId || !current.threads.some(binding =>
             'taskId' in binding && binding.threadId === thread.threadId && binding.taskId === thread.taskId &&
-            binding.contextId === thread.contextId)) throw fault('thread_service_unavailable');
+            binding.contextId === thread.contextId && binding.generation === thread.generation && binding.state !== 'expired')) throw fault('thread_service_unavailable');
     };
     const work = this.queues.run(key, async () => {
       validate();
@@ -71,7 +71,7 @@ export class AgentThreadTurns {
   async observe(service: Service, thread: ChildBinding, messageId: string,
     signal: AbortSignal = this.lifetime.signal, wait?: { after?: number; waitMs: number } | 'terminal') {
     const owner = service.parent!.sessionId;
-    const receipt = this.store.receipt(service.id, thread.threadId, messageId, service.generation);
+    const receipt = this.store.receipt(service.id, thread.threadId, messageId, receiptGeneration(service, thread));
     if (!receipt) throw fault('thread_message_not_found');
     const { taskId } = receipt;
     const admission = this.admissions.get(taskId)?.work;
@@ -112,7 +112,7 @@ export class AgentThreadTurns {
     if (waited) {
       // Revalidate only after crossing an asynchronous boundary.
       const current = this.store.current(service.id);
-      const refreshed = this.store.receipt(service.id, thread.threadId, messageId, service.generation);
+      const refreshed = this.store.receipt(service.id, thread.threadId, messageId, receiptGeneration(service, thread));
       if (!current?.parent || current.revoked || !refreshed) throw fault('thread_service_unavailable');
       latest = refreshed;
       task = read();

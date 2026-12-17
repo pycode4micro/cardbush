@@ -14,6 +14,7 @@ export function responsesInputFingerprint(
   const parameters = {
     model: full.model, providerBinding: binding,
     tools: full.tools, reasoning: full.reasoning,
+    ...(sent.tool_choice !== undefined && { tool_choice: sent.tool_choice }),
     temperature: full.temperature, top_p: full.top_p, max_output_tokens: full.max_output_tokens,
   };
   const images = imageInputFingerprint(full.input);

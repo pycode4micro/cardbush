@@ -1,8 +1,9 @@
+import { catalogActivity, definitionActivity } from './toolActivity.js';
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { basename, join } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { fileCacheEntry, type CacheEntry } from './cacheMaintenance.js';
 import { isPluginAgentId, assistantOriginMessageIdsSchema, creationCanvasSchema, definitionReferenceMarkdown, teamWorkflowSchema, teamRunSchema, type ModelRequest, type TeamWorkflow, type TeamRun } from '@cardbush/bush-protocol';
 import { DefinitionStore } from './definitionStore.js';
@@ -17,12 +18,15 @@ import { teamResultNodeIds, teamResultReference, teamRunResult } from './teamRes
 import { withTaskDelivery, type TaskResultDelivery } from './taskResultDelivery.js';
 import type { RuntimeTaskHandle } from './taskTools.js';
 import { presentTool } from './toolPresentation.js';
-import { actionFieldSchema, validateActionFields } from './toolActionRules.js';
+import { actionFieldSchema, discloseActionFields, validateActionFields } from './toolActionRules.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { teamSubmissionSchema, childExecutionFactsSchema, hasUnsettledTeamNodes, teamRerunScope, type RemoteSubagentResult } from '@cardbush/bush-protocol';
 import { teamDeliveryStatus } from './teamResults.js';
 import { decodeRecoveryMode, initialTeamNodes, recoveryModeField, rejectTeamLaunch, submittedTeamNode } from './taskRecovery.js';
 import { remoteTeamBinding, type teamResultResolver } from './remoteChildResult.js';
+import { eventContext, eventFault, eventHash, eventReadWorkspace, eventRunId, eventTools, eventWorkflow, teamEventReceipt, type EventOccurrence } from './teamEvent.js';
+import { teamEventEligible } from './registeredAgentPresets.js';
+import type { TeamEventGrant, TeamEventTarget } from '@cardbush/bush-protocol';
 
 const teamActions = {
   list: { required: [], optional: ['section', 'query', 'offset', 'limit'] }, get: { required: ['team_id'] },
@@ -54,6 +58,7 @@ function launchId(context: Context) {
 
 /** Team owns graph state and scheduling. Every node uses the normal subagent dispatcher. */
 export class TeamWorkflowManager {
+  private registry?: ToolRegistry;
   readonly definitions: DefinitionStore<TeamWorkflow>;
   private readonly runs: DefinitionStore<TeamRun>;
   private readonly active = new Map<string, { parentSessionId: string; controller: AbortController; promise: Promise<TeamRun> }>();
@@ -103,6 +108,7 @@ export class TeamWorkflowManager {
     return (await this.runs.list()).some(({ definition }) => definition.workflow.nodes.some(node => node.agent_id === id));
   }
   register(registry: ToolRegistry) {
+    this.registry = registry;
     registry.register<TeamInput>({
       definition: { name: 'team', description: renderPromptTemplate('team-tool-description'),
         inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
@@ -118,6 +124,9 @@ export class TeamWorkflowManager {
           canvas_path: { type: 'string', description: 'Optional canvas manifest for new executions. Each node receives the path and its assigned region IDs, then inspects current layout/content through design. Assign regions before running; parent integrates unassigned results.' },
           section: { type: 'string', enum: ['teams', 'runs'], default: 'teams', description: 'list only.' }, ...catalogPageProperties,
         } } },
+      disclosureActions: discloseActionFields(teamActions),
+      activity: (input, value) => input.action === 'save' ? definitionActivity(value, 'team_id')
+        : input.action === 'list' || input.action === 'get' ? catalogActivity(input, value) : undefined,
       projectModelDefinition: (definition, scope) => {
         if (!scope.canRecall) return definition;
         const actions = ['list', 'get', 'run', 'resume', 'rerun', 'diagnostics'] as const;
@@ -125,7 +134,7 @@ export class TeamWorkflowManager {
         return presentTool(definition, {
           fields: ['action', ...new Set(Object.values(rules).flatMap(rule => [...rule.required, ...('optional' in rule ? rule.optional : [])]))],
           properties: { action: actionFieldSchema(rules) },
-          description: `${renderPromptTemplate('team-tool-description')} For editing definitions, load get_tool_schema(name="team"), then use call_tool with its full arguments.`,
+          description: `${renderPromptTemplate('team-tool-description')} Definition actions: save or delete. get_tool_schema accepts requests for team/save and subagent/save together. Each action uses its own call_tool arguments.`,
         });
       },
       manifest: { effect_kind: 'delegation', operation: 'agent.team', risk: 'low', owner: 'runtime', dispatch_scope: 'parent_session', mutating: true },
@@ -220,6 +229,72 @@ export class TeamWorkflowManager {
     if (value.action === 'delete') { await this.definitions.remove(value.team_id!, value.expected_revision!); return { deleted: true }; }
     throw new Error('Starting or resuming a Team requires an Agent turn with model and permission context.');
   }
+  private async eventPlan(destination: TeamEventTarget, parent?: ModelRequest, approvedRevision?: number, approvedRoot?: string) {
+    const team = await this.definitions.get(destination.team_id);
+    if (!team || !this.registry) throw eventFault('event_team_unavailable');
+    // Check the definition's lifetime as well as the selected subgraph. A
+    // deleted and recreated Team cannot regain an old member's authorization.
+    const scoped = destination.target === 'team_member' && approvedRevision !== undefined;
+    if (scoped && team.revision !== approvedRevision &&
+        (await this.definitions.get(destination.team_id, approvedRevision))?.revision !== team.revision)
+      throw eventFault('event_target_changed');
+    const workflow = eventWorkflow(team.definition, destination);
+    const tools = eventTools(this.registry, destination, parent);
+    const agents = await this.resolveAgents(workflow);
+    if (agents.some(agent => !teamEventEligible(agent.definition))) throw eventFault('event_local_agent_required');
+    const readWorkspaceDir = tools.length ? (parent ? await eventReadWorkspace(parent) : approvedRoot) : undefined;
+    const identity = [scoped ? approvedRevision : team.revision, workflow, agents, tools];
+    // Preserve the identity of existing grants without granting them new filesystem access.
+    const grant: TeamEventGrant = { destination, revision: team.revision,
+      ...(readWorkspaceDir && { readWorkspaceDir }),
+      fingerprint: eventHash(readWorkspaceDir ? [...identity, readWorkspaceDir] : identity) };
+    return { grant, workflow, agents };
+  }
+
+  async bindEvent(destination: TeamEventTarget, parent: ModelRequest) {
+    if (parent.metadata.toolExecutionPolicy === 'none' ||
+        (Array.isArray(parent.metadata.disabledTools) && parent.metadata.disabledTools.some(t => ['team', 'team_submit', 'subagent'].includes(t))) ||
+        !parent.tools.some(tool => tool.name === 'subagent')) throw eventFault('event_team_unavailable');
+    return (await this.eventPlan(destination, parent)).grant;
+  }
+
+  async verifyEventGrant(grant: TeamEventGrant) {
+    const plan = await this.eventPlan(grant.destination, undefined, grant.revision, grant.readWorkspaceDir);
+    if (this.closed || plan.grant.fingerprint !== grant.fingerprint) throw eventFault('event_target_changed');
+    if (grant.readWorkspaceDir && await realpath(grant.readWorkspaceDir).catch(() => undefined) !== grant.readWorkspaceDir)
+      throw eventFault('event_target_changed');
+    return plan;
+  }
+
+  /** The existing Team journal is also the durable execution receipt. Replays
+   * join the same launch, including after an external acknowledgment is lost. */
+  async runEvent(parent: ModelRequest, grant: TeamEventGrant, event: EventOccurrence, signal: AbortSignal) {
+    const id = eventRunId(event.id);
+    const launchFingerprint = eventHash([grant, event]);
+    return this.transition([id], async () => {
+      signal.throwIfAborted();
+      const previous = await this.runs.get(id);
+      if (previous) {
+        if (previous.definition.launchFingerprint !== launchFingerprint || previous.definition.parentSessionId !== parent.sessionId)
+          throw eventFault('thread_message_conflict');
+        return this.active.get(id)?.promise ?? this.readRun(id, parent.sessionId);
+      }
+      const { destination } = grant;
+      const plan = await this.verifyEventGrant(grant);
+      const context = eventContext(this.registry!, parent, grant, event, signal);
+      const now = new Date().toISOString();
+      const run: TeamRun = { id, launchFingerprint, teamId: destination.team_id, teamRevision: plan.grant.revision,
+        parentSessionId: parent.sessionId, parentTurnId: context.turnId, status: 'running',
+        input: event.text, createdAt: now, updatedAt: now, error: '',
+        event: { source: event.source, eventId: event.eventId, route: event.route, allowedTools: destination.allowed_tools ?? [],
+          ...(destination.target === 'team_member' && { nodeId: destination.node_id,
+            ...(destination.report_to && { reportTo: destination.report_to }) }) },
+        workflow: plan.workflow, agents: plan.agents, nodes: initialTeamNodes(plan.workflow) };
+      await this.launch(run, context);
+      return this.active.get(id)?.promise ?? this.readRun(id, parent.sessionId);
+    });
+  }
+
   private async resolveAgents(workflow: TeamWorkflow) {
     const ids = [...new Set(workflow.nodes.map(node => node.agent_id))];
     // Resolve all plugin members against one live snapshot, only for workflows using them.
@@ -227,7 +302,7 @@ export class TeamWorkflowManager {
     const plugins = pluginAgentEntries(Array.isArray(loaded) ? loaded : loaded?.agents ?? []);
     return Promise.all(ids.map(async id => {
       const record = isPluginAgentId(id) ? plugins.find(item => item.definition.id === id) : await this.agents.get(id);
-      if (!record?.definition.enabled) throw new Error('Every workflow node must reference an enabled registered Agent.');
+      if (!record?.definition.enabled) throw Object.assign(new Error('Every workflow node must reference an enabled registered Agent.'), { code: 'registered_agent_unavailable' });
       return record;
     }));
   }
@@ -362,7 +437,9 @@ export class TeamWorkflowManager {
     if (input.action === 'list') {
       if (input.section === 'runs') {
         const { items, ...page } = catalogPage((await this.listRuns(context.sessionId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-          .map(({ id, teamId, status, createdAt, error, recoveredFromRunId }) => ({ run_id: id, ...(recoveredFromRunId && { recovered_from_run_id: recoveredFromRunId }), team_id: teamId, status, createdAt, error: briefText(error) })), input);
+          .map(run => ({ run_id: run.id, ...(run.recoveredFromRunId && { recovered_from_run_id: run.recoveredFromRunId }),
+            team_id: run.teamId, status: run.status, createdAt: run.createdAt, error: briefText(run.error),
+            ...(run.event && { event: teamEventReceipt(run) }) })), input);
         return { runs: items, ...page };
       }
       const needle = input.query?.toLowerCase();
@@ -383,7 +460,7 @@ export class TeamWorkflowManager {
     if (input.action === 'diagnostics') {
       const run = await this.readRun(input.run_id!, context.sessionId);
       if (input.node_ids?.some(id => !run.nodes.some(node => node.id === id))) throw Error('Unknown Team node ID.');
-      return { run_id: run.id, ...(run.recoveredFromRunId && { recovered_from_run_id: run.recoveredFromRunId }), execution_status: run.status, delivery_status: teamDeliveryStatus(run),
+      return { run_id: run.id, ...(run.event && { event: teamEventReceipt(run) }), ...(run.recoveredFromRunId && { recovered_from_run_id: run.recoveredFromRunId }), execution_status: run.status, delivery_status: teamDeliveryStatus(run),
         nodes: await Promise.all(run.nodes.filter(node => !input.node_ids || input.node_ids.includes(node.id)).map(async node => {
           const conversation = !node.diagnostics && node.taskId && this.options.readConversation
             ? await this.options.readConversation(context, node.taskId).catch(() => undefined) as { turnId?: string; execution?: Array<{ turnId: string }> } | undefined : undefined;
@@ -402,6 +479,7 @@ export class TeamWorkflowManager {
     if (input.action === 'run' || fresh) {
       if (this.closed || !context.turn) throw new Error('Team execution is unavailable.');
       const original = fresh ? await this.readRun(input.run_id!, context.sessionId) : undefined;
+      if (original?.event) throw eventFault('event_run_requires_authorization');
       const origins = assistantDelegationOrigins(context.turn.request, input.origin_message_ids,
         context.turn.request.metadata.assistantReportId ? original?.originMessageIds : undefined);
       const id = launchId(context);
@@ -432,6 +510,7 @@ export class TeamWorkflowManager {
         ...(source && { recovered_from_run_id: source.id, reused_node_ids: input.reuse_node_ids ?? [] }) };
     }
     const run = await this.readRun(input.run_id!, context.sessionId);
+    if (run.event) throw eventFault('event_run_requires_authorization');
     if (this.closed || !context.turn) throw new Error('Team execution is unavailable.');
     const origins = assistantDelegationOrigins(context.turn.request, undefined, run.originMessageIds);
     if (this.active.has(run.id)) {
@@ -468,7 +547,7 @@ export class TeamWorkflowManager {
     // A frozen caller policy and a private cancellation owner; never retain its mutable conversation.
     const request = structuredClone(context.turn!.request);
     request.messages = [];
-    const owner = this.options.eventWorkSignal?.(request);
+    const owner = run.event ? context.signal : this.options.eventWorkSignal?.(request);
     const signal = owner ? AbortSignal.any([controller.signal, owner]) : controller.signal;
     signal.throwIfAborted();
     const scoped: Context = { ...context, signal, turn: { request, contextMessages: [], signal } };
@@ -484,7 +563,7 @@ export class TeamWorkflowManager {
       return structuredClone(run);
     }).finally(() => this.active.delete(run.id));
     this.active.set(run.id, { parentSessionId: run.parentSessionId, controller, promise });
-    this.options.onResult?.(structuredClone(run), promise);
+    if (!run.event) this.options.onResult?.(structuredClone(run), promise);
     void promise.catch(() => {});
     return initialized;
   }
@@ -499,7 +578,19 @@ export class TeamWorkflowManager {
         if (run.nodes.some(node => node.status === 'failed' && (!selectedNodes || selectedNodes.has(node.id)))) break;
         const ready = run.workflow.nodes.filter(node => (!selectedNodes || selectedNodes.has(node.id)) && run.nodes.find(state => state.id === node.id)!.status === 'pending' &&
           node.depends_on.every(id => { const source = run.nodes.find(state => state.id === id)!; return submittedTeamNode(source); }));
-        for (const node of ready.slice(0, run.workflow.max_parallel - pending.size)) start(node.id);
+        const batch = ready.slice(0, run.workflow.max_parallel - pending.size);
+        if (run.event && batch.length) {
+          const { nodeId, reportTo, allowedTools } = run.event;
+          const destination: TeamEventTarget = nodeId
+            ? { target: 'team_member', team_id: run.teamId, node_id: nodeId, report_to: reportTo, allowed_tools: allowedTools }
+            : { target: 'team', team_id: run.teamId, allowed_tools: allowedTools };
+          const current = await this.eventPlan(destination, undefined, run.teamRevision);
+          if ((!nodeId && current.grant.revision !== run.teamRevision) ||
+              eventHash([current.workflow, current.agents]) !== eventHash([run.workflow, run.agents]))
+            throw eventFault('event_target_changed');
+        }
+        signal.throwIfAborted();
+        for (const node of batch) start(node.id);
         if (!pending.size) break;
         await Promise.race(pending.values());
       }
@@ -544,7 +635,8 @@ export class TeamWorkflowManager {
       // certify worker termination or allow a new attempt to overlap it.
       const result = await this.dispatch({ ...context, input, signal } as ToolHandlerContext<SubagentInput>, {
         waitForResult: true, taskId, agent,
-        team: { id: run.teamId, runId: run.id, nodeId: id, originMessageIds: run.originMessageIds },
+        team: { id: run.teamId, runId: run.id, nodeId: id, originMessageIds: run.originMessageIds,
+          ...(run.event && { eventTools: run.event.allowedTools }) },
         onStarted: async identity => { signal.throwIfAborted(); if (state.attemptId !== attemptId) throw Error('Team attempt is no longer active.'); state.taskId = identity.taskId; state.sessionId = identity.sessionId; await this.persist(run); },
       }) as { status: 'completed' | 'failed' | 'stopped' | 'unavailable'; childSessionId?: string; finalResponse?: string; errorMessage?: string; submission?: unknown; diagnostics?: unknown };
       state.status = result.status; if (result.childSessionId) state.sessionId = result.childSessionId;

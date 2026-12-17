@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AssistantConversation } from '../dist/assistantConversation.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
+import { InMemoryRuntimeEventLog } from '../dist/runtimeEventLog.js';
+import { OpenAIResponsesProvider } from '../../bush-provider-openai/dist/responses.js';
 import { uiText } from '@cardbush/platform/i18n';
 import { assistantProfileSchema, PERSONAL_ASSISTANT_SESSION as id } from '@cardbush/bush-protocol';
 
@@ -183,11 +185,17 @@ for (const running of [false, true]) test(`tool budget closes with a read-only r
 });
 
 test('an invalid closeout leaves a retryable report without executing its calls or replaying prior receipts', async t => {
-  let calls = 0;
-  const f = fixture(t, { async *stream(request) {
+  let calls = 0, catalog;
+  const f = fixture(t, { async *stream(request, options) {
     const round = ++calls;
+    if (round === 1) catalog = structuredClone(request.tools);
+    if (round !== 11) assert.equal(options.readOnlyTools, undefined);
     if (round <= 11) {
-      if (round === 11) assert.deepEqual(request.tools, []);
+      if (round === 11) {
+        assert.deepEqual(request.tools, []);
+        assert.ok(catalog.length);
+        assert.deepEqual(options.readOnlyTools, catalog);
+      }
       yield event(request, 0, 'tool_call_delta', { index: 0, toolCallId: `call-${round}`, nameDelta: 'subagent', argumentsDelta: '{"prompt":"Inspect files"}' });
       yield event(request, 1, 'response_completed', { finishReason: 'tool_calls' });
       return;
@@ -213,6 +221,46 @@ test('an invalid closeout leaves a retryable report without executing its calls 
   assert.equal(f.read().error, '');
   assert.deepEqual(f.journal.read(id).map(entry => entry.content), ['Inspect the files', 'Recovered from the saved receipts.']);
 });
+
+for (const [endpoint, expected] of [
+  ['https://ark.cn-beijing.volces.com/api/v3', 'functions'],
+  ['https://api.openai.com/v1', 'disabled'],
+  ['https://unknown.invalid/v1', 'empty'],
+]) for (const unexpectedCall of [false, true]) {
+  test(`Assistant closeout with ${expected} catalog and ${unexpectedCall ? 'an unexpected call' : 'a final answer'}`, async t => {
+    const bodies = [];
+    const provider = new OpenAIResponsesProvider({ apiKey: 'fixture', baseURL: endpoint, fetch: async (_, init) => {
+      const round = bodies.push(JSON.parse(init.body));
+      const output = unexpectedCall || round <= 10
+        ? [{ type: 'function_call', id: 'fc-' + round, call_id: 'call-' + round, name: 'subagent',
+          arguments: JSON.stringify({ prompt: 'Inspect files' }) }]
+        : [{ type: 'message', id: 'answer', role: 'assistant', status: 'completed',
+          content: [{ type: 'output_text', text: 'Done.', annotations: [] }] }];
+      const response = { id: 'response-' + round, model: 'fixture', created_at: 1, status: 'completed', store: false,
+        output, tools: [], usage: { input_tokens: 100, output_tokens: 10, input_tokens_details: { cached_tokens: 80 } } };
+      return new Response('data: ' + JSON.stringify({ type: 'response.completed', response }) + '\n\n',
+        { headers: { 'content-type': 'text/event-stream' } });
+    } });
+    const f = fixture(t, provider, undefined, { eventLog: new InMemoryRuntimeEventLog() });
+    f.send();
+    await until(() => !f.read().busy);
+    assert.equal(bodies.length, 11, f.read().error);
+    assert.equal(f.delegated.length, 10);
+    const final = bodies.at(-1);
+    if (expected === 'empty') assert.equal(final.tools, undefined);
+    else {
+      assert.ok(final.tools.length);
+      assert.deepEqual(final.tools, bodies.at(-2).tools.filter(tool => tool.type === 'function'));
+    }
+    assert.equal(final.tool_choice, expected === 'disabled' ? 'none' : undefined);
+    assert.equal(f.read().canRetry, unexpectedCall);
+    const recent = f.journal.readCacheChain(id).recent;
+    assert.equal(recent.length, 11);
+    assert.equal(recent.at(-1).closeout, true);
+    assert.equal(recent.at(-1).prefix, 'preserved');
+    assert.equal(recent.at(-1).cachedInputTokens, 80);
+  });
+}
 
 test('an unfinished persisted message offers recovery after restarting assistant', async t => {
   const f = fixture(t, { async *stream(request) { yield failure(request, 0, { status: 401 }); } });

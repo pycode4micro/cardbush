@@ -2,18 +2,29 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { modelRequestSchema } from '@cardbush/bush-protocol';
+import { isDeepStrictEqual } from 'node:util';
+import { modelRequestSchema, teamEventGrantSchema, eventLifetimeSchema } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 
+export const routeMatch = z.record(z.string().min(1).max(128), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+  .refine(fields => Object.keys(fields).length > 0 && Object.keys(fields).length <= 32);
+const binding = {
+  threadId: z.string(), arguments: z.record(z.string(), z.unknown()).optional(),
+  match: routeMatch.optional(), lifetime: eventLifetimeSchema.optional(),
+  generation: z.string().uuid().optional(), revision: z.string().uuid().optional(),
+  state: z.enum(['paused', 'expired']).optional(), parent: modelRequestSchema.optional(),
+};
 const bindingSchema = z.union([
-  z.object({ threadId: z.string(), arguments: z.record(z.string(), z.unknown()).optional(), taskId: z.string(), contextId: z.string() }).strict(),
-  z.object({ threadId: z.string(), arguments: z.record(z.string(), z.unknown()).optional(), target: z.literal('assistant'), origins: z.array(z.string()).min(1) }).strict(),
+  z.object({ ...binding, team: teamEventGrantSchema }).strict(),
+  z.object({ ...binding, taskId: z.string(), contextId: z.string(), reads: z.array(z.string()).optional() }).strict(),
+  z.object({ ...binding, target: z.literal('assistant'), origins: z.array(z.string()).min(1) }).strict(),
 ]);
 const serviceSchema = z.object({
   id: z.string().uuid(), name: z.string(), authHash: z.string().regex(/^[a-f0-9]{64}$/),
   mcp: z.literal(true).optional(), pluginId: z.string().optional(), activationHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  generation: z.string().uuid().optional(),
+  generation: z.string().uuid().optional(), configId: z.string().uuid().optional(),
   positions: z.record(z.string(), z.string().nullable()).optional(),
+  issues: z.record(z.string(), z.array(z.enum(['mcp_events_gap', 'event_target_changed']))).optional(),
   expiresAt: z.number(), revoked: z.boolean().optional(), parent: modelRequestSchema.optional(), threads: z.array(bindingSchema),
 });
 const previousSchema = z.array(serviceSchema.extend({
@@ -22,6 +33,7 @@ const previousSchema = z.array(serviceSchema.extend({
 }));
 export type Service = z.infer<typeof serviceSchema>;
 export type Binding = z.infer<typeof bindingSchema>;
+export const receiptGeneration = (service: Service, thread: Binding) => thread.generation ?? service.generation;
 export type ChildBinding = Extract<Binding, { taskId: string }>;
 export type Receipt = { taskId: string; digest: string; state: 'pending' | 'submitted' | 'failed' | 'delivered' };
 export const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -106,11 +118,47 @@ export class AgentThreadStore {
     return row && serviceSchema.parse(JSON.parse(String(row.value)));
   }
 
-  save(service: Service) {
+  assertAvailable(id: string, owner: string, threads: Binding[]) {
+    const contexts = new Set(threads.flatMap(t => t.state !== 'expired' && 'contextId' in t ? [t.contextId] : []));
+    if (contexts.size && this.all().some(other => other.id !== id && !other.revoked &&
+        other.parent?.sessionId === owner && other.threads.some(t => t.state !== 'expired' && 'contextId' in t && contexts.has(t.contextId))))
+      throw fault('thread_already_handed_off');
+  }
+
+  // Resolution and approval are asynchronous. Check both the exact grant
+  // generation and exclusive ownership again under the SQLite writer lock.
+  // No expected record means insert only, including legacy service preparation.
+  save(service: Service, expected?: Service) {
     const db = this.db;
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare('DELETE FROM grants WHERE expires<=?').run(Date.now());
+      const current = this.current(service.id);
+      if (current?.id !== expected?.id || current?.configId !== expected?.configId || current?.generation !== expected?.generation ||
+          current?.authHash !== expected?.authHash || current?.revoked !== expected?.revoked ||
+          Boolean(current?.parent) !== Boolean(expected?.parent) ||
+          !isDeepStrictEqual(current?.threads, expected?.threads)) throw fault('event_service_changed');
+      if (service.parent && !service.revoked && (!current?.parent || current.revoked || current.configId !== service.configId))
+        this.assertAvailable(service.id, service.parent.sessionId, service.threads);
+      // A concurrent listener may have advanced another cursor after the approval was read.
+      if (current?.mcp && !service.revoked) {
+        const kept = new Set(service.threads.filter(t => current.threads.some(c =>
+          c.threadId === t.threadId && c.generation === t.generation)).map(t => t.threadId));
+        function merge<T>(latest?: Record<string, T>, before?: Record<string, T>, next?: Record<string, T>) {
+          const result = Object.fromEntries(Object.entries(latest ?? {}).filter(([id]) => kept.has(id)));
+          for (const [id, value] of Object.entries(next ?? {})) {
+            if (kept.has(id) && !isDeepStrictEqual(value, before?.[id])) {
+              if (!isDeepStrictEqual(latest?.[id], before?.[id])) throw fault('event_service_changed');
+              Object.defineProperty(result, id, { value, enumerable: true, configurable: true });
+            }
+          }
+          return Object.keys(result).length ? result as Record<string, T> : undefined;
+        }
+        service.positions = merge(current.positions, expected?.positions, service.positions);
+        service.issues = merge(current.issues, expected?.issues, service.issues);
+        for (const old of current.threads) if (!kept.has(old.threadId))
+          db.prepare("UPDATE receipts SET route=NULL WHERE service=? AND json_extract(route,'$.threadId')=?").run(service.id, old.threadId);
+      }
       this.writeGrant(db, service);
       if (service.revoked) db.prepare('DELETE FROM receipts WHERE service=?').run(service.id);
       db.exec('COMMIT');
@@ -130,13 +178,13 @@ export class AgentThreadStore {
 
   admit(service: Service, thread: Binding, messageId: string, text: string): Receipt {
     const { threadId } = thread;
-    const taskId = key(service.id, threadId, messageId, service.generation), digest = sha256(text);
+    const taskId = key(service.id, threadId, messageId, receiptGeneration(service, thread)), digest = sha256(text);
     // An MCP inbox owns its pending data. HTTP needs a durable queue until dispatch takes ownership.
     const added = this.db.prepare(`INSERT INTO receipts(taskId,service,digest,state,route,body)
       VALUES (?,?,?,'pending',?,?) ON CONFLICT(taskId) DO NOTHING`)
       .run(taskId, service.id, digest, JSON.stringify({ threadId, messageId }), service.mcp ? null : JSON.stringify(text));
     if (added.changes) return { taskId, digest, state: 'pending' };
-    const previous = this.receipt(service.id, threadId, messageId, service.generation);
+    const previous = this.receipt(service.id, threadId, messageId, receiptGeneration(service, thread));
     if (previous?.digest !== digest) throw fault('thread_message_conflict');
     return previous;
   }

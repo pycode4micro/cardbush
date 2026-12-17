@@ -2,21 +2,25 @@ import OpenAI from 'openai';
 import { DEFAULT_MAX_OUTPUT_TOKENS } from '@cardbush/bush-protocol';
 import type { ChatCompletionCreateParamsStreaming, ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { modelApiBaseURL, modelApiGateway, modelRequestHeaders, protocolReasoningEffort, type ModelEvent, type ModelRequest } from '@cardbush/bush-protocol';
-import { modelReplayMatches, type ModelProvider, type ModelStreamOptions } from '@cardbush/bush-runtime';
+import { ModelRequestAttempts, modelReplayMatches, type ModelProvider, type ModelStreamOptions } from '@cardbush/bush-runtime';
 import type { ModelProviderConfig } from './providerConfig.js';
 import { resolveLocalImageInputs, namedMessageContent, portableMessages } from './modelInputs.js';
 import { wellFormedJson } from './wellFormedJson.js';
 import { providerToolName } from './toolNames.js';
-import { providerToolInputSchema } from './toolSchemas.js';
+import { isOpenAIEndpoint, providerToolInputSchema, strictToolSchema } from './toolSchemas.js';
 import { providerFailureEvent } from './providerFailure.js';
 import { eventWriter, incompleteStream, recordProjection, toolCallEvents, type PortableCall } from './portableProvider.js';
 import { OpenRouterReasoning } from './openRouterReasoning.js';
+import { readOnlyDeclarations, rejectedToolChoice } from './readOnlyTools.js';
+import { requestBodyBudget } from './requestBodyBudget.js';
 import { sessionPromptCacheKey } from './promptCache.js';
 
 const FORMAT = 'openai.chat_completions.v1';
 const OPENROUTER_FORMAT = 'openrouter.chat_completions.v1';
 type ChatParams = ChatCompletionCreateParamsStreaming & { reasoning?: { effort: 'low' | 'medium' | 'high' } };
-export function toChatCompletionsParams(request: ModelRequest, baseURL?: string): ChatParams {
+export function toChatCompletionsParams(request: ModelRequest, baseURL?: string, options: ModelStreamOptions = {}): ChatParams {
+  const retained = readOnlyDeclarations(request, options, baseURL);
+  const tools = retained ?? request.tools;
   const openRouter = modelApiGateway(baseURL) === 'openrouter';
   const messages: ChatCompletionMessageParam[] = [];
   // Tool messages cannot carry image parts. Append images only after the entire
@@ -48,11 +52,16 @@ export function toChatCompletionsParams(request: ModelRequest, baseURL?: string)
     }
   }
   flush();
+  const strictSupported = isOpenAIEndpoint(baseURL);
   const cacheKey = sessionPromptCacheKey(request, baseURL);
   return wellFormedJson({ model: request.model, messages, stream: true, stream_options: { include_usage: true },
     ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
-    ...(request.tools.length ? { tools: request.tools.map(tool => ({ type: 'function' as const,
-      function: { name: providerToolName(tool.name), description: tool.description, parameters: providerToolInputSchema(tool), strict: false } })) } : {}),
+    ...(retained && { tool_choice: 'none' as const }),
+    ...(tools.length ? { tools: tools.map(tool => {
+      const parameters = providerToolInputSchema(tool);
+      return { type: 'function' as const, function: { name: providerToolName(tool.name), description: tool.description,
+        parameters, strict: strictSupported && strictToolSchema(parameters) } };
+    }) } : {}),
     max_completion_tokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, temperature: request.temperature, top_p: request.topP,
     ...(request.reasoningEffort ? openRouter
       ? { reasoning: { effort: protocolReasoningEffort('openai_chat_completions', request.reasoningEffort) } }
@@ -69,9 +78,18 @@ export class OpenAIChatCompletionsProvider implements ModelProvider {
     this.#client = new OpenAI({ apiKey: config.apiKey, baseURL: modelApiBaseURL('openai_chat_completions', config.baseURL),
       timeout: config.timeoutMs, fetch: (input, init) => (config.fetch ?? globalThis.fetch)(input, { ...init, redirect: 'error' }), maxRetries: 0 });
   }
+  #params(request: ModelRequest, options: ModelStreamOptions) {
+    const params = toChatCompletionsParams(request, this.config.baseURL, options);
+    if (params.tool_choice === 'none') {
+      const budget = requestBodyBudget(params, this.config.maxRequestBodyBytes);
+      if (budget.bytes > budget.maxBytes) return toChatCompletionsParams(request, this.config.baseURL);
+    }
+    return params;
+  }
+
   async estimateInputTokens(request: ModelRequest, options: ModelStreamOptions = {}): Promise<number> {
     options.signal?.throwIfAborted();
-    const params = toChatCompletionsParams(await resolveLocalImageInputs(request, options), this.config.baseURL);
+    const params = this.#params(await resolveLocalImageInputs(request, options), options);
     options.signal?.throwIfAborted();
     return recordProjection(this.#format, request, { ...params }, options, this.config.maxRequestBodyBytes);
   }
@@ -81,12 +99,23 @@ export class OpenAIChatCompletionsProvider implements ModelProvider {
     const routerReasoning = new OpenRouterReasoning();
     const calls = new Map<number, PortableCall>();
     try {
-      const params = toChatCompletionsParams(await resolveLocalImageInputs(request, options), this.config.baseURL);
-      options.signal?.throwIfAborted();
-      recordProjection(this.#format, request, { ...params }, options, this.config.maxRequestBodyBytes, true);
-      options.attempts?.dispatch();
-      const stream = await this.#client.chat.completions.create(params, { signal: options.signal,
-        headers: modelRequestHeaders(this.config.baseURL, this.config.defaultHeaders, request.sessionId) });
+      const resolved = await resolveLocalImageInputs(request, options);
+      const attempts = options.attempts ?? new ModelRequestAttempts();
+      const dispatch = (params: ChatParams) => {
+        options.signal?.throwIfAborted();
+        recordProjection(this.#format, request, { ...params }, options, this.config.maxRequestBodyBytes, true);
+        attempts.dispatch();
+        return this.#client.chat.completions.create(params, { signal: options.signal,
+          headers: modelRequestHeaders(this.config.baseURL, this.config.defaultHeaders, request.sessionId) });
+      };
+      const params = this.#params(resolved, options);
+      // Negotiate only a rejected HTTP request, never a partially read stream.
+      const stream = await dispatch(params).catch(error => {
+        if (params.tool_choice !== 'none' || !(error instanceof OpenAI.APIError) ||
+            !rejectedToolChoice(providerFailureEvent(request.requestId, 0, error, false), error.param) ||
+            !attempts.recover('omit_read_only_tools', { signal: options.signal })) throw error;
+        return dispatch(toChatCompletionsParams(resolved, this.config.baseURL));
+      });
       yield emit({ kind: 'response_started' });
       for await (const chunk of stream) {
         options.signal?.throwIfAborted();

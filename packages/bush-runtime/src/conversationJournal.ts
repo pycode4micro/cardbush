@@ -2,7 +2,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSy
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { cacheChainStateSchema, conversationEntrySchema, isAssistantPageMessage, assistantReactionsSchema, assistantProfileSchema, runtimeSessionTurnRequestSchema, sessionModelContractSchema,
+import { assistantCacheState } from './assistantCacheDiagnostics.js';
+import { conversationEntrySchema, isAssistantPageMessage, assistantReactionsSchema, assistantProfileSchema, runtimeSessionTurnRequestSchema, sessionModelContractSchema,
   type AssistantReaction, type CacheChainState, type ConversationEntry } from '@cardbush/bush-protocol';
 import { AssistantModelHistory } from './assistantModelHistory.js';
 import { taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
@@ -37,8 +38,8 @@ export class ConversationJournal {
     ];
   }
   private file(sessionId: string) { return join(this.root, createHash('sha256').update(sessionId).digest('hex') + '.jsonl'); }
-  readCacheChain(sessionId: string): CacheChainState | undefined {
-    try { return cacheChainStateSchema.parse(JSON.parse(readFileSync(this.file(sessionId) + '.cache-chain.json', 'utf8'))); }
+  readCacheChain(sessionId: string) {
+    try { return assistantCacheState.parse(JSON.parse(readFileSync(this.file(sessionId) + '.cache-chain.json', 'utf8'))); }
     catch { return undefined; } // Missing or damaged diagnostics cannot stop a reply.
   }
   saveCacheChain(sessionId: string, state: CacheChainState) {

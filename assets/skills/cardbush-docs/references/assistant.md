@@ -49,7 +49,7 @@ Assistant 持续使用同一个主会话，负责和用户对话、派发及管�
 
 外部服务可用独立子代理 Webhook 启动和续接专用文本角色。先由本机用户在桌面新建角色连接，再用该连接的接收地址和令牌提交消息。会话按连接、外部对话和发送者隔离，结果由 Webhook 返回原服务。 [角色配置](webhook-setup.md#独立子代理接入外部服务) · [HTTP 接口](webhook-http.md#2-独立子代理的会话和回执)
 
-子线程可以直接调用授权的 MCP 工具。需要外部服务主动唤醒时，用 `assistant_event` 的 `list` 配合 `service: {}` 查看[订阅来源](agent-threads.md)，再用 `subscribe` 提交服务 ID、每个目标的任务 ID 和过滤参数。用户批准后，Runtime 在原线程续接。只有声明了结果接收工具的服务才能自动收到子线程最终回复。
+子线程可以直接调用授权的 MCP 工具。本地 Assistant 可从 `search_plugins` 的 `mcp_event` 匹配项发现[订阅来源](agent-threads.md)，也可用 `assistant_event` 的 `list` 配合 `service: {}` 查询来源和已授权路由。订阅时仅提交 `action="subscribe"` 和 `service={id,routes}`。MCP Events 可以按需增量添加。单独暂停、恢复或撤销时使用 `service={id,route_id,expected_revision}`。只传 `id` 撤销会停用整个来源。普通子线程按任务 ID 续接，只有声明了结果接收工具的服务才能自动收到其最终回复。MCP Events 也能按 [Team 或岗位](agent-threads.md#team-与岗位) 独立启动，交付内容保留在本机。定时和条件触发见[主动事件的执行目标](automations.md#主动事件的执行目标)。
 
 若用户只需要本机 Assistant 接收提醒，可在同一工具中选择[通知目标](agent-threads.md#只通知-assistant)。配置了结果接收工具时，服务仅收到入队确认。用户批准的订阅可在桌面重启后恢复，普通插件仍按需加载。
 

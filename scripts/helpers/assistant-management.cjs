@@ -43,6 +43,21 @@ module.exports = async ({ read, until, fill, click, pause, win, directory }) => 
   await read('fixture.portal(false);void 0');
   for (const theme of ['dark', 'bright']) {
     await read('fixture.theme(' + JSON.stringify(theme) + ');void 0'); win.setSize(680, 760);
+    const grants = ['a', 'b', 'c', 'd'].map(letter => 'agent-thread:route:' + letter.repeat(64));
+    await read(`fixture.management.permissions=[{permissionId:'route-${theme}',toolCallId:'event-call',sessionId:'personal-assistant',turnId:'parent-turn',request:{
+      reason:'Shop',actions:['assistant.event.subscribe'],targets:['Shop','Inventory','Shipping','Returns','Other'].map(value=>({kind:'opaque',value})),requestedCapabilityIds:${JSON.stringify(grants)}}}];void 0`);
+    await until('document.querySelectorAll(".permission-event-routes input").length === 4');
+    assert.equal(await read('document.querySelector(".permission-action.allow").disabled'),true);
+    assert.equal(await read('!!document.querySelector(".permission-action.session")'),false);
+    await read('Array.from(document.querySelectorAll(".permission-event-routes input")).slice(0,3).forEach(el=>el.click());void 0');
+    await until('!document.querySelector(".permission-action.allow").disabled');
+    await read('fixture.language("en");void 0');
+    await until('document.querySelector(".permission-event-routes legend")?.textContent === fixture.uiText("en")("agentThread.selectRoutes")');
+    assert.equal(await read('document.querySelectorAll(".permission-event-routes input:checked").length'),3);
+    await click('.permission-action.allow');
+    await until('!document.querySelector(".permission-request-card")');
+    assert.deepEqual(await read('fixture.permissionAnswers.at(-1).grantedCapabilityIds'),grants.slice(0,3));
+    await read('fixture.language("zh");void 0');
     await show('layout-' + theme); await pause(100);
     assert.equal(await read('document.querySelector(".permission-disclosure").open'), false);
     await click('.permission-disclosure > summary');

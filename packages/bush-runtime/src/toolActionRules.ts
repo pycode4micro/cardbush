@@ -1,8 +1,23 @@
+import type { ToolDefinition } from '@cardbush/bush-protocol';
+import { presentTool } from './toolPresentation.js';
+
 export type ToolActionRules = Record<string, { required: readonly string[]; optional?: readonly string[] }>;
 
 export function actionFieldSchema(rules: ToolActionRules, defaultAction?: string) {
   return { type: 'string', enum: Object.keys(rules), ...(defaultAction ? { default: defaultAction } : {}),
     description: Object.entries(rules).map(([action, rule]) => `${action}: ${rule.required.length ? `requires ${rule.required.join(', ')}` : 'no required fields'}${rule.optional?.length ? `; optional ${rule.optional.join(', ')}` : ''}; other fields are rejected.`).join(' ') };
+}
+
+/** Action-specific recall uses the same required and optional fields as the decoder. */
+export function discloseActionFields(rules: ToolActionRules) {
+  return { project: Object.fromEntries(Object.entries(rules).map(([action, rule]) => [action, (definition: ToolDefinition) => {
+    const required = ['action', ...rule.required];
+    const projected = presentTool(definition, {
+      fields: [...required, ...rule.optional ?? []],
+      properties: { action: actionFieldSchema({ [action]: rule }) },
+    });
+    return { ...projected, inputSchema: { ...projected.inputSchema, required } };
+  }])) };
 }
 
 /** Shared action/field contract; tools still own value and state validation. */

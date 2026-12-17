@@ -60,6 +60,139 @@ const flow = { id: 'fulfil', name: 'Fulfilment', max_parallel: 2, nodes: [
   { id: 'review', agent_id: 'review', prompt: 'Review evidence', depends_on: ['stock', 'shipping'] },
 ] };
 
+test('a valid manual Team can include an ineligible event employee without granting it a subscription', async t => {
+  const f = await setup(t, async () => assert.fail('grant checks cannot launch a node'));
+  const parent = { sessionId: PERSONAL_ASSISTANT_SESSION, tools: f.registry.definitions(), metadata: {}, permissionMode: 'all_free' };
+  await f.agents.put({ id: 'hooked', name: 'Hooked', system_prompt: 'Handle work.', hooks: ['local-hook'] }, 0);
+  await f.agents.put({ id: 'worker', name: 'Worker', system_prompt: 'Handle work.',
+    remote: { connection_id: 'worker-1', agent_id: 'instance' } }, 0);
+  for (const [i, id] of ['builtin.cardbush', 'hooked', 'worker'].entries()) {
+    const definition = { ...flow, nodes: flow.nodes.map(n => n.id === 'review' ? { ...n, agent_id: id } : n) };
+    await f.call({ action: 'save', definition, expected_revision: i });
+    const member = { target: 'team_member', team_id: flow.id, node_id: 'stock' };
+    await assert.rejects(f.manager.bindEvent({ target: 'team', team_id: flow.id }, parent), { code: 'event_local_agent_required' });
+    await assert.rejects(f.manager.bindEvent({ ...member, report_to: 'review' }, parent), { code: 'event_local_agent_required' });
+    assert.equal((await f.manager.bindEvent(member, parent)).destination.node_id, 'stock');
+  }
+});
+
+test('event admission, worker handoff and supervisor receipt are separate and tied to the approved revision', async t => {
+  const seen = [], entered = gate(), finish = gate();
+  const assigned = gate(), handoff = gate();
+  const f = await setup(t, async request => {
+    seen.push(request);
+    if (request.metadata.registeredAgentId === 'stock') { assigned.resolve(); await handoff.promise; }
+    if (request.metadata.registeredAgentId === 'review') { entered.resolve(); await finish.promise; }
+    return outcome(request, 'Submitted by ' + request.metadata.registeredAgentId);
+  });
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  for (const mutating of [false, true]) {
+    const name = mutating ? 'change_order' : 'read_order';
+    f.registry.register({ definition: { name, description: name, inputSchema: { type: 'object' } }, eventRead: true,
+      manifest: { effect_kind: mutating ? 'mutation' : 'read_only', operation: name, risk: 'low', owner: 'runtime', dispatch_scope: 'turn', mutating },
+      decodeInput: input => input, execute: () => assert.fail() });
+  }
+  const parent = { sessionId: PERSONAL_ASSISTANT_SESSION, tools: f.registry.definitions(), model: 'test',
+    messages: [{ role: 'user', content: 'PRIVATE CHAT' }], metadata: {}, permissionMode: 'all_free' };
+  const member = { target: 'team_member', team_id: 'fulfil', node_id: 'stock', report_to: 'review' };
+  const bind = target => f.manager.bindEvent(target, parent);
+  await assert.rejects(bind({ ...member, report_to: 'shipping' }), /event_supervisor_unavailable/);
+  await assert.rejects(bind({ ...member, allowed_tools: ['change_order'] }), /event_tool_not_allowed/);
+  const oldGrant = await bind({ ...member, allowed_tools: ['read_order'] });
+  parent.metadata.workspaceDir = f.root;
+  assert.equal((await f.manager.verifyEventGrant(oldGrant)).grant.readWorkspaceDir, undefined);
+  const grant = await bind({ ...member, allowed_tools: ['read_order'] });
+  assert.ok(grant.readWorkspaceDir);
+  assert.equal((await bind(member)).readWorkspaceDir, undefined);
+  parent.metadata.workspaceDir = join(f.root, 'teams');
+  const moved = await bind({ ...member, allowed_tools: ['read_order'] });
+  assert.notEqual(moved.fingerprint, grant.fingerprint);
+  await assert.rejects(f.manager.verifyEventGrant({ ...grant, readWorkspaceDir: moved.readWorkspaceDir }), /event_target_changed/);
+  const event = { id: 'receipt-1', source: 'service', eventId: 'order-1', route: 'stock', text: 'data' };
+  const send = item => f.manager.runEvent(parent, grant, item, f.parent.signal);
+  const runs = [send(event), send(event)];
+  const diagnostics = run_id => f.call({ action: 'diagnostics', run_id }, parent);
+  try {
+    await Promise.race([assigned.promise, runs[0].then(run => assert.fail(JSON.stringify(run.nodes)))]);
+    const [run] = await f.manager.listRuns();
+    for (const observation of [await diagnostics(run.id), await f.call({ action: 'list', section: 'runs' }, parent)]) {
+      assert.deepEqual(observation, JSON.parse(JSON.stringify(observation)), 'Every intermediate receipt must be JSON data');
+      const receipt = observation.event ?? observation.runs[0].event;
+      assert.equal(receipt.supervisor_dispatched, false);
+      assert.equal(receipt.supervisor_received, false);
+      assert.ok(!Object.hasOwn(receipt, 'supervisor_task_id'));
+    }
+  } finally { handoff.resolve(); }
+  try {
+    await Promise.race([entered.promise, runs[0].then(run => assert.fail(JSON.stringify(run.nodes)))]);
+    const [running] = await f.manager.listRuns();
+    const { event: receipt } = await diagnostics(running.id);
+    assert.ok(receipt.accepted && receipt.processed && receipt.supervisor_dispatched);
+    assert.equal(receipt.supervisor_received, false);
+  } finally { finish.resolve(); }
+  const [first, second] = await Promise.all(runs);
+  assert.equal(first.id, second.id);
+  assert.equal(seen.length, 2);
+  assert.ok(seen.every(request => request.metadata.workspaceDir === grant.readWorkspaceDir));
+  assert.deepEqual(seen[0].tools.map(t => t.name).sort(), ['read_order', 'team_submit']);
+  assert.ok((await diagnostics(first.id)).event.supervisor_received);
+  assert.ok((await diagnostics(first.id)).event.supervisor_submitted);
+  await assert.rejects(send({ ...event, text: 'changed' }), /thread_message_conflict/);
+  await assert.rejects(f.call({ action: 'resume', run_id: first.id }, parent), /event_run_requires_authorization/);
+  await f.call({ action: 'delete', team_id: flow.id, expected_revision: 1 });
+  await assert.rejects(send({ ...event, id: 'receipt-2' }), /event_team_unavailable/);
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  await assert.rejects(send({ ...event, id: 'receipt-3' }), /event_target_changed/);
+  assert.equal(seen.length, 2);
+});
+
+test('a member grant survives changes to siblings, but not its own job or a change to the full graph', async t => {
+  const shipping = { ...flow.nodes[1], prompt: 'New shipping duties' };
+  let changed = false;
+  const f = await setup(t, async request => {
+    if (!changed) {
+      changed = true;
+      await f.call({ action: 'save', definition: { ...flow, nodes: [flow.nodes[0], shipping, flow.nodes[2]] }, expected_revision: 1 });
+    }
+    return outcome(request, 'submitted');
+  });
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  const parent = { sessionId: PERSONAL_ASSISTANT_SESSION, tools: f.registry.definitions(), model: 'test',
+    messages: [], metadata: {}, permissionMode: 'all_free' };
+  const route = { target: 'team_member', team_id: flow.id, node_id: 'stock', report_to: 'review' };
+  const grant = await f.manager.bindEvent(route, parent);
+  const all = await f.manager.bindEvent({ target: 'team', team_id: flow.id }, parent);
+  const send = (grant, id) => f.manager.runEvent(parent, grant, {
+    id, source: 'shop', eventId: id, route: 'stock', text: 'Order',
+  }, f.parent.signal);
+  assert.equal((await send(grant, 'before')).status, 'completed');
+  assert.equal((await send(grant, 'after')).status, 'completed');
+  await assert.rejects(send(all, 'whole'), /event_target_changed/);
+  await f.call({ action: 'save', definition: { ...flow, nodes: [{ ...flow.nodes[0], prompt: 'changed' }, shipping, flow.nodes[2]] },
+    expected_revision: 2 });
+  await assert.rejects(send(grant, 'changed'), /event_target_changed/);
+});
+
+test('editing the Team while an order is processing fences the next supervisor assignment', async t => {
+  const started = [];
+  const f = await setup(t, async request => {
+    started.push(request.metadata.registeredAgentId);
+    await f.call({ action: 'save', definition: { ...flow, name: 'Updated workflow' }, expected_revision: 1 });
+    return outcome(request, 'Employee result');
+  });
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  const parent = { sessionId: PERSONAL_ASSISTANT_SESSION, tools: f.registry.definitions(), model: 'test',
+    messages: [], metadata: {}, permissionMode: 'all_free' };
+  const grant = await f.manager.bindEvent({ target: 'team_member', team_id: 'fulfil', node_id: 'stock', report_to: 'review' }, parent);
+  const run = await f.manager.runEvent(parent, grant, {
+    id: 'receipt', source: 'service', eventId: 'one', route: 'stock', text: 'Order',
+  }, f.parent.signal);
+  assert.deepEqual(started, ['stock']);
+  assert.equal(run.error, 'event_target_changed');
+  assert.equal(run.nodes[0].delivery.status, 'submitted');
+  assert.equal(run.nodes[1].taskId, undefined);
+});
+
 test('mixed Teams use clean plugin children and pin identity without copying plugin secrets into the run', async t => {
   const plugin = { id: 'qa:review', pluginId: 'qa', root: 'PRIVATE_ROOT', name: 'review', description: 'Check shipping',
     prompt: 'PRIVATE_PLUGIN_ROLE', tools: [], maxTurns: 3 };

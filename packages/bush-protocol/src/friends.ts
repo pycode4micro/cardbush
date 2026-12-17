@@ -82,7 +82,40 @@ export const eventPresentationSchema = z.object({
   });
 }, 'Page IDs must be unique. Declare each parent before its children.').describe('Optional desktop home card and drill-down pages. Design their hierarchy around this event. Use only verified facts. Use an empty pages array for a simple reminder.');
 export type EventPresentation = z.infer<typeof eventPresentationSchema>;
+const eventTargetId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/);
+const readTools = z.array(z.string().trim().min(1).max(256)).max(32)
+    .refine(tools => new Set(tools).size === tools.length, 'Duplicate tool names.').optional()
+    .describe('Approved local read-only tools. Omit for no work tools. Team submission remains available.');
+const teamEventFields = { team_id: eventTargetId, allowed_tools: readTools };
+export const teamEventTargetSchema = z.discriminatedUnion('target', [
+  z.object({ ...teamEventFields, target: z.literal('team') }).strict(),
+  z.object({ ...teamEventFields, target: z.literal('team_member'), node_id: eventTargetId,
+    report_to: eventTargetId.optional().describe('Optional direct downstream supervisor node ID. Only these two nodes run.') }).strict(),
+]);
+export type TeamEventTarget = z.infer<typeof teamEventTargetSchema>;
+export const teamEventGrantSchema = z.object({
+  destination: teamEventTargetSchema, revision: z.int().positive(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  // Set only by the Runtime, never accepted in a model-provided destination.
+  readWorkspaceDir: z.string().min(1).optional(),
+}).strict();
+export type TeamEventGrant = z.infer<typeof teamEventGrantSchema>;
+export const scheduledChildSchema = z.object({ target: z.literal('child'), task_id: z.string().min(1).max(256), allowed_tools: readTools }).strict();
+export const eventLifetimeSchema = z.union([
+  z.object({ until: z.string().datetime({ offset: true }) }).strict(),
+  z.object({ task_id: z.string().min(1).max(256) }).strict(),
+]).describe('End at {until} or when the owned running {task_id} ends. Omit for a persistent subscription.');
+const lifetime = eventLifetimeSchema.optional();
+export const scheduledEventTargetSchema = z.union([
+  teamEventTargetSchema.options[0].extend({ lifetime }), teamEventTargetSchema.options[1].extend({ lifetime }),
+  scheduledChildSchema.extend({ lifetime }),
+]);
+export type ScheduledEventTarget = z.infer<typeof scheduledEventTargetSchema>;
+export const scheduledTargetGrantSchema = z.union([teamEventGrantSchema.extend({ lifetime }),
+  scheduledChildSchema.extend({ contextId: z.string().min(1), lifetime }).strict()]);
+export type ScheduledTargetGrant = z.infer<typeof scheduledTargetGrantSchema>;
+
 export interface FriendsWorkEvent {
+  executionTarget?: ScheduledTargetGrant;
   conversationExecution?: { jobId: string; sessionId: string; sourceTitle?: string; pluginId?: string;
     runs: Array<{ id: string; status: import('./automation.js').AutomationRun['status']; at: string; summary?: string }> };
   presentation?: EventPresentation;

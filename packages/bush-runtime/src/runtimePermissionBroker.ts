@@ -152,7 +152,12 @@ export class RuntimePermissionBroker implements PermissionResolver {
     }
     if (
       (answer.decision === "allow_once" || answer.decision === "allow_session") &&
-      !sameSet(answer.grantedCapabilityIds, pending.capabilityIds)
+      !sameSet(answer.grantedCapabilityIds, pending.capabilityIds) &&
+      !(answer.decision === 'allow_once' && pending.request.requiresHuman &&
+        pending.request.actions.length === 1 && pending.request.actions[0] === 'assistant.event.subscribe' &&
+        pending.capabilityIds.every(id => /^agent-thread:route:[a-f0-9]{64}$/.test(id)) &&
+        new Set(answer.grantedCapabilityIds).size === answer.grantedCapabilityIds.length &&
+        answer.grantedCapabilityIds.every(id => pending.capabilityIds.includes(id)))
     ) {
       throw new Error(
         `Permission ${answer.permissionId} must grant exactly the requested capabilities.`,

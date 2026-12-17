@@ -2,9 +2,9 @@ import { definitionReferenceMarkdown, isPluginAgentId, pluginAgentId, pluginRole
 import { briefText, catalogPage, catalogRevision, type CatalogQuery } from './catalogPage.js';
 import type { AgentRequest } from './hostAgentContext.js';
 import type { PluginAgent, PluginExtensions, PluginHook } from './pluginExtensions.js';
-import { presetOptions, registeredAgentPreset } from './registeredAgentPresets.js';
+import { presetOptions, registeredAgentPreset, teamEventStatus } from './registeredAgentPresets.js';
 import type { RegisteredAgentStore } from './registeredAgents.js';
-import { agentInvocation } from './subagentContract.js';
+import { agentInvocation, SUBAGENT_ARGUMENTS } from './subagentContract.js';
 
 interface RemoteTarget {
   id: string;
@@ -146,7 +146,7 @@ export async function discoverAgents(sources: AgentSources & { localInteractions
     if (spec && !presetOptions(request, false).some(agent => agent.id === input.agentId)) throw new Error('Registered Agent is unavailable.');
     const agent = await readAgentDefinition(sources, input.agentId);
     const builtin = spec && presetOptions(request).find(option => option.id === input.agentId);
-    return { reference: definitionReferenceMarkdown('agent', agent.definition), ...agent, ...(builtin && { invocation: builtin.invocation }) };
+    return { reference: definitionReferenceMarkdown('agent', agent.definition), ...agent, ...teamEventStatus(request, agent.definition), ...(builtin && { invocation: builtin.invocation }) };
   }
 
   // Only combined discovery can degrade to partial results. Exact lookups,
@@ -179,7 +179,8 @@ export async function discoverAgents(sources: AgentSources & { localInteractions
       const { remote, hooks: required } = plugin ? { remote: undefined, hooks: [] } : record.definition;
       const available = enabled && (!remote || matchesWorker(targets, remote)) && unavailableHook(required ?? [], hooks) === undefined;
       return { kind: 'registered_agents' as const, id, name, description: briefText(description), enabled,
-        source: plugin ? 'plugin' : 'local', reference: definitionReferenceMarkdown('agent', { id, name }),
+        source: plugin ? 'plugin' : 'local', ...teamEventStatus(request, record.definition),
+        reference: definitionReferenceMarkdown('agent', { id, name }),
         ...(available ? { invocation: agentInvocation('agent_id', id) } : {}),
         ...(remote ? { execution: 'remote', worker: remote } : {}), search: `${id} ${name} ${description}` };
     }),
@@ -190,6 +191,9 @@ export async function discoverAgents(sources: AgentSources & { localInteractions
     .map(({ search: _search, ...item }) => item);
   const { items, ...page } = catalogPage(entries, { ...input, query: undefined });
   return {
+    ...(sources.agents && request.metadata.agentRole !== 'child' && request.tools.some(t => t.name === 'subagent') &&
+      { registration: { tool: 'subagent', action: 'save', required: SUBAGENT_ARGUMENTS.save.slice(1), create_revision: 0,
+        flat_required: ['id', 'name', 'expected_revision', 'system_prompt'], batch_field: 'agents' } }),
     ...(builtins.length ? { builtin_agents: builtins } : {}),
     ...(unavailable.length ? { unavailable_sources: unavailable.sort() } : {}),
     registered_agents: items.filter(item => item.kind === 'registered_agents').map(({ kind: _kind, ...item }) => item),

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ModelMessage, TeamRun } from '@cardbush/bush-protocol';
 import { briefText } from './catalogPage.js';
+import { teamEventReceipt } from './teamEvent.js';
 import type { TaskResultReference } from './taskResultDelivery.js';
 
 export function teamDeliveryStatus(run: TeamRun) {
@@ -28,6 +29,7 @@ export function teamRunResult(run: TeamRun, outputNodeIds?: string[]) {
   const selected = new Set(outputNodeIds);
   return { run_id: run.id, ...(run.recoveredFromRunId && { recovered_from_run_id: run.recoveredFromRunId }), team_id: run.teamId, status: run.status, execution_status: run.status,
     delivery_status: teamDeliveryStatus(run), delivery_authority: 'node_agent', content_verified_by_host: false,
+    ...(run.event && { event: teamEventReceipt(run) }),
     result_version: resultVersion(run),
     ...(run.canvas ? { canvas: run.canvas } : {}),
     createdAt: run.createdAt, updatedAt: run.updatedAt, result_node_ids: teamResultNodeIds(run),

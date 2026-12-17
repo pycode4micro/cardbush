@@ -1,3 +1,4 @@
+import { definitionActivity } from './toolActivity.js';
 import { decodeRecoveryMode, freshChildInput, recoveryModeField } from './taskRecovery.js';
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
 import { taskReceiptDelivery, withTaskDelivery } from './taskResultDelivery.js';
@@ -15,11 +16,10 @@ import {
   BUSH_ACTION_MANIFEST_PROTOCOL, BUSH_TOOL_CALL_PROTOCOL,
   PERSONAL_ASSISTANT_SESSION,
   assistantOriginMessageIdsSchema,
-  definitionReferenceMarkdown, isPluginAgentId, pluginAgentId, type AgentDirectoryRecord,
+  isPluginAgentId, pluginAgentId, type AgentDirectoryRecord,
   applyAgentThreadTurnPolicy,
   capPermissionMode,
   REPORT_DELIVERY_INSTRUCTIONS,
-  registeredAgentSchema,
   resolveSubagentName,
   SUBAGENT_NAME_MAX_LENGTH,
   type ModelRequest, type SessionSnapshot,
@@ -43,6 +43,7 @@ import {
 } from "./childTurn.js";
 import type { SubagentTaskStore } from "./subagentTaskStore.js";
 import type { ParentWorkspaceAuthority, ToolRegistry, ToolHandlerContext, ToolAdmissionContext } from "./toolRegistry.js";
+import { decodeSave, saveRegistrations, type Registration } from './agentRegistration.js';
 import { REGISTERED_AGENT_SCHEMA, activeRegistration, validateRegisteredHooks } from './registeredAgents.js';
 import { activePluginAgent, resolveAgent, remoteTargets, type AgentSources, type RemoteAgentDirectory } from './agentCatalog.js';
 import { assertParentAgent, childAgentToolDenial, CHILD_DELEGATION_ACTION, nestedDelegationRestriction } from './childAgentPolicy.js';
@@ -53,7 +54,7 @@ import { CLEAN_AGENT_SETTINGS_SCHEMA, decodeCleanAgentSettings, decodeToolOrSkil
 import { pluginAgentTools, validateAgentSkills } from './pluginExtensions.js';
 import { childConversationPage, childConversationReadHint, continuedChildTools, type ChildConversationSource } from './subagentConversation.js';
 import { boundModelTools, presentTool } from './toolPresentation.js';
-import { onlySubagentArguments, subagentDisclosureActions, subagentInputSchema } from './subagentContract.js';
+import { onlySubagentArguments, SUBAGENT_ARGUMENTS, subagentDisclosureActions, subagentInputSchema } from './subagentContract.js';
 import { childApprovalReceipt } from './childApproval.js';
 import { SubagentInteractions, observationControl, queuedChild } from './subagentInteractions.js';
 import { childTaskReceipt } from './childExecutionReceipt.js';
@@ -96,7 +97,7 @@ export interface SubagentInput {
   reportApproval?: boolean;
   targetAgent?: string;
   agentId?: string;
-  registration?: { action: 'save' | 'delete'; agent?: unknown; id?: string; revision: number };
+  registration?: Registration;
 }
 
 export interface SubagentExecutionOptions {
@@ -104,12 +105,12 @@ export interface SubagentExecutionOptions {
   onStarted?: (identity: { taskId: string; sessionId: string }) => Promise<void>;
   agent?: AgentDirectoryRecord;
   taskId?: string;
-  serviceThread?: { claim(): void };
-  team?: { id: string; nodeId: string; runId: string; originMessageIds?: string[] };
+  serviceThread?: { claim(): void; reads?: string[]; grant?: AbortSignal };
+  team?: { id: string; nodeId: string; runId: string; originMessageIds?: string[]; eventTools?: string[] };
 }
 export interface SubagentDispatcher {
   dispatch(context: ToolHandlerContext<SubagentInput>, options?: SubagentExecutionOptions): Promise<unknown>;
-  enqueueThread(parent: ModelRequest, anchor: string, taskId: string, text: string, claim: () => void): Promise<unknown>;
+  enqueueThread(parent: ModelRequest, anchor: string, taskId: string, text: string, claim: () => void, signal?: AbortSignal, reads?: string[]): Promise<unknown>;
   control(context: ToolHandlerContext<unknown>, control: RemoteControl): Promise<unknown>;
   reconcile(parentSessionId: string, taskId?: string): void;
   refreshResults(parentSessionId: string, signal?: AbortSignal): Promise<void>;
@@ -198,7 +199,7 @@ export function registerSubagentTool(
     ...(options.localControl ? ['observe', 'respond', 'cancel'] as const : []),
     ...(options.guideChild ? ['insert'] as const : []), ...(options.loadChildRequest ? ['queue'] as const : []),
   ] };
-  registerSubagentOptions(registry, { ...options, localInteractions: localCapabilities });
+  registerSubagentOptions(registry, { ...options, background: !!options.runBackground, localInteractions: localCapabilities });
   async function checkLiveRole(task: SubagentTask) {
     if (task.agentConfiguration) await activeRegistration(options.agents, task.agentConfiguration.id, task.agentConfiguration.revision);
     if (task.agentProfileId && isPluginAgentId(task.agentProfileId)) {
@@ -296,7 +297,7 @@ export function registerSubagentTool(
       const builtins = request && options.agents ? presetOptions(request) : [];
       const hints = builtins.map(agent => `agent_id="${agent.id}": ${agent.description}`).join(' ');
       const description = scope.canRecall
-        ? 'Dispatch one child per call; independent assignments can run concurrently. Select local and plugin Agents by their exact agent_id. Follow result_delivery for the returned taskId. Automatic results arrive separately without polling. Use tasks inspect for progress or stored results. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. For explicit clean configuration, load get_tool_schema with name=subagent. For saved configurations, load the save or delete action by name and action.'
+        ? 'Dispatch one child per call; independent assignments can run concurrently. Select local and plugin Agents by their exact agent_id. Follow result_delivery for the returned taskId. Automatic results arrive separately without polling. Use tasks inspect for progress or stored results. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. For explicit clean configuration, load get_tool_schema with name=subagent. Saved configurations: get_tool_schema with name=subagent and action=save (one or batch) or delete.'
         : definition.description;
       const fields = scope.canRecall ? ['action', 'name', 'prompt', 'agent_id', 'task_id', 'recovery_mode', 'target_agent', 'run_in_background',
         'delivery', 'response', 'report_approval', 'origin_message_ids'] : Object.keys(definition.inputSchema.properties as object);
@@ -334,6 +335,7 @@ export function registerSubagentTool(
         'For a new local child, use request_subagent with a prompt. Your parent Agent must approve this assignment once. Do not resubmit denied work.';
     },
     decodeInput: decodeInput,
+    activity: (input, value) => input.registration?.action === 'save' ? definitionActivity(value, 'agent_id') : undefined,
     execute: context => dispatch(context),
   });
   if (options.localControl) {
@@ -375,16 +377,18 @@ export function registerSubagentTool(
     });
   }
   return { dispatch, reconcile, refreshResults, closeObservations: () => observationShutdown.abort(),
-    enqueueThread: (parent, anchor, taskId, text, claim) => {
+    enqueueThread: (parent, anchor, taskId, text, claim, signal, reads) => {
       const request = { ...parent, requestId: taskId, turnId: `turn-${taskId}` };
       const registration = registry.resolve(SUBAGENT_TOOL)!;
       return dispatch({ requestId: taskId, sessionId: request.sessionId, turnId: request.turnId,
         toolCall: { protocol: BUSH_TOOL_CALL_PROTOCOL, id: taskId, name: SUBAGENT_TOOL, argumentsText: '{}' },
         actionManifest: { protocol: BUSH_ACTION_MANIFEST_PROTOCOL, manifest_id: taskId, ...registration.manifest },
         input: { taskId: anchor, mode: 'fork', prompt: text, delivery: 'queue', allowedTools: parent.tools.map(tool => tool.name) }, capabilityIds: [],
-        turn: { request, contextMessages: [] }, invokeTool: async () => { throw Error('Thread delivery does not invoke parent tools.'); },
+        // MCP actions already in a running turn return an explicit denial after
+        // revocation. Local reads terminate immediately. Never start a queued successor.
+        signal: reads ? signal : undefined, turn: { request, contextMessages: [] }, invokeTool: async () => { throw Error('Thread delivery does not invoke parent tools.'); },
         recordWorkspaceChange: () => {},
-      }, { taskId, serviceThread: { claim } }, true);
+      }, { taskId, serviceThread: { claim, reads, grant: signal } }, true);
     },
     control: (context, control) => {
       if (context.turn?.request.metadata.agentRole === 'child') {
@@ -474,10 +478,8 @@ export function registerSubagentTool(
       if (context.input.registration) {
         if (!options.agents) throw new Error('Registered Agents are unavailable in this host.');
         const input = context.input.registration;
-        if (input.action === 'delete') { await options.agents.remove(input.id!, input.revision, context.signal); return { deleted: true, agent_id: input.id }; }
-        const saved = await options.agents.save(input.agent, input.revision, options, context.signal);
-        return { agent_id: saved.definition.id, name: saved.definition.name, revision: saved.revision,
-          updatedAt: saved.updatedAt, enabled: saved.definition.enabled, reference: definitionReferenceMarkdown('agent', saved.definition) };
+        if (input.action === 'delete') { await options.agents.remove(input.id, input.revision, context.signal); return { deleted: true, agent_id: input.id }; }
+        return saveRegistrations(options.agents, input, options, context.turn.request, context.signal);
       }
       const previous = source ? undefined : selected;
       const selection = await resolveAgent(options, context.input.agentId, execution.agent);
@@ -639,8 +641,9 @@ export function registerSubagentTool(
             })
           : allowedTools;
         context = { ...context, input: { ...context.input, mode: 'clean', systemPrompt: registered.definition.system_prompt,
-          allowedTools: execution.serviceThread ? context.input.allowedTools?.filter(name =>
-            !current.definition.allowed_tools || current.definition.allowed_tools.includes(name)) : availableTools, settings: decodeCleanAgentSettings((hostRole
+          allowedTools: execution.team?.eventTools?.filter(name => !availableTools || availableTools.includes(name)) ??
+            (execution.serviceThread ? context.input.allowedTools?.filter(name =>
+            !current.definition.allowed_tools || current.definition.allowed_tools.includes(name)) : availableTools), settings: decodeCleanAgentSettings((hostRole
             ? current.definition.settings : registered.definition.settings) ?? {}) } };
       }
       const inheritContext = previous?.inheritContext ?? context.input.mode === 'fork';
@@ -735,13 +738,20 @@ export function registerSubagentTool(
         const policy = saved?.metadata.toolExecutionPolicy;
         const actions = saved && policy !== 'none' && policy !== 'web_restricted'
           ? childRequest.tools.filter(tool => context.input.allowedTools?.includes(tool.name)) : [];
+        if (execution.serviceThread.reads?.some(name => !actions.some(t => t.name === name))) throw Error('event_tool_not_allowed');
         applyAgentThreadTurnPolicy(childRequest, actions);
+        if (execution.serviceThread.reads) childRequest.metadata.eventChildReadTurn = true;
+      }
+      else if (execution.team?.eventTools) {
+        const allowed = execution.team.eventTools;
+        applyAgentThreadTurnPolicy(childRequest, childRequest.tools.filter(tool => tool.name === 'team_submit' || allowed.includes(tool.name)));
+        childRequest.metadata.teamEventTurn = true;
       }
       else if (!profile?.mcpServers?.some(server => typeof server !== 'string')) validateAgentSkills(profile, childRequest, registry);
 
       // Copy host-authorized grants before execution, keeping the child's scope
       // independent. Model-supplied URLs or page IDs never grant browser access.
-      if (!hostRole && !execution.serviceThread) await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
+      if (!hostRole && !execution.serviceThread && !execution.team?.eventTools) await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
       if (profile && options.inheritBrowserScope && !execution.serviceThread) await activePluginAgent(options, pluginAgentId(profile.id), fingerprint);
       if (registered) await activeRegistration(options.agents, registered.definition.id, registered.revision);
       context.signal?.throwIfAborted();
@@ -778,6 +788,7 @@ export function registerSubagentTool(
           if (profile && (preceding || background)) await activePluginAgent(options, pluginAgentId(profile.id), fingerprint);
           if (registered && (preceding || background)) await activeRegistration(options.agents, registered.definition.id, registered.revision);
           childSignal?.throwIfAborted();
+          execution.serviceThread?.grant?.throwIfAborted();
           tasks.beginExecution(context.sessionId, taskId);
           if (execution.serviceThread || saved?.metadata.subagentMode === 'clean') {
             request = await prepareResumedChildModel(request, options.models, childSignal);
@@ -946,16 +957,18 @@ export function decodeSubagentInput(input: unknown): SubagentInput {
     throw new Error("subagent input must be an object.");
   }
   const object = input as Record<string, unknown>;
+  if (object.action === 'save') return { prompt: '', mode: 'clean', registration: decodeSave(object) };
   const unexpected = Object.keys(object).filter(
     (key) => !['prompt', 'name', 'mode', 'system_prompt', 'allowed_tools', 'settings', 'run_in_background', 'task_id', 'target_agent', 'action', 'agent_id', 'agent', 'expected_revision', 'delivery', 'response', 'report_approval', 'origin_message_ids', 'recovery_mode'].includes(key),
   );
   if (unexpected.length > 0) throw new Error(`unsupported subagent arguments: ${unexpected.join(", ")}`);
   if (object.action !== undefined && !['run', 'save', 'delete'].includes(String(object.action))) throw new Error('Invalid subagent action.');
-  if (object.action === 'save' || object.action === 'delete') {
-    if (!onlySubagentArguments(object, object.action) || !Number.isSafeInteger(object.expected_revision) || Number(object.expected_revision) < 0) throw new Error('Registration accepts action, agent (save) or agent_id (delete), and expected_revision only. No prompt. No child was started.');
-    if (object.action === 'save') registeredAgentSchema.parse(object.agent);
-    if (object.action === 'delete' && (typeof object.agent_id !== 'string' || !object.agent_id.trim())) throw new Error('agent_id is required.');
-    return { prompt: '', mode: 'clean', registration: { action: object.action, agent: object.agent, id: object.agent_id as string | undefined, revision: Number(object.expected_revision) } };
+  if (object.action === 'delete') {
+    if (!onlySubagentArguments(object, 'delete')) throw new Error('Registration delete accepts only ' + SUBAGENT_ARGUMENTS.delete.join(', ') + '. No prompt. No child was started.');
+    if (!Number.isSafeInteger(object.expected_revision) || Number(object.expected_revision) < 0)
+      throw new Error('Registration expected_revision must be a nonnegative integer.');
+    if (typeof object.agent_id !== 'string' || !object.agent_id.trim()) throw new Error('agent_id is required.');
+    return { prompt: '', mode: 'clean', registration: { action: 'delete', id: object.agent_id, revision: Number(object.expected_revision) } };
   }
   if (object.agent !== undefined || object.expected_revision !== undefined) throw new Error('agent and expected_revision require a registration action.');
   const recoveryMode = decodeRecoveryMode(object.recovery_mode);

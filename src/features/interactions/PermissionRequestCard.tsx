@@ -32,6 +32,7 @@ export function PermissionRequestCard({
   onChoose,
   onCancel,
   permissionDecisions = permissionDecisionIds,
+  selection,
 }: {
   language: AppLanguage;
   interaction: PendingInteraction;
@@ -40,6 +41,7 @@ export function PermissionRequestCard({
   onChoose: (optionId: string) => void;
   onCancel: () => void;
   permissionDecisions?: readonly PermissionDecision[];
+  selection?: { content: React.ReactNode; valid: boolean };
 }) {
   const details = permissionDetails(interaction, language);
   const t = uiText(language);
@@ -100,6 +102,7 @@ export function PermissionRequestCard({
           )}
         </div>
 
+        {selection?.content}
         <details className="permission-disclosure">
           <summary><ChevronDown size={14} aria-hidden="true" />
             <span className="permission-disclosure-open">{t('permissionRequestCard.showDetails')}</span>
@@ -148,7 +151,7 @@ export function PermissionRequestCard({
               className={`permission-action ${permissionOptionClass(option.id)}`}
               type="button"
               title={option.description}
-              disabled={busy}
+              disabled={busy || (selection?.valid === false && option.id !== 'deny')}
               onClick={() => onChoose(option.id)}
             >
               {busy ? <LoaderCircle className="spin" size={14} /> : permissionOptionIcon(option.id)}

@@ -17,8 +17,8 @@ import { FileSessionEventPersistence, FileSubagentTaskPersistence, InMemoryRunti
   SubagentTaskStore, ToolRegistry } from '@cardbush/bush-runtime';
 import { McpClientManager } from '../../dist/index.js';
 
-export async function until(read, diagnostics = () => '') {
-  const deadline = Date.now() + 10_000;
+export async function until(read, diagnostics = () => '', timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
   do {
     const value = await read();
     if (value) return value;
@@ -49,15 +49,30 @@ export async function table(t, options = {}) {
   const wire = options.events && tableEvents(state, options);
   const diagnostics = () => JSON.stringify({ errors: state.errors, reads: state.reads, children: state.calls.length,
     parentCalls: state.parentCalls, actions: state.actions.length, finals: state.finals.slice(-1) });
-  let manager, server, host, sessionsFile, tasksFile, tasks, registry, routes, round = 0;
+  let manager, server, host, sessionsFile, tasksFile, tasks, registry, routes, round = options.routes ? 1 : 0;
   async function* respond(request) {
     if (request.metadata.agentRole === 'child') {
+      if (options.teamTurn && request.metadata.teamEventTurn) {
+        if (options.captureTeamRequests !== false) state.calls.push(request);
+        const failure = options.failTeamTurn?.(request);
+        if (failure) {
+          yield { protocol: 'bush.model_event.v1', requestId: request.requestId, sequence: 0,
+            createdAt: new Date().toISOString(), kind: 'response_failed', ...failure };
+          return;
+        }
+        yield* stream(request, await options.teamTurn(request, state));
+        return;
+      }
       if (!request.metadata.agentThreadServiceTurn) { yield* stream(request, []); return; }
       state.calls.push(request);
       const content = request.messages.findLast(message => message.role === 'user').content;
       const body = JSON.parse(content.replace(CHILD_AGENT_ASSIGNMENT_PREFIX, '').trim());
       const view = wire ? body.data : body;
       if (options.onTurn) await options.onTurn(request, view);
+      if (options.serviceTurn) {
+        yield* stream(request, await options.serviceTurn(request, view));
+        return;
+      }
       if (request.messages.at(-1).role !== 'tool' && (view.actionType !== 'speak' || view.attack)) {
         const target = view.legalTargets?.at(view.actionType === 'attack' ? 0 : -1) ?? 0;
         yield* stream(request, [{ name: view.attack ?? action, id: randomUUID(), input: { target } }]);
@@ -71,7 +86,7 @@ export async function table(t, options = {}) {
     await options.onParent?.(request, state);
     if (round++ === 0) {
       yield* stream(request, seats.map(id => ({ id, name: 'subagent', input: { mode: 'clean', name: id,
-        system_prompt: 'Play only ' + id, allowed_tools: [action], prompt: 'Wait for your seat.' } })));
+        system_prompt: 'Play only ' + id, allowed_tools: options.childTools ?? [action], prompt: 'Wait for your seat.' } })));
     } else if (round === 2) {
       yield* stream(request, [{ id: 'discover', name: 'assistant_event', input: { action: 'list', service: {} } }]);
     } else if (round === 3) {
@@ -81,14 +96,16 @@ export async function table(t, options = {}) {
         assert.ok(state.discovery.includes(eventName), state.discovery + diagnostics());
         if (options.nativeOnly) state.serviceId = serviceId = state.discovery.match(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i)[0];
       }
-      const threads = await until(() => {
+      const threads = options.routes ? structuredClone(options.routes) : await until(() => {
         const ready = tasks.list(sessionId).filter(task => task.status === 'completed' && seats.includes(task.agentName));
         return ready.length === seats.length && ready.map(task => ({ thread_id: task.agentName, task_id: task.taskId }));
       }, diagnostics);
       if (options.assistantInbox === 'only') threads.length = 0;
       if (options.assistantInbox) threads.push({ thread_id: 'alerts', target: 'assistant' });
+      if (options.additionalRoutes) threads.push(...structuredClone(options.additionalRoutes));
       if (wire) for (const route of threads) {
         route.arguments = { seat: route.thread_id };
+        if (options.routeReads) route.allowed_tools = options.routeReads;
         if (options.nativeOnly) delete route.thread_id;
       }
       routes = threads;
@@ -215,14 +232,25 @@ export async function table(t, options = {}) {
     await server?.close();
   }
   t.after(async () => { await close(); await rm(root, { recursive: true, force: true }); });
+  await options.prepare?.(root);
   await boot();
   const assistant = payload => host.sendCommand({ kind: 'runtime.assistant_conversation', payload: { sessionId, ...payload } });
   state.readAssistant = () => assistant({ action: 'read' });
+  state.teamCommand = payload => host.sendCommand({ kind: 'runtime.team_workflow', payload });
+  state.teams = async () => (await state.teamCommand({ action: 'list' })).runs;
+  state.serviceRequest = async (input, approve = false) => {
+    const tool = registry.resolve('assistant_event');
+    const context = { sessionId, turn: { request: { sessionId, metadata: { assistantUserRequest: true } } },
+      input: tool.decodeInput(input) };
+    const admission = await tool.authorize(context);
+    if (approve && admission.kind === 'ask') return tool.execute({ ...context, capabilityIds: admission.request.capabilityIds });
+    return admission.kind === 'allow' ? tool.execute(context) : admission;
+  };
   state.resetAssistant = () => assistant({ action: 'reset' });
   state.grants = () => host.pluginSubscriptions();
   state.answer = (permission, decision) => host.sendCommand({ kind: 'runtime.answer_permission', payload: {
     protocol: 'bush.runtime_permission_answer.v1', permissionId: permission.permissionId, answerId: randomUUID(), decision,
-    grantedCapabilityIds: decision === 'allow_once' ? permission.request.requestedCapabilityIds : [],
+    grantedCapabilityIds: decision === 'allow_once' ? options.selectCapabilities?.(permission.request) ?? permission.request.requestedCapabilityIds : [],
   } });
   state.authorize = async (text, before, decision = 'allow_once') => {
     const id = randomUUID();

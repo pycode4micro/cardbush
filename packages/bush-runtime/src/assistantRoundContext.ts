@@ -53,6 +53,17 @@ export async function assistantRoundRequest(deps: AssistantRoundServices, round:
     metadata: { ...parent.metadata, personalAssistant: true } };
 }
 
+/** Retaining declarations is optional. Never compact or displace a receipt just
+ * to keep the old prefix on a final, execution-disabled request. */
+export function closeoutDeclarations(request: ModelRequest, tools: ToolDefinition[]) {
+  if (request.tools.length || !tools.length) return;
+  const pressure = estimateContextPressure({ ...request, tools,
+    maxOutputTokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    metadata: { ...request.metadata, contextWindowTokens: Number(request.metadata.contextWindowTokens) || DEFAULT_MAX_CONTEXT_TOKENS },
+  }, request.messages);
+  if (pressure && fitsContextRequest(pressure) && !requiresContextCompactionBeforeRound(pressure)) return tools;
+}
+
 // Bound by complete exchanges and serialized UTF-16 length. The first exchange
 // remains indivisible even if it alone exceeds the source budget.
 function checkpointSource(units: ModelMessage[][], available: number) {

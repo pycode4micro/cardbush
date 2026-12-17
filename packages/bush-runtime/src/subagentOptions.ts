@@ -1,3 +1,5 @@
+import { isEventRead } from './teamEvent.js';
+import { catalogActivity } from './toolActivity.js';
 import { approvalMode, DEFAULT_CHILD_AGENT_DISABLED_TOOLS, type SubagentInteractionCapabilities } from '@cardbush/bush-protocol';
 import { resolveSubagentPermissions, type SubagentPermissionPolicy } from './childTurn.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
@@ -14,6 +16,7 @@ interface OptionsInput extends CatalogQuery {
 }
 
 interface OptionsSources extends AgentSources {
+  background?: boolean;
   localInteractions?: SubagentInteractionCapabilities;
   models?: SubagentModelCatalog;
   permissionPolicy?: SubagentPermissionPolicy;
@@ -38,9 +41,9 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
   registry.register<OptionsInput>({
     definition: {
       name: 'list_subagent_options',
-      description: 'Discover dispatch choices for the subagent tool: built-in and saved Agent configurations, plugin roles and remote hosts. Use each available choice’s invocation and supply the task prompt. Query and next_offset page the configured catalog. Use agent_id to inspect one definition; section=settings lists models and hooks; section=tools lists tool availability.',
+      description: 'Discover dispatch choices for the subagent tool: built-in and saved Agent configurations, plugin roles and remote hosts. Use each available choice’s invocation and supply the task prompt. Only lists accept query, offset and limit. Use agent_id alone for a single definition or section=settings alone for models and hooks. section=tools lists child, background, Team and event eligibility before role-specific limits. Authorization is evaluated with the actual arguments.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {
-        section: { type: 'string', enum: ['agents', 'settings', 'tools'], default: 'agents' },
+        section: { type: 'string', enum: ['agents', 'settings', 'tools'], default: 'agents', description: 'settings takes no other fields, including limit.' },
         agent_id: { type: 'string', minLength: 1, description: 'agents section only: exact ID from registered_agents or builtin_agents for its definition.' },
         ...catalogPageProperties,
       } },
@@ -49,6 +52,7 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
     parallelSafe: true,
     projectModelPage: (value, budget) => projectCatalogPage(value, budget, [...agentCollections, 'tools']),
     decodeInput: decodeOptions,
+    activity: catalogActivity,
     execute: async context => {
       if (!context.turn) throw new Error('Subagent options require the current Turn context.');
       const request = context.turn.request;
@@ -65,13 +69,22 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
         const matches = request.tools.filter(tool => !needle || tool.name.toLowerCase().includes(needle))
           .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
         const childRequest = { ...request, metadata: { ...request.metadata, agentRole: 'child', parentSessionId: request.sessionId,
-          localServiceScope: localServiceScope(request), disabledTools } };
+          localServiceScope: localServiceScope(request), disabledTools, subagentDepth: 1 } };
+        const backgroundRequest = { ...childRequest, metadata: { ...childRequest.metadata, pluginBackground: true } };
         const summaries = matches.map(tool => {
           const registration = registry.resolve(tool.name);
           const denial = !registration ? { message: 'Tool is no longer registered.' } :
             !presetAllows(childRequest, registration) ? { message: 'Unavailable to an ordinary child in this conversation.' } :
             childAgentToolDenial(childRequest, registration);
-          return { name: tool.name, child_available: !denial, ...(denial ? { restriction: briefText(denial.message) } : {}) };
+          const eligible = !denial && request.metadata.toolExecutionPolicy !== 'none';
+          const available = eligible && registration?.modelAvailable?.(childRequest) !== false;
+          const background = !!options.background && eligible && registration?.modelAvailable?.(backgroundRequest) !== false;
+          const eventRead = available && isEventRead(registry, tool.name, request);
+          // Manual Team assignments inherit the same ceiling as clean children.
+          return { name: tool.name, child_available: available, team_available: available, background_available: background,
+            scheduled_event_read: eventRead, mcp_event_read: eventRead,
+            approval: !available && !background ? 'unavailable' : registration?.authorize ? 'argument_dependent' : 'host_policy',
+            ...(denial ? { restriction: briefText(denial.message) } : {}) };
         });
         const { items, ...page } = catalogPage(summaries, { ...context.input, query: undefined });
         return { tools: items, ...page };

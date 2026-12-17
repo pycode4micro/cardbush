@@ -131,6 +131,10 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: assistant prese
   assert.deepEqual(wire(requests[2]).slice(0, previous.length), previous);
   first.assistant.close();
   const restarted = f.create(); restarted.send('third'); await until(() => !restarted.read().busy);
+  const journalTrace = restarted.journal.readCacheChain(id).recent;
+  assert.equal(journalTrace.length, 4);
+  assert.deepEqual(journalTrace.map(row => row.prefix), ['initial', 'preserved', 'preserved', 'preserved']);
+  assert.ok(journalTrace.every(row => row.cachedInputTokens === usage.cachedInputTokens && row.inputTokens === usage.inputTokens));
   assert.equal(restarted.read().error, '');
   assert.equal(requests.length, 4, 'diagnostics reuse the four foreground calls');
   const projections = diagnostics.filter(event => event.kind === 'provider_input_observed');

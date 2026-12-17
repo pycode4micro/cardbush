@@ -40,6 +40,10 @@ test('portable full and projected declarations explain the recorded follow-up er
   }
   assert.match(full.inputSchema.properties.action.description, /save.*only action, agent, expected_revision/);
   assert.throws(() => decodeSubagentInput({ action: 'save', agent: { id: 'a', name: 'A', system_prompt: 'role' }, expected_revision: 0, prompt: 'register' }), /No prompt/);
+  const register = { action: 'save', agent: { id: 'a', name: 'A', system_prompt: 'role' }, expected_revision: 0 };
+  assert.throws(() => decodeSubagentInput({ ...register, allowed_tools: [] }), /top-level allowed_tools.*agent\.allowed_tools/);
+  assert.throws(() => decodeSubagentInput({ ...register, expected_revision: -1 }), /expected_revision/);
+  assert.deepEqual(decodeSubagentInput({ ...register, agent: { ...register.agent, allowed_tools: [] } }).registration.agent.allowed_tools, []);
 });
 test('documented variants validate and invalid cross-field combinations fail before execution', () => {
   const { full } = schemas(), validate = new Ajv({ strict: false }).compile(withToolDisplayTitle(full).inputSchema);
@@ -84,6 +88,13 @@ test('six independent clean calls use dispatch fields and reject mixed registrat
     assert.equal(dispatch(clean), true, JSON.stringify(dispatch.errors));
     assert.equal(decodeSubagentInput(clean).mode, 'clean');
     assert.equal(save({ action: 'save', agent, expected_revision: 0 }), true);
+    const flat = { ...agent, expected_revision: 0 };
+    assert.equal(save({ action: 'save', ...flat }), true);
+    assert.equal(save({ action: 'save', agents: [flat] }), true);
+    assert.equal(save({ action: 'save', agents: [flat], ...flat }), false);
+    assert.equal(save({ action: 'save', agents: [agent] }), false);
+    assert.equal(save({ action: 'save', agents: Array(17).fill(flat) }), false);
+    assert.equal(dispatch({ ...clean, agents: [flat] }), false);
     assert.equal(save({ action: 'save', agent, expected_revision: 0, prompt: clean.prompt }), false);
     assert.equal(remove({ action: 'delete', agent_id: agent.id, expected_revision: 1 }), true);
     assert.equal(remove({ action: 'save', agent_id: agent.id, expected_revision: 1 }), false);
