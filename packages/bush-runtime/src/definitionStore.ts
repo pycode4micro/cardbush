@@ -21,7 +21,11 @@ export class DefinitionStore<T extends { id: string }> {
   private readonly records = new Map<string, StoredDefinition<T>>();
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private readonly parse: (value: unknown) => T, private readonly directory?: string,
-    private readonly options: { retainDeletedRevision?: boolean } = {}) {}
+    private readonly options: {
+      retainDeletedRevision?: boolean;
+      /** Older stores physically removed IDs. Recover the last known revision only on creation. */
+      recoverDeletedRevision?: (id: string) => Promise<number | undefined>;
+    } = {}) {}
   temporaryEntries() { return this.directory ? temporaryCacheEntries(this.directory) : Promise.resolve([]); }
   definitionFiles() {
     return this.directory ? cacheFiles(this.directory, name => /^[a-f0-9]{64}\.json$/.test(name)) : Promise.resolve([]);
@@ -81,8 +85,12 @@ export class DefinitionStore<T extends { id: string }> {
     const definition = this.parse(value);
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('expected_revision must be a nonnegative integer; use 0 to create.');
     return this.serialize(async () => {
-      const before = await this.read(definition.id);
+      let before = await this.read(definition.id);
       if ((liveReceipt(before)?.revision ?? 0) !== expectedRevision) throw new Error('Definition changed. Read its current revision before saving.');
+      if (!before && this.options.retainDeletedRevision && this.options.recoverDeletedRevision) {
+        const retired = await this.options.recoverDeletedRevision(definition.id);
+        if (retired !== undefined) before = { deleted: true, revision: retired };
+      }
       const revision = (before?.revision ?? 0) + 1;
       if (!Number.isSafeInteger(revision)) throw new Error('Definition revision limit reached.');
       const firstRevision = before && 'deleted' in before ? revision : before?.firstRevision;

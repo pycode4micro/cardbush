@@ -1,3 +1,4 @@
+import { tableEvents, extension, eventName } from './tableEvents.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -9,6 +10,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { InMemoryTransport } from '@modelcontextprotocol/client';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { CHILD_AGENT_ASSIGNMENT_PREFIX, MCP_THREAD_SERVICE, PERSONAL_ASSISTANT_SESSION as sessionId, assistantProfileSchema } from '@cardbush/bush-protocol';
 import { FileSessionEventPersistence, FileSubagentTaskPersistence, InMemoryRuntimeHost, SessionStore,
@@ -41,18 +43,20 @@ export const eventKey = ({ threadId, eventId }) => JSON.stringify([threadId, eve
 export async function table(t, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'cardbush-mcp-table-'));
   const serverId = options.serverId ?? 'table', action = 'mcp__' + serverId + '__play';
-  const serviceId = randomUUID();
+  let serviceId = randomUUID();
   const state = { errors: [], reads: 0, actions: [], attempts: [], finals: [], calls: [], parentCalls: 0, forbidden: 0,
     inbox: [], results: new Map(), moves: new Map(), serviceId, seats, root, parentRequests: [] };
+  const wire = options.events && tableEvents(state, options);
   const diagnostics = () => JSON.stringify({ errors: state.errors, reads: state.reads, children: state.calls.length,
     parentCalls: state.parentCalls, actions: state.actions.length, finals: state.finals.slice(-1) });
-  let manager, server, host, sessionsFile, tasksFile, tasks, registry, round = 0;
+  let manager, server, host, sessionsFile, tasksFile, tasks, registry, routes, round = 0;
   async function* respond(request) {
     if (request.metadata.agentRole === 'child') {
       if (!request.metadata.agentThreadServiceTurn) { yield* stream(request, []); return; }
       state.calls.push(request);
       const content = request.messages.findLast(message => message.role === 'user').content;
-      const view = JSON.parse(content.replace(CHILD_AGENT_ASSIGNMENT_PREFIX, '').trim());
+      const body = JSON.parse(content.replace(CHILD_AGENT_ASSIGNMENT_PREFIX, '').trim());
+      const view = wire ? body.data : body;
       if (options.onTurn) await options.onTurn(request, view);
       if (request.messages.at(-1).role !== 'tool' && (view.actionType !== 'speak' || view.attack)) {
         const target = view.legalTargets?.at(view.actionType === 'attack' ? 0 : -1) ?? 0;
@@ -69,22 +73,34 @@ export async function table(t, options = {}) {
       yield* stream(request, seats.map(id => ({ id, name: 'subagent', input: { mode: 'clean', name: id,
         system_prompt: 'Play only ' + id, allowed_tools: [action], prompt: 'Wait for your seat.' } })));
     } else if (round === 2) {
-      yield* stream(request, [{ id: 'discover', name: 'agent_thread_handoff', input: { action: 'list' } }]);
+      yield* stream(request, [{ id: 'discover', name: 'assistant_event', input: { action: 'list', service: {} } }]);
     } else if (round === 3) {
+      assert.ok(!request.tools.some(tool => tool.name === 'agent_thread_handoff'));
       state.discovery = request.messages.find(message => message.toolCallId === 'discover')?.content;
+      if (wire) {
+        assert.ok(state.discovery.includes(eventName), state.discovery + diagnostics());
+        if (options.nativeOnly) state.serviceId = serviceId = state.discovery.match(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i)[0];
+      }
       const threads = await until(() => {
         const ready = tasks.list(sessionId).filter(task => task.status === 'completed' && seats.includes(task.agentName));
         return ready.length === seats.length && ready.map(task => ({ thread_id: task.agentName, task_id: task.taskId }));
       }, diagnostics);
       if (options.assistantInbox === 'only') threads.length = 0;
       if (options.assistantInbox) threads.push({ thread_id: 'alerts', target: 'assistant' });
-      yield* stream(request, [{ id: 'bind', name: 'agent_thread_handoff', input: { action: 'bind', service_id: serviceId, threads } }]);
+      if (wire) for (const route of threads) {
+        route.arguments = { seat: route.thread_id };
+        if (options.nativeOnly) delete route.thread_id;
+      }
+      routes = threads;
+      yield* stream(request, [{ id: 'bind', name: 'assistant_event', input: { action: 'subscribe', service: { id: serviceId, routes: threads } } }]);
+    } else if (request.messages.some(m => m.role === 'user' && m.content === 'Renew') && !request.messages.some(m => m.toolCallId === 'renew')) {
+      yield* stream(request, [{ id: 'renew', name: 'assistant_event', input: { action: 'subscribe', service: { id: serviceId, routes } } }]);
     } else if (request.messages.some(m => m.role === 'user' && m.content === 'Revoke') && !request.messages.some(m => m.toolCallId === 'revoke')) {
-      yield* stream(request, [{ id: 'revoke', name: 'agent_thread_handoff', input: { action: 'revoke', service_id: serviceId } }]);
+      yield* stream(request, [{ id: 'revoke', name: 'assistant_event', input: { action: 'delete', service: { id: serviceId } } }]);
     } else yield* stream(request, []);
   }
   function buildServer() {
-    const server = new McpServer({ name: 'table', version: '1' }, { capabilities: { resources: { subscribe: true } } });
+    const server = new McpServer({ name: 'table', version: '1' }, { capabilities: { resources: { subscribe: true }, ...(wire && { extensions: { [extension]: {} } }) } });
     server.server.setRequestHandler('resources/subscribe', () => ({}));
     server.server.setRequestHandler('resources/unsubscribe', () => ({}));
     server.registerResource('inbox', uri, { mimeType: 'application/json' }, async () => {
@@ -94,6 +110,11 @@ export async function table(t, options = {}) {
     server.registerTool('play', { inputSchema: z.object({ target: state.changedAction ? z.string() : z.number().int() }) }, async ({ target }, ctx) => {
       const identity = ctx.mcpReq._meta?.[MCP_THREAD_SERVICE];
       state.attempts.push(identity);
+      if (options.nativeOnly) {
+        assert.equal(identity, undefined);
+        state.actions.push({ target });
+        return { content: [{ type: 'text', text: 'Submitted' }] };
+      }
       const event = identity && state.inbox.find(item => eventKey(item) === eventKey(identity));
       if (!event || !JSON.parse(event.text).legalTargets?.includes(target)) return { isError: true, content: [] };
       const key = eventKey(identity);
@@ -104,9 +125,9 @@ export async function table(t, options = {}) {
       return { content: [{ type: 'text', text: 'Submitted' }] };
     });
     server.registerTool('admin', { inputSchema: z.object({ target: z.number() }) }, () => { state.forbidden++; return { content: [] }; });
-    server.registerTool('receive_final', {
+    if (!options.nativeOnly) server.registerTool('receive_final', {
       inputSchema: z.object({ threadId: z.string(), eventId: z.string(), status: z.string(), text: z.string().optional() }),
-      _meta: { [MCP_THREAD_SERVICE]: { serviceId, inbox: uri, actions: options.assistantInbox === 'only' ? [] : ['play'] } },
+      _meta: { [MCP_THREAD_SERVICE]: { serviceId, ...(wire ? { event: eventName } : { inbox: uri }), actions: options.assistantInbox === 'only' ? [] : ['play'] } },
     }, async result => {
       state.finals.push(result);
       const { threadId, eventId } = result;
@@ -128,6 +149,15 @@ export async function table(t, options = {}) {
         res.on('close', () => abort.abort());
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
+        const message = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
+        if (wire && message.method?.startsWith('events/')) {
+          const stream = message.method === 'events/stream';
+          res.writeHead(200, { 'content-type': stream ? 'text/event-stream' : 'application/json' });
+          return wire(message, frame => {
+            if (!stream) res.end(JSON.stringify(frame));
+            else res.write('event: message\ndata: ' + JSON.stringify(frame) + '\n\n');
+          }, abort.signal);
+        }
         const result = await handler.fetch(new Request(transport.url, { method: req.method, headers: req.headers,
           signal: abort.signal, ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) }));
         res.writeHead(result.status, Object.fromEntries(result.headers));
@@ -141,20 +171,25 @@ export async function table(t, options = {}) {
       server = { async close() { await handler.close(); listener.closeAllConnections(); listener.close(); } };
     } else {
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      server = buildServer();
-      await server.connect(serverTransport);
-      state.notify = () => server.server.sendResourceUpdated({ uri });
+      server = wire ? serveStdio(buildServer, { transport: serverTransport }) : buildServer();
+      if (!wire) await server.connect(serverTransport);
+      if (wire) {
+        const normal = serverTransport.onmessage;
+        serverTransport.onmessage = (msg, extra) => msg.method?.startsWith('events/') || msg.method === 'notifications/cancelled'
+          ? wire(msg, frame => serverTransport.send(frame)) : normal(msg, extra);
+      }
+      if (!wire) state.notify = () => server.server.sendResourceUpdated({ uri });
       transport = { kind: 'stdio', command };
       createTransport = () => clientTransport;
     }
     manager = new McpClientManager({ registry, threadHost: host, createTransport,
       onServerStderr: ({ message }) => state.errors.push(message) });
     const config = options.configure ? await options.configure(transport, root) : {
-      id: serverId, transport, versionMode: options.http ? 'modern' : 'legacy', defaultToolPolicy: { permission: 'allow' },
+      id: serverId, transport, versionMode: options.http || wire ? 'modern' : 'legacy', defaultToolPolicy: { permission: 'allow' },
     };
     await manager.apply({ protocol: 'bush.mcp_snapshot.v2', snapshotId: 'table', revision: 1, servers: [config] });
     assert.equal(registry.resolve('mcp__' + serverId + '__receive_final'), undefined);
-    assert.deepEqual(manager.snapshot().servers[0].tools.map(tool => tool.remoteName).sort(), ['admin', 'play']);
+    assert.deepEqual(manager.snapshot().servers[0].tools.map(tool => tool.remoteName).sort(), ['admin', 'play'], JSON.stringify(manager.snapshot()));
     assert.ok(registry.resolve(action), JSON.stringify(manager.snapshot()));
   }
   async function boot() {
@@ -209,7 +244,7 @@ export async function table(t, options = {}) {
     await state.answer(permission, decision);
     await until(async () => !(await assistant({ action: 'read' })).busy, diagnostics);
   };
-  state.send = async (...events) => { state.inbox.push(...events); await state.notify(); };
+  state.send = async (...events) => { state.inbox.push(...events); if (wire) await state.emit(...events); else await state.notify(); };
   state.result = event => until(() => state.results.get(eventKey(event)), diagnostics);
   state.reconnect = async command => { await manager.close(); await server.close(); await connect(command); };
   state.restart = async () => { await close(); await boot(); };

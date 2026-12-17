@@ -21,7 +21,8 @@ export function summaryRuns(runs: TeamRunOverview[]) {
     const previous = run.recoveredFromRunId ?? run.restartedFromRunId;
     if (previous && previous !== run.id) replaced.add(key(run.parentSessionId, previous));
   }
-  return partition(runs, run => run.status === 'running', run => replaced.has(key(run.parentSessionId, run.id)));
+  return partition(runs, run => run.status === 'running', run =>
+    (run.status === 'stopped' && run.definitionDeleted === true) || replaced.has(key(run.parentSessionId, run.id)));
 }
 
 export function summaryThreads(threads: SubagentTaskSnapshot[], tasks: SubagentTaskSnapshot[]) {

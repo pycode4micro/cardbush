@@ -1,3 +1,4 @@
+import { eventServiceSchema, validServiceAction, type AgentThreadService } from './agentThreadService.js';
 import { AutomationClock } from './automationClock.js';
 import type { AutomationScheduler } from './automationScheduler.js';
 import { conversationEventResults, conversationEventSnapshot, conversationJobId, manageConversationEvent } from './conversationEvents.js';
@@ -47,6 +48,7 @@ export class AssistantEvents {
   private automaticActivation = false;
   private clock: () => number;
   constructor(path: string, private deps: {
+    services?: AgentThreadService;
     conversationScheduler?: AutomationScheduler;
     preferredName?: (signal: AbortSignal) => Promise<string | undefined>;
     tools: ToolRegistry; run: Runner; now?: () => number; clock?: AutomationClock; collector?: Pick<EventCollector, 'resolve'>;
@@ -801,6 +803,7 @@ export class AssistantEvents {
   }
   private registerAssistantTool() {
     const schema = z.object({ action: z.enum(['list', 'read', 'create', 'subscribe', 'continue', 'pause', 'resume', 'run', 'stop', 'results', 'delete']),
+      service: eventServiceSchema.optional(),
       topic: z.string().trim().min(1).max(160).optional(), include_archived: z.boolean().optional(), eventId: z.string().min(1).optional(),
       text: z.string().trim().min(1).max(8000).optional().describe('Full event intent, including unchanged requirements during edits. Omit timing fields on a content-only edit to keep the schedule.'),
       run_ids: z.array(z.string().min(1)).min(1).max(20).optional().describe('Results only. Load the saved output for these exact execution IDs.'),
@@ -819,6 +822,7 @@ export class AssistantEvents {
       reminderText: reminderTextSchema,
       destination: z.enum(['here','external']).optional().describe('here means the originating conversation. Use external only for an explicitly requested bridge.'),
       source_ref: z.string().min(1).max(100).optional() }).strict().refine(input =>
+        (!input.service || (Object.keys(input).length === 2 && validServiceAction(input.action, input.service))) &&
         [input.at, input.recurrence, input.trigger, input.session_hook].filter(Boolean).length <= 1 &&
         (!input.run_ids || input.action === 'results') &&
         (input.offset === undefined || ['list','results'].includes(input.action)) &&
@@ -835,7 +839,7 @@ export class AssistantEvents {
         actions: ['list', 'read', 'create', 'subscribe', 'continue', 'pause', 'resume', 'run', 'stop', 'delete'],
         fields: ['action', 'eventId', 'topic', 'text', 'at', 'recurrence', 'targetAt', 'expiresAt', 'reminderText', 'destination', 'source_ref',
           'include_archived', 'query', 'offset', 'limit', 'expected_revision'],
-        description: 'Manage events by eventId. Use create with at for a one-time task, or subscribe with a stable topic and recurrence. List or read events; use continue to edit and preserve the current timing unless asked to change it. Pause or resume scheduling. For conversation events, run queues one execution now and stop stops the current run and pauses scheduling. Delete only on explicit request. Runs inherit the source model, project and permissions. Delivery inherits the current route, or use a verified source_ref for an explicitly requested bridge. For saved results, condition or session-hook triggers, custom presentation, or advanced execution settings, load get_tool_schema(name="assistant_event") and call_tool with the full arguments.',
+        description: 'Manage events by eventId. Use create with at for a one-time task, or subscribe with a stable topic and recurrence. List or read events; use continue to edit and preserve the current timing unless asked to change it. Pause or resume scheduling. For conversation events, run queues one execution now and stop stops the current run and pauses scheduling. Delete only on explicit request. Runs inherit the source model, project and permissions. Delivery inherits the current route, or use a verified source_ref for an explicitly requested bridge. For MCP event subscriptions (list with service={}), saved results, condition or session-hook triggers, custom presentation, or advanced execution settings, load get_tool_schema(name="assistant_event") and call_tool with the full arguments.',
       }),
       manifest: { effect_kind: 'mutation', operation: 'assistant.event', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: true },
       visibleToChild: false,
@@ -843,9 +847,18 @@ export class AssistantEvents {
         (request.sessionId === PERSONAL_ASSISTANT_SESSION || Boolean(this.deps.conversationScheduler) && request.sessionId !== FRIENDS_SESSION &&
           !request.metadata.automationRunId && request.metadata.toolExecutionPolicy !== 'web_restricted'),
       decodeInput: value => schema.parse(value),
-      projectModelPage: (value, budget) => projectCatalogPage(value, budget, ['events', 'results']),
-      execute: async ({ input, turn, sessionId, toolCall }) => {
+      authorize: ({ input, turn }) => {
+        if (!input.service) return { kind: 'allow' };
+        if (!turn || !this.deps.services) throw Error('event_service_unavailable');
+        return this.deps.services.authorize(turn.request, input.service);
+      },
+      projectModelPage: (value, budget) => projectCatalogPage(value, budget, ['events', 'results', 'services']),
+      execute: async ({ input, turn, sessionId, toolCall, capabilityIds }) => {
         if (!turn || turn.request.metadata.agentRole === 'child' || turn.request.metadata.toolExecutionPolicy === 'none') throw Error('FRIENDS_IDENTITY_REQUIRED');
+        if (input.service) {
+          if (!this.deps.services) throw Error('event_service_unavailable');
+          return this.deps.services.manage(turn.request, input.service, capabilityIds);
+        }
         const meta = turn.request.metadata;
         if (hasTimingEdit(input) && (sessionId !== PERSONAL_ASSISTANT_SESSION || conversationJobId(input.eventId))) {
           throw Error('targetAt and expiresAt require an Assistant clock event.');

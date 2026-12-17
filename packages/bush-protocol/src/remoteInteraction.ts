@@ -76,9 +76,10 @@ const threadId = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 export const MCP_THREAD_SERVICE = 'io.cardbush/agent-thread';
 export const mcpThreadDescriptorSchema = z.object({
   serviceId: threadEnvelope.serviceId,
-  inbox: z.string().max(2048).url(),
+  inbox: z.string().max(2048).url().optional(),
+  event: z.string().min(1).max(256).optional(),
   actions: z.array(id).max(32),
-}).strict();
+}).strict().refine(source => Boolean(source.inbox) !== Boolean(source.event));
 const eventId = z.string().min(1).max(160).refine(value => value === value.trim());
 export const mcpThreadEventSchema = z.object({ threadId, eventId,
   text: z.string().max(16_000).refine(value => value.trim().length > 0) }).strict();
@@ -90,17 +91,6 @@ export const agentThreadOperationSchema = z.discriminatedUnion('operation', [
   z.object({ ...threadEnvelope, operation: z.literal('observe'), threadId, messageId: id,
     after: z.number().int().nonnegative().optional(), waitMs: z.number().int().min(0).max(30_000).default(0) }).strict(),
 ]);
-export const agentThreadHandoffSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('list') }).strict(),
-  z.object({ action: z.literal('bind'), service_id: z.string().uuid(),
-    threads: z.array(z.union([
-      z.object({ thread_id: threadId, task_id: id }).strict(),
-      z.object({ thread_id: threadId, target: z.literal('assistant') }).strict(),
-    ])).min(1).max(24) }).strict(),
-  z.object({ action: z.literal('revoke'), service_id: z.string().uuid() }).strict(),
-]);
-export type AgentThreadHandoff = z.infer<typeof agentThreadHandoffSchema>;
-
 /** Apply after restoring a child configuration, on the host executing the turn. */
 export function applyAgentThreadTurnPolicy(request: RuntimeSessionTurnRequest, actions: RuntimeSessionTurnRequest['tools'] = []): void {
   request.tools = actions;

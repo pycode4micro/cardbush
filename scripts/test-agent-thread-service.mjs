@@ -61,7 +61,7 @@ function stdio(root) {
   };
 }
 
-test('Assistant hands off six private threads through the same HTTP and STDIO contract', async t => {
+test('Assistant subscribes six private threads through the same HTTP and STDIO contract', async t => {
   const root = await mkdtemp(join(tmpdir(), 'cardbush-agent-threads-'));
   const authorization = token(), serviceId = randomUUID();
   const parentRequests = [], exportedRequests = [], actions = [];
@@ -117,18 +117,19 @@ test('Assistant hands off six private threads through the same HTTP and STDIO co
           system_prompt: `Play only ${id}.`, allowed_tools: [], prompt: 'Get ready and wait for the game service.' } }))); return;
       }
       if (round === 2) {
-        assert.ok(request.tools.some(tool => tool.name === 'agent_thread_handoff'));
+        assert.ok(request.tools.some(tool => tool.name === 'assistant_event'));
+        assert.ok(!request.tools.some(tool => tool.name === 'agent_thread_handoff'));
         const threads = await until(() => {
           const current = tasks.list(sessionId).filter(task => threadIds.includes(task.agentName) && task.status === 'completed');
           return current.length === 6 && current.map(task => ({ thread_id: task.agentName, task_id: task.taskId }));
         });
-        yield* stream(request, [{ id: 'handoff', name: 'agent_thread_handoff', input: { action: 'bind', service_id: serviceId, threads } }]); return;
+        yield* stream(request, [{ id: 'subscription', name: 'assistant_event', input: { action: 'subscribe', service: { id: serviceId, routes: threads } } }]); return;
       }
       const revocation = request.messages.findLast(message => message.role === 'user' && /^Revoke the service \(/.test(message.content));
       if (revocation) {
         const id = revocation.content.includes('(deny)') ? 'revoke-denied' : 'revoke-approved';
         if (!request.messages.some(message => message.role === 'tool' && message.toolCallId === id)) {
-          yield* stream(request, [{ id, name: 'agent_thread_handoff', input: { action: 'revoke', service_id: serviceId } }]); return;
+          yield* stream(request, [{ id, name: 'assistant_event', input: { action: 'delete', service: { id: serviceId } } }]); return;
         }
       }
       yield* stream(request, []);
@@ -204,11 +205,11 @@ test('Assistant hands off six private threads through the same HTTP and STDIO co
     return state.management.permissions[0] ?? (parentRequests.length && !state.busy && assert.fail(state.error || 'The Assistant finished without requesting approval.'));
   });
   assert.equal((await call('list')).status, 'pending');
-  const premature = msg(threadIds[0], 'This action has no approved handoff.');
+  const premature = msg(threadIds[0], 'This action has no approved subscription.');
   assert.deepEqual(await raw('message', premature, tls), { error: { code: 'thread_service_unavailable' } });
   assert.deepEqual(await raw('observe', { threadId: premature.threadId, messageId: premature.messageId }, pipe), { error: { code: 'thread_service_unavailable' } });
   assert.equal(exportedRequests.length, 0);
-  await replyToPermission(permission, 'approve-handoff');
+  await replyToPermission(permission, 'approve-subscription');
   await until(async () => !(await assistant({ action: 'read' })).busy);
   assert.deepEqual((await call('list', {}, pipe)).threads.map(thread => thread.threadId).sort(), threadIds);
   assert.deepEqual(await call('list', {}, tls), await call('list'));

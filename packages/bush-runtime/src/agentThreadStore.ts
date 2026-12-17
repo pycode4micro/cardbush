@@ -6,12 +6,14 @@ import { modelRequestSchema } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 
 const bindingSchema = z.union([
-  z.object({ threadId: z.string(), taskId: z.string(), contextId: z.string() }).strict(),
-  z.object({ threadId: z.string(), target: z.literal('assistant'), origins: z.array(z.string()).min(1) }).strict(),
+  z.object({ threadId: z.string(), arguments: z.record(z.string(), z.unknown()).optional(), taskId: z.string(), contextId: z.string() }).strict(),
+  z.object({ threadId: z.string(), arguments: z.record(z.string(), z.unknown()).optional(), target: z.literal('assistant'), origins: z.array(z.string()).min(1) }).strict(),
 ]);
 const serviceSchema = z.object({
   id: z.string().uuid(), name: z.string(), authHash: z.string().regex(/^[a-f0-9]{64}$/),
   mcp: z.literal(true).optional(), pluginId: z.string().optional(), activationHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  generation: z.string().uuid().optional(),
+  positions: z.record(z.string(), z.string().nullable()).optional(),
   expiresAt: z.number(), revoked: z.boolean().optional(), parent: modelRequestSchema.optional(), threads: z.array(bindingSchema),
 });
 const previousSchema = z.array(serviceSchema.extend({
@@ -24,8 +26,9 @@ export type ChildBinding = Extract<Binding, { taskId: string }>;
 export type Receipt = { taskId: string; digest: string; state: 'pending' | 'submitted' | 'failed' | 'delivered' };
 export const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 export const fault = (code: string) => Object.assign(Error(code), { code });
-const key = (service: string, thread: string, message: string) =>
-  'service-thread-' + sha256(JSON.stringify([service, thread, message]));
+// Preserve existing task IDs. A fresh grant after revocation has a separate receipt namespace.
+const key = (service: string, thread: string, message: string, generation?: string) =>
+  'service-thread-' + sha256(JSON.stringify(generation ? [service, generation, thread, message] : [service, thread, message]));
 
 /** Successful execution is journaled by SubagentTaskStore. This ledger owns only grants and message admission. */
 export class AgentThreadStore {
@@ -114,9 +117,9 @@ export class AgentThreadStore {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 
-  receipt(id: string, thread: string, message: string) {
+  receipt(id: string, thread: string, message: string, generation?: string) {
     return this.db.prepare('SELECT taskId,digest,state FROM receipts WHERE taskId=? AND service=?')
-      .get(key(id, thread, message), id) as Receipt | undefined;
+      .get(key(id, thread, message, generation), id) as Receipt | undefined;
   }
 
   route(id: string, task: unknown): { threadId: string; messageId: string } | undefined {
@@ -127,13 +130,13 @@ export class AgentThreadStore {
 
   admit(service: Service, thread: Binding, messageId: string, text: string): Receipt {
     const { threadId } = thread;
-    const taskId = key(service.id, threadId, messageId), digest = sha256(text);
+    const taskId = key(service.id, threadId, messageId, service.generation), digest = sha256(text);
     // An MCP inbox owns its pending data. HTTP needs a durable queue until dispatch takes ownership.
     const added = this.db.prepare(`INSERT INTO receipts(taskId,service,digest,state,route,body)
       VALUES (?,?,?,'pending',?,?) ON CONFLICT(taskId) DO NOTHING`)
       .run(taskId, service.id, digest, JSON.stringify({ threadId, messageId }), service.mcp ? null : JSON.stringify(text));
     if (added.changes) return { taskId, digest, state: 'pending' };
-    const previous = this.receipt(service.id, threadId, messageId);
+    const previous = this.receipt(service.id, threadId, messageId, service.generation);
     if (previous?.digest !== digest) throw fault('thread_message_conflict');
     return previous;
   }

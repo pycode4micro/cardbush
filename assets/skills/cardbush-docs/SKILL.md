@@ -20,7 +20,7 @@ license: Apache-2.0
 | 添加 MCP 服务、检查连接、配置插件 OAuth | [MCP 接入](references/mcp-management.md) |
 | 把微信或飞书接到个人 Assistant、配置 CLI 的 Assistant 桥、排查消息或文件投递 | [通过对话配置 Webhook](references/webhook-setup.md) · [Webhook HTTP 接口](references/webhook-http.md) |
 | 让游戏、客服、Bot 或其他服务用 HTTP 直接调用独立子代理，配置角色、对话隔离、轮询和回调 | [独立子代理配置](references/webhook-setup.md#独立子代理接入外部服务) · [角色 Webhook API](references/webhook-http.md#2-独立子代理的会话和回执) |
-| 子线程调用外部 MCP、按服务事件唤醒和自动回传最终回复，或通过已有 STDIO、HTTP(S) 接口续接 | [子 Agent 线程交接](references/agent-threads.md) |
+| 子线程调用外部 MCP、订阅 MCP Events 或资源更新、唤醒和可选回传最终回复，或通过已有 STDIO、HTTP(S) 接口续接 | [MCP 事件订阅与子 Agent 唤醒](references/agent-threads.md) |
 | Browser Use：本机首次授权与自动重连、手动／远程配对、连接选择 | [浏览器连接](references/browser-use.md) |
 | 创建、打包、安装、更新、停用或卸载 CardBush 插件；在本机或远程 Agent 安装指定包、配置依赖、修复 MCP 启动 | [插件管理](references/plugin-management.md)，格式与入口见 [插件契约](references/plugin-contract.md) |
 | 查看或调整当前桌面外观、配色、字体、云母、亚克力、侧栏透明度和动效 | [桌面外观设置](references/style-management.md#desktop-preferences)，通过 `builtin.cardbush` 读取和更新 |

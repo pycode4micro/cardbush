@@ -46,8 +46,8 @@ Assistant 持续使用同一个主会话，负责和用户对话、派发及管�
 
 外部服务可用独立子代理 Webhook 启动和续接专用文本角色。先由本机用户在桌面新建角色连接，再用该连接的接收地址和令牌提交消息。会话按连接、外部对话和发送者隔离，结果由 Webhook 返回原服务。 [角色配置](webhook-setup.md#独立子代理接入外部服务) · [HTTP 接口](webhook-http.md#2-独立子代理的会话和回执)
 
-子线程可以直接调用授权的 MCP 工具。需要让服务主动唤醒角色并收到最终回复时，先用 `agent_thread_handoff` 的 `list` 查看支持[线程交接](agent-threads.md)的 MCP 服务及动作。为每个角色建立独立线程，绑定实际 `task_id` 和服务约定的 `thread_id`。用户批准后，Runtime 在原线程续接并自动回传，不需要 Assistant 轮询或逐条转达。
+子线程可以直接调用授权的 MCP 工具。需要外部服务主动唤醒时，用 `assistant_event` 的 `list` 配合 `service: {}` 查看[订阅来源](agent-threads.md)，再用 `subscribe` 提交服务 ID、每个目标的任务 ID 和过滤参数。用户批准后，Runtime 在原线程续接。只有声明了结果接收工具的服务才能自动收到子线程最终回复。
 
-若用户只需要本机 Assistant 接收提醒，可在同一工具中选择[通知目标](agent-threads.md#只通知-assistant)。服务仅收到入队确认。用户批准的订阅可在桌面重启后恢复，普通插件仍按需加载。
+若用户只需要本机 Assistant 接收提醒，可在同一工具中选择[通知目标](agent-threads.md#只通知-assistant)。配置了结果接收工具时，服务仅收到入队确认。用户批准的订阅可在桌面重启后恢复，普通插件仍按需加载。
 
 如果调用方向是让 CardBush 把子任务派给外部执行服务，由父 Agent 通过已注册的[远程 worker](remote-workers.md)分配任务。

@@ -66,8 +66,23 @@ export class TeamWorkflowManager {
       readConversation?: SubagentDispatcher['readConversation'];
       remoteNodes?: ReturnType<typeof teamResultResolver>;
       resolveNodeTaskId?: (run: TeamRun, node: TeamRun['nodes'][number]) => string | undefined } = {}) {
-    this.definitions = new DefinitionStore(value => teamWorkflowSchema.parse(value), options.directory && join(options.directory, 'definitions'));
     this.runs = new DefinitionStore(value => teamRunSchema.parse(value), options.directory && join(options.directory, 'runs'));
+    // Earlier versions left only run snapshots after deletion. Index those once,
+    // on first creation. Subsequent deletions retain the revision boundary directly.
+    let previousRevisions: Map<string, number> | undefined;
+    this.definitions = new DefinitionStore(value => teamWorkflowSchema.parse(value), options.directory && join(options.directory, 'definitions'), {
+      retainDeletedRevision: true,
+      recoverDeletedRevision: async id => {
+        if (!previousRevisions) {
+          const snapshots = await this.runs.list();
+          previousRevisions = new Map();
+          for (const { definition: run } of snapshots) {
+            previousRevisions.set(run.teamId, Math.max(previousRevisions.get(run.teamId) ?? 0, run.teamRevision));
+          }
+        }
+        return previousRevisions.get(id);
+      },
+    });
   }
 
   async cacheEntries(): Promise<CacheEntry[]> {
@@ -137,10 +152,25 @@ export class TeamWorkflowManager {
     const overview = z.object({ action: z.literal('run_overviews'), session_id: z.string().trim().min(1),
       since: z.string().datetime().optional() }).strict().safeParse(input);
     if (overview.success) {
-      const runs = await this.listRuns(overview.data.session_id);
-      return runs.filter(run => !overview.data.since || run.createdAt >= overview.data.since)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(run => ({
+      const { session_id, since } = overview.data;
+      const runs = (await this.listRuns(session_id)).filter(run => !since || run.createdAt >= since);
+      // Only resolve stopped snapshots in this view. Never alter the run or its children.
+      const deleted = new Map<string, Promise<boolean>>();
+      return Promise.all(runs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(async run => {
+        let definitionDeleted = false;
+        if (run.status === 'stopped' && !hasUnsettledTeamNodes(run)) {
+          const key = JSON.stringify([run.teamId, run.teamRevision]);
+          let check = deleted.get(key);
+          if (!check) {
+            // A read failure is not proof of deletion and must not hide other active work.
+            check = this.definitions.get(run.teamId, run.teamRevision).then(record => !record, () => false);
+            deleted.set(key, check);
+          }
+          definitionDeleted = await check;
+        }
+        return {
           id: run.id, teamId: run.teamId, teamRevision: run.teamRevision, name: run.workflow.name,
+          ...(definitionDeleted && { definitionDeleted }),
           recoveredFromRunId: run.recoveredFromRunId, restartedFromRunId: run.restartedFromRunId,
           parentSessionId: run.parentSessionId, status: run.status, createdAt: run.createdAt, updatedAt: run.updatedAt,
           nodes: run.workflow.nodes.map(node => {
@@ -149,7 +179,8 @@ export class TeamWorkflowManager {
               dependsOn: node.depends_on, status: state?.status ?? 'pending', delivery: state?.delivery?.status,
               taskId: state?.taskId, sessionId: state?.sessionId };
           }),
-        }));
+        };
+      }));
     }
     const refresh = z.object({ action: z.literal('status'), run_id: z.string().min(1), session_id: z.string().min(1),
       refresh_remote: z.literal(true) }).strict().safeParse(input);

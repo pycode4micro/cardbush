@@ -1,5 +1,6 @@
 import { attachMcpResultFallback, McpResultValidationError } from "./resultFallback.js";
 import { connectThreadService, isThreadReceiver, type ThreadHost } from './agentThreads.js';
+import { EVENTS, EventsClient } from './eventsClient.js';
 import { McpResourceSubscriptions } from './resourceSubscriptions.js';
 export { mcpSubscriptionFingerprint } from './agentThreads.js';
 import { projectMcpResult } from './modelResult.js';
@@ -641,7 +642,7 @@ export class McpClientManager {
       attachMcpResultFallback(client, transport);
       phase = 'tool_discovery';
       const listed = await withConnectionDeadline(config, 'tool discovery', signal,
-        stepSignal => listToolCatalog(client, config.startupTimeoutMs, stepSignal));
+        stepSignal => this.#listCatalog(client, config, stepSignal));
       signal?.throwIfAborted();
       if (config.transport.kind !== 'stdio' && config.transport.auth === 'openai' && !listed.tools.length) throw new McpOAuthConfigurationRequired('This application is not available in the signed-in OpenAI account. Connect it in ChatGPT Apps, then reconnect.');
       const tools = connectionTools(config, this.#pendingCatalogs.get(client) ?? listed.tools);
@@ -669,6 +670,22 @@ export class McpClientManager {
         restartAttempts: 0, retired: false, lastError: authentication?.error.message ?? errorMessage(error), lastFailure: update.failure };
       throw error;
     }
+  }
+
+  async #listCatalog(client: Client, config: McpServerSnapshot, signal: AbortSignal) {
+    if (this.#options.threadHost && client instanceof EventsClient && client.supportsEvents &&
+        !config.attachmentReaders && !config.fileOperations && (config.transport.kind === 'stdio' || config.transport.auth !== 'openai')) {
+      // Discovery grants no subscription. Keep tools usable if an optional event catalog fails.
+      const deadline = AbortSignal.timeout(Math.min(5_000, Math.floor((config.startupTimeoutMs ?? 15_000) / 2)));
+      const discovery = client.discoverEvents(AbortSignal.any([signal, deadline])).catch(() => {
+        this.#onServerStderr?.({ serverId: config.id, message: 'mcp_events_discovery_failed' });
+      });
+      const [catalog] = await Promise.all([client.getServerCapabilities()?.tools
+        ? listToolCatalog(client, config.startupTimeoutMs, signal) : { tools: [] }, discovery]);
+      signal.throwIfAborted();
+      return catalog;
+    }
+    return listToolCatalog(client, config.startupTimeoutMs, signal);
   }
 
   #receiveToolCatalog(client: Client, tools: McpTool[]): void {
@@ -1116,7 +1133,7 @@ export class McpClientManager {
         if (connection.config.transport.kind !== 'stdio' && connection.config.transport.auth === 'openai') attachOpenAiCatalogAdapter(transport, connection.config.transport.openaiAppId!);
         attachMcpResultFallback(client, transport);
         const listed = await withConnectionDeadline(connection.config, 'tool discovery', recovery.signal,
-          stepSignal => listToolCatalog(client, connection.config.startupTimeoutMs, stepSignal));
+          stepSignal => this.#listCatalog(client, connection.config, stepSignal));
         const freshTools = this.#pendingCatalogs.get(client) ?? listed.tools;
         if (!freshTools.length && connection.config.transport.kind !== 'stdio' && connection.config.transport.auth === 'openai') {
           throw new McpOAuthConfigurationRequired('OpenAI application tools changed or access was removed. Refresh the application connection.');
@@ -1240,7 +1257,8 @@ function mcpRequestMetadata(
   const request = context.turn?.request;
   if (request?.metadata.agentThreadServiceTurn) {
     if (!threads) throw Error('thread_service_unavailable');
-    return { [MCP_THREAD_SERVICE]: threads.identity(request, runtimeToolName(serverId, tool.name)) };
+    const identity = threads.identity(request, runtimeToolName(serverId, tool.name));
+    return identity ? { [MCP_THREAD_SERVICE]: identity } : {};
   }
   const rawContext = context.turn?.request.metadata.mcpContext;
   const declared = rawContext != null && typeof rawContext === "object" && !Array.isArray(rawContext)
@@ -1306,7 +1324,7 @@ function createClient(server: McpServerSnapshot, calls: McpInteractiveCalls, lis
   return new ScopedMcpClient(
     { name: "cardbush-runtime", version: "0.1.0" },
     {
-      capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app', 'text/html+skybridge'] } } },
+      capabilities: { extensions: { [EVENTS]: {}, 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app', 'text/html+skybridge'] } } },
       listChanged,
       versionNegotiation: {
         mode: server.versionMode === "modern"

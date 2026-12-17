@@ -5,7 +5,7 @@ import test from 'node:test';
 import { mkdtemp, rm, readFile, writeFile, readdir, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { teamWorkflowSchema, developmentDesktop, PERSONAL_ASSISTANT_SESSION, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import { teamWorkflowSchema, teamRunOverviewSchema, developmentDesktop, PERSONAL_ASSISTANT_SESSION, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import { RegisteredAgentStore, TeamWorkflowManager, ToolRegistry, registerSubagentTool, SubagentTaskStore } from '../dist/index.js';
 import { teamCompletionAlreadyRead, teamCompletionNotice, teamRunResult } from '../dist/teamResults.js';
 import { teamResultResolver } from '../dist/remoteChildResult.js';
@@ -285,6 +285,85 @@ test('Team stops active nodes, leaves downstream work pending and respects disab
   assert.equal(f.manager.hasActiveRuns(), false);
   assert.equal(stopped.nodes[2].status, 'pending');
   assert.deepEqual(executed.sort(), ['shipping', 'stock']);
+});
+
+test('only stopped runs of a retired Team move to history, preserving revisions, results and child identities', async t => {
+  const started = gate();
+  const f = await setup(t, async (request, signal) => {
+    if (request.metadata.teamMemberId === 'stock') return outcome(request, 'Retain the inventory report.');
+    started.resolve();
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    return { terminal: { kind: 'turn_terminal', payload: { status: 'stopped' } }, session: { turns: [] } };
+  });
+  const definition = { ...flow, max_parallel: 1 };
+  const save = expected_revision => f.call({ action: 'save', definition, expected_revision });
+  const remove = expected_revision => f.call({ action: 'delete', team_id: flow.id, expected_revision });
+  const start = () => f.call({ action: 'run', team_id: flow.id, input: 'Order 42' });
+  const views = async (manager = f.manager) => teamRunOverviewSchema.array().parse(
+    await manager.configure({ action: 'run_overviews', session_id: 'parent' }));
+  await save(0);
+  const first = await start();
+  await started.promise;
+  await f.observe({ action: 'stop', task_ids: [first.run_id] });
+  const before = await f.manager.configure({ action: 'status', run_id: first.run_id });
+  assert.equal(before.status, 'stopped');
+  assert.equal(before.nodes[0].output, 'Retain the inventory report.');
+  assert.ok(before.nodes[0].sessionId && before.nodes[0].taskId);
+  assert.equal(before.nodes[2].status, 'pending');
+  await save(1);
+  assert.equal((await views())[0].definitionDeleted, undefined, 'editing a definition does not retire earlier runs');
+  const second = await start();
+  await remove(2);
+  const mixed = await views();
+  const live = mixed.find(r => r.id === second.run_id);
+  assert.equal(live.status, 'running');
+  assert.equal(live.definitionDeleted, undefined);
+  assert.equal(mixed.find(r => r.id === first.run_id).definitionDeleted, true);
+  assert.deepEqual(await f.manager.configure({ action: 'run_overviews', session_id: 'other' }), []);
+  assert.deepEqual((await f.call({ action: 'list' })).teams, []);
+  await f.observe({ action: 'stop', task_ids: [second.run_id] });
+  const stopped = await views();
+  assert.equal(stopped.length, 2);
+  assert.ok(stopped.every(r => r.status === 'stopped' && r.definitionDeleted));
+  assert.equal(f.tasks.get('parent', before.nodes[0].taskId).childSessionId, before.nodes[0].sessionId);
+  assert.equal((await save(0)).revision, 3);
+  const restored = new TeamWorkflowManager(f.agents, async () => assert.fail('history reads cannot dispatch'),
+    { directory: join(f.root, 'teams') });
+  t.after(() => restored.close());
+  assert.deepEqual(await views(restored), stopped, 'reusing an ID after deletion must not revive old runs');
+  assert.deepEqual(await restored.configure({ action: 'status', run_id: first.run_id }), before);
+});
+
+test('legacy deleted IDs recover the highest saved revision without changing history or hiding unsettled nodes', async t => {
+  const f = await setup(t, async request => outcome(request, 'Saved result'));
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  const { run_id } = await f.call({ action: 'run', team_id: flow.id, input: 'Order' });
+  await f.waitFor({ task_ids: [run_id] });
+  await f.manager.close();
+  const directory = join(f.root, 'teams'), runs = join(directory, 'runs');
+  const file = join(runs, (await readdir(runs)).find(name => name.endsWith('.json')));
+  const snapshot = JSON.parse(await readFile(file, 'utf8'));
+  snapshot.definition.status = 'stopped';
+  snapshot.definition.teamRevision = 7;
+  await f.manager.definitions.discard(flow.id); // Simulate a pre-retention deletion.
+  const restored = new TeamWorkflowManager(f.agents, async () => assert.fail('must not dispatch'), { directory });
+  t.after(() => restored.close());
+  const overview = async () => (await restored.configure({ action: 'run_overviews', session_id: 'parent' }))[0];
+  for (const status of ['unavailable', 'running', 'stopped']) {
+    snapshot.definition.nodes[0].status = status;
+    await writeFile(file, JSON.stringify(snapshot));
+    assert.equal((await overview()).definitionDeleted, status === 'stopped' ? true : undefined);
+  }
+  const create = definition => restored.configure({ action: 'save', definition, expected_revision: 0 });
+  assert.equal((await create({ ...flow, id: 'unrelated' })).revision, 1);
+  assert.equal((await create(flow)).revision, 8);
+  assert.equal((await overview()).definitionDeleted, true);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), snapshot);
+  const reads = restored.definitions.get.bind(restored.definitions);
+  restored.definitions.get = async () => { throw Error('transient definition read error'); };
+  assert.equal((await overview()).definitionDeleted, undefined, 'a read failure cannot prove deletion');
+  restored.definitions.get = reads;
+  assert.equal((await overview()).definitionDeleted, true, 'the next refresh checks again');
 });
 
 test('Team runs ready nodes concurrently, propagates only dependencies and survives parent cancellation', async t => {

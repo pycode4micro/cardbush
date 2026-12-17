@@ -48,6 +48,14 @@ window.client={command:async (command,decode)=>{
     overviewCalls.push(command.payload.session_id);
     if(command.payload.session_id!=='parent') throw Error('wrong parent');
     if(window.failOverview) throw Error('Temporary overview read failure');
+    if(window.stoppedTeams) {
+      const stopped = (id, extra = {}) => ({id, teamId:id, name:id, teamRevision:1, parentSessionId:'parent',
+        createdAt:now, updatedAt:now, status:'stopped', nodes:[{id:'node', name:id, status:'stopped', dependsOn:[],
+          ...(id==='first'?{taskId:memberTask.taskId,sessionId:memberTask.childSessionId}:{})}], ...extra});
+      return decode([stopped('first', {definitionDeleted:true}), stopped('second', {definitionDeleted:true}),
+        ...(window.stoppedTeams==='mixed' ? [stopped('legacy'), stopped('retained',{definitionDeleted:false}),
+          stopped('resumed',{definitionDeleted:true,status:'running'})] : [])]);
+    }
     if(window.replacements) {
       const run = (id, status, extra = {}) => ({id, teamId:'launch', name:team.definition.name, teamRevision:1,
         parentSessionId:'parent', createdAt:now, updatedAt:now, status, nodes:[{id:'node', name:id, status, dependsOn:[]}], ...extra});
@@ -64,7 +72,7 @@ window.client={command:async (command,decode)=>{
   if(command.kind==='runtime.team_workflow' && command.payload.action==='status'){
     if(command.payload.refresh_remote) window.remoteRefresh=command.payload;
     const old=command.payload.run_id==='old';
-    const status=old?(window.resumeOld?'running':window.lostWorker?'interrupted':'failed'):command.payload.run_id==='run-1'?'paused':'running';
+    const status=window.stoppedTeams?'stopped':old?(window.resumeOld?'running':window.lostWorker?'interrupted':'failed'):command.payload.run_id==='run-1'?'paused':'running';
     return decode({id:command.payload.run_id,teamId:'launch',teamRevision:1,parentSessionId:'parent',parentTurnId:'turn',
       status,input:'demo',createdAt:now,updatedAt:now,workflow:team.definition,agents:roles,
       nodes:team.definition.nodes.map(n=>({id:n.id,status:status==='interrupted'?'unavailable':status==='paused'?'pending':status}))});

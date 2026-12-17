@@ -17,7 +17,7 @@ const serverId = 'plugin_table_main';
 const direct = { mode: 'none', httpProxy: '', httpsProxy: '', noProxy: '' };
 const event = eventId => ({ threadId: 'seat-3', eventId, text: JSON.stringify({ actionType: 'speak', secret: eventId }) });
 
-test('desktop cold start restores only approved, unchanged subscriptions without a manual tool call', async t => {
+for (const events of [undefined, 'push']) test('desktop cold start restores only approved, unchanged subscriptions without a manual tool call (' + (events ?? 'resource') + ')', async t => {
   const requests = [], unexpected = [];
   let prepared = 0, roots, config, manifest, plugin, store;
   const server = createServer(async (req, res) => {
@@ -41,7 +41,7 @@ test('desktop cold start restores only approved, unchanged subscriptions without
   const model = { protocol: 'bush.provider_binding_config.v1', bindingId: 'fixture',
     adapter: 'openai_chat_completions', apiKey: 'fixture', baseURL: baseURL + '/v1' };
   const { binding } = new ModelProviderRegistry().upsert(model);
-  const game = await table(t, { http: true, serverId, binding, assistantInbox: true, resident: true,
+  const game = await table(t, { events, http: true, serverId, binding, assistantInbox: true, resident: true,
     async configure(transport, root) {
       roots = [{ path: join(root, 'plugins'), source: 'user' }];
       const dir = join(roots[0].path, 'table', '.codex-plugin');
@@ -67,6 +67,7 @@ test('desktop cold start restores only approved, unchanged subscriptions without
       await until(() => delivered.get().total === count, () => JSON.stringify({ expected: count, ...delivered.get() }));
     } finally { db.close(); }
   }
+  if (events) await until(() => game.streams.size === 7);
   const first = event('prior-game');
   await game.send(first);
   assert.equal((await game.result(first)).status, 'completed');
@@ -107,11 +108,13 @@ test('desktop cold start restores only approved, unchanged subscriptions without
 
   const pending = event('while-offline');
   game.inbox.push(first, pending);
+  if (events) await game.emit(first, pending);
   const reads = game.reads;
   await writeFile(manifest, JSON.stringify({ ...plugin, mcpServers: { ...plugin.mcpServers,
     main: { ...plugin.mcpServers.main, url: baseURL + '/replacement' } } }));
   await restart(async health => assert.equal(await health(serverId), 'idle'));
   assert.equal(game.reads, reads);
+  if (events) assert.equal(game.opens.length, 7);
   assert.equal(prepared, 0);
   await writeFile(manifest, JSON.stringify(plugin));
   await restart(async health => {
@@ -129,7 +132,7 @@ test('desktop cold start restores only approved, unchanged subscriptions without
     assert.deepEqual(game.finals.map(item => item.eventId), [first.eventId, pending.eventId, next.eventId]);
     assert.equal(game.finals.length, 3);
     // A crash after the resource ACK, before the resident Assistant starts processing.
-    const alert = { threadId: 'alerts', eventId: 'pending-alert', text: 'wake-local-owner' };
+    const alert = { threadId: 'alerts', eventId: 'pending-alert', text: events ? JSON.stringify({ actionType: 'alert', text: 'wake-local-owner' }) : 'wake-local-owner' };
     await game.send(alert);
     assert.deepEqual(await game.result(alert), { threadId: alert.threadId, eventId: alert.eventId, status: 'accepted' });
     await waitForCommittedDeliveries(4);
@@ -152,6 +155,7 @@ test('desktop cold start restores only approved, unchanged subscriptions without
     await store.write(catalog);
   });
   const retired = game.reads;
+  const opens = game.opens?.length;
   game.inbox.push(event('after-removal'));
   await restart(async (health, command) => {
     assert.equal(await health(serverId), 'idle');
@@ -159,5 +163,6 @@ test('desktop cold start restores only approved, unchanged subscriptions without
     assert.equal((await command('runtime.assistant_conversation', { sessionId, action: 'read' })).busy, false);
   });
   assert.equal(game.reads, retired);
+  assert.equal(game.opens?.length, opens);
   assert.equal(requests.length, 3);
 });

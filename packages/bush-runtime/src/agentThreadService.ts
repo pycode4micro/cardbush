@@ -1,17 +1,39 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { AgentThreadStore, fault, sha256, type Binding, type Service } from './agentThreadStore.js';
 import { AgentThreadTurns, type ThreadRuntime } from './agentThreadTurns.js';
 import { z } from 'zod';
 import { resolveUiLanguage, uiText } from '@cardbush/platform/i18n';
-import { PERSONAL_ASSISTANT_SESSION, SUBAGENT_REMOTE_PROFILE, SUBAGENT_REMOTE_VERSION, agentThreadHandoffSchema,
-  agentThreadOperationSchema, type AgentThreadHandoff, type ModelRequest } from '@cardbush/bush-protocol';
+import { PERSONAL_ASSISTANT_SESSION, SUBAGENT_REMOTE_PROFILE, SUBAGENT_REMOTE_VERSION,
+  agentThreadOperationSchema, type ModelRequest } from '@cardbush/bush-protocol';
 import { isLocalRequest } from './hostAgentContext.js';
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
 import type { SubagentTaskStore } from './subagentTaskStore.js';
-import type { ToolRegistry } from './toolRegistry.js';
+import type { ToolAdmissionDecision } from './toolRegistry.js';
 
 const profile = { profile: SUBAGENT_REMOTE_PROFILE, version: SUBAGENT_REMOTE_VERSION };
-type Assignment = Exclude<AgentThreadHandoff, { action: 'list' }>;
+const route = {
+  thread_id: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).optional().describe('Service thread key. Required for resource inboxes and first-party services.'),
+  arguments: z.record(z.string(), z.unknown()).optional().describe('MCP Events subscription filters for this target, following the advertised inputSchema.'),
+};
+export const eventServiceSchema = z.object({
+  id: z.string().uuid().optional(),
+  routes: z.array(z.union([
+    z.object({ ...route, task_id: z.string().trim().min(1).max(256) }).strict(),
+    z.object({ ...route, target: z.literal('assistant') }).strict(),
+  ])).min(1).max(24).optional(),
+}).strict().describe('Local Assistant only. List with service={} to discover event sources and actions. Subscribe with id and routes to distinct owned local children or Assistant (notifications only). Delete with id to revoke, including offline. Requires user approval.');
+type Selection = z.infer<typeof eventServiceSchema>;
+export function validServiceAction(action: string, service: Selection) {
+  if (action === 'list') return !service.id && !service.routes;
+  return Boolean(service.id && (action === 'subscribe' ? service.routes : action === 'delete' && !service.routes));
+}
+
+export type McpEventRoute = {
+  threadId: string;
+  arguments?: Record<string, unknown>;
+  cursor: string | null;
+  checkpoint(cursor: string | null): void;
+};
 
 export interface McpThreadEndpoint {
   serviceId: string;
@@ -20,8 +42,10 @@ export interface McpThreadEndpoint {
   activationHash: string;
   fingerprint: string;
   actions: string[];
-  listen(onEvent: (event: { threadId: string; eventId: string; text: string }) => Promise<void>, signal: AbortSignal): void;
-  deliver(result: { threadId: string; eventId: string; status: string; text?: string }, signal: AbortSignal): Promise<void>;
+  event?: { name: string; inputSchema: Record<string, unknown>; description?: string;
+    validate(args: Record<string, unknown>): Promise<void> };
+  listen(onEvent: (event: { threadId: string; eventId: string; text: string }) => Promise<void>, signal: AbortSignal, routes: McpEventRoute[]): void;
+  deliver?(result: { threadId: string; eventId: string; status: string; text?: string }, signal: AbortSignal): Promise<void>;
 }
 
 /** Durable service grants and message identity. Execution and terminal results belong to the existing subagent store. */
@@ -58,11 +82,15 @@ export class AgentThreadService {
   }
 
   private revoke(service: Service) {
-    const revoked = { ...service, revoked: true };
+    const revoked = { ...service, revoked: true, ...(service.mcp && {
+      generation: randomUUID(), threads: [], positions: undefined,
+    }) };
     this.store.save(revoked);
     this.restored.delete(service.id);
     this.turns.revoke(service.id);
-    this.endpoints.get(service.id)?.subscription?.abort();
+    const live = this.endpoints.get(service.id);
+    live?.subscription?.abort();
+    if (live) live.subscription = undefined;
     return this.view(revoked);
   }
 
@@ -80,6 +108,7 @@ export class AgentThreadService {
         live.subscription?.abort();
         this.endpoints.delete(id);
       },
+      owns: (taskId: unknown) => Boolean(this.store.route(id, taskId)),
       identity: (request: ModelRequest, action: string) => {
         const service = this.store.current(id);
         const taskId = request.metadata.subagentTaskId;
@@ -121,18 +150,28 @@ export class AgentThreadService {
         this.runtime.notifyAssistant(receipt.taskId, thread.origins, JSON.stringify({
           type: 'mcp_resource_event', server: endpoint.server, threadId, eventId, text,
         }));
-        await endpoint.deliver({ threadId, eventId, status: 'accepted' }, signal);
+        await endpoint.deliver?.({ threadId, eventId, status: 'accepted' }, signal);
       } else {
         if (receipt.state === 'pending') this.turns.enqueue(current, thread, receipt.taskId, text,
           { server: endpoint.server, actions: endpoint.actions, signal });
         const result = await this.turns.observe(current, thread, eventId, signal, 'terminal');
         signal.throwIfAborted();
-        await endpoint.deliver({ threadId, eventId, status: result.status,
+        await endpoint.deliver?.({ threadId, eventId, status: result.status,
           ...(result.status === 'completed' ? { text: result.output } : {}) }, signal);
       }
       signal.throwIfAborted();
       this.store.transition(receipt.taskId, 'delivered');
-    }, signal);
+    }, signal, service.threads.map(({ threadId, arguments: args }) => ({
+      threadId, arguments: args,
+      cursor: service.positions && Object.hasOwn(service.positions, threadId) ? service.positions[threadId] : null,
+      checkpoint: cursor => {
+        signal.throwIfAborted();
+        const grant = this.store.current(id);
+        if (!grant?.parent || grant.revoked || grant.authHash !== endpoint.fingerprint) throw fault('thread_service_unavailable');
+        if (grant.positions?.[threadId] !== cursor)
+          this.store.save({ ...grant, positions: { ...grant.positions, [threadId]: cursor } });
+      },
+    })));
   }
 
   private view(service: Service) {
@@ -140,21 +179,23 @@ export class AgentThreadService {
       threads: service.revoked ? [] : service.threads.map(({ threadId }) => ({ threadId })) };
   }
 
-  private resolveTargets(service: Service, input: Assignment, owner: string, request?: ModelRequest) {
+  private resolveTargets(service: Service, routes: Selection['routes'], owner: string, request: ModelRequest, event?: McpThreadEndpoint['event']) {
     if (service.revoked || service.parent && service.parent.sessionId !== owner) throw fault('thread_service_unavailable');
-    if (input.action === 'revoke') return service.threads;
-    const threads = input.threads.map((route): Binding => {
-      const threadId = route.thread_id;
+    if (!routes) return service.threads;
+    const threads = routes.map((route): Binding => {
+      if (!event && (!route.thread_id || route.arguments)) throw fault('thread_invalid_route');
+      const threadId = route.thread_id ?? ('target' in route ? 'assistant' : sha256(route.task_id));
+      const filters = event ? { arguments: route.arguments ?? {} } : {};
       if ('target' in route) {
         const origins = assistantDelegationOrigins(request).originMessageIds;
-        if (!service.mcp || !request?.metadata.assistantUserRequest || !origins?.length) throw fault('thread_assistant_origin_required');
-        return { threadId, target: route.target, origins };
+        if (!service.mcp || !request.metadata.assistantUserRequest || !origins?.length) throw fault('thread_assistant_origin_required');
+        return { threadId, target: route.target, origins, ...filters };
       }
       const taskId = route.task_id;
       const task = this.tasks.get(owner, taskId);
       if (!task || task.origin === 'team' || task.teamId) throw fault('thread_not_owned');
       if (service.mcp && task.remote) throw fault('thread_local_worker_required');
-      return { threadId, taskId, contextId: task.childSessionId };
+      return { threadId, taskId, contextId: task.childSessionId, ...filters };
     });
     if (new Set(threads.map(t => t.threadId)).size !== threads.length || new Set(threads.map(t => 'contextId' in t ? t.contextId : owner)).size !== threads.length)
       throw fault('duplicate_thread_binding');
@@ -164,81 +205,82 @@ export class AgentThreadService {
     return threads;
   }
 
-  registerTool(registry: ToolRegistry) {
-    const localOwner = (request?: ModelRequest) => request?.sessionId === PERSONAL_ASSISTANT_SESSION &&
-      request.metadata.agentRole !== 'child' && !request.metadata.assistantReportId && isLocalRequest(request);
-    const targets = (owner: string, input: Assignment, request?: ModelRequest) => {
-      const endpoint = this.endpoints.get(input.service_id)?.endpoint;
-      const service: Service | undefined = this.store.current(input.service_id) ?? (endpoint && {
-        id: endpoint.serviceId, name: endpoint.server, authHash: endpoint.fingerprint, mcp: true, expiresAt: 0, threads: [],
-        pluginId: endpoint.pluginId, activationHash: endpoint.activationHash,
-      });
-      if (!service) throw fault('thread_service_unavailable');
-      if (service.mcp && input.action === 'bind' && endpoint?.fingerprint !== service.authHash) throw fault('thread_service_changed');
-      const threads = this.resolveTargets(service, input, owner, request);
-      const capability = `agent-thread:${sha256(JSON.stringify([input.action, service.id, service.authHash, threads]))}`;
-      return { capability, service, threads };
-    };
-    registry.register<AgentThreadHandoff>({
-      definition: { name: 'agent_thread_handoff', description: 'List MCP thread services and actions. With user approval, bind owned child tasks to a service_id (connected MCP or prepared first-party service) or revoke it, even when offline. For MCP use distinct local clean children with the listed actions allowed. Events wake each child and Runtime returns its final reply automatically. Assistant notification routes only acknowledge receipt.',
-        inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
-          action: { enum: ['list', 'bind', 'revoke'] }, service_id: { type: 'string', format: 'uuid', description: 'Required for bind and revoke.' }, threads: { type: 'array', minItems: 1, maxItems: 24,
-            description: 'Required for bind. Each thread_id maps to an owned task_id, or (MCP only) target="assistant" for local notifications without sharing Assistant responses. Never set both.',
-            items: { type: 'object', additionalProperties: false, required: ['thread_id'],
-              properties: { thread_id: { type: 'string' }, task_id: { type: 'string' }, target: { enum: ['assistant'] } } } },
-        } } },
-      manifest: { effect_kind: 'mutation', operation: 'agent.thread.handoff', risk: 'medium', owner: 'runtime_agent_threads', dispatch_scope: 'session', mutating: true },
-      visibleToChild: false, modelAvailable: localOwner, decodeInput: value => agentThreadHandoffSchema.parse(value),
-      authorize: context => {
-        if (!localOwner(context.turn?.request)) return { kind: 'deny', code: 'thread_handoff_owner_required', message: 'A local Assistant conversation must authorize the handoff.' };
-        if (context.input.action === 'list') return { kind: 'allow' };
-        const { capability, service, threads } = targets(context.sessionId, context.input, context.turn?.request);
-        const t = uiText(resolveUiLanguage(context.turn?.request.metadata.uiLanguage));
-        const assistant = threads.some(thread => 'target' in thread);
-        const count = threads.length - Number(assistant);
-        const prompt = assistant ? (count ? 'agentThread.approveMcpBoth' : 'agentThread.approveMcpAssistant')
-          : service.mcp ? 'agentThread.approveMcp' : 'agentThread.approveBind';
-        return { kind: 'ask', request: { requiresHuman: true, capabilityIds: [capability], actions: [`agent.thread.${context.input.action}`],
-          reason: context.input.action === 'bind'
-            ? t(prompt, { name: service.name, count })
-            : t('agentThread.approveRevoke', { name: service.name }),
-          targets: [{ kind: 'opaque', value: `${service.name} (${service.id})` },
-            ...(service.mcp && count ? this.endpoints.get(service.id)?.endpoint.actions ?? [] : []).map(value => ({ kind: 'opaque' as const, value })),
-            ...threads.map(thread => ({ kind: 'opaque' as const,
-            value: 'target' in thread ? `${thread.threadId}: Assistant` :
-              `${thread.threadId}: ${this.tasks.get(context.sessionId, thread.taskId)?.agentName ?? thread.taskId} (${thread.taskId})` }))] } };
-      },
-      execute: context => {
-        const request = context.turn?.request;
-        if (!request || !localOwner(request)) throw fault('thread_handoff_owner_required');
-        if (context.input.action === 'list') {
-          const services = [...this.endpoints.values()].map(({ endpoint }) => {
-            const service = this.store.current(endpoint.serviceId);
-            const status = !service ? 'pending' : service.revoked ? 'revoked' : service.authHash !== endpoint.fingerprint ? 'changed' : 'bound';
-            return { service_id: endpoint.serviceId, server: endpoint.server, actions: endpoint.actions, status };
-          });
-          for (const service of this.store.all()) {
-            if (service.mcp && !service.revoked && service.parent?.sessionId === context.sessionId && !this.endpoints.has(service.id))
-              services.push({ service_id: service.id, server: service.name, actions: [], status: 'offline' });
-          }
-          return { services };
-        }
-        const { capability, service, threads } = targets(context.sessionId, context.input, request);
-        if (!context.capabilityIds.includes(capability)) throw fault('thread_handoff_changed');
-        if (context.input.action === 'revoke') return this.revoke(service);
-        if (service.parent) return this.view(service);
-        const workspaceKeys = ['workspaceDir', 'projectDir', 'sessionWorkspaceDir', 'projectId', 'taskRoots', 'userRoots', 'contextWindowTokens', 'uiLanguage'];
-        const { requestId, sessionId, turnId, model, providerBinding, reasoningEffort, maxOutputTokens } = request;
-        const parent: ModelRequest = { protocol: request.protocol, requestId, sessionId, turnId, model, providerBinding, reasoningEffort, maxOutputTokens,
-          tools: [], messages: [], permissionMode: 'ask_for_approval', requestCapabilities: { vision: false, interactiveRequests: false },
-          metadata: { ...Object.fromEntries(workspaceKeys.filter(key => key in request.metadata).map(key => [key, request.metadata[key]])),
-            subagentPermissionRouting: 'user', allowedSkills: [], individuation: { habits: false, predictions: false } } };
-        const bound = { ...service, parent, threads };
-        this.store.save(bound);
-        if (service.mcp) this.subscribe(service.id);
-        return this.view(bound);
-      },
+  private owner(request: ModelRequest) {
+    if (request.sessionId !== PERSONAL_ASSISTANT_SESSION || request.metadata.agentRole === 'child' ||
+        request.metadata.assistantReportId || !isLocalRequest(request)) throw fault('event_service_owner_required');
+  }
+
+  private targets(request: ModelRequest, selection: Selection) {
+    const id = selection.id!;
+    const endpoint = this.endpoints.get(id)?.endpoint;
+    const previous = this.store.current(id);
+    const renew = Boolean(previous?.revoked && previous.mcp && selection.routes && endpoint?.event);
+    const service: Service | undefined = (renew ? undefined : previous) ?? (endpoint && {
+      generation: previous?.generation,
+      id, name: endpoint.server, authHash: endpoint.fingerprint, mcp: true, expiresAt: 0, threads: [],
+      pluginId: endpoint.pluginId, activationHash: endpoint.activationHash,
     });
+    if (!service || (!service.parent && !selection.routes)) throw fault('thread_service_unavailable');
+    if (service.mcp && selection.routes && endpoint?.fingerprint !== service.authHash) throw fault('thread_service_changed');
+    const threads = this.resolveTargets(service, selection.routes, request.sessionId, request, endpoint?.event);
+    const action = selection.routes ? 'subscribe' : 'delete';
+    const capability = 'agent-thread:' + sha256(JSON.stringify([action, service.id, service.generation, service.authHash, threads]));
+    return { capability, action, service, threads, endpoint };
+  }
+
+  async authorize(request: ModelRequest, selection: Selection): Promise<ToolAdmissionDecision> {
+    this.owner(request);
+    if (!selection.id) return { kind: 'allow' };
+    const { capability, action, service, threads, endpoint } = this.targets(request, selection);
+    if (selection.routes && endpoint?.event) {
+      for (const thread of threads) await endpoint.event.validate(thread.arguments ?? {});
+    }
+    const t = uiText(resolveUiLanguage(request.metadata.uiLanguage));
+    const assistant = threads.some(thread => 'target' in thread);
+    const count = threads.length - Number(assistant);
+    const prompt = endpoint?.event && !endpoint.deliver && count ? (assistant ? 'agentThread.approveEventsBoth' : 'agentThread.approveEvents')
+      : assistant ? (count ? 'agentThread.approveMcpBoth' : 'agentThread.approveMcpAssistant')
+      : service.mcp ? 'agentThread.approveMcp' : 'agentThread.approveBind';
+    const name = endpoint?.event ? service.name + ' / ' + endpoint.event.name : service.name;
+    return { kind: 'ask', request: { requiresHuman: true, capabilityIds: [capability], actions: ['assistant.event.' + action],
+      reason: selection.routes ? t(prompt, { name, count }) : t('agentThread.approveRevoke', { name }),
+      targets: [{ kind: 'opaque', value: name + ' (' + service.id + ')' },
+        ...(service.mcp && count ? endpoint?.actions ?? [] : []).map(value => ({ kind: 'opaque' as const, value })),
+        ...threads.map(thread => ({ kind: 'opaque' as const, value: thread.threadId + ': ' +
+          ('target' in thread ? 'Assistant' : (this.tasks.get(request.sessionId, thread.taskId)?.agentName ?? thread.taskId) + ' (' + thread.taskId + ')') +
+          (thread.arguments ? ' ' + JSON.stringify(thread.arguments) : '') }))] } };
+  }
+
+  manage(request: ModelRequest, selection: Selection, capabilityIds: string[]) {
+    this.owner(request);
+    if (!selection.id) {
+      const services = [...this.endpoints.values()].map(({ endpoint }) => {
+        const service = this.store.current(endpoint.serviceId);
+        const status = !service ? 'pending' : service.revoked ? 'revoked' : service.authHash !== endpoint.fingerprint ? 'changed' : 'bound';
+        return { id: endpoint.serviceId, server: endpoint.server, actions: endpoint.actions, status,
+          ...(endpoint.event && { event: endpoint.event.name, ...(endpoint.event.description && { description: endpoint.event.description }),
+            inputSchema: endpoint.event.inputSchema, returns_final: Boolean(endpoint.deliver) }) };
+      });
+      for (const service of this.store.all()) {
+        if (service.mcp && !service.revoked && service.parent?.sessionId === request.sessionId && !this.endpoints.has(service.id))
+          services.push({ id: service.id, server: service.name, actions: [], status: 'offline' });
+      }
+      return { services };
+    }
+    const { capability, service, threads } = this.targets(request, selection);
+    if (!capabilityIds.includes(capability)) throw fault('event_service_changed');
+    if (!selection.routes) return this.revoke(service);
+    if (service.parent) return this.view(service);
+    const workspaceKeys = ['workspaceDir', 'projectDir', 'sessionWorkspaceDir', 'projectId', 'taskRoots', 'userRoots', 'contextWindowTokens', 'uiLanguage'];
+    const { requestId, sessionId, turnId, model, providerBinding, reasoningEffort, maxOutputTokens } = request;
+    const parent: ModelRequest = { protocol: request.protocol, requestId, sessionId, turnId, model, providerBinding, reasoningEffort, maxOutputTokens,
+      tools: [], messages: [], permissionMode: 'ask_for_approval', requestCapabilities: { vision: false, interactiveRequests: false },
+      metadata: { ...Object.fromEntries(workspaceKeys.filter(key => key in request.metadata).map(key => [key, request.metadata[key]])),
+        subagentPermissionRouting: 'user', allowedSkills: [], individuation: { habits: false, predictions: false } } };
+    const bound = { ...service, parent, threads };
+    this.store.save(bound);
+    if (service.mcp) this.subscribe(service.id);
+    return this.view(bound);
   }
 
   async command(input: unknown, signal?: AbortSignal) {

@@ -96,6 +96,8 @@ export function hasUnsettledTeamNodes(run: TeamRun, scope?: ReadonlySet<string>)
 /** Read-only conversation projection. Excludes prompts, agent settings and node outputs. */
 export const teamRunOverviewSchema = teamRunSchema.pick({ id: true, teamId: true, teamRevision: true, recoveredFromRunId: true, restartedFromRunId: true,
   parentSessionId: true, status: true, createdAt: true, updatedAt: true }).extend({
+  // Optional display hint. An absent hint (including older hosts) never implies deletion.
+  definitionDeleted: z.boolean().optional(),
   name: z.string(), nodes: z.array(workflowNodeStateSchema.pick({ id: true, status: true, taskId: true, sessionId: true }).extend({
     name: z.string(), dependsOn: z.array(id), delivery: teamDeliverySchema.shape.status.optional(),
   })),

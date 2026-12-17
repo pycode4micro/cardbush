@@ -58,10 +58,12 @@ A file under `electron/` does not imply an Electron runtime dependency. Converse
 
 | Entry point | Responsibility | Execution boundary |
 | --- | --- | --- |
-| MCP subscription | Connection, tool fingerprint, inbox and acknowledgement | Bound children receive only authorized actions. Assistant notifications return an acknowledgement only |
+| MCP subscription | MCP Events stream or poll, or a resource inbox | Each approved route selects a local target. Only an explicit receiver gets child finals. Assistant replies stay local |
 | HTTP / STDIO | Token validation, text delivery and cursor reads | A service can address existing bound threads without gaining instance management rights |
 | Role webhook | The adapter supplies an isolated identity and policy. `agent-thread-client` owns continuation, observation and revocation | A role keeps its own conversation. Lookup uses both parent session and turn |
 | Remote Worker | Execution and observation on another Runtime | Worker authorization and execution retain their own protocol |
+
+The local Assistant manages service sources through `assistant_event` (list, subscribe, delete). Scheduling and external I/O stay separate. The MCP client negotiates [Events](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx), validates filters and payloads, and serializes checkpoints behind accepted deliveries per route. A heartbeat cannot advance past a pending reply. Replay depends on the server's retention and cursor support. Resource subscriptions keep their own refresh and acknowledgment behavior.
 
 `AgentThreadService` owns grants. `AgentThreadTurns` serializes MCP and text admission per child and rechecks authority at dispatch. Different children can run concurrently. `SubagentTaskStore` owns execution outcomes and indexes waiters by parent session and task ID. Role webhooks use bounded task waits in place of 250 ms IPC polling. Cancellation of an observation is distinct from stopping execution.
 

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { EventsClient } from './eventsClient.js';
 import { Client, fromJsonSchema, type ClientOptions, type Implementation, type ElicitRequestParams, type ElicitResult } from '@modelcontextprotocol/client';
 
 export async function validateMcpFormResponse(schema: Record<string, unknown>, value: unknown) {
@@ -14,7 +15,7 @@ export type McpElicitationHandler = (input: McpCallScope & { params: ElicitReque
 type ActiveCall = { client: Client; scope: McpCallScope; deadline: ActiveDeadline };
 
 /** Modern input_required responses carry the original request signal, even across HTTP callback contexts. */
-export class ScopedMcpClient extends Client {
+export class ScopedMcpClient extends EventsClient {
   constructor(info: Implementation, options: ClientOptions, private readonly calls: McpInteractiveCalls) { super(info, options); }
   protected override _resolveNonCompleteResult(decoded: Parameters<Client['_resolveNonCompleteResult']>[0], flow: Parameters<Client['_resolveNonCompleteResult']>[1]): Promise<unknown> {
     return this.calls.withOrigin(flow.options?.signal, () => super._resolveNonCompleteResult(decoded, flow));

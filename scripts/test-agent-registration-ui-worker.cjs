@@ -150,6 +150,21 @@ app.whenReady().then(async () => {
     await until('!document.querySelector(".work-summary-team-runs [role=status]")', 8000);
     await until(`${count('team-runs')} === "4" && ${count('subagents')} === "4"`);
     assert.equal(await read('document.querySelectorAll(".work-summary-history-row").length'), 2, 'live predecessors return to the active list');
+    const refreshTeams = mode => read(`window.stoppedTeams=${JSON.stringify(mode)};document.dispatchEvent(new Event('visibilitychange'));void 0`);
+    const teamHistory = '.work-summary-team-runs .work-summary-history';
+    await read('window.replacements=false');
+    await refreshTeams('mixed');
+    await until(`${count('team-runs')} === "3" && document.querySelectorAll("${teamHistory} .work-summary-history-row").length === 2`);
+    assert.equal(await read(status('team-runs','running')), '1 项运行中', 'resumed runs stay visible even with a deletion hint');
+    assert.equal(await read(status('team-runs','stopped')), '2 项已停止', 'legacy and retained workflows stay current');
+    await refreshTeams('deleted');
+    await until(`${count('team-runs')} === "0" && ${count('subagents')} === "3"`);
+    assert.equal(await read('document.querySelectorAll(".work-summary-team-runs .summary-team-run").length'), 0);
+    assert.deepEqual(await read(`Array.from(document.querySelectorAll("${teamHistory} .work-summary-history-row > span"), el => el.textContent)`),
+      ['first','second'], 'deleted Teams remain accessible without adding their members as standalone threads');
+    await click(teamHistory + ' .work-summary-history-row:last-child');
+    assert.equal(await read('opened.runId'), 'second');
+    await until('!!document.querySelector(".team-run-inspector")');
     await read('setMode("failed")'); await frame();
     assert.equal(await read('document.querySelectorAll(".loop-registration-preview:disabled").length'), 1);
     assert.equal(await read('document.querySelectorAll(".loop-registration-preview:not(:disabled)").length'), 4);

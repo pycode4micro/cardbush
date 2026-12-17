@@ -887,7 +887,6 @@ export class InMemoryRuntimeHost {
       }),
       reconcile: (owner, task) => subagents?.reconcile(owner, task),
     });
-    if (subagents) this.#agentThreads.registerTool(this.#toolRegistry);
     this.#refreshChildResults = subagents?.refreshResults;
     this.#closeChildObservations = subagents?.closeObservations;
     this.#teams = new TeamWorkflowManager(this.#agentSources.agents, (context, input) => {
@@ -1046,6 +1045,7 @@ export class InMemoryRuntimeHost {
     }));
     for (const [section, source] of Object.entries(options.environmentSources ?? {})) this.#environment.register(section, source);
     this.#assistantEvents = new AssistantEvents(join(runtimeDataRoot, 'friends', 'events.json'), {
+      services: subagents ? this.#agentThreads : undefined,
       preferredName: readPreferredName,
       collector: new EventCollector({ registry: this.#toolRegistry, capabilities: this.#capabilityGrants, executions: this.#toolExecutions,
         prepareToolCatalog: options.prepareToolCatalog,

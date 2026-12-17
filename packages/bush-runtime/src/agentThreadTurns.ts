@@ -41,7 +41,7 @@ export class AgentThreadTurns {
       this.lifetime.signal.throwIfAborted();
       endpoint?.signal.throwIfAborted();
       const current = this.store.current(service.id);
-      if (!current?.parent || current.revoked || current.authHash !== service.authHash ||
+      if (!current?.parent || current.revoked || current.authHash !== service.authHash || current.generation !== service.generation ||
           current.parent.sessionId !== parent.sessionId || !current.threads.some(binding =>
             'taskId' in binding && binding.threadId === thread.threadId && binding.taskId === thread.taskId &&
             binding.contextId === thread.contextId)) throw fault('thread_service_unavailable');
@@ -71,7 +71,7 @@ export class AgentThreadTurns {
   async observe(service: Service, thread: ChildBinding, messageId: string,
     signal: AbortSignal = this.lifetime.signal, wait?: { after?: number; waitMs: number } | 'terminal') {
     const owner = service.parent!.sessionId;
-    const receipt = this.store.receipt(service.id, thread.threadId, messageId);
+    const receipt = this.store.receipt(service.id, thread.threadId, messageId, service.generation);
     if (!receipt) throw fault('thread_message_not_found');
     const { taskId } = receipt;
     const admission = this.admissions.get(taskId)?.work;
@@ -112,7 +112,7 @@ export class AgentThreadTurns {
     if (waited) {
       // Revalidate only after crossing an asynchronous boundary.
       const current = this.store.current(service.id);
-      const refreshed = this.store.receipt(service.id, thread.threadId, messageId);
+      const refreshed = this.store.receipt(service.id, thread.threadId, messageId, service.generation);
       if (!current?.parent || current.revoked || !refreshed) throw fault('thread_service_unavailable');
       latest = refreshed;
       task = read();

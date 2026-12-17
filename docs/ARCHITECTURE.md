@@ -64,10 +64,12 @@ flowchart TD
 
 | 入口 | 职责 | 执行边界 |
 | --- | --- | --- |
-| MCP 订阅 | 连接、工具指纹、收件箱和结果确认 | 只向绑定的子线程开放已授权动作。Assistant 通知只回传接收状态 |
+| MCP 订阅 | MCP Events 推送或轮询、资源收件箱 | 按批准的路由唤醒本地目标。仅显式配置的接收工具能收到子线程最终回复。Assistant 回复留在本地 |
 | HTTP / STDIO | 令牌检查、已绑定线程的文本投递和按游标读取 | 复用已有子线程，服务无法管理实例 |
 | 角色 Webhook | 适配器提供隔离身份和策略，`agent-thread-client` 负责续接、观察和撤销 | 同一角色沿用自己的会话，按父会话和回合查找任务 |
 | Remote Worker | 在另一 Runtime 执行并提供执行观察 | 保留 Worker 的授权和执行协议 |
+
+本地 Assistant 通过 `assistant_event` 发现、订阅和撤销服务事件。定时调度与外部连接分别管理。MCP 客户端协商 [Events](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx) 能力，校验订阅参数和事件数据，按路由顺序确认交付后推进游标。心跳不能跳过等待回执的事件。离线补发取决于服务端的历史保留和游标支持。资源订阅沿用原有的刷新与确认流程。
 
 `AgentThreadService` 管理绑定，`AgentThreadTurns` 按子会话串行处理 MCP 和文本入口的接纳，并在实际启动时复核授权。不同子会话可并发。执行结果只取自 `SubagentTaskStore`，等待者按父会话和任务 ID 注册。角色 Webhook 通过有期限的任务等待替代每 250 毫秒一次的跨进程查询。撤销等待和停止执行有不同的语义。
 
