@@ -53,6 +53,8 @@ export class PluginAgentEnvironment {
       const inherited = request.metadata.pluginSearchModes;
       request.metadata.pluginSearchModes = pluginAgentSearchModes(agent, allowed)
         .filter(mode => !Array.isArray(inherited) || inherited.includes(mode));
+      // Preserve the lifecycle tool already admitted by buildChildTurnRequest. Never add a grant.
+      if (request.metadata.teamRunId && !agent.disallowedTools?.includes('team_submit')) allowed.add('team_submit');
       request.tools = request.tools.filter(tool => allowed.has(tool.name));
       if (agent.tools?.length && !request.tools.length) throw new Error(`Agent ${agent.id} has no available tools matching its declaration.`);
       if (agent.permissionMode === 'plan') request.tools = request.tools.filter(tool => this.registry.resolve(tool.name)?.manifest.mutating === false);

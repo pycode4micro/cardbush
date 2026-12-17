@@ -1,6 +1,7 @@
 import { uiText } from '../../i18n';
 import { useMemo } from 'react';
-import { Bot, Check, Circle, LoaderCircle, OctagonAlert, Square } from 'lucide-react';
+import { RegisteredAgentLogo } from './RegisteredAgentLogo';
+import { Check, Circle, LoaderCircle, OctagonAlert, Square } from 'lucide-react';
 import type { RegisteredAgent, TeamRun, TeamWorkflow } from '@cardbush/bush-protocol';
 import { MdGraphCanvas } from '../mdPresentation/MdGraphCanvas';
 import type { MdPosition } from '../mdPresentation/markdownGraph';
@@ -8,7 +9,7 @@ import { teamGraphDocument, teamStatusLabel, teamDeliveryLabel } from './teamFlo
 import '../mdPresentation/md-presentation.css';
 
 export function TeamFlowDiagram({ workflow, run, agents, selectedId, onSelect, language, readOnly, saving = false, onPositions, onConnect }: {
-  workflow: TeamWorkflow; run?: TeamRun; agents: RegisteredAgent[]; selectedId: string;
+  workflow: TeamWorkflow; run?: TeamRun; agents: Pick<RegisteredAgent, 'id' | 'name'>[]; selectedId: string;
   onSelect: (id: string) => void; language: string; readOnly: boolean; saving?: boolean;
   onPositions?: (positions: Map<string, MdPosition>) => Promise<void>;
   onConnect?: (source: string, target: string) => void;
@@ -18,7 +19,7 @@ export function TeamFlowDiagram({ workflow, run, agents, selectedId, onSelect, l
   return <div className="team-flow-viewport md-presentation" aria-label={uiText(language)('teamFlowDiagram.workflowDiagram')}>
     <MdGraphCanvas key={run?.id ?? workflow.id} document={document} selectedId={selectedId} onSelect={onSelect} language={language} flow readOnly={readOnly} saving={saving}
       caption={run ? (uiText(language)('teamFlowDiagram.runSnapshotReadOnlyDragBackgroundTo')) : readOnly ? (uiText(language)('teamFlowDiagram.workflowPreview')) : (uiText(language)('teamFlowDiagram.dragToArrangeConnectDependenciesDragBackground'))}
-      icon={() => <Bot size={18}/>}
+      icon={node => <RegisteredAgentLogo id={String(node.attributes.agent_id ?? '')}/>}
       subtitle={node => {
         const task = workflow.nodes.find(item => item.id === node.id)!;
         return task.name ? agents.find(agent => agent.id === task.agent_id)?.name || task.agent_id : task.id;

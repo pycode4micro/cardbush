@@ -4,8 +4,9 @@ import { z } from 'zod';
 import { basename, join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileCacheEntry, type CacheEntry } from './cacheMaintenance.js';
-import { assistantOriginMessageIdsSchema, creationCanvasSchema, teamWorkflowSchema, teamRunSchema, type ModelRequest, type TeamWorkflow, type TeamRun } from '@cardbush/bush-protocol';
+import { isPluginAgentId, assistantOriginMessageIdsSchema, creationCanvasSchema, definitionReferenceMarkdown, teamWorkflowSchema, teamRunSchema, type ModelRequest, type TeamWorkflow, type TeamRun } from '@cardbush/bush-protocol';
 import { DefinitionStore } from './definitionStore.js';
+import { pluginAgentEntries, type AgentSources } from './agentCatalog.js';
 import type { RegisteredAgentStore } from './registeredAgents.js';
 import type { SubagentDispatcher, SubagentInput } from './subagentTool.js';
 import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
@@ -60,7 +61,7 @@ export class TeamWorkflowManager {
   private closed = false;
   private readonly transitions = new Map<string, Promise<void>>();
   constructor(private readonly agents: RegisteredAgentStore, private readonly dispatch: Dispatch,
-    private readonly options: { directory?: string; onResult?: (run: TeamRun, result: Promise<TeamRun>) => void;
+    private readonly options: { directory?: string; loadPluginAgents?: AgentSources['loadPluginAgents']; onResult?: (run: TeamRun, result: Promise<TeamRun>) => void;
       eventWorkSignal?: (request?: ModelRequest) => AbortSignal | undefined;
       resultDelivery?: TaskResultDelivery;
       readConversation?: SubagentDispatcher['readConversation'];
@@ -219,9 +220,15 @@ export class TeamWorkflowManager {
     throw new Error('Starting or resuming a Team requires an Agent turn with model and permission context.');
   }
   private async resolveAgents(workflow: TeamWorkflow) {
-    const records = await Promise.all([...new Set(workflow.nodes.map(node => node.agent_id))].map(id => this.agents.get(id)));
-    if (records.some(record => !record?.definition.enabled)) throw new Error('Every workflow node must reference an enabled registered Agent.');
-    return records as NonNullable<(typeof records)[number]>[];
+    const ids = [...new Set(workflow.nodes.map(node => node.agent_id))];
+    // Resolve all plugin members against one live snapshot, only for workflows using them.
+    const loaded = ids.some(isPluginAgentId) ? await this.options.loadPluginAgents?.() : undefined;
+    const plugins = pluginAgentEntries(Array.isArray(loaded) ? loaded : loaded?.agents ?? []);
+    return Promise.all(ids.map(async id => {
+      const record = isPluginAgentId(id) ? plugins.find(item => item.definition.id === id) : await this.agents.get(id);
+      if (!record?.definition.enabled) throw new Error('Every workflow node must reference an enabled registered Agent.');
+      return record;
+    }));
   }
   private persist(run: TeamRun, admission?: AbortSignal): Promise<void> {
     run.updatedAt = new Date().toISOString();
@@ -359,15 +366,19 @@ export class TeamWorkflowManager {
       }
       const needle = input.query?.toLowerCase();
       const teams = (await this.definitions.list()).filter(({ definition }) => !needle || `${definition.id} ${definition.name} ${definition.description}`.toLowerCase().includes(needle))
-        .map(({ revision, definition }) => ({ id: definition.id, name: definition.name, description: briefText(definition.description), revision, node_count: definition.nodes.length }));
+        .map(({ revision, definition }) => ({ id: definition.id, name: definition.name, description: briefText(definition.description),
+          revision, node_count: definition.nodes.length, reference: definitionReferenceMarkdown('team', definition) }));
       const { items, ...page } = catalogPage(teams, { ...input, query: undefined });
       return { teams: items, ...page };
     }
-    if (input.action === 'save') {
+    if (input.action === 'save' || input.action === 'get') {
       const saved = await this.configure(input) as { revision: number; updatedAt: string; definition: TeamWorkflow };
-      return { team_id: saved.definition.id, name: saved.definition.name, revision: saved.revision, updatedAt: saved.updatedAt, node_count: saved.definition.nodes.length };
+      const reference = definitionReferenceMarkdown('team', saved.definition);
+      if (input.action === 'get') return { reference, ...saved };
+      return { team_id: saved.definition.id, name: saved.definition.name, revision: saved.revision,
+        updatedAt: saved.updatedAt, node_count: saved.definition.nodes.length, reference };
     }
-    if (input.action === 'get' || input.action === 'delete') return this.configure(input);
+    if (input.action === 'delete') return this.configure(input);
     if (input.action === 'diagnostics') {
       const run = await this.readRun(input.run_id!, context.sessionId);
       if (input.node_ids?.some(id => !run.nodes.some(node => node.id === id))) throw Error('Unknown Team node ID.');
@@ -521,10 +532,12 @@ export class TeamWorkflowManager {
         return { node_id: id, task_id: result.taskId, reused_from: result.reusedFrom, attempt: result.attempt, submission: result.delivery?.submission, output: result.output };
       }))}`;
       const input: SubagentInput = { prompt, mode: 'clean', agentId: node.agent_id, ...(previousTaskId && previousSessionId ? { taskId: previousTaskId } : {}) };
+      const agent = run.agents.find(agent => agent.definition.id === node.agent_id);
+      if (!agent) throw new Error('The Team run is missing its Agent binding.');
       // Keep ownership until the dispatcher settles. Stopping a waiter cannot
       // certify worker termination or allow a new attempt to overlap it.
       const result = await this.dispatch({ ...context, input, signal } as ToolHandlerContext<SubagentInput>, {
-        waitForResult: true, taskId, agent: run.agents.find(agent => agent.definition.id === node.agent_id),
+        waitForResult: true, taskId, agent,
         team: { id: run.teamId, runId: run.id, nodeId: id, originMessageIds: run.originMessageIds },
         onStarted: async identity => { signal.throwIfAborted(); if (state.attemptId !== attemptId) throw Error('Team attempt is no longer active.'); state.taskId = identity.taskId; state.sessionId = identity.sessionId; await this.persist(run); },
       }) as { status: 'completed' | 'failed' | 'stopped' | 'unavailable'; childSessionId?: string; finalResponse?: string; errorMessage?: string; submission?: unknown; diagnostics?: unknown };

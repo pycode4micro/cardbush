@@ -11,7 +11,7 @@ test('one subagent entry guides the current child and rejects stale names and fo
   registerSubagentTool(registry, tasks, async () => { dispatched++; throw Error('must not dispatch'); }, {
     inheritBrowserScope: async (parent, child) => { browserScopes.push([parent, child]); },
     guideChild: async input => { assert.deepEqual(browserScopes.at(-1), ['parent', input.sessionId], 'new browser selection is available before guidance is delivered'); guidance.push(input); return { status: 'queued' }; },
-    loadPluginAgents: async () => [{ id: 'fixture:reviewer', description: 'Read only', mcpServers: ['docs'] }],
+    loadPluginAgents: async () => [{ id: 'fixture:reviewer', name: 'reviewer', description: 'Read only', mcpServers: ['docs'] }],
   });
   const request = { requestId: 'r', sessionId: 'parent', turnId: 't', model: 'fixture', tools: registry.definitions(), metadata: {}, permissionMode: 'ask_for_approval' };
   const coordinator = new ToolExecutionCoordinator({ registry, permissions: { request: async () => { throw Error('unexpected permission'); } } });
@@ -34,9 +34,9 @@ test('one subagent entry guides the current child and rejects stale names and fo
   assert.deepEqual(browserScopes, [['parent', 'child'], ['parent', 'child']], 'foreign task IDs never transfer grants');
   assert.equal(registry.resolve('list_plugin_agents'), undefined);
   const options = await invoke('list_subagent_options', {});
-  assert.equal(options.result.agent_roles[0].id, 'fixture:reviewer');
-  assert.deepEqual(options.result.agent_roles[0], { id: 'fixture:reviewer', description: 'Read only',
-    invocation: { tool: 'subagent', arguments: { agent_type: 'fixture:reviewer' }, required: ['prompt'] } });
+  assert.deepEqual(options.result.registered_agents, [{ id: 'plugin:fixture:reviewer', name: 'reviewer', enabled: true, source: 'plugin', description: 'Read only',
+    reference: '[@reviewer](cardbush-reference://agent?id=plugin%3Afixture%3Areviewer&title=reviewer)',
+    invocation: { tool: 'subagent', arguments: { agent_id: 'plugin:fixture:reviewer' }, required: ['prompt'] } }]);
   const properties = registry.resolve('subagent').definition.inputSchema.properties;
   assert.ok(properties.task_id); assert.equal(properties.resume_task_id, undefined);
 });

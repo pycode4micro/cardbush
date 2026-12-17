@@ -25,7 +25,7 @@ async function* response(request, calls = [], text = 'Done.') {
   if (!calls.length) yield { ...base, sequence: sequence++, kind: 'text_delta', delta: text };
   yield { ...base, sequence, kind: 'response_completed', finishReason: calls.length ? 'tool_calls' : 'stop' };
 }
-async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, commands, pluginSearch } = {}) {
+async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, commands, pluginSearch, pluginAgents } = {}) {
   const root = existingRoot ?? await mkdtemp(join(tmpdir(), 'cardbush-assistant-disclosure-'));
   const registry = new ToolRegistry(), sessions = new SessionStore(), tasks = new SubagentTaskStore();
   sessions.ensureSession(sessionId);
@@ -38,7 +38,7 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
   };
   const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, sessionStore: sessions, subagentTaskStore: tasks, remoteAgents,
     ...(pluginSearch ? { preparePluginSearch: (server, signal) => pluginSearch(registry, server, signal) } : {}),
-    ...(hooks || commands ? { loadPluginExtensions: async () => ({ commands: commands ?? [], skills: [], agents: [], hooks: hooks ?? [] }) } : {}),
+    ...(hooks || commands || pluginAgents ? { loadPluginExtensions: async () => ({ commands: commands ?? [], skills: [], agents: pluginAgents?.() ?? [], hooks: hooks ?? [] }) } : {}),
     provider: { async *stream(request) {
       if (request.metadata.agentRole === 'child') {
         children.push(structuredClone(request));
@@ -163,6 +163,7 @@ test('local Assistant uses unassigned assets and moves selected immutable versio
     [invoke('direct-asset', 'asset_search', {})]]);
   const builtIn = f.results.get('catalog').builtin_agents;
   assert.equal(builtIn[0].id, cardBush);
+  assert.equal(builtIn[0].reference, '[@CardBush](cardbush-reference://agent?id=builtin.cardbush&title=CardBush)');
   assert.deepEqual(f.results.get('product-search').builtin_agents, builtIn);
   assert.deepEqual(f.results.get('product-search').matches, []);
   assert.deepEqual(f.results.get('parent-asset-schemas').matches, []);
@@ -840,6 +841,14 @@ test('complete recalled schemas preserve employee and Team create/update/delete 
   assert.equal(seen.length, 5, 'one round per planned batch, then the final reply');
   assert.equal(f.executed.filter(call => ['subagent', 'team'].includes(call.name)).length, 6);
   assert.equal(f.children.length, 0, 'editing definitions starts no child');
+  assert.equal(f.results.get('save-team').reference, '[@Inventory](cardbush-reference://team?id=inventory&title=Inventory)');
+  assert.equal(f.results.get('save-agent').reference, '[@Clerk](cardbush-reference://agent?id=clerk&title=Clerk)');
+  assert.equal(f.results.get('edit-team').reference, '[@Updated inventory](cardbush-reference://team?id=inventory&title=Updated+inventory)');
+  assert.equal(f.results.get('edit-agent').reference, '[@Updated clerk](cardbush-reference://agent?id=clerk&title=Updated+clerk)');
+  for (const id of ['delete-agent', 'delete-team']) assert.equal(f.results.get(id).reference, undefined);
+  for (const [i, previous] of seen.slice(0, -1).entries()) {
+    assert.deepEqual(seen[i + 1].messages.slice(0, previous.messages.length), previous.messages);
+  }
   for (const [id, value] of f.results) assert.notEqual(value.status, 'failed', `${id}: ${JSON.stringify(value)}`);
   assert.deepEqual(f.results.get('save-schema').matches[0].inputSchema.required, ['action', 'agent', 'expected_revision']);
   assert.deepEqual(f.results.get('delete-schema').matches[0].inputSchema.required, ['action', 'agent_id', 'expected_revision']);
@@ -848,6 +857,66 @@ test('complete recalled schemas preserve employee and Team create/update/delete 
   const history = new ConversationJournal(join(f.root, 'conversation-journal')).modelHistory(sessionId).read().messages;
   for (const id of ['save-schema', 'delete-schema', 'team-schema', 'save-agent', 'save-team', 'edit-agent', 'edit-team', 'delete-team', 'delete-agent'])
     assert.equal(history.filter(message => message.role === 'tool' && message.toolCallId === id).length, 1);
+});
+
+test('plugin activation and removal change only requested catalog results, never the bound tools or previous messages', async t => {
+  const role = { id: 'qa:clerk', pluginId: 'qa', name: 'clerk', root: 'SECRET_ROOT', prompt: 'PRIVATE_ROLE',
+    description: 'Check inventory', tools: [], skills: [{ name: 'qa', path: 'SECRET_PATH', prompt: 'SECRET_SKILL' }] };
+  const id = 'plugin:qa:clerk';
+  let enabled = false;
+  const f = await fixture(t, { pluginAgents: () => enabled ? [role] : [] });
+  const seen = await f.run([
+    [call('before-plugin', 'list_subagent_options')],
+    () => { enabled = true; return [call('with-plugin', 'list_subagent_options')]; },
+    [call('plugin-detail', 'list_subagent_options', { agent_id: id })],
+    () => { enabled = false; return [call('after-plugin', 'list_subagent_options')]; },
+    [call('disabled-plugin', 'subagent', { agent_id: id, prompt: 'Review.' })],
+  ]);
+  assert.equal(seen.length, 6);
+  assert.equal(f.children.length, 0);
+  for (const [index, previous] of seen.slice(0, -1).entries()) {
+    assert.deepEqual(seen[index + 1].messages.slice(0, previous.messages.length), previous.messages);
+    assert.deepEqual(seen[index + 1].tools, seen[0].tools);
+  }
+  assert.doesNotMatch(JSON.stringify(seen), /SECRET_ROOT|SECRET_PATH|SECRET_SKILL|agent_type|agent_roles/);
+  assert.doesNotMatch(JSON.stringify(seen[0].tools), /qa:clerk|PRIVATE_ROLE/);
+  assert.deepEqual(f.results.get('before-plugin').registered_agents, []);
+  assert.deepEqual(f.results.get('after-plugin').registered_agents, []);
+  const [item] = f.results.get('with-plugin').registered_agents;
+  assert.deepEqual(item.invocation.arguments, { agent_id: id });
+  assert.doesNotMatch(JSON.stringify(item), /PRIVATE_ROLE/);
+  assert.equal(f.results.get('plugin-detail').reference, item.reference);
+  assert.equal(f.results.get('plugin-detail').definition.system_prompt, role.prompt);
+  assert.match(JSON.stringify(f.results.get('disabled-plugin')), /not installed and enabled/);
+});
+
+test('saved and built-in Agent references survive discovery and detail reads without rewriting the request prefix', async t => {
+  const f = await fixture(t);
+  const seen = await f.run([
+    [load('agent-schema', 'subagent', 'save'), load('team-schema', 'team')],
+    [invoke('saved-agent', 'subagent', { action: 'save', expected_revision: 0, agent }),
+      invoke('saved-team', 'team', { action: 'save', expected_revision: 0, definition: workflow })],
+    [call('teams', 'team', { action: 'list' }), call('agents', 'list_subagent_options')],
+    [call('team-detail', 'team', { action: 'get', team_id: workflow.id }),
+      call('agent-detail', 'list_subagent_options', { agent_id: agent.id }),
+      call('builtin-detail', 'list_subagent_options', { agent_id: 'builtin.cardbush' })],
+  ]);
+  assert.equal(seen.length, 5);
+  assert.equal(f.children.length, 0);
+  for (const [i, previous] of seen.slice(0, -1).entries()) {
+    assert.deepEqual(seen[i + 1].messages.slice(0, previous.messages.length), previous.messages);
+    assert.deepEqual(seen[i + 1].tools, seen[0].tools);
+  }
+  assert.doesNotMatch(JSON.stringify(seen[0].tools), /cardbush-reference:/);
+  for (const [kind, item] of [['team', f.results.get('teams').teams[0]], ['agent', f.results.get('agents').registered_agents[0]]]) {
+    assert.match(item.reference, /^\[@/);
+    assert.equal(f.results.get('saved-' + kind).reference, item.reference);
+    const detail = f.results.get(kind + '-detail');
+    assert.equal(detail.reference, item.reference);
+    assert.equal(detail.definition.reference, undefined);
+  }
+  assert.equal(f.results.get('builtin-detail').reference, f.results.get('agents').builtin_agents[0].reference);
+  assert.match(f.results.get('builtin-detail').reference, /agent\?id=builtin\.cardbush&/);
 });
 
 test('recalled schemas survive restart in the journal and reject changed definitions until reread', async t => {

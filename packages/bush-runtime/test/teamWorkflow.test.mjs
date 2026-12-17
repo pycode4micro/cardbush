@@ -31,7 +31,7 @@ async function setup(t, run, options = {}) {
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), saved = new Map();
   const subagents = registerSubagentTool(registry, tasks, run, { agents, saveChildRequest: async request => { saved.set(request.sessionId, structuredClone(request)); }, loadChildRequest: async id => saved.get(id), ...options });
   const manager = new TeamWorkflowManager(agents, subagents.dispatch, { directory: join(root, 'teams'), readConversation: subagents.readConversation,
-    remoteNodes: teamResultResolver(tasks, options.remoteAgents) });
+    loadPluginAgents: options.loadPluginAgents, remoteNodes: teamResultResolver(tasks, options.remoteAgents) });
   manager.register(registry);
   const parent = new AbortController(); let serial = 0;
   const call = async (input, overrides = {}, signal = parent.signal, invokeTool = async () => { throw Error('unexpected nested tool'); }) => {
@@ -59,6 +59,57 @@ const flow = { id: 'fulfil', name: 'Fulfilment', max_parallel: 2, nodes: [
   { id: 'shipping', agent_id: 'shipping', prompt: 'Check shipping' },
   { id: 'review', agent_id: 'review', prompt: 'Review evidence', depends_on: ['stock', 'shipping'] },
 ] };
+
+test('mixed Teams use clean plugin children and pin identity without copying plugin secrets into the run', async t => {
+  const plugin = { id: 'qa:review', pluginId: 'qa', root: 'PRIVATE_ROOT', name: 'review', description: 'Check shipping',
+    prompt: 'PRIVATE_PLUGIN_ROLE', tools: [], maxTurns: 3 };
+  let roles = [plugin], change = false;
+  const seen = [];
+  const f = await setup(t, async request => {
+    seen.push(request);
+    if (change) roles = [{ ...plugin, prompt: 'REPLACEMENT' }];
+    return outcome(request, 'Confirmed');
+  }, { loadPluginAgents: async () => roles });
+  const definition = { id: 'mixed', name: 'Mixed', nodes: [
+    { id: 'first', agent_id: 'review', prompt: 'Prepare' },
+    { id: 'second', agent_id: 'plugin:qa:review', prompt: 'Check', depends_on: ['first'] },
+  ] };
+  await f.call({ action: 'save', definition, expected_revision: 0 });
+  const run = async () => {
+    const task = await f.call({ action: 'run', team_id: 'mixed', input: 'work' });
+    return f.waitFor({ task_ids: [task.run_id] });
+  };
+  assert.equal((await run()).status, 'completed');
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].metadata.registeredAgentId, 'review');
+  assert.equal(seen[1].metadata.registeredAgent, undefined);
+  assert.equal(seen[1].metadata.pluginAgentId, plugin.id);
+  assert.equal(seen[1].metadata.pluginAgentMaxTurns, 3);
+  assert.equal(seen[1].metadata.subagentMode, 'clean');
+  assert.deepEqual(seen[1].tools.map(item => item.name), ['team_submit']);
+  assert.match(JSON.stringify(seen[1].prefixMessages), /PRIVATE_PLUGIN_ROLE/);
+  assert.doesNotMatch(JSON.stringify(seen[1].prefixMessages), /PRIVATE PARENT/);
+  assert.doesNotMatch(JSON.stringify(await f.manager.listRuns('parent')), /PRIVATE_ROOT|PRIVATE_PLUGIN_ROLE/);
+  change = true;
+  assert.equal((await run()).status, 'failed');
+  assert.equal(seen.length, 3, 'a replacement role cannot inherit a pinned node');
+  roles = [];
+  await assert.rejects(run(), /enabled registered Agent/);
+  assert.equal(seen.length, 3, 'disabled role never falls back to local review');
+});
+
+test('workflow references belong only to live definitions, never to runs, stored data or deletes', async t => {
+  const f = await setup(t, async () => assert.fail('a reference cannot initiate work'));
+  const saved = await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  assert.equal(saved.reference, '[@Fulfilment](cardbush-reference://team?id=fulfil&title=Fulfilment)');
+  assert.equal((await f.call({ action: 'get', team_id: flow.id })).reference, saved.reference);
+  assert.equal((await f.call({ action: 'list', query: 'fulfil' })).teams[0].reference, saved.reference);
+  assert.deepEqual((await f.call({ action: 'list', section: 'runs' })).runs, []);
+  assert.equal((await f.manager.definitions.get(flow.id)).reference, undefined);
+  assert.deepEqual(await f.call({ action: 'delete', team_id: flow.id, expected_revision: 1 }), { deleted: true });
+  await assert.rejects(f.call({ action: 'get', team_id: flow.id }), /unavailable/);
+  assert.equal((await f.call({ action: 'list' })).teams.length, 0);
+});
 
 test('Assistant Team nodes keep the verified request binding and reject foreign background reruns', async t => {
   const f = await setup(t, async request => outcome(request, 'Task result'));

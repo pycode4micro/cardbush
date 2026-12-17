@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isPluginAgentId } from './agentWorkflow.js';
 
 /** Small presentation facts only. Full definitions and prompts stay in the execution record. */
 export const agentToolActivitySchema = z.object({
@@ -44,7 +45,8 @@ export function agentToolActivity(record: {
   const taskIds = [...new Set([...members.map(item => text(item.taskId)),
     ...(Array.isArray(output.taskIds) ? output.taskIds.map(text) : [])].filter((id): id is string => !!id))];
   const profileId = text(output.agentProfileId);
-  const employeeId = text(input.agent_id) || (profileId?.startsWith('registered:') ? profileId.slice('registered:'.length) : undefined);
+  const employeeId = text(input.agent_id) || (profileId?.startsWith('registered:') ? profileId.slice('registered:'.length)
+    : profileId && isPluginAgentId(profileId) ? profileId : undefined);
   return { kind: employeeId ? 'employee' : 'subagent', action: 'run', id: employeeId,
     name: text(output.agentName) || resolveSubagentName({ name: input.name, systemPrompt: input.system_prompt }), taskIds };
 }

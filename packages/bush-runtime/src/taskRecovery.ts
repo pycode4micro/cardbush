@@ -32,7 +32,7 @@ export function freshChildInput(source: SubagentTask, input: SubagentInput): Sub
   return { mode: 'clean', prompt: input.prompt, name: source.agentName, originMessageIds: input.originMessageIds,
     runInBackground: input.runInBackground,
     ...(registeredId ? { agentId: registeredId } : source.remote ? { targetAgent: source.remote.connectionId } :
-      source.agentProfileId ? { agentType: source.agentProfileId } : {}) };
+      source.agentProfileId ? { agentId: source.agentProfileId } : {}) };
 }
 
 /** Retain only submissions selected by the parent Agent. The Runtime checks

@@ -325,6 +325,7 @@ export function Composer({
   referencePlanAvailable,
   referencePlanMode,
   permissionMode,
+  permissionCeiling,
   subagentPermissionRouting,
   permissionsInAddMenu = false,
   reasoningLevelAvailable,
@@ -385,6 +386,7 @@ export function Composer({
   referencePlanAvailable: boolean;
   referencePlanMode: ReferencePlanMode;
   permissionMode: PermissionMode;
+  permissionCeiling?: PermissionMode;
   subagentPermissionRouting: SubagentPermissionRouting;
   permissionsInAddMenu?: boolean;
   reasoningLevelAvailable: boolean;
@@ -1439,6 +1441,7 @@ export function Composer({
               selectedModel={selectedModel}
               availableModels={availableModels}
               permissionMode={permissionMode}
+              permissionCeiling={permissionCeiling}
               subagentPermissionRouting={subagentPermissionRouting}
               reasoningLevelAvailable={reasoningLevelAvailable}
               reasoningLevel={effectiveReasoningLevel}
@@ -1883,6 +1886,7 @@ function ComposerPopover({
   selectedModel,
   availableModels,
   permissionMode,
+  permissionCeiling,
   subagentPermissionRouting,
   reasoningLevelAvailable,
   reasoningLevel,
@@ -1917,6 +1921,7 @@ function ComposerPopover({
   selectedModel: string;
   availableModels: ManagedModelConfig[];
   permissionMode: PermissionMode;
+  permissionCeiling?: PermissionMode;
   subagentPermissionRouting: SubagentPermissionRouting;
   reasoningLevelAvailable: boolean;
   reasoningLevel: ReasoningLevel;
@@ -2055,6 +2060,7 @@ function ComposerPopover({
               }`}
               type="button"
               key={option.id}
+              disabled={permissionCeiling === 'ask_for_approval' && option.id === 'all_free'}
               aria-pressed={option.id === normalizePermissionMode(permissionMode)}
               onClick={() => selectPermission(option.id)}
             >

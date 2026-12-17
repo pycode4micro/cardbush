@@ -1,7 +1,9 @@
 import { uiText } from '../../i18n';
 import { useEffect, useState } from 'react';
-import { Bot, Plus, Save, Trash2 } from 'lucide-react';
-import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, registeredAgentSchema, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
+import { AgentDefinitionInspector } from './AgentDefinitionInspector';
+import { RegisteredAgentLogo } from './RegisteredAgentLogo';
+import { Plus, Save, Trash2 } from 'lucide-react';
+import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, registeredAgentSchema, type AgentDirectoryRecord, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
 import type { AppLanguage } from '../../types';
 import { refreshTeamWorkspace, teamCommand, useTeamWorkspace } from './teamWorkspaceStore';
 import { TeamGraphWorkspace } from './TeamGraphWorkspace';
@@ -19,7 +21,10 @@ export function TeamWorkspace({ language, chatOptions, onOpenConversation }: { l
   const workers = useWorkerConnections();
 
   const { tab } = useTeamWorkspaceNavigation();
-  const [agent, setAgent] = useState<DefinitionReceipt<RegisteredAgent> | null>(null);
+  const [selected, setAgent] = useState<AgentDirectoryRecord | null>(null);
+  const agent = selected && !('source' in selected) ? selected : null;
+  const plugin = selected && 'source' in selected ? selected : null;
+  const currentPlugin = plugin && state.agents.find(item => item.definition.id === plugin.definition.id);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   useEffect(() => { setError(''); }, [tab]);
   const explainError = (error: unknown) => {
@@ -36,7 +41,7 @@ export function TeamWorkspace({ language, chatOptions, onOpenConversation }: { l
     try { await operation(); await refreshTeamWorkspace(); } catch (error) { setError(explainError(error)); }
     finally { setBusy(false); }
   };
-  const changeAgent = (patch: Partial<RegisteredAgent>) => { setError(''); setAgent(current => current && ({ ...current, definition: { ...current.definition, ...patch } })); };
+  const changeAgent = (patch: Partial<RegisteredAgent>) => { setError(''); setAgent(current => current && !('source' in current) ? { ...current, definition: { ...current.definition, ...patch } } : current); };
   const newAgent = () => setAgent({ revision: 0, updatedAt: '', definition: registeredAgentSchema.parse({ id: `agent-${crypto.randomUUID()}`, name: uiText(language)('teamWorkspace.newAgent'), system_prompt: uiText(language)('teamWorkspace.defineResponsibilitiesPrinciplesAndDeliverables') }) });
   const names = (value: string) => value.split(/[\n,]/).map(item => item.trim()).filter(Boolean);
   return <div className="native-team-workspace">
@@ -44,12 +49,17 @@ export function TeamWorkspace({ language, chatOptions, onOpenConversation }: { l
     {tab === 'library' && <TeamWorkflowLibrary teams={state.teams} runs={state.runs} language={language}/>}
     {tab === 'agents' && <section className="native-team-management"><h1>{uiText(language)('teamWorkspace.agents')}</h1><div className="native-team-columns">
       <div className="native-team-list"><button type="button" onClick={newAgent}><Plus size={16} />{uiText(language)('teamWorkspace.registerAgent')}</button>
-        {state.agents.map(record => <button type="button" key={record.definition.id} aria-pressed={agent?.definition.id === record.definition.id} onClick={() => setAgent(structuredClone(record))}><strong className="native-team-identity"><Bot size={17} />{record.definition.name}</strong><small>{record.definition.description || record.definition.id}</small></button>)}
+        {state.agents.map(record => <button type="button" key={record.definition.id} aria-pressed={selected?.definition.id === record.definition.id} onClick={() => setAgent(structuredClone(record))}>
+          <strong className="native-team-identity"><RegisteredAgentLogo id={record.definition.id}/>{record.definition.name}</strong>
+          <small>{'source' in record ? uiText(language)('agentDefinitionInspector.pluginSource', { name: record.definition.plugin_id }) : record.definition.description || record.definition.id}</small>
+        </button>)}
         {!state.agents.length && <p>{uiText(language)('teamWorkspace.noAgentConfigurations')}</p>}
       </div>
+      {plugin && <AgentDefinitionInspector key={currentPlugin && 'source' in currentPlugin ? currentPlugin.fingerprint : plugin.definition.id}
+        language={language} detail={{ kind: 'agent-definition', entity: 'employee', sessionId: '', entityId: plugin.definition.id, title: plugin.definition.name }}/>}
       {agent && <form className="native-team-editor" onSubmit={event => { event.preventDefault(); void perform(async () => {
         const receipt = await teamCommand<DefinitionReceipt<RegisteredAgent>>(AGENT_REGISTRY_COMMAND, { action: 'save', definition: registeredAgentSchema.parse(agent.definition), expected_revision: agent.revision });
-        setAgent(current => current?.definition.id === receipt.definition.id ? { ...receipt, definition: current.definition } : current);
+        setAgent(current => current && !('source' in current) && current.definition.id === receipt.definition.id ? { ...receipt, definition: current.definition } : current);
       }); }}>
         <label>{uiText(language)('agentConnectionForm.name')}<input required value={agent.definition.name} onChange={event => changeAgent({ name: event.target.value })} /></label>
         <label>{uiText(language)('agentDefinitionInspector.id')}<input required disabled={agent.revision > 0} value={agent.definition.id} onChange={event => changeAgent({ id: event.target.value })} /></label>

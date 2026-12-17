@@ -23,6 +23,17 @@ module.exports = async ({ read, until, frame, click, action, fill, key, pointerC
   await fill('岗位指令', '核对库存记录，返回数量和依据。');
   await click('保存配置'); await until('records.agents.length===1 && teamState.agents.length===1');
   assert.equal(await read('Object.hasOwn(records.agents[0].definition,"memory")'), false);
+  await read(`records.agents.push({source:'plugin', fingerprint:'a'.repeat(64), definition:{
+    id:'plugin:qa:warehouse', plugin_id:'qa', name:'库存员', enabled:true, description:'QA', system_prompt:'Verify inventory', settings:{model:'inherit'}
+  }});refreshTeamWorkspace()`);
+  await until('document.querySelectorAll(".native-team-list [aria-pressed]").length===2');
+  await read('document.querySelectorAll(".native-team-list [aria-pressed]")[1].click()');
+  await until('document.querySelector(".agent-definition-inspector dd")?.textContent==="plugin:qa:warehouse"');
+  assert.equal(await read('!!document.querySelector(".native-team-editor")'),false,'the plugin owns the definition');
+  await read('records.agents.pop();refreshTeamWorkspace()');
+  await until('!!document.querySelector(".agent-definition-inspector [role=alert]")');
+  await read('document.querySelector(".native-team-list [aria-pressed]").click()');
+  await until('!!document.querySelector(".native-team-editor") && !document.querySelector(".agent-definition-inspector")');
   await click('全部流程'); await until('!!document.querySelector(".team-library")');
   assert.ok(await read('document.querySelector(".team-library").textContent.includes("还没有流程")'));
   await pointerClick('.team-library header button'); await until('!!window.creationInspector && !document.querySelector(".team-graph-tab").hidden');

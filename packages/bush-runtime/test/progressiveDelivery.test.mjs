@@ -145,10 +145,10 @@ test('grouped employee pages preserve native kind order across delivery cuts', a
   do {
     const { pages: [page] } = await run([['list_subagent_options', { section: 'agents', offset }]], 1300);
     assert.equal(page.archived, undefined);
-    const items = [...page.agent_roles, ...page.registered_agents, ...page.remote_agents];
+    const items = [...page.registered_agents, ...page.remote_agents];
     assert.ok(items.length); seen.push(...items.map(item => item.id)); offset = page.next_offset;
   } while (offset !== null && seen.length <= 8);
-  assert.deepEqual(seen, [...Array.from({ length: 4 }, (_, i) => `role-${i}`), ...Array.from({ length: 4 }, (_, i) => `employee-${i}`)]);
+  assert.deepEqual(seen, [...Array.from({ length: 4 }, (_, i) => `employee-${i}`), ...Array.from({ length: 4 }, (_, i) => `plugin:role-${i}`)]);
 });
 
 test('task revisions describe only delivered handles; explicit full reads remain full', async () => {

@@ -13,16 +13,14 @@ export function readInitialReferencePlanMode(storage: Pick<Storage, 'getItem'> =
   );
 }
 
-export function readInitialPermissionMode(storage: Pick<Storage, 'getItem'> = window.localStorage): PermissionMode {
-  return normalizePermissionMode(
-    storage.getItem('cardbush.permission_mode') ?? 'ask_for_approval',
-  );
+export function readInitialPermissionMode(storage: Pick<Storage, 'getItem'> = window.localStorage): PermissionMode | undefined {
+  const saved = storage.getItem('cardbush.permission_mode');
+  return saved === null ? undefined : normalizePermissionMode(saved);
 }
 
-export function readInitialSubagentPermissionRouting(storage: Pick<Storage, 'getItem'> = window.localStorage): SubagentPermissionRouting {
-  return normalizeSubagentPermissionRouting(
-    storage.getItem('cardbush.subagent_permission_routing') ?? 'user',
-  );
+export function readInitialSubagentPermissionRouting(storage: Pick<Storage, 'getItem'> = window.localStorage): SubagentPermissionRouting | undefined {
+  const saved = storage.getItem('cardbush.subagent_permission_routing');
+  return saved === null ? undefined : normalizeSubagentPermissionRouting(saved);
 }
 
 export function normalizeReferencePlanMode(value: string): ReferencePlanMode {

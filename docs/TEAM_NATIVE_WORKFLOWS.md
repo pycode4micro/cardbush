@@ -16,7 +16,7 @@ Team 是 Runtime 内置能力，入口位于原 Team 页面和输入框的 `/tea
 
 ## 员工与会话
 
-`list_subagent_options({})` 默认只返回员工概要、插件角色及远端 Agent，不重复输出完整工具清单或配置。员工与工具列表支持 `query` 搜索及 `next_offset` 分页。读取员工完整定义时提供 `agent_id`，插件角色使用 `agent_type`；确需检查模型、默认设置及可信 Hook 时使用 `section: "settings"`，检查工具范围使用 `section: "tools"`。参见[工具按需返回](PROGRESSIVE_TOOL_DISCOVERY.md)。
+`list_subagent_options({})` 默认只返回员工概要、插件角色及远端 Agent，不重复输出完整工具清单或配置。员工与工具列表支持 `query` 搜索及 `next_offset` 分页。本地和插件 Agent 同列于 `registered_agents`，详情、派发和 Team 节点统一使用 `agent_id`。插件 ID 形如 `plugin:qa:reviewer`，请使用目录返回的完整值。插件自行管理角色定义，Team 只保存插件角色的概要和版本指纹。角色已更新时需启动新运行，停用后历史记录仍可查看。确需检查模型、默认设置及可信 Hook 时使用 `section: "settings"`，检查工具范围使用 `section: "tools"`。参见[工具按需返回](PROGRESSIVE_TOOL_DISCOVERY.md)。
 
 ```json
 {"action":"save","expected_revision":0,"agent":{"id":"warehouse","name":"库存员","description":"核对库存与出库条件","system_prompt":"仅依据库存记录回答；缺少依据时说明缺口。","guards":["read_only"]}}
@@ -37,6 +37,8 @@ Hooks 只引用已安装且已受信任的 Hook ID；注册不能写任意可执
 ## Team 工具
 
 支持 `list`、`get`、`save`、`delete`、`run`、`resume`。`tasks` 提供进度、结果及停止，`await` 即时确认运行状态和投递方式。`list` 默认只列流程概要，`section: "runs"` 列当前会话的运行摘要。`get` 读取完整定义，`save` 返回 ID、revision 等简短回执。
+
+工具回执中的 `reference` 是可直接放进回复正文的 Markdown 链接。Team 的保存、查看和定义列表，以及注册 Agent 的保存、`list_subagent_options` 列表和按 `agent_id` 查看，都会返回该字段。内置 CardBush 可用时也有引用。点击后右侧栏按当前环境和 ID 读取最新定义，不启动任务。运行记录仍用 `run_id` 查询。
 
 ```json
 {"action":"save","expected_revision":0,"definition":{"id":"order-check","name":"订单核验","max_parallel":2,"nodes":[{"id":"stock","agent_id":"warehouse","prompt":"核对订单中的库存"},{"id":"review","agent_id":"reviewer","prompt":"根据库存结果检查出库条件","depends_on":["stock"]}]}}

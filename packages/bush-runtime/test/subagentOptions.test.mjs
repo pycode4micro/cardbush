@@ -22,16 +22,17 @@ function fixture(options = {}, count = 580) {
   };
   return { registry, request, call };
 }
-const role = { id: 'fixture:review', name: 'review', description: 'Review changes for correctness.', prompt: 'PRIVATE ROLE INSTRUCTIONS',
+const role = { id: 'fixture:review', pluginId: 'fixture', trusted: true, name: 'review', description: 'Review changes for correctness.', prompt: 'PRIVATE ROLE INSTRUCTIONS',
   tools: ['read_file'], disallowedTools: ['write_file'], mcpServers: [{ inventory: { headers: { Authorization: 'PRIVATE-CREDENTIAL' } } }] };
 
 test('580 inherited tools do not inflate default agent discovery or load unused settings', async () => {
   const f = fixture({ agents: new RegisteredAgentStore(), loadPluginAgents: async () => [role], remoteAgents: { list: async () => [] },
     models: { list: async () => assert.fail('Agent discovery must not load models') }, loadHooks: async () => assert.fail('Agent discovery must not load hooks') });
   const result = await f.call({});
-  assert.deepEqual(result.registered_agents, []);
-  assert.deepEqual(result.agent_roles, [{ id: role.id, description: role.description,
-    invocation: { tool: 'subagent', arguments: { agent_type: role.id }, required: ['prompt'] } }]);
+  assert.equal('agent_roles' in result, false);
+  assert.deepEqual(result.registered_agents, [{ id: 'plugin:fixture:review', name: role.name, enabled: true, source: 'plugin', description: role.description,
+    reference: '[@review](cardbush-reference://agent?id=plugin%3Afixture%3Areview&title=review)',
+    invocation: { tool: 'subagent', arguments: { agent_id: 'plugin:fixture:review' }, required: ['prompt'] } }]);
   assert.equal(result.total, 1);
   assert.equal(result.next_offset, null);
   const serialized = JSON.stringify(result);
@@ -62,7 +63,9 @@ test('configuration lists are bounded and searchable without losing details on e
     tool: 'subagent', arguments: { agent_id: 'employee-44' }, required: ['prompt'],
   });
   const detail = await f.call({ agent_id: 'employee-44' });
-  assert.deepEqual(detail, await agents.get('employee-44'));
+  const reference = '[@Employee 44](cardbush-reference://agent?id=employee-44&title=Employee+44)';
+  assert.equal(found.registered_agents[0].reference, reference);
+  assert.deepEqual(detail, { ...await agents.get('employee-44'), reference });
 });
 
 test('discovery only offers an invocation for available saved configurations and remote targets', async () => {
@@ -74,6 +77,8 @@ test('discovery only offers an invocation for available saved configurations and
   ] } }, 0);
   const result = await f.call({});
   assert.equal(result.registered_agents[0].invocation, undefined);
+  assert.match(result.registered_agents[0].reference, /agent\?id=disabled&/);
+  assert.ok(result.remote_agents.every(row => !('reference' in row)));
   assert.deepEqual(result.remote_agents[0].invocation, {
     tool: 'subagent', arguments: { target_agent: 'ready' }, required: ['prompt'],
   });
@@ -90,14 +95,14 @@ test('equal IDs across sources page independently and exact reads do not enumera
   }, 0);
   assert.equal((await f.call({ agent_id: id })).definition.system_prompt, 'Local instructions');
   assert.deepEqual([plugins, workers], [0, 0]);
-  assert.equal((await f.call({ agent_type: id })).prompt, role.prompt);
+  assert.equal((await f.call({ agent_id: 'plugin:' + id })).definition.system_prompt, role.prompt);
   assert.deepEqual([plugins, workers], [1, 0]);
-  const expected = [['agent_roles', 'agent_type'], ['registered_agents', 'agent_id'], ['remote_agents', 'target_agent']];
-  for (const [offset, [group, selector]] of expected.entries()) {
+  const expected = [['registered_agents', 'agent_id', 'plugin:' + id], ['registered_agents', 'agent_id', id], ['remote_agents', 'target_agent', id]];
+  for (const [offset, [group, selector, target]] of expected.entries()) {
     const page = await f.call({ query: id, limit: 1, offset });
     assert.equal(page.total, 3);
     assert.equal(page.next_offset, offset < 2 ? offset + 1 : null);
-    assert.deepEqual(page[group][0].invocation.arguments, { [selector]: id });
+    assert.deepEqual(page[group][0].invocation.arguments, { [selector]: target });
     assert.doesNotMatch(JSON.stringify(page), /PRIVATE|Local instructions/);
   }
   assert.deepEqual([plugins, workers], [4, 3]);
@@ -117,13 +122,13 @@ test('a remote directory outage preserves local discovery without advertising re
   assert.deepEqual(partial.unavailable_sources, ['remote_agents']);
   assert.doesNotMatch(JSON.stringify(partial), /PRIVATE/);
   assert.deepEqual(partial.remote_agents, []);
-  assert.equal(partial.agent_roles[0].id, role.id);
+  assert.equal(partial.registered_agents[1].id, 'plugin:' + role.id);
   assert.equal(partial.registered_agents[0].invocation.arguments.agent_id, 'local');
-  assert.equal(partial.registered_agents[1].invocation, undefined);
+  assert.equal(partial.registered_agents[2].invocation, undefined);
   offline = false;
   const recovered = await f.call({});
   assert.equal(recovered.unavailable_sources, undefined);
-  assert.equal(recovered.registered_agents[1].invocation.arguments.agent_id, 'saved');
+  assert.equal(recovered.registered_agents[2].invocation.arguments.agent_id, 'saved');
 });
 
 test('revoked or unavailable hooks suppress only dependent invocations and use one live plugin snapshot', async () => {
@@ -135,12 +140,12 @@ test('revoked or unavailable hooks suppress only dependent invocations and use o
     reads++;
     return { agents: [role], hooks: [{ id: 'audit', trusted }] };
   }, loadHooks: async () => assert.fail('Do not load plugins twice') }, 0);
-  assert.equal((await desktop.call({})).registered_agents[1].invocation.arguments.agent_id, 'review');
+  assert.equal((await desktop.call({})).registered_agents[2].invocation.arguments.agent_id, 'review');
   trusted = false;
   const revoked = await desktop.call({});
   assert.equal(reads, 2);
-  assert.equal(revoked.registered_agents[1].enabled, true);
-  assert.equal(revoked.registered_agents[1].invocation, undefined);
+  assert.equal(revoked.registered_agents[2].enabled, true);
+  assert.equal(revoked.registered_agents[2].invocation, undefined);
   assert.equal(revoked.registered_agents[0].invocation.arguments.agent_id, 'plain');
   const separate = fixture({ agents, loadHooks: async () => { throw Error('unavailable'); } }, 0);
   const partial = await separate.call({});
@@ -203,14 +208,18 @@ test('saved remote configuration discovery withholds its invocation when the ver
 test('plugin role detail is opt-in and does not expose inline MCP credentials', async () => {
   const plugin = { ...role, trusted: false, background: false, skills: [{ name: 'review', path: 'PRIVATE-PATH', prompt: 'PRIVATE-SKILL' }] };
   const f = fixture({ loadPluginAgents: async () => [plugin], remoteAgents: { list: async () => assert.fail('A role read must not enumerate remote hosts') } }, 0);
-  const detail = await f.call({ agent_type: role.id });
-  assert.equal(detail.prompt, role.prompt);
-  assert.deepEqual(detail.tools, role.tools);
-  assert.deepEqual(detail.mcpServers, ['inventory']);
-  assert.equal(detail.model, 'inherit');
-  assert.equal(detail.trusted, false);
-  assert.equal(detail.background, false);
-  assert.deepEqual(detail.skills, ['review']);
+  const page = await fixture({ loadPluginAgents: async () => [plugin] }, 0).call({});
+  const detail = await f.call({ agent_id: 'plugin:' + role.id });
+  assert.equal(page.registered_agents[0].invocation, undefined, 'inline MCP requires trust');
+  assert.equal(detail.reference, page.registered_agents[0].reference);
+  assert.equal(detail.definition.system_prompt, role.prompt);
+  assert.deepEqual(detail.definition.allowed_tools, role.tools);
+  assert.deepEqual(detail.definition.disallowed_tools, role.disallowedTools);
+  assert.deepEqual(detail.definition.settings.mcp_servers, ['inventory']);
+  assert.equal(detail.definition.settings.model, 'inherit');
+  assert.equal(detail.definition.settings.trusted, false);
+  assert.equal(detail.definition.settings.background, false);
+  assert.deepEqual(detail.definition.settings.skills, ['review']);
   assert.doesNotMatch(JSON.stringify(detail), /PRIVATE-CREDENTIAL|PRIVATE-PATH|PRIVATE-SKILL/);
 });
 

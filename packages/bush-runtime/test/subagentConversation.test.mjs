@@ -44,6 +44,8 @@ test('human continuation keeps child ownership, original role and policy; parent
   const projected = await host.sendCommand({ kind: 'runtime.get_session', payload: { sessionId: task.childSessionId } });
   assert.deepEqual(projected.metadata.executionModel, { model: 'human-model', modelConfigId: undefined, turnId: 'human-turn' });
   assert.equal(sessions.snapshot(task.childSessionId).metadata.executionModel, undefined, 'display metadata is a read-only projection');
+  assert.equal(sessions.snapshot(task.childSessionId).metadata.executionPermissions, undefined);
+  assert.equal(projected.metadata.executionPermissions.permissionMode, 'ask_for_approval', 'an over-limit follow-up cannot elevate the displayed mode');
   assert.equal(request.metadata.agentRole, 'child');
   assert.equal(request.metadata.parentSessionId, 'parent');
   assert.equal(request.permissionMode, 'ask_for_approval');
@@ -80,6 +82,7 @@ test('live child guidance is visible to the parent and concurrent sends cannot r
   for (let i = 0; !seen.some(item => item.sessionId === task.childSessionId) && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
   const projected = await host.sendCommand({ kind: 'runtime.get_session', payload: { sessionId: task.childSessionId } });
   assert.deepEqual(projected.metadata.executionModel, { model: 'fixture', modelConfigId: undefined, turnId: task.childTurnId }, 'the inherited model is visible before the child produces a response');
+  assert.equal(projected.metadata.executionPermissions.permissionMode, 'ask_for_approval', 'running children expose the effective permission before their first response');
   assert.ok(!JSON.stringify(projected.metadata.executionModel).includes('private child role'), 'projection exposes no private request content');
   await host.sendCommand({ kind: 'runtime.enqueue_guidance', payload: { protocol: 'bush.runtime_guidance.v1', sessionId: task.childSessionId, turnId: task.childTurnId,
     messageId: 'user-guide', content: '先确认边界再继续', createdAt: new Date().toISOString() } });

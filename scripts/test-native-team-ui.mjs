@@ -32,9 +32,18 @@ window.command = async ({kind,payload:input}) => {
   window.calls.push({kind, input:structuredClone(input)});
   const list = kind==='runtime.agent_registry' ? records.agents : records.teams;
   if(input.action==='list') return structuredClone(kind==='runtime.agent_registry' ? list : {teams:list,runs:records.runs});
+  if(kind==='runtime.agent_registry' && input.action==='get') {
+    const agent=list.find(record=>record.definition.id===input.agent_id);
+    if(!agent) throw Error('Unavailable Agent');
+    return structuredClone(agent);
+  }
   if(input.action==='save') {
     if(window.deferSave) await new Promise(resolve=>window.finishSave=resolve);
     const prior=list.find(record=>record.definition.id===input.definition.id);
+    if(kind==='runtime.team_workflow' && window.beforeTeamSave) {
+      const edit = window.beforeTeamSave; delete window.beforeTeamSave;
+      edit(prior);
+    }
     if((prior?.revision??0)!==input.expected_revision) throw Error('Definition changed. Read its current revision before saving.');
     const receipt={revision:input.expected_revision+1,updatedAt:new Date().toISOString(),definition:structuredClone(input.definition)};
     if(prior) list.splice(list.indexOf(prior),1,receipt); else list.push(receipt);
@@ -65,7 +74,7 @@ try {
       if (id.includes('ElectronRuntimeSession') && importer?.endsWith('teamWorkspaceStore.ts')) return '\0native-team-transport';
       if (id === '../../backend/api' && importer?.endsWith('creationConversationBackend.ts')) return '\0creation-api';
       if (id === '../../backend/conversationBackend' && importer?.endsWith('creationConversationBackend.ts')) return '\0creation-local-backend';
-      if (id === '../../backend/conversationRuntime' && importer?.endsWith('creationConversationBackend.ts')) return '\0creation-runtime';
+      if (id === '../../backend/conversationRuntime' && (importer?.endsWith('creationConversationBackend.ts') || importer?.endsWith('AgentDefinitionInspector.tsx'))) return '\0creation-runtime';
       if (id === '../../backend/api' && importer?.endsWith('CreationConversation.tsx')) return '\0creation-chat-api';
       if (id === '../../hooks/useCardbushChat' && importer?.endsWith('CreationConversation.tsx')) return '\0creation-chat-hook';
       // The shared ChatPanel/runtime has its own tests. Keep file-to-conversation
@@ -77,7 +86,7 @@ try {
       if (id === '\0native-team-transport') return 'export const createDesktopRuntimeSession=()=>({client:{command:async(input,decode)=>decode(await window.command(input))},dispose(){}});';
       if (id === '\0creation-api') return `export async function createConversation(input){ window.creationSessionInput=input; sessionInputs.push(input);const root=input.projectDir||await cardbushDesktop.ensureTaskWorkspace(input.sessionId); const conversation={id:input.sessionId,title:input.title,preview:'',updatedAt:new Date().toISOString(),projectDir:input.projectDir,metadata:{...input.metadata,workspace_mode:input.projectDir?'project':'task',...(input.projectDir?{project_dir:root}:{task_dir:root}),...(window.fixtureWorkspace?{runtimeWorkspace:{workspaceDir:window.fixtureWorkspace}}:{})}};fixtureConversations[input.sessionId]=conversation;return conversation;}export const runtimeConversation=value=>value;`;
       if (id === '\0creation-local-backend') return `import {createConversation} from 'fixture:creation-api';export const localConversationBackend={createConversation};`;
-      if (id === '\0creation-runtime') return `export const conversationRuntime=()=>({client:{getSession:async id=>fixtureConversations[id]},dispose(){}});`;
+      if (id === '\0creation-runtime') return `export const conversationRuntime=()=>({client:{getSession:async id=>fixtureConversations[id],command:async(input,decode)=>decode(await window.command(input))},dispose(){}});`;
       if (id === '\0creation-chat') return `import React from 'react'; import {CreationConversation as View} from '${local('src/features/mdPresentation/CreationConversation.tsx')}'; export function CreationConversation(props){window.creationChatProps=props;return React.createElement(View,props);}`;
       if (id === '\0creation-chat-api') return `export async function fetchModelConfigs(){return {models:['test-model','test-other'].map(id=>({id,provider:'test',apiKey:'',baseUrl:'https://example.invalid/v1',modelName:id==='test-model'?'Test model':'Other model',apiProtocol:'openai_responses',maxContextTokens:400000,maxCompletionTokens:128000})),defaultModelId:'test-model'};}export async function saveModelReasoning(){}`;
       if (id === '\0creation-chat-hook') return `import {useRef,useState} from 'react'; import {readUserPrompt,promptContextMetadata} from '@cardbush/bush-protocol'; const noop=()=>{},asyncNoop=async()=>{};

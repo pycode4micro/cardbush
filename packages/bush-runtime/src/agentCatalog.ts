@@ -1,5 +1,5 @@
-import type { RegisteredAgent, SubagentInteractionCapabilities } from '@cardbush/bush-protocol';
-import { briefText, catalogPage, type CatalogQuery } from './catalogPage.js';
+import { definitionReferenceMarkdown, isPluginAgentId, pluginAgentId, pluginRoleId, pluginAgentDetailsSchema, type AgentDirectoryRecord, type RegisteredAgent, type SubagentInteractionCapabilities } from '@cardbush/bush-protocol';
+import { briefText, catalogPage, catalogRevision, type CatalogQuery } from './catalogPage.js';
 import type { AgentRequest } from './hostAgentContext.js';
 import type { PluginAgent, PluginExtensions, PluginHook } from './pluginExtensions.js';
 import { presetOptions, registeredAgentPreset } from './registeredAgentPresets.js';
@@ -32,8 +32,79 @@ async function pluginCatalog(sources: AgentSources) {
   return Array.isArray(loaded) ? { agents: loaded, hooks: undefined } : loaded;
 }
 
-export async function findPluginAgent(sources: AgentSources, id: string) {
-  return (await pluginCatalog(sources)).agents.find(role => role.id === id);
+// Reject ambiguous roles even if the provider returns two entries with the same identity.
+async function findPluginAgent(sources: AgentSources, id: string) {
+  const roles = (await pluginCatalog(sources)).agents.filter(role => role.id === id);
+  if (roles.length !== 1) throw new Error('The requested plugin Agent is not installed and enabled or has an ambiguous ID.');
+  return roles[0]!;
+}
+
+export function pluginAgentSummary(role: PluginAgent) {
+  const id = pluginAgentId(role.id);
+  const enabled = role.trusted === true || !role.mcpServers?.some(server => typeof server !== 'string');
+  return { source: 'plugin' as const, fingerprint: catalogRevision(role),
+    definition: { id, name: role.name || role.id, description: role.description, enabled, plugin_id: role.pluginId ?? role.id.split(':')[0]! } };
+}
+
+export function pluginAgentEntries(roles: PluginAgent[]) {
+  const unique = new Map<string, PluginAgent | undefined>();
+  for (const role of roles) unique.set(role.id, unique.has(role.id) ? undefined : role);
+  return Array.from(unique.values()).flatMap(role => role && isPluginAgentId(`plugin:${role.id}`) ? [pluginAgentSummary(role)] : []);
+}
+
+export async function agentDirectory(sources: AgentSources) {
+  const [registered, plugins] = await Promise.all([sources.agents?.list() ?? [], pluginCatalog(sources).catch(() => ({ agents: [] }))]);
+  return [...registered, ...pluginAgentEntries(plugins.agents)];
+}
+
+/** Resolve the authority again at dispatch. A listing or Markdown reference is never a grant. */
+export async function resolveAgent(sources: AgentSources, id?: string, pinned?: AgentDirectoryRecord) {
+  if (!id) return {};
+  if (pinned && pinned.definition.id !== id) throw new Error('Agent identity changed.');
+  if (!isPluginAgentId(id)) {
+    if (pinned && 'source' in pinned) throw new Error('Invalid Agent source.');
+    const employee = pinned ?? await sources.agents?.get(id);
+    return { binding: employee, employee };
+  }
+  const profile = await findPluginAgent(sources, pluginRoleId(id));
+  const binding = pluginAgentSummary(profile);
+  if (pinned && (!('source' in pinned) || pinned.fingerprint !== binding.fingerprint))
+    throw new Error('The plugin Agent changed. Start a new assignment.');
+  if (!binding.definition.enabled) throw new Error('Review and trust this Agent’s local MCP definition in plugin settings first.');
+  return { binding, profile };
+}
+
+export async function activePluginAgent(sources: AgentSources, id: string, fingerprint: unknown) {
+  const { profile, binding } = await resolveAgent(sources, id);
+  if (!profile || !binding || !('source' in binding) || binding.fingerprint !== fingerprint) {
+    throw new Error('The plugin Agent changed. Start a new assignment.');
+  }
+  return profile;
+}
+
+export async function readAgentDefinition(sources: AgentSources, id: string) {
+  if (!isPluginAgentId(id)) {
+    const record = await sources.agents?.get(id);
+    if (!record) throw new Error('Registered Agent definition is unavailable.');
+    return record;
+  }
+  const role = await findPluginAgent(sources, pluginRoleId(id));
+  const summary = pluginAgentSummary(role);
+  // Never expose installation paths, preloaded Skill bodies or inline MCP configurations.
+  return pluginAgentDetailsSchema.parse({ ...summary, definition: {
+    ...summary.definition, system_prompt: role.prompt,
+    ...(role.tools && { allowed_tools: role.tools }),
+    ...(role.disallowedTools && { disallowed_tools: role.disallowedTools }),
+    settings: { model: 'inherit',
+      ...(role.permissionMode && { permission_mode: role.permissionMode }),
+      ...(role.maxTurns !== undefined && { max_turns: role.maxTurns }),
+      ...(role.background !== undefined && { background: role.background }),
+      ...(role.isolation && { isolation: role.isolation }),
+      ...(role.trusted !== undefined && { trusted: role.trusted }),
+      ...(role.skills && { skills: role.skills.map(skill => skill.name) }),
+      ...(role.mcpServers && { mcp_servers: role.mcpServers.flatMap(server => typeof server === 'string' ? [server] : Object.keys(server)) }),
+    },
+  } });
 }
 
 export function unavailableHook(ids: string[], hooks: PluginHook[]) {
@@ -61,10 +132,10 @@ function remoteChoice({ id, name, agentId, interactionCapabilities }: RemoteTarg
 }
 
 // Keep the native page order identical to the order used when fitting the final response budget.
-export const agentCollections = ['agent_roles', 'registered_agents', 'remote_agents'] as const;
+export const agentCollections = ['registered_agents', 'remote_agents'] as const;
 
 export async function discoverAgents(sources: AgentSources & { localInteractions?: SubagentInteractionCapabilities }, request: AgentRequest,
-  input: CatalogQuery & { agentId?: string; agentType?: string }, signal?: AbortSignal) {
+  input: CatalogQuery & { agentId?: string }, signal?: AbortSignal) {
   if (request.metadata.toolExecutionPolicy === 'web_restricted') {
     const targets = await remoteTargets(sources, signal);
     return { remote_agents: Array.from(targets.values(), remoteChoice), default_mode: 'remote',
@@ -73,26 +144,9 @@ export async function discoverAgents(sources: AgentSources & { localInteractions
   if (input.agentId) {
     const spec = registeredAgentPreset(input.agentId);
     if (spec && !presetOptions(request, false).some(agent => agent.id === input.agentId)) throw new Error('Registered Agent is unavailable.');
-    const agent = await sources.agents?.get(input.agentId);
-    if (!agent) throw new Error('Registered Agent is unavailable.');
+    const agent = await readAgentDefinition(sources, input.agentId);
     const builtin = spec && presetOptions(request).find(option => option.id === input.agentId);
-    return builtin ? { ...agent, invocation: builtin.invocation } : agent;
-  }
-  if (input.agentType) {
-    const role = await findPluginAgent(sources, input.agentType);
-    if (!role) throw new Error('Plugin Agent role is unavailable.');
-    // Expose names only. Skill paths, inline server configurations and credentials stay with the plugin.
-    return { id: role.id, description: role.description, prompt: role.prompt, model: 'inherit',
-      ...(role.tools && { tools: [...role.tools] }),
-      ...(role.disallowedTools && { disallowedTools: [...role.disallowedTools] }),
-      ...(role.permissionMode && { permissionMode: role.permissionMode }),
-      ...(role.maxTurns !== undefined && { maxTurns: role.maxTurns }),
-      ...(role.background !== undefined && { background: role.background }),
-      ...(role.isolation && { isolation: role.isolation }),
-      ...(role.trusted !== undefined && { trusted: role.trusted }),
-      ...(role.skills && { skills: role.skills.map(skill => skill.name) }),
-      ...(role.mcpServers && { mcpServers: role.mcpServers.flatMap(server => typeof server === 'string' ? [server] : Object.keys(server)) }),
-    };
+    return { reference: definitionReferenceMarkdown('agent', agent.definition), ...agent, ...(builtin && { invocation: builtin.invocation }) };
   }
 
   // Only combined discovery can degrade to partial results. Exact lookups,
@@ -109,24 +163,26 @@ export async function discoverAgents(sources: AgentSources & { localInteractions
   }
   const [registered, plugins, targets] = await Promise.all([
     sources.agents?.list() ?? [],
-    optionalSource('agent_roles', () => pluginCatalog(sources), { agents: [], hooks: [] }),
+    optionalSource('plugins', () => pluginCatalog(sources), { agents: [], hooks: [] }),
     optionalSource('remote_agents', () => remoteTargets(sources, signal), new Map<string, RemoteTarget>()),
   ]);
   const builtins = sources.agents ? presetOptions(request) : [];
   const needle = input.query?.toLowerCase();
-  const roles = plugins.agents;
+  const agents = [...registered, ...pluginAgentEntries(plugins.agents)];
   const hooks = plugins.hooks ?? (registered.some(({ definition: agent }) => agent.enabled && agent.hooks?.length)
     ? await optionalSource('hooks', async () => await sources.loadHooks?.() ?? [], []) : []);
   signal?.throwIfAborted();
   const entries = [
-    ...registered.map(({ definition: { id, name, description, enabled, remote, hooks: required = [] } }) => {
-      const available = enabled && (!remote || matchesWorker(targets, remote)) && unavailableHook(required, hooks) === undefined;
+    ...agents.map(record => {
+      const { id, name, description, enabled } = record.definition;
+      const plugin = 'source' in record;
+      const { remote, hooks: required } = plugin ? { remote: undefined, hooks: [] } : record.definition;
+      const available = enabled && (!remote || matchesWorker(targets, remote)) && unavailableHook(required ?? [], hooks) === undefined;
       return { kind: 'registered_agents' as const, id, name, description: briefText(description), enabled,
+        source: plugin ? 'plugin' : 'local', reference: definitionReferenceMarkdown('agent', { id, name }),
         ...(available ? { invocation: agentInvocation('agent_id', id) } : {}),
         ...(remote ? { execution: 'remote', worker: remote } : {}), search: `${id} ${name} ${description}` };
     }),
-    ...roles.map(({ id, description }) => ({ kind: 'agent_roles' as const, id, description: briefText(description),
-      invocation: agentInvocation('agent_type', id), search: `${id} ${description}` })),
     ...Array.from(targets.values(), target => ({ kind: 'remote_agents' as const, ...remoteChoice(target),
       name: briefText(target.name, 160), search: `${target.id} ${target.name}` })),
   ].filter(item => !needle || item.search.toLowerCase().includes(needle))
@@ -137,11 +193,10 @@ export async function discoverAgents(sources: AgentSources & { localInteractions
     ...(builtins.length ? { builtin_agents: builtins } : {}),
     ...(unavailable.length ? { unavailable_sources: unavailable.sort() } : {}),
     registered_agents: items.filter(item => item.kind === 'registered_agents').map(({ kind: _kind, ...item }) => item),
-    agent_roles: items.filter(item => item.kind === 'agent_roles').map(({ kind: _kind, ...item }) => item),
     remote_agents: items.filter(item => item.kind === 'remote_agents').map(({ kind: _kind, ...item }) => item),
     ...page,
     default_mode: 'fork',
     ...(sources.localInteractions ? { interaction_capabilities: sources.localInteractions } : {}),
-    clean_usage: 'Select an available invocation and supply prompt to subagent, or use mode=clean with system_prompt for an ad-hoc independent thread. Team nodes reference saved configurations by agent_id. Use task_id to continue an existing thread.',
+    clean_usage: 'Select an available invocation and supply prompt to subagent, or use mode=clean with system_prompt for an ad-hoc independent thread. Use the exact agent_id for both local and plugin Agents, including Team nodes. Use task_id to continue an existing thread.',
   };
 }

@@ -2,7 +2,7 @@ import type { ToolDefinition } from '@cardbush/bush-protocol';
 import { presentTool } from './toolPresentation.js';
 
 /** A saved remote role still uses agent_id, never the raw connection selector. */
-export function agentInvocation(field: 'agent_id' | 'agent_type' | 'target_agent', id: string) {
+export function agentInvocation(field: 'agent_id' | 'target_agent', id: string) {
   return { tool: 'subagent', arguments: { [field]: id }, required: ['prompt'] };
 }
 
@@ -52,11 +52,11 @@ export function subagentInputSchema(schema: Record<string, unknown>): Record<str
   const properties = { ...(schema.properties as Record<string, Record<string, unknown>>) };
   if (properties.action) properties.action = { ...properties.action,
     description: `run dispatches work. save registers a clean Agent and accepts only ${SUBAGENT_ARGUMENTS.save.join(', ')}; delete accepts only ${SUBAGENT_ARGUMENTS.delete.join(', ')}. Neither registration action accepts prompt or starts a child.` };
-  for (const key of ['prompt', 'name', 'system_prompt', 'agent_id', 'task_id', 'target_agent', 'agent_type']) {
+  for (const key of ['prompt', 'name', 'system_prompt', 'agent_id', 'task_id', 'target_agent']) {
     if (properties[key]) properties[key] = { ...properties[key], pattern: key === 'name' ? '^[^\\r\\n]*\\S[^\\r\\n]*$' : '\\S' };
   }
   if (properties.task_id) properties.task_id = { ...properties.task_id,
-    description: `${properties.task_id.description} Follow-up accepts only: ${SUBAGENT_ARGUMENTS.followup.filter(key => key in properties).join(', ')}. Omit name, mode, agent_type and all configuration; these belong to new children.`,
+    description: `${properties.task_id.description} Follow-up accepts only: ${SUBAGENT_ARGUMENTS.followup.filter(key => key in properties).join(', ')}. Omit name, mode and all configuration; these belong to new children.`,
   };
   return { ...schema, properties };
 }

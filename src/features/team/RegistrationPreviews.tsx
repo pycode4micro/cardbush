@@ -6,6 +6,7 @@ import { ConversationHostContext } from '../conversationHost';
 import { openWorkSummaryInspector } from '../subagents/subagentObservabilityEvents';
 import { isDefinitionActivity, toolAgentActivity } from './toolAgentActivity';
 import { LoopPreviewGroup } from '../tools/LoopPreviewGroup';
+import { RegisteredAgentLogo } from './RegisteredAgentLogo';
 
 export function RegistrationPreviews({ executions, sessionId, language }: {
   executions: ChatToolExecution[]; sessionId: string; language: AppLanguage;
@@ -30,7 +31,9 @@ export function RegistrationPreviews({ executions, sessionId, language }: {
         return <button key={execution.id} type="button" className="tool-preview-card loop-registration-preview" data-execution-id={execution.id}
           title={`${title} · ${status}`} disabled={!saved} onClick={() => open({ kind: 'agent-definition', sessionId,
             entity: kind, entityId: activity.id, title })}>
-          <span className="tool-preview-icon" aria-hidden="true"><Icon size={16} /></span>
+          <span className="tool-preview-icon" aria-hidden="true">
+            {kind === 'employee' ? <RegisteredAgentLogo id={activity.id}/> : <Icon size={16} />}
+          </span>
           <span className="tool-preview-content"><strong>{title}</strong><small>{status}</small></span>
           {saved && <ChevronRight size={14} aria-hidden="true" />}
         </button>;

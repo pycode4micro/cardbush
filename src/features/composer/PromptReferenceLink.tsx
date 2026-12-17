@@ -12,11 +12,12 @@ import { showUiError } from '../../shared/showUiError';
 import { ComposerReferenceContext } from './ComposerReferenceContext';
 import { BrowserTabReferenceLink } from '../browser/BrowserTabReferenceLink';
 import { openBrowserTabReference } from '../browser/browserTabReferences';
+import { RegisteredAgentLogo } from '../team/RegisteredAgentLogo';
 
 export async function openPromptReference(reference: PromptReference, host?: ConversationHost, sessionId = '') {
   if (reference.kind === 'ssh') return;
-  if (reference.kind === 'team') {
-    (host?.openWorkSummary ?? openWorkSummaryInspector)({ kind: 'agent-definition', entity: 'team', entityId: reference.id,
+  if (reference.kind === 'team' || reference.kind === 'agent') {
+    (host?.openWorkSummary ?? openWorkSummaryInspector)({ kind: 'agent-definition', entity: reference.kind === 'team' ? 'team' : 'employee', entityId: reference.id,
       sessionId: host?.sessionId || sessionId, title: reference.title });
     return;
   }
@@ -46,12 +47,14 @@ export function PromptReferenceLink({ reference }: { reference: PromptReference 
   if (reference.kind === 'browser') return <BrowserTabReferenceLink reference={{ connectionId: 'cardbush', tabId: reference.tabId, title: reference.title, url: reference.url }}/>;
   if (reference.kind === 'ssh') return <span className="context-reference-token" title={reference.path}><Globe size={16}/><span>{reference.title}</span></span>;
   return <a className="context-reference-token" href={promptReferenceHref(reference)}
-    title={reference.kind === 'team' ? uiText(language)('reference.teamTitle', { title: reference.title }) : reference.title}
+    title={reference.kind === 'team' || reference.kind === 'agent'
+      ? uiText(language)(reference.kind === 'team' ? 'reference.teamTitle' : 'reference.agentTitle', { title: reference.title }) : reference.title}
     onClick={event => {
       event.preventDefault();
       void openPromptReference(reference, host, sessionId);
     }}>
-    {reference.kind === 'team' ? <UsersRound size={16}/> : reference.kind === 'application' ? <LayoutGrid size={16}/> : <MessageSquare size={16} />}
+    {reference.kind === 'agent' ? <RegisteredAgentLogo id={reference.id}/> : reference.kind === 'team' ? <UsersRound size={16}/>
+      : reference.kind === 'application' ? <LayoutGrid size={16}/> : <MessageSquare size={16} />}
     <span>{reference.title}</span>
   </a>;
 }

@@ -31,6 +31,12 @@ export async function resolvePromptReferenceContext(content: string, sessionId: 
   const sources: Record<string, unknown>[] = [];
   let extractTokens = 0;
   for (const reference of references) {
+    if (reference.kind === 'agent') {
+      if (seen.has(`agent:${reference.id}`)) continue;
+      seen.add(`agent:${reference.id}`);
+      sources.push({ ...reference, note: 'Registered Agent configuration reference only. No assignment started or permissions granted.' });
+      continue;
+    }
     if (reference.kind === 'team') {
       if (seen.has(`team:${reference.id}`)) continue;
       seen.add(`team:${reference.id}`);

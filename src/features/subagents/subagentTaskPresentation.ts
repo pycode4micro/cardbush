@@ -1,5 +1,5 @@
 import type { MessageKey } from '../../i18n';
-import { subagentAgentConfigurationSchema, subagentExecutionQueued } from '@cardbush/bush-protocol';
+import { isPluginAgentId, pluginRoleId, subagentAgentConfigurationSchema, subagentExecutionQueued } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage, SubagentTaskSnapshot, SubagentTaskStatus } from '../../types';
 
@@ -31,6 +31,7 @@ export function subagentTaskTitle(task: SubagentTaskSnapshot, language: AppLangu
 }
 
 export function subagentConfigurationLabel(task: SubagentTaskSnapshot, language: AppLanguage, savedConfiguration?: unknown) {
+  if (task.agentProfileId && isPluginAgentId(task.agentProfileId)) return pluginRoleId(task.agentProfileId);
   const registeredId = task.agentProfileId?.startsWith('registered:') ? task.agentProfileId.slice('registered:'.length) : undefined;
   const saved = savedConfiguration as { revision?: unknown; definition?: { id?: unknown; name?: unknown } } | undefined;
   const configuration = task.agentConfiguration ?? subagentAgentConfigurationSchema.safeParse(

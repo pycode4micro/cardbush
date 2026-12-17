@@ -88,7 +88,7 @@ test('plugin Agent startup and restart do not load private notes or inject memor
         const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
         if (!child && round === 1) {
           yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: `delegate-${iteration}`, nameDelta: 'subagent',
-            argumentsDelta: JSON.stringify({ agent_type: profile.id, prompt: 'Review the assigned evidence.' }) };
+            argumentsDelta: JSON.stringify({ agent_id: 'plugin:' + profile.id, prompt: 'Review the assigned evidence.' }) };
           yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'tool_calls' };
         } else if (!child && round === 2) {
           yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: `observe-${iteration}`, nameDelta: 'await',

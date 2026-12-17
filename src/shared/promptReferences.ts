@@ -1,24 +1,12 @@
 import { localApplicationPath } from './localApplications';
 
-/** Explicit, portable Markdown references created by the composer. No ambient context. */
-export type BrowserPromptReference = { kind: 'browser'; tabId: string; pageId?: string; url: string; title: string };
-export type TurnPromptReference = { kind: 'user-turn'; sessionId: string; turnId: string; messageId: string; title: string };
-export type ConversationExtractReference = { kind: 'conversation-extract'; id: string; title: string };
-export type SshPromptReference = { kind: 'ssh'; connectionId: string; path: string; title: string };
-export type TeamPromptReference = { kind: 'team'; id: string; title: string };
-export type ApplicationPromptReference = { kind: 'application'; id: string; title: string; applicationKind: 'builtin' | 'plugin' | 'external' | 'local' | 'web'; target: string; componentId?: string };
-export type PromptReference = BrowserPromptReference | TurnPromptReference | ConversationExtractReference | SshPromptReference | ApplicationPromptReference | TeamPromptReference;
+import { agentReferenceIdSchema, isPluginAgentId, promptReferenceMarkdown, type PromptReference, type TeamPromptReference } from '@cardbush/bush-protocol';
+
+export { promptReferenceHref, promptReferenceMarkdown, type PromptReference, type BrowserPromptReference,
+  type TurnPromptReference, type ConversationExtractReference, type SshPromptReference, type ApplicationPromptReference,
+  type TeamPromptReference, type AgentPromptReference } from '@cardbush/bush-protocol';
+
 export type PromptReferencePart = { text: string; start: number; reference?: PromptReference };
-
-export function promptReferenceHref(reference: PromptReference): string {
-  const { kind, ...fields } = reference;
-  return `cardbush-reference://${kind}?${new URLSearchParams(Object.entries(fields).filter((entry): entry is [string, string] => typeof entry[1] === 'string')).toString()}`;
-}
-
-export function promptReferenceMarkdown(reference: PromptReference): string {
-  const title = reference.title.replace(/[\r\n]+/g, ' ').replace(/([\\\[\]])/g, '\\$1');
-  return `[@${title}](${promptReferenceHref(reference)})`;
-}
 
 export function parsePromptReference(href: string): PromptReference | null {
   try {
@@ -28,8 +16,10 @@ export function parsePromptReference(href: string): PromptReference | null {
     const title = value('title');
     const valid = (text: string) => Boolean(text.trim()) && !/[\x00-\x1f\x7f]/.test(text);
     if (!valid(title)) return null;
-    if (url.hostname === 'team' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(value('id')) && title.length <= 200) {
-      return { kind: 'team', id: value('id'), title };
+    if (url.hostname === 'team' || url.hostname === 'agent') {
+      if (url.searchParams.size !== 2 || !agentReferenceIdSchema.safeParse(value('id')).success ||
+          (url.hostname === 'team' && isPluginAgentId(value('id'))) || title.length > 200) return null;
+      return { kind: url.hostname, id: value('id'), title };
     }
     if (url.hostname === 'application' && valid(value('id')) && value('id').length <= 400 && title.length <= 200) {
       const applicationKind = value('applicationKind'), target = value('target'), id = value('id');

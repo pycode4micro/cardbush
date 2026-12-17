@@ -187,11 +187,21 @@ export type QueuedChatMessage = {
   reasoningLevel?: ReasoningLevel;
 };
 
+function scopedPreferences(scope?: string) {
+  const name = (key: string) => scope ? `${scope}:${key}` : key;
+  return {
+    getItem: (key: string) => window.localStorage.getItem(name(key)),
+    setItem: (key: string, value: string) => window.localStorage.setItem(name(key), value),
+    removeItem: (key: string) => window.localStorage.removeItem(name(key)),
+  };
+}
+
 export function useCardbushChat(
   managedModelConfigs: ManagedModelConfig[] = [],
   availableModels: ManagedModelConfig[] = [],
   requestContext: {
     defaultModelId?: string;
+    childPermissions?: { permissionMode: PermissionMode; subagentPermissionRouting: SubagentPermissionRouting };
     modelsReady?: boolean;
     runtimeReady?: boolean;
     // A remote host owns its selected session; selection is immediate and does
@@ -222,11 +232,9 @@ export function useCardbushChat(
 ) {
   const { cancelInteraction, createConversation, deleteConversationApi, editMessage, fetchConversations, fetchPendingInteraction, fetchSessionContextWindowUsage, fetchSessionWorkspaceChanges, fetchSkillDetail, fetchSkills, fetchTeamFlow, replyInteraction, sendGuidance, sendTeamFlowAction, stopTurn, streamChat, streamTurnEvents, updateConversation, switchConversationWorkspace, onRuntimeInteractionsChanged } = backend;
   // A host is fixed for this hook lifetime; changing it remounts the conversation.
-  const preferenceStorage = useMemo(() => ({
-    getItem: (key: string) => window.localStorage.getItem(backend.scope ? `${backend.scope}:${key}` : key),
-    setItem: (key: string, value: string) => window.localStorage.setItem(backend.scope ? `${backend.scope}:${key}` : key, value),
-    removeItem: (key: string) => window.localStorage.removeItem(backend.scope ? `${backend.scope}:${key}` : key),
-  }), [backend.scope]);
+  const preferenceStorage = useMemo(() => scopedPreferences(backend.scope), [backend.scope]);
+  const permissionScope = backend.permissionScope ?? backend.scope;
+  const permissionStorage = useMemo(() => scopedPreferences(permissionScope), [permissionScope]);
   const languageRef = useRef<AppLanguage>(requestContext.language ?? 'zh');
   languageRef.current = requestContext.language ?? 'zh';
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -286,11 +294,14 @@ export function useCardbushChat(
   const [referencePlanMode, setReferencePlanModeState] = useState<ReferencePlanMode>(
     () => readInitialReferencePlanMode(preferenceStorage),
   );
-  const [permissionMode, setPermissionModeState] = useState<PermissionMode>(
-    () => readInitialPermissionMode(preferenceStorage),
-  );
-  const [subagentPermissionRouting, setSubagentPermissionRoutingState] =
-    useState<SubagentPermissionRouting>(() => readInitialSubagentPermissionRouting(preferenceStorage));
+  // A missing child preference means inherit. Only a user's explicit choice is
+  // persisted, never the full-access grant of a parent or another host.
+  const [modeChoice, setPermissionModeState] = useState(() => readInitialPermissionMode(permissionStorage));
+  const [routingChoice, setSubagentPermissionRoutingState] = useState(() => readInitialSubagentPermissionRouting(permissionStorage));
+  const inherited = requestContext.childPermissions;
+  const permissionMode = inherited?.permissionMode === 'ask_for_approval'
+    ? 'ask_for_approval' : modeChoice ?? inherited?.permissionMode ?? 'ask_for_approval';
+  const subagentPermissionRouting = routingChoice ?? inherited?.subagentPermissionRouting ?? 'user';
   const selectedReasoningConfig = modelConfigFor(managedModelConfigs, selectedModel) ?? modelConfigFor(availableModels, selectedModel);
   const reasoningLevel: ReasoningLevel = resolveModelReasoningEffort(selectedReasoningConfig ?? {}) ?? 'default';
   const controllersRef = useRef<Record<string, AbortController>>({});
@@ -856,14 +867,14 @@ export function useCardbushChat(
   const setPermissionMode = useCallback((mode: PermissionMode) => {
     const normalized = normalizePermissionMode(mode);
     setPermissionModeState(normalized);
-    preferenceStorage.setItem('cardbush.permission_mode', normalized);
-  }, []);
+    permissionStorage.setItem('cardbush.permission_mode', normalized);
+  }, [permissionStorage]);
 
   const setSubagentPermissionRouting = useCallback((routing: SubagentPermissionRouting) => {
     const normalized = normalizeSubagentPermissionRouting(routing);
     setSubagentPermissionRoutingState(normalized);
-    preferenceStorage.setItem('cardbush.subagent_permission_routing', normalized);
-  }, []);
+    permissionStorage.setItem('cardbush.subagent_permission_routing', normalized);
+  }, [permissionStorage]);
 
   const setReasoningLevel = useCallback((level: ReasoningLevel) => {
     if (!selectedReasoningConfig || !requestContext.onModelReasoningChange) return;

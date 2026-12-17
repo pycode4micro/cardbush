@@ -195,6 +195,7 @@ export function ChatPanel({
   referencePlanAvailable,
   referencePlanMode,
   permissionMode,
+  permissionCeiling,
   subagentPermissionRouting,
   reasoningLevelAvailable,
   reasoningLevel,
@@ -300,6 +301,7 @@ export function ChatPanel({
   referencePlanAvailable: boolean;
   referencePlanMode: ReferencePlanMode;
   permissionMode: PermissionMode;
+  permissionCeiling?: PermissionMode;
   subagentPermissionRouting: SubagentPermissionRouting;
   reasoningLevelAvailable: boolean;
   reasoningLevel: ReasoningLevel;
@@ -2008,6 +2010,7 @@ export function ChatPanel({
               referencePlanAvailable={referencePlanAvailable}
               referencePlanMode={referencePlanMode}
               permissionMode={permissionMode}
+              permissionCeiling={permissionCeiling}
               subagentPermissionRouting={subagentPermissionRouting}
               reasoningLevelAvailable={reasoningLevelAvailable}
               reasoningLevel={reasoningLevel}

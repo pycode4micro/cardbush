@@ -23,10 +23,15 @@ const now=()=>new Date().toISOString(), root=createRoot(document.getElementById(
 const tasks={}, histories={}, selectedTasks={}, parentQueues={}; let render;
 localStorage.setItem('cardbush.conversation_model:'+JSON.stringify(['subagent:a','a']),'deepseek');
 const executionFor=id=>({model:id==='a'?'gpt-6-astra':'deepseek-flash',modelConfigId:id==='a'?'gpt':'deepseek',turnId:taskFor(id).childTurnId});
+const permissionsFor=id=>id==='a'||id==='q'&&taskFor(id).childTurnId==='initial-q'
+  ? {permissionMode:'all_free',subagentPermissionRouting:'user'}
+  : {permissionMode:'ask_for_approval',subagentPermissionRouting:'parent'};
+localStorage.setItem('subagent:b:cardbush.permission_mode','all_free');
 const taskFor=id=>tasks[id]??(tasks[id]={protocol:'bush.subagent_task.v1',taskId:'task-'+id,parentSessionId:'parent',parentTurnId:'parent-turn',childSessionId:id,childTurnId:'initial-'+id,requestPrompt:'主 Agent 派发：检查布局 '+id,status:'running',terminal:false,createdAt:now(),updatedAt:now(),usage:{},raw:{}});
 const history=id=>histories[id]??=[{id:'previous-'+id,role:'assistant',conversationId:id,turnId:'previous-turn-'+id,content:'上一轮已核对文件范围。',status:'completed',createdAt:now()}];
 const conversation=id=>({id,title:'Child '+id,preview:'',updatedAt:now(),projectDir:'C:/fixture'});
-const runtime={client:{getSession:async id=>({sessionId:id,turns:[],supersededMessageIds:[],metadata:{title:'Child '+id,agentRole:'child',parentSessionId:'parent',executionModel:executionFor(id),
+const runtime={client:{getSessionHistory:async ({sessionId})=>({summary:await runtime.client.getSession(sessionId)}),
+  getSession:async id=>({sessionId:id,turns:[],supersededMessageIds:[],metadata:{title:'Child '+id,agentRole:'child',parentSessionId:'parent',executionModel:executionFor(id),executionPermissions:permissionsFor(id),
   ...(id==='a'?{registeredAgent:{definition:{id:'fixture',name:'Saved fixture'},revision:2}}:{})},updatedAt:now()}),getCapabilities:async()=>({features:['subagent_conversations']}),
   stopTurn:async input=>{window.calls.push({kind:'stop',...input});window.finish(input.sessionId,'stopped');return {accepted:true,terminal:false,reason:'stop_accepted'};},revertWorkspaceChanges:async()=>{},restoreWorkspaceChanges:async()=>{}},answerPermission:async()=>{},dispose(){}};
 const load=async id=>{window.reads.push(id);return {conversation:conversation(id),messages:structuredClone(history(id)),toolExecutions:[]};};
@@ -45,7 +50,7 @@ const base={
   fetchTeamFlow:async()=>null,replyInteraction:async()=>{},cancelInteraction:async()=>{},
   updateConversation:async input=>conversation(input.sessionId),
   streamTurnEvents:stream,
-  streamChat:async request=>{window.calls.push({kind:'send',sessionId:request.sessionId,text:request.userInput,sourceEnabled:request.sourceEnabled,model:request.model,modelConfigId:request.modelConfig?.id});
+  streamChat:async request=>{window.calls.push({kind:'send',sessionId:request.sessionId,text:request.userInput,sourceEnabled:request.sourceEnabled,model:request.model,modelConfigId:request.modelConfig?.id,permissionMode:request.permissionMode,subagentPermissionRouting:request.subagentPermissionRouting});
     const turnId='human-'+crypto.randomUUID(),createdAt=now(),messageId='user-'+turnId;
     history(request.sessionId).push({id:messageId,role:'user',conversationId:request.sessionId,turnId,content:request.userInput,createdAt});
     request.onStart?.({sessionId:request.sessionId,turnId,userMessageId:messageId,createdAt});

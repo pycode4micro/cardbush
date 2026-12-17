@@ -18,7 +18,7 @@ Employee and workflow definitions belong to the current Runtime host. Employees 
 
 ## Employees and conversations
 
-`list_subagent_options({})` returns employee summaries, plugin roles and remote Agents without duplicating complete tools/configuration. Employee/tool catalogs support `query` and `next_offset`. Supply `agent_id` for a complete employee definition or `agent_type` for a plugin role. Use `section: "settings"` for models, defaults and trusted Hooks, or `section: "tools"` for tool scope. See [Progressive tool discovery](PROGRESSIVE_TOOL_DISCOVERY.en.md).
+`list_subagent_options({})` returns employee summaries, plugin roles and remote Agents without duplicating complete tools/configuration. Employee/tool catalogs support `query` and `next_offset`. Local and plugin Agents share `registered_agents`. Use the exact `agent_id` for details, dispatch and Team nodes, for example `plugin:qa:reviewer`. The plugin owns the role. A run pins its public summary and fingerprint. Changes require a new run. Disabling the plugin preserves recorded history. Use `section: "settings"` for models, defaults and trusted Hooks, or `section: "tools"` for tool scope. See [Progressive tool discovery](PROGRESSIVE_TOOL_DISCOVERY.en.md).
 
 Load the registration schema with `get_tool_schema({name: "subagent", action: "save"})`, then pass these arguments to `call_tool` with target `subagent`. Load `action: "delete"` for removal. The default schema describes dispatch:
 
@@ -41,6 +41,8 @@ Hooks reference installed, already trusted Hook IDs. Registration cannot install
 ## Team tools
 
 `team` supports `list`, `get`, `save`, `delete`, `run` and `resume`. Use `tasks` for progress, results and stopping. `await` immediately confirms the run's status and delivery route. `list` returns workflow summaries, or current-conversation execution summaries with `section: "runs"`. `get` reads a full definition. `save` returns a short ID/revision receipt.
+
+Copy the `reference` field directly into a Markdown reply. Team save, get and definition lists return it, as do registered Agent saves and `list_subagent_options` lists and lookups by `agent_id`. The built-in CardBush Agent also has a reference when available. Clicking opens the current definition by ID in the conversation host's side panel without starting work. Use `run_id` to inspect an execution.
 
 ```json
 {"action":"save","expected_revision":0,"definition":{"id":"order-check","name":"Order review","max_parallel":2,"nodes":[{"id":"stock","agent_id":"warehouse","prompt":"Check inventory for the order"},{"id":"review","agent_id":"reviewer","prompt":"Use the inventory result to check shipment conditions","depends_on":["stock"]}]}}

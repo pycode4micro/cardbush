@@ -36,14 +36,22 @@ test('desktop and tool edits share revisions and recheck only the referenced liv
   const edit = (agent, expected_revision) => coordinator.execute({
     protocol: 'bush.tool_call.v1', id: crypto.randomUUID(), name: 'subagent', argumentsText: JSON.stringify({ action: 'save', agent, expected_revision }),
   }, { requestId: 'r', sessionId: 'parent', turnId: 'turn', round: 1, ordinal: 0 }, undefined, { request, contextMessages: [] });
+  let directoryReads = 0;
+  const directory = async () => {
+    const before = hookReads;
+    const records = await desktop({ action: 'list' });
+    assert.equal(hookReads, before + 1, 'combined directory uses a single plugin snapshot');
+    directoryReads++;
+    return records;
+  };
   const rejectBoth = async (agent, message) => {
-    const before = await desktop({ action: 'list' });
+    const before = await directory();
     await assert.rejects(save(agent, 2), message);
     const result = await edit(agent, 2);
     assert.equal(result.kind, 'failed');
     assert.match(result.error.message, message);
     assert.deepEqual(result.execution, { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'correct_input' });
-    assert.deepEqual(await desktop({ action: 'list' }), before);
+    assert.deepEqual(await directory(), before);
   };
 
   const first = await save(role(), 0);
@@ -54,18 +62,18 @@ test('desktop and tool edits share revisions and recheck only the referenced liv
   await assert.rejects(save(role(), 1), /changed/);
   await rejectBoth({ ...role(), settings: { max_turns: 0 } }, /max_turns/);
   await rejectBoth(role('builtin.cardbush'), /managed by the host/);
-  assert.deepEqual([hookReads, workerReads], [0, 0]);
+  assert.deepEqual([hookReads - directoryReads, workerReads], [0, 0]);
 
   const local = { ...role(), hooks: ['audit'] };
   await rejectBoth(local, /unavailable or untrusted/);
   const worker = { id: 'warehouse', name: 'Worker', system_prompt: 'Check stock.', remote: { connection_id: 'worker', agent_id: 'original' } };
   await rejectBoth(worker, /service identity/);
-  assert.deepEqual([hookReads, workerReads], [2, 2]);
+  assert.deepEqual([hookReads - directoryReads, workerReads], [2, 2]);
   trusted = true;
   assert.equal((await edit(local, 2)).result.revision, 3);
   identity = 'original';
   assert.equal((await save(worker, 3)).revision, 4);
-  assert.deepEqual([hookReads, workerReads], [3, 3]);
+  assert.deepEqual([hookReads - directoryReads, workerReads], [3, 3]);
   assert.deepEqual(tasks.list('parent'), []);
 });
 
@@ -226,24 +234,98 @@ test('disable during Worker selection prevents admission and delivery', { timeou
   assert.deepEqual(f.tasks.list('parent'), []);
 });
 
-test('disable blocks new guidance and queued execution while the original child finishes', { timeout: 8000 }, async t => {
+test('desktop and tool discovery share plugin identity, without exposing or persisting a second registration', async t => {
+  const dataRoot = await temporary(t), registry = new ToolRegistry(), agents = [];
+  const host = new InMemoryRuntimeHost({ dataRoot, toolRegistry: registry,
+    loadPluginExtensions: async () => ({ agents, hooks: [] }),
+    provider: { async *stream() { assert.fail('Discovery must not call a model'); } } });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const command = payload => host.sendCommand({ kind: AGENT_REGISTRY_COMMAND, payload });
+  const list = () => command({ action: 'list' });
+  const agent_id = 'plugin:qa:warehouse';
+  await command({ action: 'save', definition: role(), expected_revision: 0 });
+  const original = await list();
+  agents.push({ id: 'qa:warehouse', pluginId: 'qa', name: 'warehouse', description: 'Plugin', prompt: 'PRIVATE_PROMPT',
+    root: 'PRIVATE_ROOT', tools: ['Read'], mcpServers: [{ test: { token: 'PRIVATE_TOKEN' } }], trusted: true });
+  const records = await list();
+  assert.equal(records.length, 2);
+  assert.equal(records[1].definition.id, agent_id);
+  assert.doesNotMatch(JSON.stringify(records[1]), /PRIVATE/);
+  const detail = await command({ action: 'get', agent_id });
+  assert.equal(detail.definition.system_prompt, 'PRIVATE_PROMPT');
+  assert.doesNotMatch(JSON.stringify(detail), /PRIVATE_ROOT|PRIVATE_TOKEN/);
+  await assert.rejects(command({ action: 'save', definition: role(agent_id), expected_revision: 0 }));
+  await assert.rejects(command({ action: 'delete', agent_id, expected_revision: 1 }), /managed by their plugin/);
+  agents.push({ ...agents[0], prompt: 'replacement' });
+  await assert.rejects(command({ action: 'get', agent_id }), /ambiguous/);
+  assert.deepEqual(await list(), original, 'ambiguous IDs are not advertised');
+  agents.length = 0;
+  assert.deepEqual(await list(), original);
+  await assert.rejects(command({ action: 'get', agent_id }), /not installed/);
+});
+
+test('plugin identity cannot be confused with a saved Agent, a stale thread or a privileged preset', async t => {
+  const agents = new RegisteredAgentStore(), root = await temporary(t);
+  await agents.put(role(), 0);
+  const profile = { id: 'qa:warehouse', pluginId: 'qa', name: 'CardBush', root, description: 'Review', prompt: 'Plugin instructions', tools: [] };
+  let roles = [profile];
+  const f = fixture(agents, root, result, { loadPluginAgents: async () => roles });
+  const agent_id = 'plugin:qa:warehouse', prompt = 'Verify';
+  for (const tool of ['subagent', 'list_subagent_options']) {
+    assert.equal('agent_type' in f.registry.resolve(tool).definition.inputSchema.properties, false);
+    assert.equal((await f.call(tool, { agent_type: profile.id, ...(tool === 'subagent' && { prompt }) })).kind, 'failed');
+  }
+  const input = { agent_id, prompt };
+  for (const extra of [{ mode: 'fork' }, { system_prompt: 'override' }, { allowed_tools: ['write_file'] }, { target_agent: 'other' }])
+    assert.equal((await f.call('subagent', { ...input, ...extra })).kind, 'failed');
+  assert.equal((await f.call('subagent', input, { ...f.parent, metadata: { toolExecutionPolicy: 'web_restricted' } })).kind, 'failed');
+  assert.equal(f.requests.length, 0);
+  const first = await f.call('subagent', input);
+  assert.equal(first.kind, 'returned', JSON.stringify(first));
+  const task_id = first.result.taskId;
+  assert.equal(first.result.agentProfileId, agent_id);
+  assert.equal(f.requests[0].metadata.registeredAgentId, undefined);
+  assert.equal(f.requests[0].metadata.pluginAgentId, profile.id);
+  assert.doesNotMatch(JSON.stringify(f.requests[0].prefixMessages), /Private parent history|Parent-only/);
+  assert.deepEqual(f.requests[0].tools, []);
+  assert.equal((await f.call('subagent', { task_id, prompt })).kind, 'returned');
+  assert.deepEqual(f.requests[1].prefixMessages, f.requests[0].prefixMessages);
+  roles = [{ ...profile, tools: ['Read'] }];
+  assert.equal((await f.call('subagent', { task_id, prompt })).kind, 'failed');
+  roles = [];
+  for (const args of [input, { task_id, prompt }, { task_id, prompt, recovery_mode: 'restart' }])
+    assert.equal((await f.call('subagent', args)).kind, 'failed');
+  assert.equal(f.requests.length, 2);
+  assert.equal((await f.call('subagent', { agent_id: 'warehouse', prompt })).kind, 'returned');
+  assert.equal(f.requests[2].metadata.registeredAgentId, 'warehouse');
+});
+
+for (const plugin of [false, true]) test(`${plugin ? 'plugin' : 'saved Agent'} disable blocks new guidance and queued execution while the original child finishes`, { timeout: 8000 }, async t => {
   const root = await temporary(t), agents = new RegisteredAgentStore();
   const entered = Promise.withResolvers(), resume = Promise.withResolvers();
-  let guided = 0, inherited = 0;
+  let guided = 0, inherited = 0, responses = 0;
+  const roles = [{ id: 'qa:warehouse', pluginId: 'qa', name: 'warehouse', root, description: 'Review', prompt: 'Review only' }];
   const f = fixture(agents, root, async request => { entered.resolve(); await resume.promise; return result(request); },
-    { asyncDispatch: true, inheritBrowserScope: async () => { inherited++; },
+    { asyncDispatch: true, loadPluginAgents: async () => roles, inheritBrowserScope: async () => { inherited++; },
+      localControl: async () => { responses++; return { accepted: true }; },
       guideChild: async () => { guided++; return { accepted: true }; } });
   await agents.put(role(), 0);
-  const first = await f.call('subagent', { agent_id: 'warehouse', prompt: 'Check' });
+  const first = await f.call('subagent', { agent_id: plugin ? 'plugin:qa:warehouse' : 'warehouse', prompt: 'Check' });
   await entered.promise;
   const follow = delivery => f.call('subagent', { task_id: first.result.taskId, delivery, prompt: 'More work' });
   const queued = await follow('queue');
   assert.equal(queued.kind, 'returned');
+  const answer = interactionId => f.call('subagent', { task_id: first.result.taskId, response: { kind: 'answer', interactionId, text: 'Yes' } });
+  assert.equal((await answer('active')).kind, 'returned');
+  assert.equal(responses, 1);
   const priorGrants = inherited;
-  await agents.put({ ...role(), enabled: false }, 1);
+  if (plugin) roles.length = 0;
+  else await agents.put({ ...role(), enabled: false }, 1);
   try {
     assert.equal((await follow('insert')).kind, 'failed');
     assert.equal((await follow('queue')).kind, 'failed');
+    assert.equal((await answer('disabled')).kind, 'failed');
+    assert.equal(responses, 1);
     assert.equal(guided, 0);
     assert.equal(inherited, priorGrants);
   } finally { resume.resolve(); }
@@ -257,11 +339,13 @@ test('registered clean identities persist, reject stale edits and stay separate 
   const root = await temporary(t), agents = new RegisteredAgentStore(join(root, 'roles')), f = fixture(agents, root);
   const saved = await f.call('subagent', { action: 'save', expected_revision: 0, agent: role() });
   assert.equal(saved.kind, 'returned'); assert.equal(saved.result.revision, 1);
+  assert.equal(saved.result.reference, '[@Warehouse](cardbush-reference://agent?id=warehouse&title=Warehouse)');
   const restored = new RegisteredAgentStore(join(root, 'roles'));
   assert.equal((await restored.get('warehouse')).definition.system_prompt, role().system_prompt);
   await assert.rejects(restored.put(role(), 0), /changed/);
   const options = await f.call('list_subagent_options', {});
   assert.equal(options.result.registered_agents[0].id, 'warehouse');
+  assert.equal(options.result.registered_agents[0].reference, saved.result.reference);
   const clean = await f.call('subagent', { agent_id: 'warehouse', prompt: 'Check SKU 10' });
   assert.equal(clean.kind, 'returned', JSON.stringify(clean));
   assert.equal(clean.result.mode, 'clean');

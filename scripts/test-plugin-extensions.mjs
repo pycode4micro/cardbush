@@ -113,8 +113,15 @@ else if(value.hook_event_name==='SessionStart'||value.hook_event_name==='UserPro
     return { terminal: { kind: 'turn_terminal', payload: { status: 'completed', finalMessageId: 'final' } }, session: { turns: [{ turnId: request.turnId, messages: [{ messageId: 'final', message: { role: 'assistant', content: 'reviewed' } }], usage: {} }] } };
   }, { loadPluginAgents: async () => (await loader()).agents });
   const agentCoordinator = new ToolExecutionCoordinator({ registry: agentRegistry, permissions: { request: async () => { throw Error('Unexpected permission'); } } });
-  const delegated = await agentCoordinator.execute({ protocol: 'bush.tool_call.v1', id: 'agent', name: 'subagent', argumentsText: JSON.stringify({ prompt: 'Review', agent_type: 'extensions-demo:reviewer' }) }, identity, undefined,
-    { request: { ...request, tools: agentRegistry.definitions() }, contextMessages: [] });
+  const invoke = (id, name, args) => agentCoordinator.execute({ protocol: 'bush.tool_call.v1', id, name, argumentsText: JSON.stringify(args) },
+    identity, undefined, { request: { ...request, tools: agentRegistry.definitions() }, contextMessages: [] });
+  const directory = await invoke('discover', 'list_subagent_options', {});
+  assert.equal(directory.kind, 'returned', JSON.stringify(directory));
+  const reviewer = directory.result.registered_agents.find(entry => entry.id === 'plugin:extensions-demo:reviewer');
+  assert.equal(reviewer.source, 'plugin');
+  assert.match(reviewer.reference, /cardbush-reference:\/\/agent\?id=plugin%3Aextensions-demo%3Areviewer&/);
+  assert.deepEqual(reviewer.invocation.arguments, { agent_id: reviewer.id });
+  const delegated = await invoke('agent', reviewer.invocation.tool, { ...reviewer.invocation.arguments, prompt: 'Review' });
   assert.equal(delegated.kind, 'returned', JSON.stringify(delegated));
   assert.deepEqual(child.tools.map(tool => tool.name), ['read_file']);
   assert.equal(child.model, request.model);
@@ -123,8 +130,10 @@ else if(value.hook_event_name==='SessionStart'||value.hook_event_name==='UserPro
 
   await writeFile(configPath, JSON.stringify({ serviceEnabled: true, plugins: [{ id: manifest.name, installed: true, enabled: false }] }));
   assert.deepEqual(await loader(), { agents: [], hooks: [], commands: [], skills: [] }, 'disabling a plugin removes all capabilities');
-  const unavailable = await agentCoordinator.execute({ protocol: 'bush.tool_call.v1', id: 'disabled-agent', name: 'subagent', argumentsText: JSON.stringify({ prompt: 'Review', agent_type: 'extensions-demo:reviewer' }) }, identity, undefined,
-    { request: { ...request, tools: agentRegistry.definitions() }, contextMessages: [] });
+  const afterDisable = await invoke('rediscover', 'list_subagent_options', {});
+  assert.equal(afterDisable.kind, 'returned');
+  assert.deepEqual(afterDisable.result.registered_agents, []);
+  const unavailable = await invoke('disabled-agent', reviewer.invocation.tool, { ...reviewer.invocation.arguments, prompt: 'Review' });
   assert.equal(unavailable.kind, 'failed');
 
   const slowHook = { ...extensions.hooks[0], event: 'PreToolUse', command: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'], timeout: .12 };

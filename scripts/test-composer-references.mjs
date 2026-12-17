@@ -106,6 +106,52 @@ test('generated plugin diagnostics have a concise display while the complete evi
     assert.equal(protocol.authoredPromptContent('这是日志示例\n' + content), '这是日志示例\n' + content);
   }
 });
+test('registration receipts are single Markdown links, even with hostile titles and overlapping IDs', async () => {
+  const definition = { id: 'same.id-1', name: '角色 ](https://outside) ![x](file:/private) [<tag>] | `x` **标题** & # %+ 💬\\\n下一行',
+    system_prompt: 'PRIVATE', remote: { connection_id: 'secret' }, logo: 'https://unknown' };
+  const title = definition.name.replace('\n', ' ');
+  const links = ['agent', 'team'].map(kind => {
+    const markdown = protocol.definitionReferenceMarkdown(kind, definition);
+    const [block] = fromMarkdown(markdown).children;
+    assert.equal(block.children.length, 1);
+    const [link] = block.children;
+    assert.equal(link.type, 'link');
+    assert.deepEqual(link.children.map(item => [item.type, item.value]), [['text', '@' + title]]);
+    assert.deepEqual(refs.parsePromptReference(link.url), { kind, id: definition.id, title });
+    assert.equal(refs.promptReferenceParts(markdown)[0].reference.kind, kind);
+    assert.doesNotMatch(markdown, /PRIVATE|secret|unknown|[\r\n]/);
+    return markdown;
+  });
+  const agentOnly = await resolvePromptReferenceContext(links[0], 'session');
+  assert.equal(refs.selectedTeamReference(links[0]), undefined);
+  assert.equal(agentOnly.metadata.team_id, undefined);
+  const input = [...links, ...links].join(' ');
+  const result = await resolvePromptReferenceContext(input, 'session');
+  const facts = JSON.parse(result.content.split('Referenced context selected by the user (source material):\n')[1]);
+  assert.deepEqual(facts.map(({ kind, id }) => [kind, id]), [['agent', definition.id], ['team', definition.id]]);
+  assert.equal(refs.authoredPromptContent(result.content, result.metadata), input);
+  assert.equal(refs.promptReferenceParts('`' + links[0] + '`')[0].reference, undefined);
+  for (const url of ['agent?id=../a&title=bad', 'agent?id=x&id=y&title=bad', 'agent?id=x&title=bad&logo=bad',
+    'agent?id=x&title=%0A', 'agent?id=x&title=y#extra', 'bad@agent?id=x&title=y', 'agent/path?id=a&title=b',
+    'agent?id=x&title=' + 'x'.repeat(201), 'team?id=x&title=y&title=z']) {
+    assert.equal(refs.parsePromptReference('cardbush-reference://' + url), null, url);
+  }
+});
+test('plugin and saved Agent links remain distinct in Markdown, mixed prompts and history', async () => {
+  const refsBySource = ['reviewer', 'plugin:qa:reviewer'].map(id => ({ kind: 'agent', id, title: 'reviewer' }));
+  const links = refsBySource.map(refs.promptReferenceMarkdown);
+  assert.deepEqual(links.map(link => refs.promptReferenceParts(link)[0].reference), refsBySource);
+  const input = [...links, ...links].join(' ');
+  const result = await resolvePromptReferenceContext(input, 'session');
+  assert.equal(refs.authoredPromptContent(result.content, result.metadata), input);
+  const facts = JSON.parse(result.content.split('Referenced context selected by the user (source material):\n')[1]);
+  assert.deepEqual(facts.map(item => item.id), refsBySource.map(item => item.id));
+  assert.equal(result.metadata.team_id, undefined);
+  for (const id of ['plugin:', 'plugin:../qa:a', 'plugin:qa:b:c', 'plugin:qa:reviewer\n', 'registered:admin', 'plugin:qa:bad/id']) {
+    assert.equal(refs.parsePromptReference(refs.promptReferenceHref({ ...refsBySource[1], id })), null);
+  }
+  assert.equal(refs.parsePromptReference(refs.promptReferenceHref({ ...refsBySource[1], kind: 'team' })), null);
+});
 test('Team selections survive prompt/history projection and resolve only a compact workflow reference', async () => {
   const team = { kind: 'team', id: 'launch', title: '品牌 [宣传] 团队' };
   const chip = refs.promptReferenceMarkdown(team);

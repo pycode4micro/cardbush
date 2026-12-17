@@ -75,8 +75,9 @@ module.exports = async ({ read, until, frame, click, action, key, pointerClick, 
   await pointerClick('[data-node-id=stock] .md-node-out');
   await pointerClick('[data-node-id=summary] .md-node-in');
   assert.equal(await revision(), beforeInvalid, 'adding an existing link does not create a revision');
-  // A competing editor wins; stale local mutations show a readable conflict and reload.
-  await read('records.teams[0].revision++;records.teams[0].definition.nodes[0].prompt="远端最新任务"');
+  // Interleave the competing edit after dispatch so background refresh cannot
+  // consume it before the local editor submits its stale revision.
+  await read('window.beforeTeamSave=record=>{record.revision++;record.definition.nodes[0].prompt="远端最新任务"}; void 0');
   await pointerClick('[data-node-id=stock] .md-node-face');
   await key('ArrowDown', ['alt']); await waitSave();
   await until('document.querySelector(".team-flow-notice[role=alert]")?.textContent.includes("最新版本")');

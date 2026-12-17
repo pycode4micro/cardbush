@@ -1,4 +1,4 @@
-import { PERSONAL_ASSISTANT_SESSION, type RegisteredAgent } from '@cardbush/bush-protocol';
+import { CARDBUSH_AGENT_ID, definitionReferenceMarkdown, PERSONAL_ASSISTANT_SESSION, type RegisteredAgent } from '@cardbush/bush-protocol';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { agentInvocation } from './subagentContract.js';
 import type { ToolRegistration } from './toolRegistry.js';
@@ -20,7 +20,7 @@ const direct: Record<string, (request: AgentRequest) => boolean> = {
   asset_assign_project: () => false, list_installed_plugins: () => false,
 };
 const registration: RegisteredAgent = {
-  id: 'builtin.cardbush', name: 'CardBush', enabled: true, hooks: [], guards: [],
+  id: CARDBUSH_AGENT_ID, name: 'CardBush', enabled: true, hooks: [], guards: [],
   description: 'Manage desktop appearance, the local asset library, installed Home components, plugins, MCP connections, managed runtimes and saved Worker connections.',
   get system_prompt() { return renderPromptTemplate('cardbush-agent'); },
   allowed_tools: ['read_file', 'search_plugins', 'worker_connection', ...Object.keys(direct),
@@ -46,6 +46,7 @@ export function presetOptions(request: AgentRequest, requireDispatchTool = true)
   if (!canDelegateLocalService(request) || requireDispatchTool && !request.tools.some(tool => tool.name === 'subagent')) return [];
   return presets.map(({ registration: { id, name, description }, server }) => ({
     id, name, description, server, mode: 'clean' as const, invocation: agentInvocation('agent_id', id),
+    reference: definitionReferenceMarkdown('agent', { id, name }),
   }));
 }
 

@@ -26,12 +26,15 @@ app.whenReady().then(async () => {
     assert.equal(await read('document.querySelectorAll(".loop-subagent-preview").length'), 0);
     assert.equal(await read('document.querySelector(".work-summary-team-runs .work-summary-section-title > span").textContent'), '0',
       'saving a Team definition does not count as a run');
-    assert.equal(await read('document.querySelectorAll(".loop-employee-registration-previews .lucide-bot").length'), 4);
+    assert.equal(await read('document.querySelectorAll(".loop-employee-registration-previews .lucide-bot").length'), 1, 'group keeps its Agent icon');
+    await until(`document.querySelectorAll('.loop-employee-registration-previews img.registered-agent-logo').length===3 &&
+      [...document.querySelectorAll('.loop-employee-registration-previews img.registered-agent-logo')].every(img=>img.src.endsWith('/agent-cloud.svg') && img.naturalWidth>0)`);
     assert.equal(await read('document.querySelectorAll(".loop-registration-preview:disabled").length'), 0);
     assert.deepEqual(await read('[reads.length,taskReads,detailReads]'), [0,0,0], 'history summary is sufficient; no configuration or task scans');
     await click('.loop-employee-registration-previews .loop-registration-preview');
     await until('document.querySelector(".agent-definition-inspector dd")?.textContent === "employee-0"');
     assert.equal(await read('document.querySelector(".agent-definition-inspector").getAttribute("aria-label")'), 'Agent 配置详情');
+    await until(`document.querySelector('.agent-definition-inspector header img.registered-agent-logo')?.naturalWidth>0`);
     assert.doesNotMatch(await read('document.querySelector(".agent-definition-inspector").innerText'), /长期记忆|Long-term memory/);
     assert.equal(await read('openedTab.kind'), 'agent-definition');
     assert.deepEqual(await read('reads[0]'), {kind:'runtime.agent_registry',payload:{action:'get',agent_id:'employee-0'}});

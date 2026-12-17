@@ -1,16 +1,16 @@
 import { uiText } from '../../i18n';
-import { Bot } from 'lucide-react';
-import type { DefinitionReceipt, RegisteredAgent } from '@cardbush/bush-protocol';
+import { RegisteredAgentLogo } from './RegisteredAgentLogo';
+import type { AgentDirectoryRecord } from '@cardbush/bush-protocol';
 import { MdPresentation, type MdPresentationProps } from '../mdPresentation/MdPresentation';
 import { documentTeam } from './teamMarkdown';
 
 /** Team supplies execution controls; bush-it continues to own the article and graph. */
 export function TeamDocumentEditor({ agents, lockedId, teamEnabled = true, ...props }: MdPresentationProps & {
-  agents: DefinitionReceipt<RegisteredAgent>[]; lockedId?: boolean; teamEnabled?: boolean;
+  agents: AgentDirectoryRecord[]; lockedId?: boolean; teamEnabled?: boolean;
 }) {
 
   return <MdPresentation {...props} flow={teamEnabled} newNodeAttributes={teamEnabled ? { agent_id: '', depends_on: [] } : undefined}
-    icon={teamEnabled ? node => 'agent_id' in node.attributes ? <Bot size={16}/> : undefined : undefined}
+    icon={teamEnabled ? node => 'agent_id' in node.attributes ? <RegisteredAgentLogo id={String(node.attributes.agent_id)}/> : undefined : undefined}
     subtitle={teamEnabled ? node => agents.find(record => record.definition.id === node.attributes.agent_id)?.definition.name || String(node.attributes.agent_id || uiText(props.language)('mdPresentation.chooseAnAgent')) : undefined}
     nodeFields={teamEnabled ? (node, change) => <>
       <label className="md-link-choice"><input type="checkbox" checked={'agent_id' in node.attributes} onChange={event => {
@@ -21,7 +21,7 @@ export function TeamDocumentEditor({ agents, lockedId, teamEnabled = true, ...pr
       }}/><span>{uiText(props.language)('teamDocumentEditor.executeThisSectionAsATeamTask')}</span></label>
       {'agent_id' in node.attributes && <label className="md-field">{uiText(props.language)('teamDocumentEditor.agent')}<select value={String(node.attributes.agent_id || '')} onChange={event => change({ attributes: { ...node.attributes, agent_id: event.target.value } })}>
         <option value="">{uiText(props.language)('teamDocumentEditor.selectAgent')}</option>
-        {agents.filter(record => record.definition.enabled).map(record => <option key={record.definition.id} value={record.definition.id}>{record.definition.name}</option>)}
+        {agents.filter(record => record.definition.enabled).map(record => <option key={record.definition.id} value={record.definition.id}>{'source' in record ? record.definition.id : record.definition.name}</option>)}
       </select></label>}
     </> : undefined}
     documentFields={teamEnabled ? (document, change) => {

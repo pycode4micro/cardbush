@@ -44,7 +44,7 @@ Original execution configuration is persisted under `subagent-context` and combi
 
 The immediate `await` receipt uses the `tool` role and settles its call ID. Runtime appends the later result as a named internal `user` event. Assistant can attach delivery instructions in a `developer` message with the in-place `user` fallback for compatible providers. Use `tasks inspect` to read stored results.
 
-The text Assistant uses the shared Runtime `tasks` tool. Realtime voice's `tasks action=inspect` returns status and registers asynchronous notifications. `tasks action=conversation` pages through conversation records. Discover plugin roles through `list_subagent_options.agent_roles`.
+The text Assistant uses the shared Runtime `tasks` tool. Realtime voice's `tasks action=inspect` returns status and registers asynchronous notifications. `tasks action=conversation` pages through conversation records. Discover local and plugin Agents in `registered_agents` from `list_subagent_options` and dispatch by `agent_id`.
 
 ## Verification
 

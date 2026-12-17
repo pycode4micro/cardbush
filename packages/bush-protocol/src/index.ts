@@ -52,6 +52,7 @@ export * from './assistantConversation.js';
 export { normalizeToolDisplay, normalizeToolDisplayTitle } from './toolDisplay.js';
 export * from './webApplications.js';
 export * from './agentWorkflow.js';
+export * from './promptReference.js';
 export * from './teamSubmission.js';
 export * from './agentToolActivity.js';
 export * from './toolResult.js';

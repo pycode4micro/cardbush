@@ -11,7 +11,6 @@ import { briefText, catalogPage, catalogPageProperties, decodeCatalogQuery, proj
 interface OptionsInput extends CatalogQuery {
   section: 'agents' | 'settings' | 'tools';
   agentId?: string;
-  agentType?: string;
 }
 
 interface OptionsSources extends AgentSources {
@@ -20,18 +19,17 @@ interface OptionsSources extends AgentSources {
   permissionPolicy?: SubagentPermissionPolicy;
 }
 
-const fields = new Set(['section', 'agent_id', 'agent_type', 'query', 'offset', 'limit']);
+const fields = new Set(['section', 'agent_id', 'query', 'offset', 'limit']);
 function decodeOptions(value: unknown): OptionsInput {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Subagent options must be an object.');
   const input = value as Record<string, unknown>;
-  if (Object.keys(input).some(key => !fields.has(key))) throw new Error('Use section, agent_id, agent_type, query, offset or limit.');
+  if (Object.keys(input).some(key => !fields.has(key))) throw new Error('Use section, agent_id, query, offset or limit.');
   const section = input.section ?? 'agents';
   if (section !== 'agents' && section !== 'settings' && section !== 'tools') throw new Error('section must be agents, settings or tools.');
-  for (const key of ['agent_id', 'agent_type']) if (input[key] !== undefined && (section !== 'agents' || typeof input[key] !== 'string' || !input[key].trim())) throw new Error(`${key} requires the agents section and a nonempty exact ID.`);
-  const detail = input.agent_id !== undefined || input.agent_type !== undefined;
-  if (input.agent_id !== undefined && input.agent_type !== undefined) throw new Error('Inspect one agent_id or agent_type at a time.');
+  const detail = input.agent_id !== undefined;
+  if (detail && (section !== 'agents' || typeof input.agent_id !== 'string' || !input.agent_id.trim())) throw new Error('agent_id requires the agents section and a nonempty exact ID.');
   if (['query', 'offset', 'limit'].some(key => input[key] !== undefined) && (section === 'settings' || detail)) throw new Error('query, offset and limit apply only to agent or tool lists.');
-  return { ...decodeCatalogQuery(input), section, agentId: (input.agent_id as string | undefined)?.trim(), agentType: (input.agent_type as string | undefined)?.trim() };
+  return { ...decodeCatalogQuery(input), section, agentId: (input.agent_id as string | undefined)?.trim() };
 }
 
 /** Agent discovery must not serialize the entire inherited tool catalog. */
@@ -40,11 +38,10 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
   registry.register<OptionsInput>({
     definition: {
       name: 'list_subagent_options',
-      description: 'Discover dispatch choices for the subagent tool: built-in and saved Agent configurations, plugin roles and remote hosts. Use each available choice’s invocation and supply the task prompt. Query and next_offset page the configured catalog. Use agent_id or agent_type to inspect one definition; section=settings lists models and hooks; section=tools lists tool availability.',
+      description: 'Discover dispatch choices for the subagent tool: built-in and saved Agent configurations, plugin roles and remote hosts. Use each available choice’s invocation and supply the task prompt. Query and next_offset page the configured catalog. Use agent_id to inspect one definition; section=settings lists models and hooks; section=tools lists tool availability.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {
         section: { type: 'string', enum: ['agents', 'settings', 'tools'], default: 'agents' },
-        agent_id: { type: 'string', minLength: 1, description: 'agents section only: exact Agent configuration ID for its full definition and revision.' },
-        agent_type: { type: 'string', minLength: 1, description: 'agents section only: exact plugin role ID for its instructions and configuration.' },
+        agent_id: { type: 'string', minLength: 1, description: 'agents section only: exact ID from registered_agents or builtin_agents for its definition.' },
         ...catalogPageProperties,
       } },
     },

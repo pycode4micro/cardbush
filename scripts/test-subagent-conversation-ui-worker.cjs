@@ -22,6 +22,11 @@ app.whenReady().then(async () => {
     await window.loadFile(join(process.argv[2],'index.html'));
     await until(`window.streams.has('a') && !!document.querySelector('[data-composer-input]')`);
     await until(`document.querySelector('.model-select')?.textContent.includes('gpt-6-astra')`);
+    await until(`!!document.querySelector('.permission-center-button.mode-all_free')`);
+    assert.equal(await read(`localStorage.getItem('subagent:a:cardbush.permission_mode')`),null,'inherited access is not a saved user preference');
+    await read(`document.querySelector('.permission-center-button').click()`);
+    await until(`!!document.querySelector('.permission-mode-row.mode-all_free[aria-pressed=true]') && !!document.querySelector('.subagent-routing-switch.mode-user')`);
+    await read(`document.querySelector('.permission-center-button').click()`);
     assert.equal(await read(`localStorage.getItem('cardbush.conversation_model:'+JSON.stringify(['subagent:a','a']))`),'gpt','repair the old child UI default from the actual inherited binding');
     assert.equal(await read(`document.querySelectorAll('.subagent-conversation .chat-panel').length`),1);
     await checkRecipient('zh');
@@ -125,12 +130,15 @@ app.whenReady().then(async () => {
     await until(`document.querySelector('.runtime-queue-item')?.textContent.includes('完成后检查字体')`);
     await read(`window.show('b')`); await until(`window.streams.has('b')`);
     await until(`document.querySelector('.model-select')?.textContent.includes('deepseek-flash')`);
+    await until(`!!document.querySelector('.permission-center-button.mode-ask_for_approval')`);
     assert.equal(await read(`document.querySelectorAll('.runtime-queue-item').length`),0,'sibling does not inherit child queue');
     await read(`window.finish('a')`);
     await until(`window.calls.some(item=>item.kind==='send'&&item.sessionId==='a'&&item.text==='完成后检查字体') && window.streams.has('a')`);
     assert.equal(await read(`window.calls.filter(item=>item.kind==='send'&&item.text==='完成后检查字体').length`),1,'accepted queue continues once after closing its view');
     assert.equal(await read(`window.calls.find(item=>item.kind==='send'&&item.text==='完成后检查字体').sourceEnabled`),false,'queued Source state is frozen despite later toggle');
     assert.equal(await read(`window.calls.find(item=>item.kind==='send'&&item.text==='完成后检查字体').modelConfigId`),'gpt','a child continuation uses the correctly displayed inherited configuration');
+    assert.deepEqual(await read(`window.calls.filter(item=>item.kind==='send'&&item.sessionId==='a').map(item=>[item.permissionMode,item.subagentPermissionRouting])`),
+      [['all_free','user']],'the queued child follow-up uses the displayed unified permission even after switching tabs');
     assert.equal(await read(`window.calls.find(item=>item.kind==='guide').sourceEnabled`),true,'Source defaults on for child guidance');
     await read(`window.finish('a'); window.show('a')`);
     await until(`document.body.innerText.includes('完成后检查字体')`);
@@ -138,6 +146,7 @@ app.whenReady().then(async () => {
     // Keep the inspector on the original card. The parent resumes that child;
     // the accepted assignment must appear before the model produces anything.
     await read(`window.show('q')`); await until(`window.streams.has('q')`);
+    await until(`!!document.querySelector('.permission-center-button.mode-all_free')`);
     const sendsBeforeQueue=await read(`window.calls.filter(item=>item.kind==='send'||item.kind==='guide').length`);
     await read(`window.queueParentFollowup('q')`);
     await until(`document.querySelector('[data-queue-item-id="subagent-assignment:parent-queued-q"]')?.textContent.includes('等当前检查完成')`);
@@ -160,6 +169,11 @@ app.whenReady().then(async () => {
     await read(`window.startParentFollowup('q')`);
     await until(`window.streams.get('q')?.request.turnId==='parent-followup-queued-q'`);
     await until(`!document.querySelector('[data-queue-item-id="subagent-assignment:parent-queued-q"]') && Array.from(document.querySelectorAll('.message-row.user')).some(node=>node.textContent.includes('父代理排队追加'))`);
+    await until(`!!document.querySelector('.permission-center-button.mode-ask_for_approval')`);
+    await read(`document.querySelector('.permission-center-button').click()`);
+    await until(`!!document.querySelector('.subagent-routing-switch.mode-parent')`);
+    assert.equal(await read(`document.querySelector('.permission-mode-row.mode-all_free').disabled`),true,'a child cannot select a mode above its effective ceiling');
+    await read(`document.querySelector('.permission-center-button').click()`);
     await read(`window.releaseParentOutput();window.finish('q');window.show('a')`);
     await until(`!document.querySelector('.subagent-conversation-heading .subagent-activity-spinner')`);
     for(let count=1;count<=2;count++) {
@@ -195,6 +209,14 @@ app.whenReady().then(async () => {
     await wait(300);writeFileSync(resolve('tmp/subagent-conversation-dark.png'),(await window.webContents.capturePage()).toPNG());
     await read(`window.show('a','en','bright')`);await until(`document.body.innerText.includes('Parent Agent')`);
     await checkRecipient('en');
+    const fullAccess = require('../src/i18n/locales/en.json').messages['permissionModes.fullAccess'];
+    await until(`document.querySelector('.permission-center-button.mode-all_free')?.textContent.includes(${JSON.stringify(fullAccess)})`);
+    await read(`document.querySelector('.permission-center-button').click()`);
+    await until(`!!document.querySelector('.permission-mode-row.mode-ask_for_approval')`);
+    await read(`document.querySelector('.permission-mode-row.mode-ask_for_approval').click()`);
+    await until(`!!document.querySelector('.permission-center-button.mode-ask_for_approval')`);
+    assert.equal(await read(`localStorage.getItem('subagent:a:cardbush.permission_mode')`),'ask_for_approval');
+    assert.equal(await read(`localStorage.getItem('subagent:b:cardbush.permission_mode')`),'all_free','a manual restriction only changes this child preference');
     window.setSize(700,650);await read(`Object.assign(document.querySelector('aside').style,{width:'360px',flex:'0 0 360px'})`);await wait(300);
     assert.ok(await read(`(()=>{const input=document.querySelector('[data-composer-input]').getBoundingClientRect(), panel=document.querySelector('aside').getBoundingClientRect();return input.width>0&&input.left>=panel.left&&input.right<=panel.right&&input.bottom<=innerHeight})()`),'composer stays inside narrow inspector');
     await read("window.setRecoveryFixture('team')");

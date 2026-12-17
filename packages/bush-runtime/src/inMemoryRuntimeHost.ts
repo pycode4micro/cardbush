@@ -1,14 +1,14 @@
 import { RuntimeWorkspaceAdmissions, workspaceSessionScope } from './runtimeWorkspaceAdmissions.js';
 import { firstTitleSource, summarizeConversationTitle } from './conversationTitle.js';
-import { collectTurnAttachments, createTurnTimeContext } from '@cardbush/bush-protocol';
+import { approvalMode, collectTurnAttachments, createTurnTimeContext } from '@cardbush/bush-protocol';
 import { normalizeIdentity } from './workspaceAccessPolicy.js';
 import type { RuntimeGuidanceRequest } from '@cardbush/bush-protocol';
 import { remoteAgentFacts, registerSandboxEnvironment, registerTerminalEnvironment } from './environmentResources.js';
 import { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import { ASSISTANT_CONVERSATION_COMMAND, assistantConversationRequestSchema } from '@cardbush/bush-protocol';
 import { readUserPrompt, promptContextMetadata, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
-import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
-import { findPluginAgent, type AgentSources } from './agentCatalog.js';
+import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, pluginAgentId, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
+import { activePluginAgent, agentDirectory, pluginAgentSummary, readAgentDefinition, type AgentSources } from './agentCatalog.js';
 import { RegisteredAgentStore, activeRegistration, registeredAgentProfile, validateRegisteredHooks } from './registeredAgents.js';
 import { teamResultResolver } from './remoteChildResult.js';
 import { TeamWorkflowManager } from './teamWorkflow.js';
@@ -710,14 +710,14 @@ export class InMemoryRuntimeHost {
           allowedToolNames: names,
           metadata: { pluginInvocationDepth: Number(context.turn.request.metadata.pluginInvocationDepth ?? 0) + 1,
             pluginScopedSkillIds: [command.id],
-            pluginAgentId: profile?.id, pluginAgentMaxTurns: maxTurns,
+            pluginAgentId: profile?.id, pluginAgentFingerprint: profile && pluginAgentSummary(profile).fingerprint, pluginAgentMaxTurns: maxTurns,
             pluginCommandDisallowedTools: [...new Set([...(Array.isArray(context.turn.request.metadata.pluginCommandDisallowedTools) ? context.turn.request.metadata.pluginCommandDisallowedTools : []), ...command.disallowedTools ?? []])] },
           additionalPrefixMessages: profile ? [{ role: 'developer', content: `${profile.prompt}\n${(profile.skills ?? []).map(skill => `Skill ${skill.name} (${skill.path}):\n${skill.prompt}`).join('\n')}` }] : [],
         });
         if (command.background === true || profile?.background === true) {
           child.metadata.pluginBackground = true;
           const taskId = `plugin-background-${id}`;
-          this.#subagentTasks.start({ taskId, parentSessionId: context.sessionId, parentTurnId: context.turnId, childSessionId: child.sessionId, childTurnId: child.turnId, prompt, inheritContext: false, inheritedMessageCount: 0, background: true, agentProfileId: profile?.id });
+          this.#subagentTasks.start({ taskId, parentSessionId: context.sessionId, parentTurnId: context.turnId, childSessionId: child.sessionId, childTurnId: child.turnId, prompt, inheritContext: false, inheritedMessageCount: 0, background: true, agentProfileId: profile && pluginAgentId(profile.id) });
           void this.#pluginBackground.start(context.sessionId, context.turnId, taskId, async signal => {
             try { const terminal = await this.#runPluginChild(child, signal); const result = resolveChildTurn({ terminal, session: this.#sessions.snapshot(child.sessionId) }, child.turnId); this.#subagentTasks.finish({ parentSessionId: context.sessionId, taskId, ...result }); }
             catch (error) { this.#subagentTasks.finish({ parentSessionId: context.sessionId, taskId, status: signal.aborted ? 'stopped' : 'failed', finalResponse: '', errorMessage: error instanceof Error ? error.message : String(error), usage: {} }); }
@@ -892,7 +892,7 @@ export class InMemoryRuntimeHost {
     this.#teams = new TeamWorkflowManager(this.#agentSources.agents, (context, input) => {
       if (!subagents) throw new Error('The native subagent dispatcher is unavailable.');
       return subagents.dispatch(context, input);
-    }, { directory: options.dataRoot ? join(runtimeDataRoot, 'teams') : undefined,
+    }, { loadPluginAgents: this.#agentSources.loadPluginAgents, directory: options.dataRoot ? join(runtimeDataRoot, 'teams') : undefined,
       eventWorkSignal: request => this.#assistantEvents.workSignal(request),
       resultDelivery: this.#subagentTasks.delivery,
       readConversation: subagents?.readConversation,
@@ -1402,12 +1402,8 @@ export class InMemoryRuntimeHost {
     switch (command.kind) {
       case AGENT_REGISTRY_COMMAND: {
         const input = command.payload as { action?: string; definition?: unknown; agent_id?: string; expected_revision?: number };
-        if (input?.action === 'list') return this.#agentSources.agents.list();
-        if (input?.action === 'get' && typeof input.agent_id === 'string') {
-          const agent = await this.#agentSources.agents.get(input.agent_id);
-          if (!agent) throw new Error('Agent definition is unavailable.');
-          return agent;
-        }
+        if (input?.action === 'list') return agentDirectory(this.#agentSources);
+        if (input?.action === 'get' && typeof input.agent_id === 'string') return readAgentDefinition(this.#agentSources, input.agent_id);
         if (input?.action === 'save') {
           return this.#agentSources.agents.save(input.definition, input.expected_revision!, this.#agentSources, signal);
         }
@@ -3041,7 +3037,6 @@ export class InMemoryRuntimeHost {
             if (result.blocked) return await finalize({ status: 'failed', reason: 'plugin_hook_blocked', details: { message: result.blocked } });
             if (result.stopTurn !== undefined) return await finalize({ status: 'stopped', reason: 'plugin_hook_stopped', details: { message: result.stopTurn } });
             initialHookMessages.push(...result.messages);
-            if (pluginExtensions.agents.length && request.tools.some(tool => tool.name === 'subagent')) initialHookMessages.push("Installed plugin Agents are available via list_subagent_options.agent_roles. Apply a role using subagent.agent_type with its exact plugin:agent id. Their instructions and allowed tools apply; CardBush's configured child model and permission policies apply.");
             if (pluginExtensions.commands?.length && request.tools.some(tool => tool.name === 'list_plugin_commands')) initialHookMessages.push('Installed plugin Commands are available via list_plugin_commands and run_plugin_command. They retain their own command identity and argument handling. User-only commands require an explicit slash invocation.');
           }
           for (const [index, content] of initialHookMessages.entries()) {
@@ -4757,8 +4752,8 @@ export class InMemoryRuntimeHost {
     }
     const pluginId = request.metadata.pluginAgentId;
     const profile = fixedCatalog ? undefined : employee ? registeredAgentProfile(employee)
-      : typeof pluginId === 'string' && pluginId ? await findPluginAgent(this.#agentSources, pluginId) : undefined;
-    if (request.metadata.pluginAgentId && !profile) throw new Error('The requested plugin Agent is no longer enabled.');
+      : typeof pluginId === 'string' && pluginId
+        ? await activePluginAgent(this.#agentSources, pluginAgentId(pluginId), request.metadata.pluginAgentFingerprint) : undefined;
     const lease = profile ? await this.#pluginAgentEnvironment.acquire(request, profile, signal) : undefined;
     try { return await run(); }
     finally {
@@ -5124,7 +5119,14 @@ export class InMemoryRuntimeHost {
     const modelConfigId = active?.providerBinding?.bindingId ||
       (replay?.role === 'assistant' ? replay.providerReplay?.providerBinding?.bindingId : undefined) ||
       (saved?.model === model ? saved?.providerBinding?.bindingId : undefined);
-    return model ? { ...metadata, executionModel: { model, modelConfigId, turnId: active?.turnId || latest?.turnId || saved?.turnId } } : metadata;
+    // The request already includes per-role restrictions and the parent's ceiling.
+    // childAgentPolicy is only a default and can disagree with the dispatched turn.
+    const routing = saved?.metadata.subagentPermissionRouting ?? saved?.metadata.permissionRouting;
+    return { ...metadata,
+      ...(model && { executionModel: { model, modelConfigId, turnId: active?.turnId || latest?.turnId || saved?.turnId } }),
+      ...(saved && { executionPermissions: { permissionMode: approvalMode(saved.permissionMode),
+        subagentPermissionRouting: routing === 'parent' ? 'parent' : 'user' } }),
+    };
   }
 
   #workspaceMetadata(metadata: Record<string, unknown>, workspace: WorkspaceDescriptor) {

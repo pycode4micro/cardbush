@@ -2,9 +2,16 @@ import { z } from 'zod';
 import { teamDeliverySchema, childExecutionFactsSchema } from './teamSubmission.js';
 
 export const AGENT_REGISTRY_COMMAND = 'runtime.agent_registry' as const;
+export const CARDBUSH_AGENT_ID = 'builtin.cardbush';
 export const TEAM_WORKFLOW_COMMAND = 'runtime.team_workflow' as const;
 export const TEAM_WORKFLOW_MAX_NODES = 64;
 const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/);
+// Only references may use the plugin namespace. Editable registrations and Team IDs stay local.
+const pluginId = z.string().regex(/^plugin:[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,159}(?::[a-zA-Z0-9_-]{1,160})?$/);
+export const agentReferenceIdSchema = z.union([id, pluginId]);
+export const pluginAgentId = (roleId: string) => pluginId.parse(`plugin:${roleId}`);
+export const isPluginAgentId = (value: string) => pluginId.safeParse(value).success;
+export const pluginRoleId = (value: string) => pluginId.parse(value).slice('plugin:'.length);
 const names = z.array(z.string().trim().min(1)).max(512).refine(items => new Set(items).size === items.length, 'Duplicate names.');
 
 export const registeredAgentSchema = z.object({
@@ -21,13 +28,30 @@ export const registeredAgentSchema = z.object({
 });
 export type RegisteredAgent = z.infer<typeof registeredAgentSchema>;
 
+// A Team pins a fingerprint and public identity only. The enabled plugin owns the executable role.
+export const pluginAgentSummarySchema = z.object({
+  source: z.literal('plugin'), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  definition: z.object({ id: pluginId, name: z.string(), description: z.string(), enabled: z.boolean(), plugin_id: z.string() }),
+});
+export type AgentDirectoryRecord = DefinitionReceipt<RegisteredAgent> | z.infer<typeof pluginAgentSummarySchema>;
+export const pluginAgentDetailsSchema = pluginAgentSummarySchema.extend({
+  definition: pluginAgentSummarySchema.shape.definition.extend({
+    system_prompt: z.string(), allowed_tools: z.array(z.string()).optional(), disallowed_tools: z.array(z.string()).optional(),
+    settings: z.object({
+      model: z.literal('inherit'), permission_mode: z.string().optional(), max_turns: z.number().optional(),
+      background: z.boolean().optional(), isolation: z.string().optional(), trusted: z.boolean().optional(),
+      skills: z.array(z.string()).optional(), mcp_servers: z.array(z.string()).optional(),
+    }),
+  }),
+});
+
 export const teamWorkflowSchema = z.object({
   id, name: z.string().trim().min(1).max(160), description: z.string().max(4000).default(''),
   // bush-it retains the surrounding document independently of execution fields.
   presentation: z.object({ markdown: z.string().max(2 * 1024 * 1024).describe('Optional Create Markdown document: rationale, headings, notes and visual layout. Presentation only; execution uses nodes and depends_on.') }).strict().optional(),
   max_parallel: z.number().int().min(1).max(8).default(3),
   nodes: z.array(z.object({
-    id, agent_id: id, prompt: z.string().trim().min(1).max(40000),
+    id, agent_id: agentReferenceIdSchema, prompt: z.string().trim().min(1).max(40000),
     acceptance: z.string().max(16000).optional().describe('Agent-authored criteria for this node or a reviewer node. Reference data for the Agent; the host does not evaluate these criteria.'),
     depends_on: z.array(id).max(TEAM_WORKFLOW_MAX_NODES).default([]),
     name: z.string().trim().min(1).max(160).optional().describe('Optional node label for the graph.'),
@@ -84,7 +108,7 @@ export const teamRunSchema = z.object({
   input: z.string(), createdAt: z.string(), updatedAt: z.string(),
   canvas: z.object({ path: z.string().min(1).max(8192), assignments: z.record(z.string(), z.array(z.string()).max(100)) }).strict().optional(),
   workflow: teamWorkflowSchema,
-  agents: z.array(z.object({ revision: z.number().int().positive(), updatedAt: z.string(), definition: registeredAgentSchema })),
+  agents: z.array(z.union([z.object({ revision: z.number().int().positive(), updatedAt: z.string(), definition: registeredAgentSchema }), pluginAgentSummarySchema])),
   nodes: z.array(workflowNodeStateSchema), error: z.string().default(''),
 });
 export type TeamRun = z.infer<typeof teamRunSchema>;

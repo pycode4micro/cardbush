@@ -21,7 +21,7 @@ import { WorkspaceChangeStateContext } from '../tools/WorkspaceChangeStateContex
 import { changeReportsFromMessages, type ConversationChangeReport } from '../tools/toolChangeReports';
 import { conversationWorkspaceRoot } from '../conversationWorkspace';
 import { useConversationViewState, conversationViewKey } from '../../shared/conversationViewState';
-import { subagentConversationBackend } from './subagentConversationBackend';
+import { subagentConversationBackend, type ChildPermissions } from './subagentConversationBackend';
 import { isQueuedSubagentTask, subagentConfigurationLabel, subagentTaskPresentation, subagentTaskTitle } from './subagentTaskPresentation';
 import { subagentModelConfig, type SubagentExecutionModel } from './subagentConversationModel';
 import { TaskRecoveryActions, type RecoveryParent } from '../chat/TaskRecoveryActions';
@@ -93,6 +93,7 @@ export function SubagentConversationView({ task, language, active, recovery, ref
   const [models, setModels] = useState<ManagedModelConfig[]>([]);
   const [modelsReady, setModelsReady] = useState(false);
   const [executionModel, setExecutionModel] = useState<SubagentExecutionModel>();
+  const [childPermissions, setChildPermissions] = useState<ChildPermissions>();
   const observeModel = useCallback((next: SubagentExecutionModel) => setExecutionModel(current => {
     // Usage receipts have no configuration ID; retain the precise binding from
     // the session projection when they refer to the same executing Turn.
@@ -116,10 +117,11 @@ export function SubagentConversationView({ task, language, active, recovery, ref
   knownTask.current = task;
   const [observedTasks, setObservedTasks] = useState<SubagentTaskSnapshot[]>([]);
   const backend = useMemo(() => subagentConversationBackend({ base, runtime, sessionId, readTasks, knownTask: () => knownTask.current,
-    onSubmitted: () => accepted.current?.(), onTasksChanged: setObservedTasks, onExecutionModel: observeModel }), [base, runtime, sessionId, readTasks, observeModel]);
+    onSubmitted: () => accepted.current?.(), onTasksChanged: setObservedTasks, onExecutionModel: observeModel,
+    onExecutionPermissions: setChildPermissions }), [base, runtime, sessionId, readTasks, observeModel]);
   const executionConfig = subagentModelConfig(models, executionModel);
   const chat = useCardbushChat(models, models, { runtimeReady: true, activeConversationId: sessionId, viewActive: active,
-    defaultModelId: executionConfig?.id, modelsReady: modelsReady && !!executionConfig,
+    defaultModelId: executionConfig?.id, modelsReady: modelsReady && !!executionConfig, childPermissions,
     onModelReasoningChange: (id, effort) => api.saveModelReasoning(id, effort, host?.environmentId),
     language, reasoningTraceVisible: thinkingVisible, standardImageInputEnabled: visualInputEnabled, disabledSkillNames,
     interactiveRequestsAvailable: true, contextWindowUsageAvailable: true, workspaceChangesAvailable: true }, backend);
@@ -230,7 +232,8 @@ export function SubagentConversationView({ task, language, active, recovery, ref
         onClearError={() => { setError(''); chat.clearError(); }} onClearNotice={chat.clearNotice}
         draft={draft} onDraftChange={setDraft} selectedModel={chat.selectedModel} selectedModelConfig={selectedModel} executingModel={executionModel?.model} availableModels={models} onModelChange={chat.setSelectedModel} onConfigureModels={onConfigureModels}
         contextWindowMaxTokens={selectedModel?.maxContextTokens ?? DEFAULT_MAX_CONTEXT_TOKENS} contextWindowUsage={chat.activeContextWindowUsage}
-        permissionMode={chat.permissionMode} onPermissionModeChange={chat.setPermissionMode} subagentPermissionRouting={chat.subagentPermissionRouting} onSubagentPermissionRoutingChange={chat.setSubagentPermissionRouting}
+        permissionMode={chat.permissionMode} permissionCeiling={childPermissions?.permissionMode} onPermissionModeChange={chat.setPermissionMode}
+        subagentPermissionRouting={chat.subagentPermissionRouting} onSubagentPermissionRoutingChange={chat.setSubagentPermissionRouting}
         referencePlanAvailable referencePlanMode={chat.referencePlanMode} onReferencePlanModeChange={chat.setReferencePlanMode}
         reasoningLevelAvailable reasoningLevel={chat.reasoningLevel} reasoningLevels={['none', 'low', 'medium', 'high', 'xhigh', 'max']} onReasoningLevelChange={chat.setReasoningLevel}
         skills={chat.skills} disabledSkillNames={disabledSkillNames} onToggleSkill={onToggleSkill}

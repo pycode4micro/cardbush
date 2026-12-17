@@ -40,7 +40,7 @@
 
 `await` 的即时确认通过 `tool` 回复并结算当前调用 ID。Runtime 之后把完成结果作为带名称的内部 `user` 事件追加。Assistant 可以同时追加 `developer` 角色的投递说明，兼容接口在原位置使用 `user`。`tasks inspect` 可读取已保存的结果。
 
-文字 Assistant 使用共享 Runtime 的 `tasks`。实时语音的 `tasks action=inspect` 返回状态并登记异步通知。`tasks action=conversation` 分页读取交流记录。插件角色统一从 `list_subagent_options.agent_roles` 发现。
+文字 Assistant 使用共享 Runtime 的 `tasks`。实时语音的 `tasks action=inspect` 返回状态并登记异步通知。`tasks action=conversation` 分页读取交流记录。本地与插件 Agent 统一从 `list_subagent_options` 返回的 `registered_agents` 发现，用 `agent_id` 派发。
 
 ## 验证
 

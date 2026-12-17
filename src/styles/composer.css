@@ -268,9 +268,18 @@
 .composer-command-icon .skill-icon img { width: 18px; height: 18px; }
 .composer-context-token, .context-reference-token { display: inline-flex; align-items: center; gap: 4px; max-width: min(340px, 100%); vertical-align: text-bottom; color: var(--accent); font-weight: 600; white-space: nowrap; }
 .composer-context-token { user-select: all; }
-.composer-team-token { cursor: pointer; }
-.composer-team-token:hover > span { text-decoration: underline; }
-.composer-team-token:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+:is(.composer-team-token, .composer-agent-token) { cursor: pointer; }
+:is(.composer-team-token, .composer-agent-token):hover > span { text-decoration: underline; }
+:is(.composer-team-token, .composer-agent-token):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+img.registered-agent-logo {
+  --agent-logo-size: 16px;
+  width: var(--agent-logo-size);
+  height: var(--agent-logo-size);
+  flex: 0 0 var(--agent-logo-size);
+  object-fit: contain;
+  pointer-events: none;
+}
+.registered-agent-logo[src$="/cardbush-logo.png"] { filter: var(--model-logo-filter); }
 .composer-context-token > span, .context-reference-token > span { overflow: hidden; text-overflow: ellipsis; }
 .composer-context-token svg, .context-reference-token svg, .composer-plugin-token svg { flex-shrink: 0; }
 .skill-reference-token { border: 0; padding: 0; background: none; font: inherit; font-weight: 600; }

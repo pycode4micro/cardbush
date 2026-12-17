@@ -1,10 +1,10 @@
 import { uiText } from '../../i18n';
 import { useEffect, useSyncExternalStore } from 'react';
-import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, type RegisteredAgent, type TeamWorkflow, type TeamRun, type DefinitionReceipt } from '@cardbush/bush-protocol';
+import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, type AgentDirectoryRecord, type TeamWorkflow, type TeamRun, type DefinitionReceipt } from '@cardbush/bush-protocol';
 import { createDesktopRuntimeSession } from '../../runtime-client/ElectronRuntimeSession';
 import { teamReferenceInstructions } from '../../shared/promptReferences';
 
-type Workspace = { agents: DefinitionReceipt<RegisteredAgent>[]; teams: DefinitionReceipt<TeamWorkflow>[]; runs: TeamRun[]; selectedId: string; loading: boolean; error: string };
+type Workspace = { agents: AgentDirectoryRecord[]; teams: DefinitionReceipt<TeamWorkflow>[]; runs: TeamRun[]; selectedId: string; loading: boolean; error: string };
 const listeners = new Set<() => void>();
 let snapshot: Workspace = { agents: [], teams: [], runs: [], selectedId: '', loading: false, error: '' };
 let pending: Promise<void> | undefined;
@@ -48,7 +48,7 @@ export function refreshTeamWorkspace(afterMutation = false, background = false):
   if (!background || !initialized) publish({ loading: true });
   const version = mutationVersion;
   pending = Promise.all([
-    teamCommand<DefinitionReceipt<RegisteredAgent>[]>(AGENT_REGISTRY_COMMAND, { action: 'list' }),
+    teamCommand<AgentDirectoryRecord[]>(AGENT_REGISTRY_COMMAND, { action: 'list' }),
     teamCommand<{ teams: DefinitionReceipt<TeamWorkflow>[]; runs: TeamRun[] }>(TEAM_WORKFLOW_COMMAND, { action: 'list' }),
   ]).then(([agents, result]) => {
     // An older list reply must not roll back a save accepted in the meantime.

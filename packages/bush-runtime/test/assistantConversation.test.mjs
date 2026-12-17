@@ -880,7 +880,9 @@ test('text assistant new and resumed children use its current model and publish 
         tools: await host.sendCommand({ kind: 'runtime.get_tool_catalog', payload: {} }),
         providerBinding: { bindingId: `config-${index}`, revision: `revision-${index}` },
         maxOutputTokens: 8192 + index * 1024, reasoningEffort: index ? 'high' : 'low',
-        metadata: { assistantOutputMode: 'text', contextWindowTokens: 64000 + index * 16000 } };
+        permissionMode: index ? 'ask_for_approval' : 'all_free',
+        metadata: { assistantOutputMode: 'text', contextWindowTokens: 64000 + index * 16000,
+          subagentPermissionRouting: 'user', childAgentPolicy: { permissionRouting: 'user', childPermissionMode: 'ask_for_approval' } } };
       await command({ action: 'turn', entry: entry(`switch-${index}`), parent: request, profile: assistantProfileSchema.parse({}) });
       await until(async () => childRequests.length === index + 1 && tasks.list(id).every(task => task.status === 'completed') && !(await command({ action: 'read' })).busy);
       assert.equal((await command({ action: 'read' })).error, '');
@@ -892,6 +894,10 @@ test('text assistant new and resumed children use its current model and publish 
       assert.equal(child.metadata.contextWindowTokens, request.metadata.contextWindowTokens);
       const projection = await host.sendCommand({ kind: 'runtime.get_session', payload: { sessionId: child.sessionId } });
       assert.deepEqual(projection.metadata.executionModel, { model, modelConfigId: `config-${index}`, turnId: child.turnId });
+      assert.equal(child.permissionMode, request.permissionMode);
+      assert.deepEqual(projection.metadata.executionPermissions,
+        { permissionMode: child.permissionMode, subagentPermissionRouting: 'user' },
+        'the child composer sees the resolved unified permission, including a stricter resumed turn');
       resumeId = tasks.list(id).at(-1).taskId;
     }
     assert.equal(childRequests[0].sessionId, childRequests[1].sessionId, 'model changes do not create a duplicate child');

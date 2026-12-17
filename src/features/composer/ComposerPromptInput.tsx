@@ -7,6 +7,7 @@ import { focusEditor, observeEditorFocus, restoreNativeEditorFocus } from '../..
 import { pluginPromptParts, type PluginPromptPart } from '../plugins/pluginPrompts';
 import { promptReferenceParts, type PromptReference } from '../../shared/promptReferences';
 import { openPromptReference } from './PromptReferenceLink';
+import { registeredAgentLogo } from '../team/RegisteredAgentLogo';
 import { CONVERSATION_DRAG_TYPE } from '../chat/ConversationExtraction';
 import { skillPromptParts, type SkillPromptPart } from '../skills/skillReferences';
 import { ConversationHostContext } from '../conversationHost';
@@ -65,7 +66,7 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
     : pluginPromptParts(skillPart.text, plugins).flatMap<ComposerPromptPart>(part => part.reference ? [{ ...part, start: skillPart.start + part.start }]
       : promptReferenceParts(part.text).map(contextPart => ({ text: contextPart.text, start: skillPart.start + part.start + contextPart.start, contextReference: contextPart.reference }))));
   // Remote application references and catalog-backed Skill commands need no local file resolver.
-  const parts = richReferences === 'applications' ? parsedParts.map(part => part.skillReference || part.reference || ['application', 'team'].includes(part.contextReference?.kind ?? '') ? part : { text: part.text, start: part.start }) : parsedParts;
+  const parts = richReferences === 'applications' ? parsedParts.map(part => part.skillReference || part.reference || ['application', 'team', 'agent'].includes(part.contextReference?.kind ?? '') ? part : { text: part.text, start: part.start }) : parsedParts;
   const tables = useMemo(() => draftTables(value), [value]);
   const rich = tables.length > 0 || tableHistory || (Boolean(richReferences) && parts.some(isReference));
   useImperativeHandle(ref, () => ({
@@ -166,16 +167,22 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
       else chip.dataset.contextReference = part.text;
       chip.title = part.skillCommand ? [part.text, part.skillReference?.path].filter(Boolean).join('\n')
         : part.skillReference?.path || (part.plugin ? part.plugin.name : reference?.kind === 'browser' ? reference.url : title);
-      if (reference?.kind === 'team') {
-        chip.title = `Team · ${title}`;
-        chip.classList.add('composer-team-token');
+      if (reference?.kind === 'team' || reference?.kind === 'agent') {
+        const team = reference.kind === 'team';
+        chip.title = uiText(language)(team ? 'reference.teamTitle' : 'reference.agentTitle', { title });
+        chip.classList.add(team ? 'composer-team-token' : 'composer-agent-token');
         chip.tabIndex = 0;
         chip.setAttribute('role', 'link');
-        chip.setAttribute('aria-label', `${uiText(language)('composerPromptInput.viewTeam')} ${title}`);
+        chip.setAttribute('aria-label', uiText(language)(team ? 'composerPromptInput.viewTeam' : 'composerPromptInput.viewAgent', { title }));
       }
       const logo = richReferences === 'applications' ? undefined
         : part.plugin?.logoPath || part.plugin?.logoDarkPath || part.skill?.logoPath || part.skill?.logoDarkPath;
-      if (logo) {
+      if (reference?.kind === 'agent') {
+        const image = document.createElement('img');
+        image.className = 'registered-agent-logo'; image.src = registeredAgentLogo(reference.id);
+        image.alt = ''; image.draggable = false;
+        chip.append(image);
+      } else if (logo) {
         const image = document.createElement('img'); image.src = fileUrl(logo); image.alt = ''; image.draggable = false;
         image.onerror = () => image.replaceWith(referenceGlyph('plugin'));
         chip.append(image);
@@ -247,7 +254,7 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
   };
   const keyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
-    const token = (event.target as Element).closest<HTMLElement>('.composer-team-token');
+    const token = (event.target as Element).closest<HTMLElement>('.composer-team-token, .composer-agent-token');
     if (token && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault(); event.stopPropagation();
       const reference = promptReferenceParts(token.dataset.contextReference ?? '')[0]?.reference;
@@ -288,7 +295,7 @@ export const ComposerPromptInput = forwardRef<ComposerPromptInputHandle, {
       if ((event.target as Element).closest('table[data-composer-table-source] a')) event.preventDefault();
       const token = (event.target as Element).closest<HTMLElement>('[data-context-reference]');
       const reference = token && promptReferenceParts(token.dataset.contextReference ?? '')[0]?.reference;
-      if ((reference?.kind === 'conversation-extract' || reference?.kind === 'team') && !(event.target as Element).closest('button')) {
+      if ((reference?.kind === 'conversation-extract' || reference?.kind === 'team' || reference?.kind === 'agent') && !(event.target as Element).closest('button')) {
         event.preventDefault(); void openPromptReference(reference, host, sessionId);
       }
     }} onKeyUp={select} onKeyDown={keyDown}

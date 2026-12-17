@@ -34,7 +34,8 @@ export async function observeRemoteResult(tasks: SubagentTaskStore, bridge: Remo
 
 export function remoteTeamBinding(run: TeamRun, node: TeamRun['nodes'][number]) {
   const role = run.workflow.nodes.find(item => item.id === node.id)?.agent_id;
-  return run.agents.find(item => item.definition.id === role)?.definition.remote;
+  const agent = run.agents.find(item => item.definition.id === role);
+  return agent && !('source' in agent) ? agent.definition.remote : undefined;
 }
 
 function journaledNode(tasks: SubagentTaskStore, run: TeamRun, node: TeamRun['nodes'][number]) {

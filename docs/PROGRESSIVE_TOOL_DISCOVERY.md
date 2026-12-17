@@ -6,7 +6,7 @@
 
 | 入口 | 默认发现或状态 | 按需展开 |
 | --- | --- | --- |
-| `list_subagent_options` | 注册员工、插件角色、远端 Agent 的能力摘要 | `agent_id` 读员工完整定义；`agent_type` 读插件角色；`section: "settings"` 读模型、默认值和可信 Hook；`section: "tools"` 检索工具范围 |
+| `list_subagent_options` | 注册员工、插件角色、远端 Agent 的能力摘要 | `agent_id` 读取本地或插件 Agent 的定义。`section: "settings"` 读模型、默认值和可信 Hook；`section: "tools"` 检索工具范围 |
 | `list_plugin_commands` | 命令用途、参数提示和调用资格 | `command` 读一个命令的完整描述与参数提示；`run_plugin_command` 执行 |
 | `team` | `list` 返回流程摘要，执行状态从 `tasks` 查询 | `get` 读流程配置，`list` + `section: "runs"` 看当前会话运行摘要，`tasks inspect` 用 `node_ids` 读选定节点输出 |
 | `tasks` | `list` 返回当前会话的后台任务状态和结果可用性 | `inspect` + `task_ids` 读取所选结果 |

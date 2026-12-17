@@ -1,4 +1,4 @@
-import { registeredAgentSchema, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
+import { isPluginAgentId, registeredAgentSchema, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
 import { DefinitionStore } from './definitionStore.js';
 import { CLEAN_AGENT_SETTINGS_SCHEMA, decodeCleanAgentSettings } from './cleanAgentSettings.js';
 import type { PluginAgent, PluginHook } from './pluginExtensions.js';
@@ -29,6 +29,7 @@ function decodeDefinition(value: unknown) {
 }
 
 function assertEditable(id: string) {
+  if (isPluginAgentId(id)) throw new Error('Plugin Agents are managed by their plugin.');
   if (registeredAgentPreset(id)) throw new Error('This built-in Agent is managed by the host.');
 }
 

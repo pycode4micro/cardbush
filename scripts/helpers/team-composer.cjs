@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 module.exports = async ({ run, until, pause, window, root }) => {
+  const { definitionReferenceMarkdown } = await import('@cardbush/bush-protocol');
+  await run("const base = document.createElement('base'); base.href = '../public/'; document.head.append(base)");
   const key = async (keyCode, modifiers = []) => {
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
     window.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
@@ -21,7 +23,13 @@ module.exports = async ({ run, until, pause, window, root }) => {
       teamCalls.push(command); const input=command.payload;
       if(input.action==='list') return decode(command.kind==='runtime.agent_registry'?[]:{teams:teamRecords,runs:[]});
       if(input.action==='get' && input.team_id) return decode(teamRecords.find(item=>item.definition.id===input.team_id));
-      if(input.action==='get' && input.agent_id) return decode({revision:1,updatedAt:'2026-10-09',definition:{id:input.agent_id,name:'研究员',description:'负责研究',system_prompt:'EMPLOYEE_PROMPT',hooks:[],guards:[],enabled:true}});
+      if(input.action==='get' && input.agent_id==='removed') throw Error('Unavailable registration');
+      if(input.action==='get' && input.agent_id==='plugin:qa:researcher') {
+        if(window.disabledPlugin) throw Error('Plugin disabled');
+        return decode({ source:'plugin', fingerprint:'a'.repeat(64), definition:{ id:input.agent_id, plugin_id:'qa', name:'researcher',
+          description:'Plugin review', enabled:true, system_prompt:'PLUGIN_ROLE_PROMPT', allowed_tools:['Read'], disallowed_tools:['Write'], settings:{model:'inherit'} } });
+      }
+      if(input.action==='get' && input.agent_id) return decode({revision:1,updatedAt:'2026-10-09',definition:{id:input.agent_id,name:input.agent_id==='builtin.cardbush'?'CardBush':'研究员',description:'负责研究',system_prompt:'EMPLOYEE_PROMPT',hooks:[],guards:[],enabled:true}});
       throw Error('Unexpected Team fixture command '+JSON.stringify(command));
     }};
     const detail=document.createElement('aside');detail.id='team-detail';detail.className='app theme-dark';document.body.append(detail);
@@ -129,5 +137,46 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.deepEqual(await run('remoteTeamOpens[0]'), {kind:'agent-definition',entity:'team',entityId:'team-0',sessionId:'remote-session',title:'品牌宣传团队'});
   await run('views.openPromptReference({kind:"team",id:"team-0",title:"品牌宣传团队"})');
   assert.equal(await run('teamOpens.at(-1).sessionId'), '', 'new-chat Team references do not require a saved conversation');
+  const builtin = definitionReferenceMarkdown('agent', { id: 'builtin.cardbush', name: 'CardBush' });
+  const employee = definitionReferenceMarkdown('agent', { id: 'researcher', name: 'CardBush' });
+  const team = definitionReferenceMarkdown('team', { id: 'team-0', name: '品牌 [宣传] 团队' });
+  const removed = definitionReferenceMarkdown('agent', { id: 'removed', name: '旧角色' });
+  const plugin = definitionReferenceMarkdown('agent', { id: 'plugin:qa:researcher', name: 'CardBush' });
+  const content = [team, builtin, employee, removed, plugin, '`' + employee + '`', '[bad](cardbush-reference://agent?id=../escape&title=bad)'].join(' ');
+  const reply = { id: 'reply', role: 'assistant', conversationId: 'team-fixture', content, createdAt: new Date().toISOString() };
+  await run(`window.teamCalls=[]; window.teamOpens=[]; updateChat({draft:'', messages:[${JSON.stringify(reply)}]})`);
+  await until("document.querySelectorAll('.message-row.assistant .context-reference-token').length===5", 'only valid Markdown references become links');
+  await run(`window.replyLink=i=>document.querySelectorAll('.message-row.assistant .context-reference-token')[i]; void 0`);
+  assert.equal(await run('replyLink(0).textContent'), '品牌 [宣传] 团队');
+  assert.equal(await run('teamCalls.filter(call=>call.payload.action==="get").length'), 0, 'rendering performs no registration reads');
+  for (const theme of ['theme-light', 'theme-dark']) {
+    await run(`window.viewTheme='${theme}';updateChat({draft:''})`);
+    await until(`[1,2,4].every(i=>replyLink(i)?.querySelector("img")?.naturalWidth>0)`, 'both bundled logos load');
+    assert.deepEqual(await run(`[1,2,4].map(i=>replyLink(i).querySelector("img").getAttribute("src"))`),
+      ['./cardbush-logo.png', './agent-cloud.svg', './agent-cloud.svg'], 'only the built-in ID receives the CardBush logo');
+    assert.equal(await run(`[1,2].every(i=>replyLink(i).querySelector("img").getBoundingClientRect().width===16)`), true);
+  }
+  await run('replyLink(0).click()');
+  await until("teamOpens.at(-1)?.entityId==='team-0' && document.querySelectorAll('#team-detail .md-article-section').length===2", 'reply opens Team document');
+  for (const [index,id] of [[1,'builtin.cardbush'], [2,'researcher']]) {
+    await run(`replyLink(${index}).click()`);
+    await until(`teamCalls.at(-1)?.payload.agent_id==='${id}' && document.querySelector('#team-detail')?.textContent.includes('EMPLOYEE_PROMPT')`, 'reply opens current registered configuration');
+    assert.equal(await run('teamOpens.at(-1).entity'), 'employee');
+    assert.equal(await run('document.querySelector("#team-detail header img").src'), await run(`replyLink(${index}).querySelector("img").src`));
+  }
+  await run('replyLink(3).click()');
+  await until(`!!document.querySelector('#team-detail [role=alert]') && !document.querySelector('#team-detail').textContent.includes('EMPLOYEE_PROMPT')`, 'deleted Agent clears stale details');
+  await run('replyLink(4).click()');
+  await until(`teamOpens.at(-1).entityId==='plugin:qa:researcher' && document.querySelector('#team-detail').textContent.includes('PLUGIN_ROLE_PROMPT')`, 'plugin opens in the same inspector');
+  assert.equal(await run(`document.querySelector('#team-detail').textContent.includes('Write')`), true);
+  await run(`window.disabledPlugin=true;document.querySelector('#team-detail header button').click()`);
+  await until(`!!document.querySelector('#team-detail [role=alert]') && !document.querySelector('#team-detail').textContent.includes('PLUGIN_ROLE_PROMPT')`, 'disabled plugin clears stale details');
+  await run(`updateChat({draft:${JSON.stringify(employee)}})`);
+  await until(`!!document.querySelector('.composer-agent-token img')`, 'pasted Agent reference stays clickable');
+  await run('document.querySelector(".composer-agent-token").focus()'); await key('Enter');
+  assert.equal(await run('teamOpens.at(-1).entityId'), 'researcher');
+  assert.equal(await run('teamSends.length'), 3, 'viewing an Agent never submits a turn');
+  await run(`views.openPromptReference({kind:'agent',id:'researcher',title:'Research'},{sessionId:'other-host',openWorkSummary:detail=>remoteTeamOpens.push(detail)})`);
+  assert.deepEqual(await run('remoteTeamOpens.at(-1)'), { kind:'agent-definition', entity:'employee', entityId:'researcher', sessionId:'other-host', title:'Research' });
   console.log('Team composer passed: native arrows/Tab/Enter/Escape, search/IME, inline references, removal, submission/history, default isolation, dedicated Team/member inspector and host routing.');
 };

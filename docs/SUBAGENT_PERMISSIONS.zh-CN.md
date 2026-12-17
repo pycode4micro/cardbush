@@ -54,11 +54,11 @@ Product Host 在根 Turn 创建时解析 ID，传入不透明 Provider binding�
 
 Fork 复制派发前的完整消息（包括 system/developer），再追加明确角色和以 `你当前处于子agent状态` 开头的用户任务。它不重写父历史、工具或顺序。`system_prompt`、`allowed_tools`、`settings` 仅供 clean，fork 携带时拒绝。
 
-`list_subagent_options` 默认返回可复用员工和已安装角色，支持搜索／分页。注册员工已有配置；按需用 `agent_id` 或 `agent_type` 读取单项。`section: "settings"` 返回模型 ID、限额、Skill 范围、权限上限、可信 Hook；`section: "tools"` 搜索子工具，均不返回模型凭据。Skill 在已声明范围内通过 `search_plugins` 发现。
+`list_subagent_options` 默认返回可复用员工和已安装角色，支持搜索／分页。注册员工已有配置；使用 `registered_agents` 中的准确 ID，通过 `agent_id` 读取单项。`section: "settings"` 返回模型 ID、限额、Skill 范围、权限上限、可信 Hook；`section: "tools"` 搜索子工具，均不返回模型凭据。Skill 在已声明范围内通过 `search_plugins` 发现。
 
-临时 clean 的必填 `system_prompt` 是实际系统消息，`prompt` 是带子状态提醒的用户任务；不复制父历史或系统提示。父方必须提供必要事实、用户交流语言、行为与交付要求。`agent_type` 还施加插件角色指令、限制及环境。
+临时 clean 的必填 `system_prompt` 是实际系统消息，`prompt` 是带子状态提醒的用户任务；不复制父历史或系统提示。父方必须提供必要事实、用户交流语言、行为与交付要求。通过 `agent_id` 派发插件 Agent 时，宿主应用插件角色指令、限制及环境。
 
-Clean settings 提供 `model_id`、`reasoning_effort`、`max_context_tokens`、`max_output_tokens`、`temperature`、`top_p`、`max_turns`、`permission_mode`、`permission_routing`、`disabled_tools`、`allowed_skills`、`disabled_skills`。单独的 `allowed_tools` 是精确白名单：省略保留父目录，空数组不允许任何工具。插件不能补回排除的 MCP，执行时也检查相同白名单。宿主支持时才暴露 `agent_type`／`run_in_background`。未指定项使用已展示默认值；Token 不超所选配置、执行限额尊重角色、显式范围与宿主求交集。内部身份及递归派发限制不由父方配置。
+Clean settings 提供 `model_id`、`reasoning_effort`、`max_context_tokens`、`max_output_tokens`、`temperature`、`top_p`、`max_turns`、`permission_mode`、`permission_routing`、`disabled_tools`、`allowed_skills`、`disabled_skills`。单独的 `allowed_tools` 是精确白名单：省略保留父目录，空数组不允许任何工具。插件不能补回排除的 MCP，执行时也检查相同白名单。宿主支持时才暴露 `run_in_background`。未指定项使用已展示默认值；Token 不超所选配置、执行限额尊重角色、显式范围与宿主求交集。内部身份及递归派发限制不由父方配置。
 
 用户请求独立配置后的示例：
 

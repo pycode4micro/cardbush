@@ -30,6 +30,7 @@ test('registration, deletion, inspection and execution remain distinct, includin
   assert.deepEqual(activity('subagent', { agent_id: 'a' }, { taskId: 'task', agentName: '采购员' }),
     { kind: 'employee', action: 'run', id: 'a', name: '采购员', taskIds: ['task'] });
   assert.equal(activity('subagent', {}, { taskId: 'fork' }).kind, 'subagent');
-  assert.equal(activity('subagent', {}, { taskId: 'role', agentProfileId: 'plugin:reviewer' }).kind, 'subagent');
+  assert.deepEqual(activity('subagent', {}, { taskId: 'role', agentProfileId: 'plugin:demo:reviewer' }),
+    { kind: 'employee', action: 'run', id: 'plugin:demo:reviewer', name: undefined, taskIds: ['role'] });
   assert.equal(activity('subagent', { task_id: 'previous' }, { taskId: 'next', agentProfileId: 'registered:a' }).id, 'a');
 });

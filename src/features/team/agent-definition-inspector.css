@@ -1,6 +1,7 @@
 .agent-definition-inspector { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 20px; color: var(--text); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .agent-definition-inspector header { display: flex; align-items: center; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 .agent-definition-inspector header > svg { flex-shrink: 0; }
+.agent-definition-inspector header > .registered-agent-logo { --agent-logo-size: 21px; }
 .agent-definition-inspector header > div { flex: 1; min-width: 0; }
 .agent-definition-inspector strong, .agent-definition-inspector small { display: block; }
 .agent-definition-inspector small, .agent-definition-inspector dt { color: var(--text-muted); }

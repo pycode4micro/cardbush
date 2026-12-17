@@ -209,10 +209,11 @@ test('a plugin role tool allowlist cannot acquire a nested request tool by inher
   assert.deepEqual(request.tools.map(tool => tool.name), ['list_subagent_options']);
 });
 
-for (const replace of [false, true]) test(`a clean employee ${replace ? 'replacement' : 'revision change'} invalidates its pending nested request`, async t => {
+for (const change of ['revision', 'replacement', 'plugin']) test(`a clean Agent ${change} change invalidates its pending nested request`, async t => {
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), agents = new RegisteredAgentStore();
   const pending = Promise.withResolvers(), release = Promise.withResolvers();
   const role = { id: 'specialist', name: 'Specialist', system_prompt: 'First role.' };
+  const plugin = { id: 'qa:specialist', pluginId: 'qa', root: '/fixture', name: 'specialist', description: 'QA', prompt: 'Review' };
   await agents.put(role, 0);
   tasks.start({ taskId: 'owner', parentSessionId: 'root', parentTurnId: 'root-turn', childSessionId: 'branch', childTurnId: 'branch-turn',
     prompt: 'Lead this branch.', inheritContext: false, inheritedMessageCount: 0 });
@@ -221,7 +222,7 @@ for (const replace of [false, true]) test(`a clean employee ${replace ? 'replace
     calls++;
     return { terminal: { kind: 'turn_terminal', payload: { status: 'completed', finalMessageId: 'answer' } },
       session: { turns: [{ turnId: request.turnId, messages: [{ messageId: 'answer', message: { role: 'assistant', content: 'done' } }] }] } };
-  }, { agents, localControl: async () => null });
+  }, { agents, loadPluginAgents: async () => [plugin], localControl: async () => null });
   t.after(() => { dispatch.closeObservations(); release.resolve(); });
   const request = { sessionId: 'branch', turnId: 'branch-turn', requestId: 'req', model: 'fixture', tools: registry.definitions(),
     metadata: { agentRole: 'child', subagentDepth: 1, parentSessionId: 'root', subagentTaskId: 'owner' }, permissionMode: 'all_free' };
@@ -231,12 +232,15 @@ for (const replace of [false, true]) test(`a clean employee ${replace ? 'replace
     return { decision: 'allow_once', answeredBy: 'parent', grantedCapabilityIds: input.capabilityIds };
   } } });
   const result = coordinator.execute({ protocol: 'bush.tool_call.v1', name: 'request_subagent', id: 'call',
-    argumentsText: JSON.stringify({ agent_id: role.id, prompt: 'Do specialist work.' }) },
+    argumentsText: JSON.stringify({ agent_id: change === 'plugin' ? 'plugin:qa:specialist' : role.id, prompt: 'Do specialist work.' }) },
     { sessionId: request.sessionId, turnId: request.turnId, requestId: request.requestId, round: 1, ordinal: 0 },
     AbortSignal.timeout(4000), { request, contextMessages: [] });
   await pending.promise;
-  if (replace) await agents.remove(role.id, 1);
-  await agents.put({ ...role, system_prompt: 'Changed role.' }, replace ? 0 : 1);
+  if (change === 'plugin') plugin.prompt = 'Unexpected new instructions.';
+  else {
+    if (change === 'replacement') await agents.remove(role.id, 1);
+    await agents.put({ ...role, system_prompt: 'Changed role.' }, change === 'replacement' ? 0 : 1);
+  }
   release.resolve();
   const receipt = await result;
   assert.equal(receipt.kind, 'failed');

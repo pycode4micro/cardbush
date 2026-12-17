@@ -6,7 +6,7 @@ Discovery returns available object IDs, short purposes and necessary state. Regi
 
 | Entry point | Default discovery/state | Details on demand |
 | --- | --- | --- |
-| `list_subagent_options` | Summaries of registered agents, plugin roles and remote Agents | `agent_id` reads a definition; `agent_type` reads a plugin role; `section: "settings"` reads models, defaults and trusted hooks; `section: "tools"` searches the tool scope. |
+| `list_subagent_options` | Summaries of registered agents, plugin roles and remote Agents | `agent_id` reads a local or plugin Agent definition. `section: "settings"` reads models, defaults and trusted hooks; `section: "tools"` searches the tool scope. |
 | `list_plugin_commands` | Purpose, argument hints and eligibility | `command` reads one command's full description/hints; `run_plugin_command` executes it. |
 | `team` | `list` returns workflow summaries. `tasks` reports execution state. | `get` reads configuration, `list` with `section: "runs"` lists session runs, and `tasks inspect` with `node_ids` reads selected node outputs. |
 | `tasks` | `list` returns this session's background states and result availability | `inspect` with `task_ids` reads selected results. |

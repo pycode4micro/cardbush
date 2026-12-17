@@ -308,8 +308,8 @@ runElectronFixture(app, async () => {
     throw new Error('Timed out: ' + label + '\n' + await run('document.body.innerText') + '\nRenderer errors: ' + await run('JSON.stringify(window.failures ?? [])') + '\nDiagnostics: ' + diagnosticPath);
   };
   try {
-    if (['media-reveal','html-components'].includes(process.env.CARDBUSH_APP_VIEWS_CASE)) {
-      // Match the shipped desktop's secure file document for WebGPU/Worker tests.
+    if (['media-reveal','html-components','team-composer'].includes(process.env.CARDBUSH_APP_VIEWS_CASE)) {
+      // Match the shipped desktop's secure file document for WebGPU, workers and bundled logos.
       const host = path.join(root, 'tmp', process.env.CARDBUSH_APP_VIEWS_CASE + '-host.html');
       fs.mkdirSync(path.dirname(host), { recursive: true });
       fs.writeFileSync(host, '<html><body><div id="root"></div></body></html>');

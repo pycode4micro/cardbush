@@ -106,7 +106,7 @@ arguments and are rejected in fork mode.
 
 For clean mode, `list_subagent_options` returns reusable employees and installed
 Agent roles by default, with query and pagination for large catalogs. Registered
-employees already carry their configuration. Use `agent_id` or `agent_type` to
+employees already carry their configuration. Use the exact `agent_id` from `registered_agents` to
 inspect one employee or plugin role only when needed.
 When configuration needs inspection, `section: "settings"` supplies configured
 model IDs, limits, Skill scope, permission ceiling and trusted hooks;
@@ -118,16 +118,14 @@ The required `system_prompt` becomes the actual system message; `prompt` becomes
 the user assignment, preceded by the same child-state reminder. Neither parent
 conversation history nor the inherited system prompt is copied. The parent must
 supply necessary facts, the user's communication language, desired behavior and
-output requirements. Selecting an `agent_type` also applies that installed role's
-instructions, restrictions and environment.
+output requirements. Dispatching a plugin Agent by ID applies its installed instructions, restrictions and environment.
 
 Clean settings expose `model_id`, `reasoning_effort`, `max_context_tokens`,
 `max_output_tokens`, `temperature`, `top_p`, `max_turns`, `permission_mode`,
 `permission_routing`, `disabled_tools`, `allowed_skills` and `disabled_skills`.
 The separate `allowed_tools` is an exact allowlist; omitting it retains the parent
 catalog, while `[]` permits no tools. Plugin setup cannot re-add excluded MCP
-tools, and admission enforces the same allowlist. Optional `agent_type`
-and `run_in_background` are advertised when the host supports them. Unspecified
+tools, and admission enforces the same allowlist. The host advertises `run_in_background` when supported. Unspecified
 values use the displayed host defaults. Token limits cannot exceed the selected
 configuration, execution limits respect any selected role, and explicit scopes
 intersect with host restrictions. Internal task identity and recursive-dispatch

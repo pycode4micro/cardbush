@@ -22,6 +22,7 @@ export const localConversationBackend = {
 /** Conversation behavior is shared; the host supplies transport and durable work ownership. */
 export type ConversationBackend = Omit<typeof localConversationBackend, 'watchSession'> & {
   scope?: string;
+  permissionScope?: string;
   keepRunningOnUnmount?: boolean;
   isSubmissionRetry?: (sessionId: string, userInput: string, promptContext?: import('@cardbush/bush-protocol').PromptContext[]) => boolean;
   queue?: {
