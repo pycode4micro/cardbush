@@ -283,7 +283,7 @@ import {
 
 import { defaultRuntimeRetryDelayMs, type RuntimeRetryContext } from './runtimeRetry.js';
 import { ModelRequestAttempts } from './modelRequestAttempts.js';
-import { modelFailureAction } from './modelFailurePolicy.js';
+import { isLocalModelInputFailure, modelFailureAction } from './modelFailurePolicy.js';
 import { RuntimeTurnExecution, type RuntimeExecutionOptions } from './runtimeTurnExecution.js';
 import type { RuntimeInternalTaskOptions, RuntimeInternalTaskRunner } from './runtimeInternalTask.js';
 export { defaultRuntimeRetryDelayMs, type RuntimeRetryContext } from './runtimeRetry.js';
@@ -627,6 +627,7 @@ export class InMemoryRuntimeHost {
       agents: this.#agentExecutions,
       ...(options.botMessaging ? { botContext: (sourceRef: string | undefined, signal: AbortSignal) => this.#readBotContext(PERSONAL_ASSISTANT_SESSION, sourceRef, signal) } : {}),
       snapshotImage: (source, signal) => this.#modelImages.snapshot(source, signal),
+      modelImageReader: messages => this.#modelImageReader(messages),
     });
     this.#captureCacheRoot = join(runtimeDataRoot, 'captures');
     this.#legacyCaptureCacheRoot = options.legacyCaptureCacheRoot;
@@ -3862,7 +3863,8 @@ export class InMemoryRuntimeHost {
               attempts: attempt,
               ...modelAttempts.snapshot(),
               round,
-              ...(request.metadata.agentRole === 'child' ? { stage: 'model_request' } : {}),
+              ...(isLocalModelInputFailure(result.error) ? { stage: result.error.stage } :
+                request.metadata.agentRole === 'child' ? { stage: 'model_request' } : {}),
               ...(isToolCallValidationFailure(result.error) ? { repairAttempts: toolCallRepairAttempts } : {}),
               status: result.error.status,
               providerRequestId: result.error.providerRequestId,

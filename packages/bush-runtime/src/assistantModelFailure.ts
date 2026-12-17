@@ -1,6 +1,15 @@
 import { modelFailureCategory, type ModelFailureCategory, type ModelRequest } from '@cardbush/bush-protocol';
 import type { MessageKey } from '@cardbush/platform/i18n';
 import { RuntimeUiError } from './runtimeUiError.js';
+import { isResourceAdmissionError } from './processResourceGuard.js';
+
+/** Only for errors from local input preparation, never provider-supplied codes. */
+export function assistantInputResourceError(error: unknown) {
+  if (!isResourceAdmissionError(error)) return;
+  const { code } = error as { code: string };
+  return new RuntimeUiError(code === 'resource_memory_pressure'
+    ? 'assistantRuntime.inputMemoryPressure' : 'assistantRuntime.inputResourceBusy', { code });
+}
 
 const messages = {
   quota_exhausted: { reply: 'assistantRuntime.quotaExhausted', report: 'assistantRuntime.reportQuotaExhausted' },

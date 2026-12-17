@@ -72,7 +72,9 @@ for (const Provider of [OpenAIResponsesProvider, OpenAIChatCompletionsProvider, 
     assert.equal(reads, 3);
     assert.equal(attempts.snapshot().providerAttempts, 0);
     assert.equal(events.at(-1).code, 'resource_memory_pressure');
+    assert.equal(events.at(-1).stage, 'model_input_preparation');
     assert.equal(events.at(-1).retryable, true);
+    assert.equal(new ModelRequestAttempts(null).canRetry(events.at(-1), 1), false, 'no automatic transport retry, even with no attempt limit');
     assert.doesNotMatch(events.at(-1).message, /inject|authorization/i);
   });
 

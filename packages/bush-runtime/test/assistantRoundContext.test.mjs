@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runtimeSessionTurnRequestSchema } from '@cardbush/bush-protocol';
 import { AssistantModelHistory } from '../dist/assistantModelHistory.js';
+import { deferredAssistantImages } from '../dist/assistantImageInputs.js';
 import { assistantRoundRequest } from '../dist/assistantRoundContext.js';
 
 const internal = (name, content) => ({ role: 'user', name, content, visibility: 'internal' });
@@ -21,8 +22,44 @@ async function fixture(t) {
   const round = { history, parent,
     modelTools: tools, roundTools: tools, roundFacts: [], signal: controller.signal,
     sourceRefs: () => new Set(['one', 'two']), changedPreferences: () => [] };
-  return { controller, round, history };
+  return { controller, round, history, reopen: () => new AssistantModelHistory(join(dir, 'history.jsonl')) };
 }
+
+test('only active journal-owned attachment receipts can be observed, once, across checkpoints and restart', async t => {
+  const { history, reopen } = await fixture(t);
+  const entries = ['first', 'second'].map(id => ({ id, attachments: [{ type: 'image', path: id + '.png' }] }));
+  const records = entries.flatMap(entry => [internal('turn_runtime_context', 'fixture'),
+    { role: 'user', content: 'same text', images: [{ url: entry.attachments[0].path }] }]);
+  history.append(records, ['first', 'second'], [], ['second']);
+  history.checkpoint(3, 'Earlier input');
+  const restored = reopen();
+  const changed = { ...entries[1], attachments: entries[0].attachments };
+  assert.deepEqual(deferredAssistantImages(restored, [changed]), []);
+  const pending = deferredAssistantImages(restored, entries);
+  assert.deepEqual(pending.map(item => item.entryId), ['second']);
+  assert.deepEqual(pending[0].message.images, [{ url: 'second.png' }]);
+  restored.appendImageObservations(pending);
+  const replayed = reopen();
+  assert.deepEqual(deferredAssistantImages(replayed, entries), []);
+  assert.deepEqual(replayed.replyInputs(), ['second']);
+  assert.deepEqual(replayed.read().messages.flatMap(item => item.images ?? []), [{ url: 'second.png' }]);
+  replayed.checkpoint(6, 'Both inputs and image');
+  assert.equal(reopen().inputImages('second'), undefined);
+});
+
+test('report retries respect vision settings without mutating the saved image or mixing foreground messages', async t => {
+  const { round, history } = await fixture(t);
+  const report = { id: 'report', brief: internal('delegated_user_request', 'brief') };
+  const images = [{ url: 'image.png' }];
+  history.append([{ ...internal('background_task_result', 'result'), images }], ['task'], [], ['task'], report.id);
+  for (const vision of [false, true, false]) {
+    const request = await assistantRoundRequest({}, { ...round, report,
+      parent: { ...round.parent, requestCapabilities: { vision } } });
+    assert.deepEqual(request.messages.flatMap(item => item.images ?? []), vision ? images : []);
+  }
+  assert.deepEqual(history.reportMessages(report.id)[0].images, images);
+  assert.equal(history.read().messages.length, 1);
+});
 
 test('each report sees its own receipts on retry, preserving the foreground history and request prefix', async t => {
   const { round, history } = await fixture(t);

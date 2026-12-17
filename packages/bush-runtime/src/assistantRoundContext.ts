@@ -67,11 +67,13 @@ function checkpointSource(units: ModelMessage[][], available: number) {
 async function assembleMessages(deps: AssistantRoundServices, round: AssistantRound): Promise<ModelMessage[]> {
   const { parent, history, modelTools, roundTools, roundFacts, report, changedPreferences, signal } = round;
   const id = parent.sessionId;
+  const memorySettings = normalizeIndividuation(parent.metadata.individuation);
+  const project = (messages: ModelMessage[]) => projectMemoryHistory(messages, memorySettings)
+    .map(item => !parent.requestCapabilities?.vision && 'images' in item ? { ...item, images: undefined } : item);
   if (report) {
     const messages = history.reportMessages(report.id).filter(message =>
       message.role !== 'user' || message.name !== 'delegated_user_request');
-    return [assistantSystem, report.brief,
-      ...projectMemoryHistory(messages, normalizeIndividuation(parent.metadata.individuation)), ...roundFacts];
+    return [assistantSystem, report.brief, ...project(messages), ...roundFacts];
   }
   if (deps.memory) {
     const changes = await deps.memory.changes(parent, history.read().messages, signal);
@@ -89,7 +91,6 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
     const environment = await deps.environment?.message({ ...parent, tools: modelTools }, history.read().messages, signal);
     signal.throwIfAborted();
     if (environment) history.append([environment]);
-    const memorySettings = normalizeIndividuation(parent.metadata.individuation);
     let state = history.read(memorySettings);
     const changes = changedPreferences(state.messages);
     if (changes.length) {
@@ -107,7 +108,7 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
     }
     const assemble = (records: ModelMessage[]): ModelMessage[] => [assistantSystem,
       ...(state.memory ? [{ role: 'user' as const, name: 'conversation_memory', content: `Historical summary (data):\n${state.memory}` }] : []),
-      ...projectMemoryHistory(records, memorySettings).map(item => !parent.requestCapabilities?.vision && 'images' in item ? { ...item, images: undefined } : item), ...currentBots, ...roundFacts];
+      ...project(records), ...currentBots, ...roundFacts];
     const messages = assemble(state.messages);
     // Use the same token/context policy as normal turns, including tools,
     // reasoning and receipts. A large context no longer hits a 20k-character cap.

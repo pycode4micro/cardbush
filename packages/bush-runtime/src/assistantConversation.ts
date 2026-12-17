@@ -4,10 +4,13 @@ import { reportDelegationPrefix } from './childTurn.js';
 import { assistantReplyReference } from './assistantReplyReference.js';
 import { LiveToolPresentation } from './liveToolPresentation.js';
 import { ModelRequestInterruption, ModelRequestInterrupted } from './modelRequestInterruption.js';
+import type { ModelImageReader } from './modelImageStore.js';
+import { assistantImageFields, deferredAssistantImages, prepareAssistantImages } from './assistantImageInputs.js';
 import type { RuntimeGuidanceRequest } from '@cardbush/bush-protocol';
 import { uiText, resolveUiLanguage } from '@cardbush/platform/i18n';
 import { RuntimeUiError, retainedRuntimeError } from './runtimeUiError.js';
-import { AssistantModelError, AssistantModelFailures, assistantReportFailureMessage } from './assistantModelFailure.js';
+import { AssistantModelError, AssistantModelFailures, assistantInputResourceError, assistantReportFailureMessage } from './assistantModelFailure.js';
+import { isLocalModelInputFailure, type ModelFailureFacts } from './modelFailurePolicy.js';
 import { assistantPublishedReportContent } from './assistantModelHistory.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import type { AgentExecutionRegistry } from './agentExecutionRegistry.js';
@@ -156,6 +159,7 @@ export class AssistantConversation {
     eventPreferences?: () => AssistantProfile['proactive'];
     prepareParent?: (parent: RuntimeSessionTurnRequest, signal: AbortSignal) => Promise<RuntimeSessionTurnRequest>;
     snapshotImage?: (source: string, signal: AbortSignal) => Promise<string>;
+    modelImageReader?: (messages: ModelMessage[]) => ModelImageReader;
     wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
     releaseTurnResources?: (sessionId: string, turnId: string) => Promise<void>;
     onMaintenanceError?: (error: Error) => void;
@@ -361,7 +365,7 @@ export class AssistantConversation {
     const identity = { requestId, sessionId, turnId };
     let tracker = this.cacheChain ??= new CacheChainTracker(this.journal.readCacheChain(sessionId));
     let observed = false;
-    let providerFailure: { code: string; status?: number } | undefined;
+    let failureDetails: Record<string, unknown> | undefined;
     const append = (draft: RuntimeEventDraft) => {
       try {
         // These events are diagnostic only. Assistant publishes its own task lifecycle.
@@ -371,17 +375,22 @@ export class AssistantConversation {
       } catch { return undefined; }
     };
     return { get tracker() { return tracker; }, isolate: () => { tracker = new CacheChainTracker(); }, append,
-      recordFailure: ({ code, status }: { code: string; status?: number }) => {
-        providerFailure = { code, ...(status !== undefined ? { status } : {}) };
+      recordFailure: (error: ModelFailureFacts) => {
+        const { code, status, stage } = error;
+        failureDetails = isLocalModelInputFailure(error)
+          ? { localFailure: { code, stage } }
+          : { providerFailure: { code, ...(status !== undefined ? { status } : {}) } };
       },
       finish: (status: 'completed' | 'stopped' | 'failed') => {
-      if (!observed) return;
-      append({ kind: 'turn_terminal', payload: { status, reason: 'assistant_cache_diagnostics',
-        details: providerFailure && status === 'failed' ? { providerFailure } : {} } });
-      if (tracker !== this.cacheChain) return;
-      try { this.journal.saveCacheChain(sessionId, tracker.snapshot()); }
-      catch { /* A missing diagnostic baseline must not affect the conversation. */ }
-    } };
+        const saveBaseline = observed && tracker === this.cacheChain;
+        if (!observed && !(status === 'failed' && failureDetails)) return;
+        append({ kind: 'turn_terminal', payload: { status, reason: 'assistant_cache_diagnostics',
+          details: status === 'failed' ? failureDetails ?? {} : {} } });
+        if (!saveBaseline) return;
+        try { this.journal.saveCacheChain(sessionId, tracker.snapshot()); }
+        catch { /* A missing diagnostic baseline must not affect the conversation. */ }
+      },
+    };
   }
   private async pump() {
     if (this.busy || this.paused || this.stopped || this.deps.shuttingDown?.() || !this.configured || !this.pending) return;
@@ -463,6 +472,9 @@ export class AssistantConversation {
         this.controller = undefined;
         try { if (!controller.signal.aborted && !this.stopped) this.deps.memory?.schedule(configured.parent, authored && status === 'completed'); }
         catch (error) { this.error ||= retainedRuntimeError(error); }
+        // A later queued entry cannot advance past an uncommitted head. Keep
+        // both in the journal until a fresh wake or explicit retry.
+        if (status === 'failed' && batch.hasUncommittedInputs) this.pending = false;
         if (this.pending && !this.stopped) void this.pump();
         if (!this.busy && !this.pending && status === 'completed') this.scheduleMaintenance();
       }
@@ -602,12 +614,18 @@ export class AssistantConversation {
     // A retry resumes one unfinished reply, including every accepted correction.
     // These journal IDs are host state, not model-authored text or new user input.
     const resuming = retryRequested && !remaining.length;
-    const replyInputs = resuming ? (pendingReport?.inputIds ?? history.replyInputs())?.flatMap(inputId => entries.filter(entry => entry.id === inputId)) ?? [] : [];
+    // An inserted correction can fail before its images are committed. Only
+    // rejoin it to a still-open local reply, never to a separate queued turn.
+    const retryingInsert = retryRequested && remaining.length > 0 &&
+      remaining.every(entry => entry.delivery === 'insert' && isAuthoredInput(entry) && isLocalEntry(entry));
+    const replyInputs = resuming || retryingInsert
+      ? (pendingReport?.inputIds ?? history.replyInputs())?.flatMap(inputId => entries.filter(entry => entry.id === inputId)) ?? [] : [];
     if (pendingReport && replyInputs.length !== pendingReport.inputIds.length) {
       history.settleReport(pendingReport.id, 'failed');
       return;
     }
-    let handledInputs = activeInputs.length ? activeInputs : replyInputs.length ? replyInputs : entries.filter(item => item.role === 'user').slice(-1);
+    const interrupted = retryingInsert && replyInputs.some(isAuthoredInput) && replyInputs.every(isLocalEntry) ? replyInputs : [];
+    let handledInputs = activeInputs.length ? [...interrupted, ...activeInputs] : replyInputs.length ? replyInputs : entries.filter(item => item.role === 'user').slice(-1);
     if (resuming && replyInputs.length && replyInputs.every(isChildApproval)) {
       const settled = this.staleChildInteractions(replyInputs);
       const outstanding = replyInputs.filter(entry => !settled.has(entry.id));
@@ -704,21 +722,28 @@ export class AssistantConversation {
         role: 'user' as const,
         ...(['text', 'voice'].includes(item.source) ? {} : { name: isChildInteraction(item) ? 'child_interaction' : 'background_task_result', visibility: 'internal' as const }),
         content: promptModelContent({ text: item.content, context: item.promptContext }) + quotedMessageContext(item, this.journal.read(id)) + (item.attachments?.length ? `\nAttached references (data; delegate reading files to subagent; remote paths work only on their named host):\n${JSON.stringify(item.attachments.map(({ name, path, type, execution }) => ({ name, localPath: path, type, execution })))}` : ''),
-        ...(item.attachments?.some(file => file.type === 'image' && file.path && !file.path.startsWith('ssh://'))
-          ? { images: item.attachments.filter(file => file.type === 'image' && file.path && !file.path.startsWith('ssh://')).slice(0, 4).map(file => ({ url: file.path! })) } : {}),
+        ...assistantImageFields(item),
       }];
     const prepareImages = async (messages: ModelMessage[]) => {
-      if (parent.requestCapabilities?.vision && this.deps.snapshotImage) for (const message of messages) {
-        if (message.role !== 'user' || !message.images?.length) continue;
-        message.images = await Promise.all(message.images.map(async image => ({ ...image,
-          url: await this.deps.snapshotImage!(image.url, signal) })));
-      }
+      if (!parent.requestCapabilities?.vision || !this.deps.snapshotImage) return;
+      await prepareAssistantImages(messages, this.deps.snapshotImage, signal,
+        code => cacheTrace?.recordFailure({ stage: 'model_input_preparation', code }));
     };
+    const deferredImages = !reportId && parent.requestCapabilities?.vision && this.deps.snapshotImage
+      ? deferredAssistantImages(history, entries) : [];
     const preparedInputs = remaining.map(entry => ({ entry, messages: modelInput(entry) }));
-    const resumedInputs = resuming ? handledInputs.map(entry => ({ entry, messages: modelInput(entry) })) : [];
+    const resumedInputs = (resuming ? handledInputs : interrupted).map(entry => ({ entry, messages: modelInput(entry) }));
     const incoming = withTaskDeliveryNotice(preparedInputs.flatMap(item => item.messages), remaining, entries);
-    await prepareImages([...incoming, ...resumedInputs.flatMap(item => item.messages)]);
-    if (authored) parent.inputMessages = [...preparedInputs, ...resumedInputs].filter(item => isAuthoredInput(item.entry))
+    const rebuildReport = pendingReport && !prior.length;
+    await prepareImages([...deferredImages.map(item => item.message), ...incoming,
+      ...(rebuildReport ? resumedInputs.flatMap(item => item.messages) : [])]);
+    if (authored) for (const { entry, messages } of resumedInputs) {
+      const input = messages.find(message => message.role === 'user' && !message.name);
+      if (input?.role === 'user' && input.images?.length) {
+        input.images = deferredImages.find(item => item.entryId === entry.id)?.message.images ?? history.inputImages(entry.id);
+      }
+    }
+    if (authored) parent.inputMessages = [...resumedInputs, ...preparedInputs].filter(item => isAuthoredInput(item.entry))
       .map(({ entry, messages }) => ({ messageId: entry.id, message: messages.find(message => message.role === 'user' && !message.name)! }));
     if (authored && this.deps.memory) {
       const reference = await this.deps.memory.recall(parent, authored.content, [...history.read().messages, ...incoming], signal);
@@ -737,6 +762,7 @@ export class AssistantConversation {
     // Settings are attributed to this input, after prior history and before
     // the new request or report facts. Retries keep their own report record.
     const settings = changedPreferences(prior);
+    history.appendImageObservations(deferredImages);
     if (!reportId) commitInputs([...settings, ...incoming]);
     else if (!pendingReport) append([...settings, ...incoming]);
     else if (!prior.length) append([...settings, ...withTaskDeliveryNotice(resumedInputs.flatMap(item => item.messages), handledInputs, entries)]);
@@ -826,7 +852,7 @@ export class AssistantConversation {
       expression = undefined;
       const count = live.entries.length;
       const consumed = history.read().entryIds;
-      const additions = live.entries.slice(0, count).filter(entry => !consumed.has(entry.id));
+      const additions = batch.reserve(live.entries.slice(0, count).filter(entry => !consumed.has(entry.id)), references);
       if (!additions.length) { live.entries.splice(0, count); return; }
       if (!this.deps.environment && this.deps.botContext) for (const ref of new Set(additions.flatMap(sourceRefs))) {
         if (!botContexts.has(ref)) botContexts.set(ref, await this.deps.botContext(ref, signal));
@@ -847,7 +873,8 @@ export class AssistantConversation {
         if (reference) messages.push(reference);
       }
       signal.throwIfAborted();
-      history.append(messages, additions.map(entry => entry.id), [], [...handledInputs, ...additions].map(entry => entry.id));
+      batch.commit(additions, refs => history.append(messages, additions.map(entry => entry.id), refs,
+        [...handledInputs, ...additions].map(entry => entry.id)));
       live.entries.splice(0, count);
       remaining.push(...additions); handledInputs.push(...additions);
       authored = additions.at(-1)!;
@@ -884,6 +911,7 @@ export class AssistantConversation {
           if (cacheTrace) cacheTrace.append({ kind: 'cache_chain_observed', payload: cacheTrace.tracker.observe(request) });
           return executeBufferedModelRound(this.deps.provider, request, {
             signal: attempt, wait: this.deps.wait, reservedToolCallIds: history.toolCallIds(),
+            readImage: this.deps.modelImageReader?.(request.messages),
             retryEmpty: () => !published,
             onHostedTool: event => {
               const id = request.requestId + ':hosted:' + event.index;
@@ -931,7 +959,9 @@ export class AssistantConversation {
       const outputLimited = ['length', 'max_tokens'].includes(result.finishReason ?? '');
       if (result.status === 'failed') {
         cacheTrace?.recordFailure(result.error);
-        const failure = this.modelFailures.error(request, result.error.code);
+        const failure = isLocalModelInputFailure(result.error)
+          ? assistantInputResourceError(result.error)
+          : this.modelFailures.error(request, result.error.code);
         if (failure) throw failure;
       } else this.modelFailures.accept(request);
       // The final round can describe durable results. It cannot start new work,

@@ -4956,6 +4956,8 @@
     "assistantRuntime.unfinished": "The previous reply did not complete. Your message is saved; retry to continue.",
     "assistantRuntime.stopped": "Reply stopped. You can retry when ready.",
     "assistantRuntime.retriesExhausted": "The model request still failed after automatic retries. Please try again later. ({code})",
+    "assistantRuntime.inputMemoryPressure": "There isn't enough memory to load the conversation images. Free up memory and try again. ({code})",
+    "assistantRuntime.inputResourceBusy": "Local resources are busy. The conversation images couldn't load. Try again later. ({code})",
     "assistantRuntime.outputLimit": "The model reached its output limit before finishing the reply. Retry with a larger model output allowance.",
     "assistantRuntime.emptyReply": "The model returned no reply or action. Your message is saved; retry to continue.",
     "assistantRuntime.toolMarkupAsText": "The model returned an invalid tool call as text. Your message is saved. Retry to continue.",

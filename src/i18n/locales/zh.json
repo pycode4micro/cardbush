@@ -4913,6 +4913,8 @@
     "assistantRuntime.unfinished": "上次回复未完成，消息已保留，可以重试。",
     "assistantRuntime.stopped": "已停止回复，可以稍后重试。",
     "assistantRuntime.retriesExhausted": "模型请求自动重试后仍未恢复，请稍后再试。({code})",
+    "assistantRuntime.inputMemoryPressure": "本机可用内存不足，未能加载会话图片。请释放内存后重试。({code})",
+    "assistantRuntime.inputResourceBusy": "本机资源繁忙，未能加载会话图片。请稍后重试。({code})",
     "assistantRuntime.outputLimit": "模型输出达到上限，回复未完成。请提高当前模型的最大输出额度后重试。",
     "assistantRuntime.emptyReply": "模型未返回回复或可执行动作，消息已保留，请重试。",
     "assistantRuntime.reportFailed": "未能生成任务汇报，任务结果已保留。",

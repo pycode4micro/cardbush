@@ -1,8 +1,12 @@
-import { modelFailureCategory } from '@cardbush/bush-protocol';
+import { modelFailureCategory, type ModelEvent } from '@cardbush/bush-protocol';
 
 /** Classify structured failures, never keywords in provider prose. */
 export type ModelFailureAction = 'retry' | 'compact_context' | 'repair_tool_call' | 'stop';
-export interface ModelFailureFacts { code: string; status?: number; retryable?: boolean }
+export type ModelFailureFacts = Pick<Extract<ModelEvent, { kind: 'response_failed' }>, 'code' | 'status' | 'stage'> & { retryable?: boolean };
+
+export function isLocalModelInputFailure(error: ModelFailureFacts): boolean {
+  return error.stage === 'model_input_preparation' && error.status === undefined;
+}
 
 const NON_RETRYABLE_CODES = new Set([
   'invalid_api_key', 'authentication_error', 'permission_error', 'invalid_request_error', 'invalid_prompt',

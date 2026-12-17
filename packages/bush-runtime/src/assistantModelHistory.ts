@@ -11,7 +11,8 @@ import { visibleHistoryMessage, type HistoryReadInput } from './conversationHist
 import { historyMemoryScope, isMemoryHistoryCall, memoryScope, projectMemoryEvidence, projectMemoryHistory } from './memoryHistoryProjection.js';
 
 const eventSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('append'), messages: z.array(modelMessageSchema), entryIds: z.array(z.string()), taskResults: z.array(taskResultReferenceSchema).default([]), replyInputs: z.array(z.string()).optional(), reportId: z.string().optional(), mainHistory: z.literal(true).optional() }),
+  z.object({ type: z.literal('append'), messages: z.array(modelMessageSchema), entryIds: z.array(z.string()), taskResults: z.array(taskResultReferenceSchema).default([]), replyInputs: z.array(z.string()).optional(), reportId: z.string().optional(), mainHistory: z.literal(true).optional(),
+    imageOrigins: z.array(z.string()).optional() }),
   z.object({ type: z.literal('report_state'), id: z.string(), state: z.enum(['empty_reply', 'round_limit', 'failed', 'interrupted', 'closed']),
     at: z.string().datetime().optional(), category: modelFailureCategorySchema.optional() }),
   z.object({ type: z.literal('report_partition'), id: z.string(), reports: z.array(z.object({
@@ -49,6 +50,7 @@ function publishedReportHistory(messages: ModelMessage[]): ModelMessage[] {
 export class AssistantModelHistory {
   private loaded = false;
   private records: ModelMessage[] = [];
+  private imageInputs = new Map<string, { index: number; observation: boolean }>();
   private consumed = new Set<string>();
   private taskResults = new Map<string, TaskResultReference>();
   private callIds = new Set<string>();
@@ -65,6 +67,7 @@ export class AssistantModelHistory {
 
   read(settings?: IndividuationSettings) {
     if (!this.loaded) {
+      this.imageInputs.clear();
       this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = '';
       this.hasArchiveLocator = false; this.evidence = []; this.reports.clear();
       this.summaryScope = 0;
@@ -112,6 +115,20 @@ export class AssistantModelHistory {
   replyInputs(): string[] | undefined {
     if (!this.loaded) this.read();
     return this.activeReplyInputs && [...this.activeReplyInputs];
+  }
+  inputImages(entryId: string, originalOnly = false) {
+    if (!this.loaded) this.read();
+    const input = this.imageInputs.get(entryId);
+    if (!input || originalOnly && input.observation) return;
+    const message = this.records[input.index - this.through];
+    return message?.role === 'user' ? structuredClone(message.images) : undefined;
+  }
+  /** First visual observation of an earlier text-only attachment. Keep the
+   * original turn and its reply ownership intact, including across restart. */
+  appendImageObservations(inputs: { entryId: string; message: Extract<ModelMessage, { role: 'user' }> }[]) {
+    if (!inputs.length) return;
+    this.write({ type: 'append', messages: inputs.map(item => item.message), entryIds: [],
+      taskResults: [], imageOrigins: inputs.map(item => item.entryId) });
   }
   toolCallIds(): string[] { return [...this.callIds]; }
   hasFailedIdleCheckpoint(sourceDigest: string) {
@@ -240,6 +257,7 @@ export class AssistantModelHistory {
         this.reports.set(event.reportId, report);
       }
       if (!event.reportId || event.mainHistory) {
+        this.indexImages(event);
         this.records.push(...publishedReportHistory(event.messages));
         if (!event.reportId && event.replyInputs !== undefined) this.activeReplyInputs = [...event.replyInputs];
       }
@@ -257,12 +275,37 @@ export class AssistantModelHistory {
       this.summaryScope = event.memoryScope ?? (this.summaryScope | historyMemoryScope(this.records.slice(0, event.through - this.through)));
       this.records = this.records.slice(event.through - this.through);
       this.through = event.through; this.summary = event.summary;
+      for (const [id, { index }] of this.imageInputs) if (index < this.through) this.imageInputs.delete(id);
       if (event.generation) { this.generation = event.generation; this.hasArchiveLocator = true; }
       this.evidence = event.evidence ?? [];
     }
     event.entryIds.forEach(id => this.consumed.add(id));
   }
+  private indexImages(event: Extract<HistoryEvent, { type: 'append' }>) {
+    if (!event.messages.some(message => message.role === 'user' && message.images?.length)) return;
+    // An input append contains one entry body per journal ID, interspersed
+    // with context and preference records. Never infer identity from prose.
+    const bodies = event.messages.flatMap((m, index) => m.role === 'assistant' ||
+      (m.role === 'user' && (!m.name || m.name === 'child_interaction' || m.name === 'background_task_result')) ? [index] : []);
+    if (!event.imageOrigins && bodies.length !== event.entryIds.length) return;
+    const origins = event.imageOrigins ?? event.entryIds;
+    origins.forEach((id, offset) => {
+      const index = event.imageOrigins ? offset : bodies[offset]!;
+      const message = event.messages[index];
+      if (message?.role !== 'user' || !message.images?.length) return;
+      if (event.imageOrigins) {
+        const previous = this.imageInputs.get(id);
+        if (!previous || previous.observation) return;
+        // This raw attachment reference was never sent with vision enabled.
+        // Its former wire projection was text-only and must stay text-only.
+        const earlier = this.records[previous.index - this.through];
+        if (earlier?.role === 'user') this.records[previous.index - this.through] = { ...earlier, images: undefined };
+      }
+      this.imageInputs.set(id, { index: this.through + this.records.length + index, observation: !!event.imageOrigins });
+    });
+  }
   clear() {
+    this.imageInputs.clear();
     rmSync(this.path, { force: true });
     this.generation = randomUUID(); this.hasArchiveLocator = false; this.evidence = []; this.reports.clear();
     this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = ''; this.summaryScope = 0; this.loaded = true;

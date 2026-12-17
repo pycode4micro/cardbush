@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AssistantConversation } from '../dist/assistantConversation.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
+import { uiText } from '@cardbush/platform/i18n';
 import { assistantProfileSchema, PERSONAL_ASSISTANT_SESSION as id } from '@cardbush/bush-protocol';
 
 const until = async fn => { for (let i = 0; i < 300; i++) { if (fn()) return; await new Promise(r => setTimeout(r, 10)); } assert.fail('condition timed out'); };
@@ -27,6 +28,22 @@ function fixture(t, provider, wait, deps = {}) {
   return { assistant, journal, delegated, send, retry: options => assistant.command({ action: 'retry', sessionId: id,
     parent: { ...parent, ...options }, profile: assistantProfileSchema.parse({}) }), read: () => assistant.command({ action: 'read', sessionId: id }) };
 }
+
+test('a local failure after a transport retry replaces the remote retry notice and keeps manual retry available', async t => {
+  let streams = 0, waits = 0;
+  const code = 'resource_io_capacity_busy';
+  const f = fixture(t, { async *stream(request) {
+    if (++streams === 1) yield failure(request);
+    else yield failure(request, 0, { code, stage: 'model_input_preparation', message: 'local detail' });
+  } }, async () => { waits++; });
+  f.send({ metadata: { uiLanguage: 'en' } });
+  await until(() => !f.read().busy);
+  assert.equal(streams, 2);
+  assert.equal(waits, 1);
+  assert.equal(f.read().error, uiText('en')('assistantRuntime.inputResourceBusy', { code }));
+  assert.equal(f.read().canRetry, true);
+  assert.equal(f.read().retry, null);
+});
 
 test('empty and reasoning-only truncated replies fail visibly and retry preserves the original message', async t => {
   for (const finishReason of ['stop', 'length']) {

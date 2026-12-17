@@ -24,6 +24,7 @@ export async function executeBufferedModelRound(provider: ModelProvider, request
   wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   idleTimeoutMs?: number;
   reservedToolCallIds?: readonly string[];
+  readImage?: ModelStreamOptions['readImage'];
   onInputProjection?: ModelStreamOptions['onInputProjection'];
   onAttempt?: (attempt: number) => void;
   onHostedTool?: (event: Extract<ModelEvent, { kind: 'hosted_tool' }>) => void;
@@ -51,7 +52,7 @@ export async function executeBufferedModelRound(provider: ModelProvider, request
     progress();
     try {
       result = await settleAtAbort(executeModelRound(provider, request, {
-        signal, attempts, reservedToolCallIds: options.reservedToolCallIds,
+        signal, attempts, reservedToolCallIds: options.reservedToolCallIds, readImage: options.readImage,
         onEvent(event) {
           progress();
           if (!signal.aborted && event.kind === 'hosted_tool') options.onHostedTool?.(event);

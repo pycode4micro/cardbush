@@ -9,6 +9,9 @@ import { teamCompletionAlreadyRead } from './teamResults.js';
 /** One Assistant execution owns its reservations until its history accepts them. */
 export class AssistantResultBatch {
   private readonly leases = new Map<string, ResultLease>();
+  private awaitingCommit = false;
+
+  get hasUncommittedInputs() { return this.awaitingCommit; }
 
   constructor(private readonly journal: ConversationJournal, private readonly results: TaskResultDelivery,
     private readonly tasks: (id: string) => SubagentTask[]) {}
@@ -35,7 +38,7 @@ export class AssistantResultBatch {
     }
   }
   reserve(entries: ConversationEntry[], references: Map<string, TaskResultReference>) {
-    return entries.filter(entry => {
+    const reserved = entries.filter(entry => {
       const reference = references.get(entry.id);
       if (!reference) return true;
       const lease = this.results.reserveReference(reference);
@@ -43,6 +46,8 @@ export class AssistantResultBatch {
       this.leases.set(entry.id, lease);
       return true;
     });
+    this.awaitingCommit = reserved.length > 0;
+    return reserved;
   }
   alreadyRead(entry: ConversationEntry, references: Map<string, TaskResultReference>, messages: ModelMessage[]) {
     if (entry.source !== 'task') return false;
@@ -60,6 +65,7 @@ export class AssistantResultBatch {
     }
     // A failed history append leaves durable notices available for the next execution.
     append(references);
+    this.awaitingCommit = false;
     for (const entry of entries) {
       this.leases.get(entry.id)?.commit();
       this.leases.delete(entry.id);

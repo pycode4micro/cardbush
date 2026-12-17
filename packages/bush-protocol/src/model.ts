@@ -279,6 +279,8 @@ export const modelEventSchema = z.discriminatedUnion("kind", [
   }),
   eventBaseSchema.extend({
     kind: z.literal("response_failed"),
+    // Set by the local adapter only, never copied from a provider's error body.
+    stage: z.literal('model_input_preparation').optional(),
     code: z.string().min(1),
     message: z.string(),
     retryable: z.boolean(),

@@ -110,7 +110,10 @@ export function providerFailureEvent(
   if (aborted || error instanceof OpenAI.APIUserAbortError || error instanceof Anthropic.APIUserAbortError) {
     return { ...base, code: "request_aborted", message: "The model request was aborted.", retryable: false };
   }
-  if (error instanceof ModelImageInputError || error instanceof RequestBodyBudgetError || error instanceof ProviderToolCallError) {
+  if (error instanceof ModelImageInputError) {
+    return { ...base, stage: 'model_input_preparation', code: error.code, message: error.message, retryable: false };
+  }
+  if (error instanceof RequestBodyBudgetError || error instanceof ProviderToolCallError) {
     return { ...base, code: error.code, message: error.message, retryable: false };
   }
   const diagnostics = transportDiagnostics(error);
@@ -134,7 +137,7 @@ export function providerFailureEvent(
   }
   if (isResourceAdmissionError(error)) {
     const failure = error as Error & { code: string };
-    return { ...base, code: failure.code, message: failure.message, retryable: true };
+    return { ...base, stage: 'model_input_preparation', code: failure.code, message: failure.message, retryable: true };
   }
   const permanentCode = diagnostics.causeCodes.find((code) => PERMANENT_CODES.has(code));
   const transientCode = diagnostics.causeCodes.find((code) => TRANSIENT_CODES.has(code));

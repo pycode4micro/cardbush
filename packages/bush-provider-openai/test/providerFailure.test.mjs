@@ -3,7 +3,8 @@ import test from "node:test";
 import OpenAI from "openai";
 import Anthropic from '@anthropic-ai/sdk';
 import { modelEventSchema } from "@cardbush/bush-protocol";
-import { providerFailureEvent } from "../dist/providerFailure.js";
+import { ModelRequestAttempts } from "@cardbush/bush-runtime";
+import { providerErrorPayload, providerFailureEvent } from "../dist/providerFailure.js";
 import { OpenAIResponsesProvider, normalizeResponseStreamEvent } from "../dist/index.js";
 
 const failure = (error, aborted = false) => modelEventSchema.parse(providerFailureEvent("retry-probe", 0, error, aborted));
@@ -44,6 +45,16 @@ test("retries network failures and timeouts, not invalid connection configuratio
   assert.equal(failure(new Error("local programming error")).retryable, false);
   assert.equal(failure(new OpenAI.APIConnectionError({}), true).code, "request_aborted");
   assert.equal(failure(new OpenAI.APIUserAbortError()).retryable, false);
+});
+
+test("a remote body cannot impersonate a local image admission failure or disable HTTP retries", () => {
+  const body = { code: "resource_memory_pressure", stage: "model_input_preparation", message: "remote outage" };
+  for (const status of [429, 503]) {
+    const event = failure(OpenAI.APIError.generate(status, { error: body }, undefined, new Headers()));
+    assert.equal(event.stage, undefined);
+    assert.equal(new ModelRequestAttempts(3).canRetry(event, 1), true);
+  }
+  assert.equal(providerErrorPayload(body).stage, undefined);
 });
 
 test("HTTP retry policy respects Retry-After and stops for auth, input and exhausted quota", () => {

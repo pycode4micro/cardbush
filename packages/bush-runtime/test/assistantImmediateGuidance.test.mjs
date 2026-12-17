@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { AssistantConversation } from '../dist/assistantConversation.js';
 import { ConversationJournal } from '../dist/conversationJournal.js';
+import { uiText } from '@cardbush/platform/i18n';
 import { assistantProfileSchema, PERSONAL_ASSISTANT_SESSION as sessionId } from '@cardbush/bush-protocol';
 
 const at = '2026-11-15T08:00:00.000Z';
@@ -220,6 +221,19 @@ test('Assistant guidance waits only for the in-flight tool receipt and never abo
   assert.ok(messages.findIndex(m => m.role === 'tool') < messages.findIndex(m => m.content === 'Change the explanation'));
   assert.equal(messages.filter(m => m.toolCallId === 'child-call').length, 1);
   assert.deepEqual(f.replies()[0].responseTo, ['first', 'second']);
+});
+
+test('a blocked new attachment reports the same local resource issue before any model request', async t => {
+  const code = 'resource_memory_pressure';
+  const f = fixture(t, async function* () { assert.fail('unexpected model request'); }, {
+    snapshotImage: async () => { throw Object.assign(new Error('local detail'), { code }); },
+  });
+  f.send('image', 'Inspect this', { attachments: [{ id: 'image', name: 'image.png', path: 'C:/fixture/image.png', type: 'image' }] },
+    { requestCapabilities: { vision: true }, metadata: { uiLanguage: 'zh' } });
+  await until(() => !f.read().busy);
+  assert.equal(f.read().error, uiText('zh')('assistantRuntime.inputMemoryPressure', { code }));
+  assert.equal(f.read().canRetry, true);
+  assert.equal(f.requests.length, 0);
 });
 
 for (const reset of [false, true]) test(`guidance arriving during image preparation ${reset ? 'cannot escape a reset' : 'preserves subsequent input in order'}`, async t => {

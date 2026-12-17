@@ -1,4 +1,4 @@
-import { modelFailureAction, type ModelFailureFacts } from './modelFailurePolicy.js';
+import { isLocalModelInputFailure, modelFailureAction, type ModelFailureFacts } from './modelFailurePolicy.js';
 
 export type ModelTransportRecovery = 'restart_continuation' | 'restart_image_continuation' | 'negotiate_web_search' | 'negotiate_capability' | 'discard_incompatible_replay';
 
@@ -17,6 +17,9 @@ export class ModelRequestAttempts {
   dispatch(): void { this.#providerAttempts++; }
 
   canRetry(error: ModelFailureFacts, attempt: number): boolean {
+    // A recoverable local read has its own bounded retries. The user can try
+    // again later, but restarting the entire transport round repeats that budget.
+    if (isLocalModelInputFailure(error)) return false;
     return modelFailureAction(error) === 'retry' && (this.maxAttempts === null || attempt < this.maxAttempts);
   }
 
