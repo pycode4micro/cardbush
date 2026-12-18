@@ -116,10 +116,6 @@ module.exports = async ({read,until,fill,click,pause,win,directory}) => {
       await checkAction(state);
     }
     await read('fixture.callPhase(null);void 0'); await checkAction('working');
-    for (const [mood,gesture] of [['happy','nod'],['curious','glance'],['caring','soften'],['surprised','lift']]) {
-      await read(`fixture.expression={mood:'${mood}',replyId:'expression-${mood}',expiresAt:Date.now()+10000};void 0`);
-      await until(`document.querySelectorAll('${stage} .assistant-icon-face[data-expression=${mood}][data-gesture=${gesture}] svg[data-icon=card]').length===1`);
-    }
     for (const [tool,prop,gesture] of [
       ['read_file','page','scan'],['edit_file','pencil','write'],['search_plugins','lens','scan'],['terminal_exec','terminal','type'],
       ['linux_computer_use','screen','type'],['web_search','globe','tap'],['check_habit','book','tap'],['view_image','picture','tap'],
@@ -130,7 +126,7 @@ module.exports = async ({read,until,fill,click,pause,win,directory}) => {
       await until(`document.querySelector('${stage} .assistant-tool-prop[data-gesture=${gesture}] [data-tool-prop=${prop}] path')`);
       assert.equal(await read(`document.querySelectorAll('${stage} .assistant-tool-prop').length`), 1, 'switching tools replaces the prop');
     }
-    await read('fixture.activity="thinking";fixture.toolName="search_plugins";delete fixture.expression;void 0');
+    await read('fixture.activity="thinking";fixture.toolName="search_plugins";void 0');
     await until(`document.querySelector('${character}[data-state=thinking] svg[data-icon=card]')`);
     await until(`document.querySelector('${stage} [data-tool-prop=lens]') && !document.querySelector('${stage} [data-cue=thinking]')`);
     await read('delete fixture.toolName;void 0');
@@ -140,23 +136,20 @@ module.exports = async ({read,until,fill,click,pause,win,directory}) => {
     await read(`fixture.iconBeforeTheme=document.querySelector('${stage} svg[data-icon=card]');fixture.theme('bright');void 0`);
     await until('document.querySelector(".app.theme-bright")');
     assert.ok(await read(`fixture.iconBeforeTheme===document.querySelector('${stage} svg[data-icon=card]')`), 'theme changes preserve the selected icon');
-    await read('fixture.toolName="edit_file";fixture.expression={mood:"happy",replyId:"reply-1",expiresAt:Date.now()+3100};void 0');
-    await until(`document.querySelector('${stage}[data-state=working] [data-expression=happy]') && document.querySelector('${stage} [data-tool-prop=pencil]')`);
+    await read('fixture.toolName="edit_file";void 0');
+    await until(`document.querySelector('${stage}[data-state=working] [data-tool-prop=pencil]')`);
+    assert.ok(await read(`fixture.iconBeforeTheme===document.querySelector('${stage} svg[data-icon=card]')`), 'tool changes preserve the selected icon');
     const propStyle = `getComputedStyle(document.querySelector('${stage} .assistant-tool-prop'))`;
     await read('document.documentElement.dataset.windowVisible="false";void 0');
     assert.equal(await read(`${propStyle}.animationPlayState`), 'paused', 'props pause in a hidden window');
-    assert.ok(await read(`getComputedStyle(document.querySelector('${stage} [data-expression]')).animationPlayState==='paused'`), 'the character pauses with its props');
     await read('delete document.documentElement.dataset.windowVisible;document.documentElement.dataset.motionPreference="on";void 0');
     assert.equal(await read(`${propStyle}.animationName`), 'none', 'the tool remains legible without motion');
-    assert.ok(await read(`getComputedStyle(document.querySelector('${stage} [data-expression]')).animationName==='none'`), 'reduced motion retains a static character pose');
-    await until(`!document.querySelector('${stage} [data-expression]') && document.querySelector('${stage}[data-state=working] [data-tool-prop=pencil]')`);
     await read('delete document.documentElement.dataset.motionPreference;void 0');
     await read('fixture.activity="waiting";void 0');
     await stageCue('waiting');
     assert.equal(await read(`!!document.querySelector('${stage} .assistant-tool-prop')`), false, 'waiting does not pretend to execute a tool');
-    assert.equal(await read(`!!document.querySelector('${stage} [data-expression]')`), false, 'waiting clears the transient expression');
-    await read('delete fixture.activity;delete fixture.expression;delete fixture.toolName;fixture.theme("dark");void 0');
+    await read('delete fixture.activity;delete fixture.toolName;fixture.theme("dark");void 0');
     await stageCue('thinking');
     assert.equal(await read('localStorage.cardbush_personal_assistant_avatar_v1===fixture.legacyAvatar'), true, 'all animation regressions ran with the old avatar still saved');
-    console.log('Assistant icons passed: presets, custom uploads, pixel fallback, shared previews, activities, reactions and tool cues.');
+    console.log('Assistant icons passed: presets, custom uploads, pixel fallback, shared previews, activities and tool cues.');
 };

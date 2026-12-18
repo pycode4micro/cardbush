@@ -3265,7 +3265,7 @@ export class InMemoryRuntimeHost {
                   generatedMessages: sourceGenerated, checkpoint: activeContextCheckpoint }),
                 coveredTurnIds: activeContextCheckpoint?.projectionVersion === 'exchange_v1' ? activeContextCheckpoint.coveredTurnIds : undefined,
                 coveredMessageIds: activeContextCheckpoint?.projectionVersion === 'exchange_v1' ? activeContextCheckpoint.coveredMessageIds : undefined,
-              });
+              }, modelMemoryHistory);
               if (prepared) {
                 const measured = contextToolHandoffAdmissionPressure(pressure,
                   await measureMemoryContext(prepared.context.messages, freshResponseChain()));

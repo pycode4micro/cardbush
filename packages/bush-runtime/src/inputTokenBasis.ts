@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { modelRequestSchema, type ModelRequest, type ProviderInputProjection, type SessionUsage } from '@cardbush/bush-protocol';
+import { modelRequestSchema, type ModelMessage, type ModelRequest, type ProviderInputProjection, type SessionUsage } from '@cardbush/bush-protocol';
 
 type InputBasis = NonNullable<SessionUsage['lastRequestInputBasis']>;
 export type InputTokenUsage = Pick<SessionUsage, 'lastRequestInputTokens' | 'lastRequestInputBasis'>;
@@ -92,21 +92,38 @@ export function calibrateInputTokens(usage: InputTokenUsage | undefined, request
     prefixInputTokens, suffixEstimateTokens, suffixScale, safetyTokens };
 }
 
+function runtimeInputMessage(message: ModelMessage) {
+  if (message.role === 'assistant') {
+    const { providerReplay: _replay, ...canonical } = message;
+    return canonical;
+  }
+  if ('images' in message && message.images) {
+    return { ...message, images: message.images.map(image => ({ detail: image.detail })) };
+  }
+  return message;
+}
+
+/** Same character estimate as the runtime fallback. Native image charges
+ * cancel. A provider may omit historical reasoning, so never depend on
+ * removing it for a saving. Measure one message at a time under pressure. */
+export function estimateRuntimeTurnTokens(messages: ModelMessage[]): number {
+  let chars = 2 + Math.max(0, messages.length - 1); // Array brackets and commas.
+  for (const message of messages) {
+    const input = runtimeInputMessage(message);
+    if (input.role === 'assistant') {
+      const { reasoningContent: _reasoning, ...visible } = input;
+      chars += JSON.stringify(visible).length;
+    } else chars += JSON.stringify(input).length;
+  }
+  return Math.ceil(chars / 4);
+}
+
 /** Fallback for adapters without a wire estimator. This is explicitly a
  * Runtime representation, so it cannot calibrate a later native projection.
  */
 export function runtimeInputTokenProjection(candidate: ModelRequest): ProviderInputProjection {
   const request = modelRequestSchema.parse(candidate);
-  const messages = request.messages.map(message => {
-    if (message.role === 'assistant') {
-      const { providerReplay: _replay, ...canonical } = message;
-      return canonical;
-    }
-    if ('images' in message && message.images) {
-      return { ...message, images: message.images.map(image => ({ detail: image.detail })) };
-    }
-    return message;
-  });
+  const messages = request.messages.map(runtimeInputMessage);
   const shape = { model: request.model, messages, tools: request.tools,
     reasoningEffort: request.reasoningEffort, requestCapabilities: request.requestCapabilities };
   const images = request.messages.reduce((total, message) =>

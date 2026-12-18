@@ -199,7 +199,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
       setEventNeedsResponse(result.eventNeedsResponse === true);
       setBusy(result.busy);
       setWorkingTasks(result.workingTasks ?? 0);
-      setAssistantActivity(result.activity ?? (result.busy ? 'thinking' : result.workingTasks ? 'working' : 'idle'), result.expression, result.toolName, result.activeEvent);
+      setAssistantActivity(result.activity ?? (result.busy ? 'thinking' : result.workingTasks ? 'working' : 'idle'), result.toolName, result.activeEvent);
       // Keep a failed reply at its journal position when later background reports arrive.
       // Polling the same failure must also respect a local dismissal.
       if (!result.error) setReplyFailure(undefined);
@@ -246,7 +246,7 @@ export function AssistantView({ active, language, floating, prepare, observeActi
         pending = true;
         try {
           const state = await assistantBackend.activity();
-          if (!disposed) setAssistantActivity(state.activity, state.expression, state.toolName, state.activeEvent);
+          if (!disposed) setAssistantActivity(state.activity, state.toolName, state.activeEvent);
         } catch { if (!disposed) setAssistantActivity('idle'); }
         finally { pending = false; }
       };

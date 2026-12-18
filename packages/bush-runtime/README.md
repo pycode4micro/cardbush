@@ -89,7 +89,11 @@ text payloads may become explicit head/tail excerpts with original-history
 locators; unknown plain text and failure diagnostics stay whole. Skill source
 exchanges, instruction files, image exchanges and existing checkpoints stay intact.
 
-The whole rebuilt request must shrink and meet the existing token headroom and
+At pressure, the runtime estimates the visible original and projected messages
+of each eligible Turn locally, counting the wrappers and receipts. It excludes
+provider replay data and hidden reasoning from the comparison. Ties and larger
+projections keep the original Turn. Only the combined candidate goes through
+the existing provider measurement. The whole rebuilt request must shrink and meet the existing token headroom and
 body limits before applying. Otherwise the ordinary model checkpoint below is
 used, including for unfinished active Turns. An immutable projection reference
 and source digest are saved through `turn_context_summarized`; original messages
@@ -102,12 +106,14 @@ Workspace tools can project a bounded action from decoded dispatch input into
 `ToolExecutionFacts.action`. The UI prefers the supplied purpose and otherwise
 uses the file, patch targets or literal command name. The action describes the
 request; the execution disposition and receipt establish what happened.
-For new handoffs, `recorded_v2` binds eligible execution facts in the source
+For new handoffs, `recorded_v3` binds eligible execution facts in the source
 digest. It may omit a recorded patch body or excerpt long file text and
 successfully exited commands when the entry shrinks. It retains each receipt,
-its identifier and the history locator. Forwarded, rewritten and unresolved
-calls receive no additional shortening. Existing `recorded_v1` projections
-keep their original digest and output, including across restart and fork.
+its identifier and its reason. The first visible record in each Turn carries
+the shared evidence note and history locator, even after checkpoint coverage.
+Forwarded, rewritten and unresolved calls receive no additional shortening.
+Existing `recorded_v1` and `recorded_v2` projections keep their original
+digests and per-exchange headers across restart and fork.
 
 The default `summary_for_user` schema now contains only optional habit/prediction
 fields. Legacy `tool_summary` input is accepted for compatibility, not requested.
@@ -134,11 +140,11 @@ part of a cached prefix even when it needs no additional model request.
 After building the runtime, run `node scripts/live-tool-facts.mjs --run` from
 the repository root to measure a mixed inventory task. Add `--bulk` for large
 patches. These opt-in tests use a configured DeepSeek API and billable requests.
-Each run checks the files in a private temporary directory, explicitly applies
-one handoff and measures identical follow-up inputs with raw, v1 and v2 history.
-The controls never dispatch tools. Compare both the incremental saving over v1
-and the net saving over raw input. Short calls can cost more to represent as
-records. The forced comparison does not change the runtime admission rules.
+Each run checks the files in a private temporary directory and reports whether
+the local Turn filter selected the history. It explicitly applies one handoff
+to measure identical follow-up inputs with raw, v2 and v3 history. The controls
+never dispatch tools. Compare the incremental saving over v2 and the net saving
+over raw input. The forced comparison leaves runtime admission rules unchanged.
 
 `checkpoint_context` is always present in the stable Tool schema and Runtime
 never narrows the Tool list for a compaction round. The model must not invoke it

@@ -1,4 +1,4 @@
-import { assistantExpressionSchema, normalizeIndividuation, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type ToolCall } from '@cardbush/bush-protocol';
+import { normalizeIndividuation, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type ToolCall } from '@cardbush/bush-protocol';
 import type { IndividuationMemory } from './individuationMemory.js';
 import { recallIndividuation, changedIndividuation, checkpointMemoryReferences } from './individuationContext.js';
 import { memoryWriteRejection } from './individuationTools.js';
@@ -16,11 +16,7 @@ export class AssistantMemory {
     } } });
   }
   definitions() {
-    return this.registry.definitions().filter(tool => names.has(tool.name)).map(tool => tool.name !== 'summary_for_user' ? tool : {
-      ...tool, inputSchema: { ...tool.inputSchema, properties: { ...(tool.inputSchema.properties as Record<string, unknown>),
-        expression: { type: 'string', enum: assistantExpressionSchema.options, description: 'Optional visual expression of the Assistant for the upcoming reply.' },
-      } },
-    });
+    return this.registry.definitions().filter(tool => names.has(tool.name));
   }
   private async optional(work: () => Promise<ModelMessage | undefined>, signal: AbortSignal) {
     try { return await work(); }
@@ -42,13 +38,6 @@ export class AssistantMemory {
     // Completion notifications are not user evidence. Empty final-display receipts
     // remain available, but background work cannot create or correct preferences.
     const args = JSON.parse(call.argumentsText);
-    // Presentation belongs to the personal Assistant, not the shared memory tool.
-    const expression = call.name === 'summary_for_user' && args?.expression !== undefined
-      ? assistantExpressionSchema.parse(args.expression) : undefined;
-    if (expression) {
-      delete args.expression;
-      call = { ...call, argumentsText: JSON.stringify(args) };
-    }
     const rejection = memoryWriteRejection(user);
     if (rejection && (call.name === 'revise_memory' || call.name === 'summary_for_user' && (args?.habit || args?.prediction))) return rejection;
     const outcome = await this.coordinator.execute(call,
@@ -58,8 +47,6 @@ export class AssistantMemory {
       { request, contextMessages: user === undefined ? [] : [{ role: 'user', content: user }], memoryUserInput: user, signal });
     signal.throwIfAborted();
     if (outcome.kind !== 'returned') throw Object.assign(Error(outcome.error.message), { code: outcome.error.code });
-    const result = outcome.result;
-    return expression && result && typeof result === 'object' && 'status' in result && result.status === 'ok'
-      ? { ...result, expression } : result;
+    return outcome.result;
   }
 }

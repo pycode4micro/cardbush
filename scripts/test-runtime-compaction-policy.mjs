@@ -85,8 +85,12 @@ for (const mode of ['cli', 'service', 'desktop']) {
       }
       assert.equal(requests.length, 2, 'one ordinary model request per turn; no summary requests');
       for (const request of requests) {
-        const records = request.messages.filter(message => message.content?.startsWith('<recorded_tool_exchange>'))
-          .flatMap(message => JSON.parse(message.content.split('\n')[1]).entries);
+        const blocks = request.messages.filter(message => message.content?.startsWith('<recorded_tool_exchange>'))
+          .map(message => JSON.parse(message.content.split('\n')[1]));
+        assert.equal(blocks.length, 2);
+        assert.ok(blocks.every(block => block.note && block.history));
+        assert.equal(new Set(blocks.map(block => block.history)).size, 2, 'each turn has its own history locator');
+        const records = blocks.flatMap(block => block.entries);
         assert.equal(records.length, 2);
         records.forEach((record, index) => {
           assert.equal(record.tool, 'read_file'); assert.equal(record.reason, `Inspect report ${index}`);
@@ -97,7 +101,7 @@ for (const mode of ['cli', 'service', 'desktop']) {
       }
       const saved = new SessionStore({ persistence: { load: () => persistence.load(sessionId), append() { throw Error('Read only'); } } }).snapshot(sessionId);
       assert.deepEqual(saved.turns.slice(0, 2).map(turn => turn.messages), original, 'original receipts remain intact');
-      assert.ok(saved.turns.slice(0, 2).every(turn => turn.contextToolHandoff?.projectionVersion === 'recorded_v1'));
+      assert.ok(saved.turns.slice(0, 2).every(turn => turn.contextToolHandoff?.projectionVersion === 'recorded_v3'));
     } finally {
       await runtime?.close(); persistence.close(); server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));

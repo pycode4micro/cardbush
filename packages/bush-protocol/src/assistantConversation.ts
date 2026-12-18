@@ -18,9 +18,6 @@ export interface AssistantManagementSnapshot {
 export const ASSISTANT_CONVERSATION_COMMAND = 'runtime.assistant_conversation' as const;
 export const PERSONAL_ASSISTANT_SESSION = 'personal-assistant' as const;
 export type AssistantWorkActivity = 'idle' | 'thinking' | 'working' | 'waiting' | 'retrying' | 'error';
-export const assistantExpressionSchema = z.enum(['happy', 'curious', 'caring', 'surprised']);
-export type AssistantExpression = z.infer<typeof assistantExpressionSchema>;
-export interface AssistantReplyExpression { mood: AssistantExpression; replyId: string; expiresAt: number }
 export interface AssistantEventExecution {
   eventId: string;
   turnId: string;
@@ -29,7 +26,6 @@ export interface AssistantEventExecution {
 }
 export interface AssistantActivitySnapshot {
   activity: AssistantWorkActivity;
-  expression?: AssistantReplyExpression;
   toolName?: string;
   activeEvent?: AssistantEventExecution;
 }

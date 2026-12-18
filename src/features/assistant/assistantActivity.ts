@@ -1,35 +1,24 @@
 import { useSyncExternalStore } from 'react';
-import { PERSONAL_ASSISTANT_SESSION, type AssistantWorkActivity, type AssistantReplyExpression, type AssistantEventExecution } from '@cardbush/bush-protocol';
+import { PERSONAL_ASSISTANT_SESSION, type AssistantWorkActivity, type AssistantEventExecution } from '@cardbush/bush-protocol';
 import { applicationVoiceSession } from '../voice/VoiceConversation';
 import type { VoiceState } from '../voice/voiceSession';
 import type { AssistantCallPhase } from '../../../electron/assistantSurface';
 
 export type AssistantActivity = AssistantWorkActivity | AssistantCallPhase;
 let work: AssistantWorkActivity = 'idle';
-let expression: AssistantReplyExpression | undefined;
 let activeTool: string | undefined;
 let activeEvent: AssistantEventExecution | undefined;
-let expiry: ReturnType<typeof setTimeout> | undefined;
 let capsuleCall: AssistantCallPhase | null = null;
 let stopCapsuleCall: (() => void) | undefined;
 const listeners = new Set<() => void>();
-export function setAssistantActivity(next: AssistantWorkActivity, cue?: AssistantReplyExpression, toolName?: string, event?: AssistantEventExecution) {
-  if (cue && cue.expiresAt <= Date.now()) cue = undefined;
+export function setAssistantActivity(next: AssistantWorkActivity, toolName?: string, event?: AssistantEventExecution) {
   const eventChanged = event?.eventId !== activeEvent?.eventId || event?.turnId !== activeEvent?.turnId ||
     event?.title !== activeEvent?.title || event?.status !== activeEvent?.status;
-  if (!eventChanged && work === next && cue?.replyId === expression?.replyId && toolName === activeTool) return;
+  if (!eventChanged && work === next && toolName === activeTool) return;
   work = next;
   activeTool = toolName;
   if (eventChanged) activeEvent = event;
-  if (cue?.replyId !== expression?.replyId) {
-    clearTimeout(expiry);
-    expression = cue;
-    if (cue) expiry = setTimeout(() => setAssistantActivity(work, undefined, activeTool, activeEvent), cue.expiresAt - Date.now());
-  }
   for (const notify of listeners) notify();
-}
-export function useAssistantExpression() {
-  return useSyncExternalStore(subscribe, () => expression);
 }
 export function useAssistantTool() {
   return useSyncExternalStore(subscribe, () => activeTool);

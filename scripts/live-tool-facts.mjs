@@ -11,6 +11,8 @@ import { normalizeToolDisplay } from '@cardbush/bush-protocol';
 import { ModelProviderRegistry } from '@cardbush/bush-provider-openai';
 import { CacheChainTracker, InMemoryRuntimeHost, SessionStore, ToolRegistry } from '@cardbush/bush-runtime';
 import { findRecordedToolHandoff, recordedToolHandoffMessages } from '../packages/bush-runtime/dist/recordedToolHandoff.js';
+import { RuntimeSessionCoordinator } from '../packages/bush-runtime/dist/runtimeSessionCoordinator.js';
+import { projectMemoryHistory } from '../packages/bush-runtime/dist/memoryHistoryProjection.js';
 
 assert(process.argv.includes('--run'), 'Pass --run to use the configured DeepSeek API.');
 const path = process.env.BUSH_LIVE_MODEL_CONFIG_PATH || join(process.env.APPDATA, 'cardbush/product-host/config/models.json');
@@ -109,13 +111,20 @@ async function measure(stage, row, messages) {
 }
 async function compare(turn) {
   const handoff = findRecordedToolHandoff(turn);
-  assert.equal(handoff.projectionVersion, 'recorded_v2');
+  assert.equal(handoff.projectionVersion, 'recorded_v3');
   const project = version => exchanges(recordedToolHandoffMessages(turn, findRecordedToolHandoff(turn, version),
     turn.messages.map(item => item.message)));
-  const v1 = project('recorded_v1'), v2 = project('recorded_v2');
+  const v1 = project('recorded_v1'), v2 = project('recorded_v2'), v3 = project('recorded_v3');
   const evidence = rows => entries(rows).map(({ arguments: args, execution, ...entry }) => entry);
   assert.deepEqual(evidence(v1), evidence(v2));
   assert(entries(v2).some(entry => entry.execution?.action));
+  assert.deepEqual(entries(v3), entries(v2));
+  assert.equal(v3.filter(m => JSON.parse(m.content.split('\n')[1]).note).length, 1);
+  const candidate = new RuntimeSessionCoordinator({ store: sessions }).prepareToolHandoffContext(
+    { sessionId, prefix: [], current: [] }, messages => projectMemoryHistory(messages, { habits: false, predictions: false }));
+  const selected = candidate?.summaries.find(summary => summary.turnId === turn.turnId);
+  log('turn filter', selected ? 'selected' : 'kept raw', 'records', v3.length);
+  if (selected) assert.deepEqual(selected.toolHandoff, handoff);
   // Exercise the ordinary committed handoff boundary explicitly, independent
   // of model window size. This is the only expected prefix change.
   sessions.summarizeTurns({ sessionId, expectedRevision: sessions.snapshot(sessionId).revision,
@@ -137,9 +146,10 @@ async function compare(turn) {
   assert(expected.length > 0);
   for (const row of calls.filter(r => r.phase === 'checkpoint' || r.phase === 'follow')) {
     const request = row.request;
-    assert.deepEqual(exchanges(request.messages), v2);
+    assert.deepEqual(exchanges(request.messages), v3);
     let i = 0;
-    const messages = request.messages.map(m => m.content?.startsWith('<recorded_tool_exchange>') ? v1[i++] : m);
+    const messages = request.messages.map(m => m.content?.startsWith('<recorded_tool_exchange>') ? v2[i++] : m);
+    assert.equal(i, v2.length);
     const index = boundary(request.messages);
     assert(index > 0);
     const rawMessages = [...original.slice(0, end), ...request.messages.slice(index)];
@@ -149,9 +159,9 @@ async function compare(turn) {
     assert.deepEqual(entries(request.messages).map(e => e.call_id), expected);
     const uncompressed = await measure('raw', row, rawMessages);
     const before = await measure('baseline', row, messages), after = row.usage.inputTokens;
-    pairs.push({ phase: row.phase, uncompressed, before, after, saved: before - after, net: uncompressed - after });
+    pairs.push({ phase: row.phase, uncompressed, v2: before, v3: after, saved: before - after, net: uncompressed - after });
   }
-  return pairs;
+  return { pairs, selected: Boolean(selected), records: v3.length };
 }
 
 try {
@@ -164,7 +174,7 @@ try {
   for (const [name, expected] of files) assert.deepEqual(JSON.parse(await readFile(join(work, name), 'utf8')), expected, name);
   log('verified', files.size, 'files', titles, '/', actions.length, 'titles');
   await run('append', appendQuestion);
-  const pairs = await compare(turn);
+  const { pairs, selected, records } = await compare(turn);
   for (const row of calls) {
     assert(row.usage?.inputTokens && row.wire);
     if (row.phase !== 'task') assert.deepEqual(row.actions, []);
@@ -174,10 +184,10 @@ try {
     }
   }
   assert(pairs.every(p => p.saved > 0));
-  if (bulk) assert(pairs.every(p => p.net > 0));
+  if (bulk) assert(selected && pairs.every(p => p.net > 0));
   const taskCalls = calls.filter(row => row.phase === 'task');
   const total = key => taskCalls.reduce((sum, row) => sum + (row.usage[key] ?? 0), 0);
-  log('PASS', JSON.stringify({ model: model.model, pairs, taskRequests: taskCalls.length, tools: actions.length, titles,
+  log('PASS', JSON.stringify({ model: model.model, selected, records, pairs, taskRequests: taskCalls.length, tools: actions.length, titles,
     input: total('inputTokens'), cached: total('cachedInputTokens'), output: total('outputTokens'),
     boundary: calls.filter(r => r.wire.frozenPrefixBreak).map(r => r.phase) }));
 } finally {

@@ -203,7 +203,12 @@ test('no-progress handoff is not persisted and falls back to ordinary bounded co
 });
 
 for (const method of ['recorded', 'prepared']) test(`${method} handoff cannot appear effective just because rewriting discards token calibration`, async t => {
-  const store = new SessionStore(), original = seed(store), registry = new ToolRegistry();
+  const messages = facts();
+  // Give the recorded candidate a real local saving so it reaches the
+  // calibration gate. Opaque plain output stays whole and fails the turn filter.
+  if (method === 'recorded') messages[2] = receipt('download', JSON.stringify({ status: 'verified',
+    asset: 'A-17', routine_log: messages[2].content }));
+  const store = new SessionStore(), original = seed(store, turn('old', messages)), registry = new ToolRegistry();
   registry.register({ definition: { name: 'fixture_probe', description: 'Inspect existing work.', inputSchema: { type: 'object' } },
     manifest: { effect_kind: 'observation', operation: 'fixture', risk: 'low', owner: 'fixture', dispatch_scope: 'turn', mutating: false },
     decodeInput: x => x, execute: () => ({ status: 'verified', job: 'R-22' }) });

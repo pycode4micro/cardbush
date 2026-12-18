@@ -6,6 +6,7 @@ import { join, dirname, resolve } from 'node:path';
 import { InMemoryRuntimeHost, SessionStore, ToolRegistry, assembleContext, assembleContextProjection,
   FileSessionEventPersistence, InMemoryRuntimeCheckpointStore, InMemoryRuntimeEventLog } from '../dist/index.js';
 import { findRecordedToolHandoff, validateToolHandoff } from '../dist/recordedToolHandoff.js';
+import { RuntimeSessionCoordinator } from '../dist/runtimeSessionCoordinator.js';
 import { patchAction } from '../dist/workspaceToolAction.js';
 import { parseWorkspacePatch } from '@cardbush/bush-protocol';
 import { validateConversation } from '../dist/sessionStore.js';
@@ -39,8 +40,9 @@ function projected(messages = facts()) {
   const store = new SessionStore(), value = seed(store, turn('old', messages)); apply(store, value);
   return assembleContext({ session: store.snapshot(sessionId) }).messages;
 }
-const entries = messages => messages.filter(m => m.content.startsWith('<recorded_tool_exchange>'))
-  .flatMap(m => JSON.parse(m.content.split('\n')[1]).entries);
+const blocks = messages => messages.filter(m => m.content.startsWith('<recorded_tool_exchange>'))
+  .map(m => JSON.parse(m.content.split('\n')[1]));
+const entries = messages => blocks(messages).flatMap(block => block.entries);
 
 test('a turn-local title reminder is not task evidence and leaves adjacent tool receipts and other guidance intact', () => {
   const messages = facts();
@@ -124,7 +126,7 @@ test('workspace dispatch facts shorten only a new handoff; replay keeps the orig
   assert.equal(entry.execution.effects, 'recorded');
   assert.equal(entry.receipt.files[0].sha256, 'original-hash');
   const reboot = new SessionStore({ persistence }), restored = reboot.snapshot(sessionId);
-  assert.equal(restored.turns[0].contextToolHandoff.projectionVersion, 'recorded_v2');
+  assert.equal(restored.turns[0].contextToolHandoff.projectionVersion, 'recorded_v3');
   assert.deepEqual(entries(assembleContext({ session: restored }).messages)[0], entry);
   assert.deepEqual(entries(seen[4].messages)[0], entry);
   reboot.ensureSession('forked');
@@ -145,7 +147,7 @@ test('parallel receipts bind by ID; v1, unknown tools, nested arguments and unve
     ...call('b', 'terminal_exec', args).toolCalls, ...call('c', 'call_tool', plugin).toolCalls] };
   const value = turn('old', [user('Inspect'), group, receipt('c', { ok: true, execution }),
     receipt('b', { state: 'running' }), receipt('a', { state: 'exited', exitCode: 0 }), assistant(final)]);
-  const previous = findRecordedToolHandoff(value);
+  const previous = findRecordedToolHandoff(value, 'recorded_v1');
   assert.equal(previous.projectionVersion, 'recorded_v1');
   const view = handoff => entries(assembleContext({ session: { sessionId, revision: 1, turns: [{ ...value, contextToolHandoff: handoff }] } }).messages);
   const baseline = view(previous);
@@ -164,6 +166,139 @@ test('parallel receipts bind by ID; v1, unknown tools, nested arguments and unve
     value.messages[4].metadata = { toolExecution: { ...execution, ...invalid } };
     assert.deepEqual(view(findRecordedToolHandoff(value)), baseline);
   }
+});
+
+function multiExchange() {
+  const parallel = call('b', 'inspect', { reason: 'Check permissions' });
+  parallel.toolCalls.push(...call('c', 'inspect', { reason: 'Check permissions' }).toolCalls);
+  return [user('Check files'), call('a', 'inspect'), receipt('a', { ok: true }),
+    user('Do not overwrite.'), call('rules', 'read_file', { path: 'AGENTS.md' }), receipt('rules', 'Read only.'),
+    parallel, receipt('c', { status: 'denied' }), receipt('b', { status: 'running' }),
+    call('d', 'inspect'), receipt('d', { status: 'failed', error: 'No access' }), assistant(final)];
+}
+
+test('only the first visible record carries the turn header across coverage, corrections and native pairs', () => {
+  const store = new SessionStore(), old = seed(store, turn('old', multiExchange()));
+  apply(store, old);
+  const session = store.snapshot(sessionId), messages = assembleContext({ session }).messages;
+  const [first, second, third] = blocks(messages);
+  assert.match(first.note, /Runtime-recorded evidence/);
+  assert.equal(first.history, 'conversation-history://turns/old/old');
+  for (const later of [second, third]) assert.deepEqual(Object.keys(later), ['entries']);
+  assert.deepEqual(messages.slice(2, 5), multiExchange().slice(3, 6));
+  assert.deepEqual(entries(messages).map(e => [e.call_id, e.receipt_message_id]), [
+    ['a', 'old-2'], ['b', 'old-8'], ['c', 'old-7'], ['d', 'old-10']]);
+  assert.deepEqual(second.entries.map(e => [e.reason, e.receipt.status]),
+    [['Check permissions', 'running'], ['Check permissions', 'denied']]);
+  const remaining = assembleContext({ session, coveredMessageIds: old.messages.slice(0, 3).map(m => m.messageId) }).messages;
+  validateConversation(remaining);
+  assert.deepEqual(blocks(remaining), [{ history: first.history, note: first.note, ...second }, third]);
+  assert.deepEqual(remaining.at(-1), assistant(final));
+  assert.throws(() => validateToolHandoff(old, { ...findRecordedToolHandoff(old), projectionVersion: 'recorded_v2' }), /unchanged/);
+});
+
+for (const version of ['recorded_v1', 'recorded_v2']) test(`${version} keeps the per-exchange prefix after replay and fork`, t => {
+  const persistence = new FileSessionEventPersistence({ root: temp(t) });
+  const store = new SessionStore({ persistence }), old = seed(store, turn('old', multiExchange()));
+  store.summarizeTurns({ sessionId, expectedRevision: store.snapshot(sessionId).revision,
+    summaries: [{ turnId: old.turnId, toolHandoff: findRecordedToolHandoff(old, version) }] });
+  const original = assembleContext({ session: store.snapshot(sessionId) }).messages;
+  assert.equal(blocks(original).length, 3);
+  assert.ok(blocks(original).every(b => b.note && b.history === 'conversation-history://turns/old/old'));
+  assert.deepEqual(entries(original), entries(projected(multiExchange())));
+  const reboot = new SessionStore({ persistence });
+  reboot.ensureSession('forked');
+  for (const session of [reboot.snapshot(sessionId), reboot.fork(sessionId, 'forked')]) {
+    assert.equal(session.turns[0].contextToolHandoff.projectionVersion, version);
+    assert.deepEqual(assembleContext({ session }).messages, original);
+  }
+});
+
+test('mixed pressure keeps expanding short turns verbatim and admits only savings in one ordinary request', async t => {
+  const store = new SessionStore(), seen = [], measured = [];
+  const short = [user('Inspect'), call('s', 'inspect'), receipt('s', { ok: true }), assistant('OK')];
+  seed(store, turn('short', short));
+  seed(store, turn('large', facts(), 2));
+  seed(store, turn('tiny', [user('Edit'), call('p', 'apply_patch', { patch: 'short patch' }), receipt('p', 'OK'), assistant('Done')], 3));
+  const host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false,
+    provider: { countInputTokens(input) { measured.push(input.messages); return count(input); },
+      async *stream(input) { seen.push(input); yield* done(input); } } });
+  t.after(() => shutdown(host));
+  assert.equal((await host.runSessionTurn(request())).payload.status, 'completed');
+  assert.equal(seen.length, 1);
+  assert.ok(!maintenance(seen[0]));
+  assert.deepEqual(store.snapshot(sessionId).turns.slice(0, 3).map(t => t.contextToolHandoff?.projectionVersion),
+    [undefined, 'recorded_v3', undefined]);
+  assert.deepEqual(seen[0].messages.slice(1, 5), short);
+  assert.deepEqual(entries(seen[0].messages).map(e => e.call_id), ['render']);
+  assert.ok(measured.length && measured.every(ms => ms.some(m => m.toolCallId === 's') &&
+    ms.some(m => m.toolCallId === 'p') && ms.some(m => m.content === request().inputMessages[0].message.content)),
+    'no per-turn provider counts');
+  assert.equal((await host.runSessionTurn(request('after'))).payload.status, 'completed');
+  assert.equal(seen.length, 2);
+  const traces = host.events(sessionId, 'after').filter(e => e.kind === 'cache_chain_observed');
+  assert.ok(traces.length && traces.every(e => e.payload.prefixComparisonAvailable &&
+    !e.payload.frozenPrefixBreak && !e.payload.parametersChanged));
+});
+
+test('hidden reasoning and replay cannot justify an expanding record or a speculative write', () => {
+  const store = new SessionStore();
+  const action = { ...call('s', 'inspect'), reasoningContent: 'x'.repeat(50000), providerReplay: { format: 'opaque', model: 'fixture',
+    messageHash: 'a'.repeat(64), data: { signed: 'x'.repeat(50000) } } };
+  const old = seed(store, turn('short', [user('Read'), action, receipt('s', 'OK'), assistant('Done')]));
+  const coordinator = new RuntimeSessionCoordinator({ store });
+  assert.ok(findRecordedToolHandoff(old));
+  const original = store.snapshot(sessionId);
+  assert.ok(!coordinator.prepareToolHandoffContext({ sessionId, prefix: [], current: [] }));
+  assert.deepEqual(store.snapshot(sessionId), original);
+});
+
+test('previously covered logs do not subsidize short turns and a second pass never rewrites a chosen turn', () => {
+  const store = new SessionStore();
+  const old = seed(store, turn('old', [...facts().slice(0, 3), user('Recheck'), call('s', 'inspect'),
+    receipt('s', 'OK'), assistant('Done')]));
+  seed(store, turn('checkpoint', [user('Keep the latest check'), call('cp', 'checkpoint_context'),
+    receipt('cp', 'Prior job running.'), assistant('Continuing')], 2, {
+    projectionVersion: 'exchange_v1', inputMessageCount: 1, throughMessageId: 'checkpoint-2',
+    exchangeMessageIds: ['checkpoint-1', 'checkpoint-2'], coveredTurnIds: [],
+    coveredMessageIds: old.messages.slice(0, 3).map(m => m.messageId),
+  }));
+  const coordinator = new RuntimeSessionCoordinator({ store }), input = { sessionId, prefix: [], current: [] };
+  assert.equal(coordinator.prepareToolHandoffContext(input), undefined);
+  const many = Array.from({ length: 60 }, (_, i) => [call(`log-${i}`, 'inspect', { reason: 'Read report' }),
+    receipt(`log-${i}`, { status: 'ok', log: 'x'.repeat(4000) })]).flat();
+  seed(store, turn('batch', [user('Check reports'), ...many, assistant('Checked')], 3));
+  const { expectedRevision, summaries, context } = coordinator.prepareToolHandoffContext(input);
+  assert.deepEqual(summaries.map(item => item.turnId), ['batch']);
+  assert.equal(blocks(context.messages).filter(block => block.note).length, 1);
+  assert.equal(entries(context.messages).length, 60);
+  assert.ok(context.messages.some(m => m.toolCallId === 's'));
+  assert.ok(context.messages.every(m => m.toolCallId !== 'render'));
+  store.summarizeTurns({ sessionId, expectedRevision, summaries });
+  assert.equal(coordinator.prepareToolHandoffContext(input), undefined);
+  assert.deepEqual(assembleContext({ session: store.snapshot(sessionId) }).messages, context.messages);
+});
+
+for (const limit of ['token count', 'body headroom']) test(`whole-request ${limit} rejects a locally smaller candidate`, async t => {
+  const store = new SessionStore(); seed(store);
+  let rejected = 0, checkpoints = 0;
+  const host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false,
+    provider: { async countInputTokens(input, options) {
+      if (blocks(input.messages).length) {
+        rejected++;
+        if (limit === 'token count') return { source: 'provider', inputTokens: 30000 };
+        options.onRequestBodyBudget({ bytes: 9000, maxBytes: 10000 });
+      }
+      return count(input);
+    }, async *stream(input) {
+      if (maintenance(input)) yield* compact(input, `checkpoint-${++checkpoints}`); else yield* done(input);
+    } } });
+  t.after(() => shutdown(host));
+  assert.equal((await host.runSessionTurn(request())).payload.status, 'completed');
+  assert.equal(rejected, 1);
+  assert.ok(checkpoints);
+  assert.equal(store.snapshot(sessionId).turns[0].contextToolHandoff, undefined);
+  assert.equal(host.events(sessionId, 'next').find(e => e.kind === 'context_compaction_completed').payload.method, 'checkpoint');
 });
 
 test('default path needs no summary call, preserves original facts, and replays at pressure', async t => {
@@ -411,14 +546,18 @@ test('fork rebases archive references and digest; durable replay and supersessio
 
 test('unstructured oversized output falls back to model compaction without applying an ineffective projection', async t => {
   const store = new SessionStore(); seed(store, turn('old', [user('Inspect'), call('x', 'unknown'), receipt('x', log), assistant(final)]));
-  let maintenanceCalls = 0;
+  let maintenanceCalls = 0, candidateCounts = 0;
   const host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false,
-    provider: { countInputTokens: count, async *stream(input) {
+    provider: { countInputTokens(input) {
+      if (blocks(input.messages).length) candidateCounts++;
+      return count(input);
+    }, async *stream(input) {
       if (maintenance(input)) yield* compact(input, `fallback-${++maintenanceCalls}`); else yield* done(input);
     } } });
   t.after(() => shutdown(host));
   assert.equal((await host.runSessionTurn(request())).payload.status, 'completed');
   assert.ok(maintenanceCalls); assert.equal(store.snapshot(sessionId).turns[0].contextToolHandoff, undefined);
+  assert.equal(candidateCounts, 0, 'never submit an expanding opaque turn for provider measurement');
   assert.equal(host.events(sessionId, 'next').find(e => e.kind === 'context_compaction_completed').payload.method, 'checkpoint');
 });
 

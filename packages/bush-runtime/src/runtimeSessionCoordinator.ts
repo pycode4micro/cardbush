@@ -29,7 +29,8 @@ import {
 import { SessionStore, projectSessionSupersession, validateConversation } from "./sessionStore.js";
 import { isConversationPreference, latestConversationPreference } from "./conversationPreferences.js";
 import { findPreparedToolHandoff } from './preparedToolHandoff.js';
-import { findRecordedToolHandoff } from './recordedToolHandoff.js';
+import { findRecordedToolHandoff, isRecordedToolHandoff, recordedToolHandoffMessages } from './recordedToolHandoff.js';
+import { estimateRuntimeTurnTokens } from './inputTokenBasis.js';
 
 function inputMessageMetadata(metadata: Record<string, unknown>): Record<string, unknown> {
   // Input metadata cannot claim delivery on behalf of runtime-generated context.
@@ -158,19 +159,31 @@ export class RuntimeSessionCoordinator {
   }
 
   prepareToolHandoffContext(input: { sessionId: string; prefix: ModelMessage[]; current: ModelMessage[];
-    coveredTurnIds?: string[]; coveredMessageIds?: string[]; method?: 'recorded_tool_handoff' | 'prepared_tool_handoff' }) {
+    coveredTurnIds?: string[]; coveredMessageIds?: string[]; method?: 'recorded_tool_handoff' | 'prepared_tool_handoff' },
+    modelHistory: (messages: ModelMessage[]) => ModelMessage[] = messages => messages) {
     const session = this.#contextSession(input.sessionId);
-    const visible = new Set(assembleContextProjection({ ...input, session }).turns.map(turn => turn.turnId));
+    const visible = new Map(assembleContextProjection({ ...input, session }).turns.map(turn => [turn.turnId, turn.messages]));
     const omitted = new Set([...session.supersededMessageIds, ...(input.coveredMessageIds ?? [])]);
     const summaries = session.turns.flatMap(turn => {
-      if (!visible.has(turn.turnId) || turn.contextSummary || turn.contextToolHandoff ||
+      const original = visible.get(turn.turnId);
+      if (!original || turn.contextSummary || turn.contextToolHandoff ||
         turn.messages.some(item => omitted.has(item.messageId))) return [];
       const toolHandoff = input.method === 'prepared_tool_handoff' ? findPreparedToolHandoff(turn) : findRecordedToolHandoff(turn);
-      return toolHandoff ? [{ turnId: turn.turnId, toolHandoff }] : [];
+      if (!toolHandoff) return [];
+      if (isRecordedToolHandoff(toolHandoff)) {
+        // Filter at pressure only. Compare the same coverage, visibility and
+        // checkpoint boundaries including all envelopes, receipts and finals.
+        const compact = recordedToolHandoffMessages(turn, toolHandoff, original);
+        if (estimateRuntimeTurnTokens(modelHistory(compact)) >= estimateRuntimeTurnTokens(modelHistory(original))) return [];
+      }
+      return [{ turnId: turn.turnId, toolHandoff }];
     });
     if (!summaries.length) return;
-    const candidate = structuredClone(session);
-    for (const item of summaries) candidate.turns.find(turn => turn.turnId === item.turnId)!.contextToolHandoff = item.toolHandoff;
+    const chosen = new Map(summaries.map(item => [item.turnId, item.toolHandoff]));
+    const candidate = { ...session, turns: session.turns.map(turn => {
+      const contextToolHandoff = chosen.get(turn.turnId);
+      return contextToolHandoff ? { ...turn, contextToolHandoff } : turn;
+    }) };
     return { expectedRevision: session.revision, summaries,
       context: assembleContext({ ...input, session: candidate }) };
   }

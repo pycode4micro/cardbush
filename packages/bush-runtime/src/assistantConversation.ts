@@ -20,7 +20,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { assistantConversationRequestSchema, conversationEntrySchema, isAssistantPageMessage, assistantPageInputSchema, assistantPageTool, PERSONAL_ASSISTANT_SESSION,
   assistantSubagentInput, conversationalTaskInput, conversationalSubagentTools,
-  savedUserMessagePrediction, assistantExpressionSchema, type AssistantExpression, type AssistantReplyExpression, type AssistantActivitySnapshot, type AssistantEventExecution, type ConversationEntry, type AssistantWorkActivity,
+  savedUserMessagePrediction, type AssistantActivitySnapshot, type AssistantEventExecution, type ConversationEntry, type AssistantWorkActivity,
   type AssistantProfile, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type SubagentTask, type ToolDefinition, type TeamRun } from '@cardbush/bush-protocol';
 import { executeBufferedModelRound, type BufferedModelRetryStatus } from './bufferedModelRetry.js';
 import { ConversationJournal } from './conversationJournal.js';
@@ -128,7 +128,6 @@ export class AssistantConversation {
   private paused = false;
   private error: string | RuntimeUiError = '';
   private retry?: BufferedModelRetryStatus;
-  private replyExpression?: AssistantReplyExpression;
   private directTools = new LiveToolPresentation();
   private stopped = false;
   private controller?: AbortController;
@@ -196,15 +195,13 @@ export class AssistantConversation {
     return this.error && !this.paused ? 'error' : 'idle';
   }
   private activitySnapshot(workingTasks: number, eventNeedsResponse: boolean): AssistantActivitySnapshot {
-    const expression = this.replyExpression;
     const event = this.deps.activeEvent?.();
     const activity = this.activity(workingTasks, eventNeedsResponse, Boolean(event));
     const direct = this.directTools.current();
     const toolName = activity === 'working' || activity === 'thinking'
       ? (direct?.running ? direct.name : (workingTasks ? this.deps.childTool?.(PERSONAL_ASSISTANT_SESSION) : undefined) ?? direct?.name) : undefined;
     return { activity, ...(toolName ? { toolName } : {}),
-      ...(event ? { activeEvent: { ...event, status: eventNeedsResponse ? 'waiting_user' : 'running' } } : {}),
-      ...(expression && expression.expiresAt > Date.now() ? { expression } : {}) };
+      ...(event ? { activeEvent: { ...event, status: eventNeedsResponse ? 'waiting_user' : 'running' } } : {}) };
   }
   command(value: unknown) {
     const input = assistantConversationRequestSchema.parse(value);
@@ -283,7 +280,6 @@ export class AssistantConversation {
     }
     if (input.action === 'stop') {
       this.maintenance.cancel();
-      this.replyExpression = undefined;
       this.directTools.clear();
       this.paused = true; this.pending = false; this.retry = undefined; this.controller?.abort();
       if (!this.activeReportId) this.error = new RuntimeUiError('assistantRuntime.stopped', undefined, language);
@@ -424,7 +420,6 @@ export class AssistantConversation {
     this.retryReportId = undefined;
     const controller = this.controller = new AbortController();
     this.directTools = new LiveToolPresentation();
-    this.replyExpression = undefined;
     this.activeTurn = { turnId: configured.parent.turnId,
       webhook: Boolean(configured.parent.metadata.botSourceRef && configured.parent.turnId.startsWith('webhook-')),
       initialIds: new Set(this.journal.read(configured.parent.sessionId).map(entry => entry.id)), entries: [] };
@@ -852,10 +847,8 @@ export class AssistantConversation {
       parent.inputMessages.push(...additions.map(item => ({ messageId: item.id, message: { role: 'user' as const, name: 'background_task_result', visibility: 'internal' as const, content: item.content } })));
       return true;
     };
-    let expression: AssistantExpression | undefined;
     const consumeGuidance = async () => {
       if (!live?.entries.length) return;
-      expression = undefined;
       const count = live.entries.length;
       const consumed = history.read().entryIds;
       const additions = batch.reserve(live.entries.slice(0, count).filter(entry => !consumed.has(entry.id)), references);
@@ -1006,14 +999,11 @@ export class AssistantConversation {
           const reply = spoken ? { content: text } : assistantReplyReference(
             conversationEntrySchema.shape.content.safeParse(linked).success ? linked : text, evidence);
           publish({ id: replyId, role: 'assistant', ...reply, createdAt: new Date().toISOString(), source: spoken ? 'voice' : 'text', visibility: 'conversation', ...(spoken ? { voiceMode: 'chained' as const } : {}) });
-          this.replyExpression = expression ? { mood: expression, replyId, expiresAt: Date.now() + 6000 } : undefined;
         }
         if (reportId) history.settleReport(reportId, 'closed');
         else history.append([], [], [], []);
         return closing ? { reason: limit } : undefined;
       }
-      // A new tool round supersedes an earlier final-display signal.
-      expression = undefined;
       let memoryQueue: Promise<unknown> = Promise.resolve();
       let delegationQueue: Promise<unknown> = Promise.resolve();
       let managementQueue: Promise<unknown> = Promise.resolve();
@@ -1085,8 +1075,6 @@ export class AssistantConversation {
               request, authored?.content, round, ordinal, signal)));
             memoryQueue = execution.catch(() => undefined);
             output = await execution;
-            if (call.name === 'summary_for_user' && output && typeof output === 'object' && 'expression' in output)
-              expression = assistantExpressionSchema.parse(output.expression);
           } else if (nativeTools.some(tool => tool.name === call.name)) {
             // Preserve registration-before-assembly order within one model batch.
             // Dispatch receipts are immediate; the child work remains independent.
@@ -1244,7 +1232,6 @@ export class AssistantConversation {
       this.modelFailures.reset();
       this.cacheChain = undefined;
       this.monitor.reset();
-      this.replyExpression = undefined;
       this.directTools.clear();
       this.activeTurn = undefined;
       this.completionTurn = undefined;

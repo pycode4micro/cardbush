@@ -520,7 +520,7 @@ test(`assistant ${native ? 'native' : 'conversational'} summary at ${summaryInde
         memoryCalls.push({ name: call.name, ordinal });
         if (call.name === 'check_habit') { checked.resolve(); await releaseMemory.promise; }
         events.push(call.name);
-        return { status: 'ok', ...(call.name === 'summary_for_user' ? { expression: 'happy' } : {}) };
+        return { status: 'ok', ...(call.name === 'summary_for_user' ? { final_response: true } : {}) };
       } },
     provider: { async *stream(request) {
       requests.push(request);
@@ -544,7 +544,7 @@ test(`assistant ${native ? 'native' : 'conversational'} summary at ${summaryInde
   assert.deepEqual(receipts.map(message => message.toolCallId), calls.map(call => call.id), 'retain model tool-call order in history');
   assert.equal(JSON.parse(receipts.find(message => message.toolCallId === 'probe').content).status, summaryIndex === 2 ? 'failed' : 'completed');
   assert.deepEqual(memoryCalls, ['check_habit', 'revise_memory', 'summary_for_user'].map(name => ({ name, ordinal: calls.findIndex(call => call.name === name) })));
-  assert.equal(state.expression.mood, 'happy');
+  assert.equal(JSON.parse(receipts.find(message => message.toolCallId === 'summary').content).final_response, true);
   assert.deepEqual(state.entries.filter(item => item.role === 'assistant').map(item => item.content), ['Final reply.']);
 });
 
