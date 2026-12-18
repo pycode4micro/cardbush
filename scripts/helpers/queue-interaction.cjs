@@ -56,6 +56,25 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await clickMenuTrigger(selector);
     await until("!!document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock]')", 'queue overflow opens in the top layer');
   };
+  const checkMenu = async (actions, locked) => {
+    const layout = await run(`(() => {
+      const menu = document.querySelector('.queue-actions-popover:popover-open');
+      const trigger = document.querySelector('.queue-actions-trigger[aria-expanded=true]');
+      const bounds = menu.getBoundingClientRect(), anchor = trigger.getBoundingClientRect();
+      const rows = [...menu.querySelectorAll('button')];
+      const label = row => row.querySelector('.queue-menu-label');
+      return {
+        actions: rows.map(row => row.dataset.queueAction),
+        compact: bounds.width <= 164 && bounds.height <= 18 + 29 * rows.length,
+        aligned: Math.abs(anchor.right - bounds.right) <= 1 && (bounds.top >= anchor.bottom || bounds.bottom <= anchor.top),
+        icons: rows.every(row => row.firstElementChild.matches('svg[aria-hidden=true]') && row.firstElementChild.clientWidth > 0),
+        labels: rows.every(row => label(row).scrollWidth <= label(row).clientWidth &&
+          label(row).getBoundingClientRect().left === label(rows[0]).getBoundingClientRect().left),
+        checked: !!menu.querySelector('[data-queue-action=lock] .queue-menu-check')
+      };
+    })()`);
+    assert.deepEqual(layout, { actions, compact: true, aligned: true, icons: true, labels: true, checked: locked });
+  };
   const deleteItem = id => clickMenuTrigger('[data-queue-item-id="' + id + '"] .runtime-queue-actions button:nth-child(2)');
   const undoKey = (modifiers = {}) => run(`!document.querySelector('[data-composer-input]').dispatchEvent(
     new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true, ...${JSON.stringify(modifiers)} }))`);
@@ -73,6 +92,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.deepEqual(await run('queueFixture.map(item => item.id)'), ['q1', 'q2', 'q3']);
   assert.equal(await undoKey(), false, 'no deletion pending leaves native undo untouched');
   await openMenu('.runtime-queue-actions .queue-actions-trigger');
+  await checkMenu(['lock', 'edit', 'up', 'down'], false);
   assert.equal(await run("document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock]').getAttribute('aria-checked')"), 'false');
   await clickMenuTrigger('.runtime-queue-actions .queue-actions-trigger');
   await until("!document.querySelector('.queue-actions-popover:popover-open')", 'clicking more again closes the menu');
@@ -86,7 +106,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await run("[...document.querySelectorAll('.runtime-queue-actions')].every(node => node.querySelectorAll(':scope > button').length === 3)"), true, 'expanded rows only expose send, delete and more');
   await openMenu('[data-queue-item-id=q1] .queue-actions-trigger');
   assert.equal(await run("document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock]').getAttribute('aria-checked')"), 'true', 'every overflow reflects the shared queue lock');
-  assert.equal(await run("document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock] svg') !== null"), true, 'locked entry has a checkmark');
+  await checkMenu(['lock', 'edit', 'up', 'down'], true);
   await pause(200);
   fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
   fs.writeFileSync(path.join(root, 'tmp', 'composer-queue-locked.png'), (await window.webContents.capturePage()).toPNG());
@@ -253,6 +273,22 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run(`updateChat({ activeConversationId: 'idle-locked-session', sending: false, activeTurnId: '', draft: '', queueLocked: true });
     setQueueFixture([{ id: 'locked-idle', text: '锁定后保留的原文', createdAt: '2026-09-29T00:00:00Z' }]);`);
   await until("!!document.querySelector('[data-composer-input]') && !!document.querySelector('.composer-runtime-rail[data-queue-locked=true] .queue-actions-trigger')", 'idle locked queue');
+  await openMenu('[data-queue-item-id=locked-idle] .queue-actions-trigger');
+  await checkMenu(['lock', 'edit'], true);
+  await run(`document.querySelector('.queue-actions-popover:popover-open').style.setProperty('--ui-font-scale', '1.75');
+    updateChat({ language: 'en' });`);
+  await until(`(() => {
+    const menu = document.querySelector('.queue-actions-popover:popover-open');
+    const anchor = document.querySelector('.queue-actions-trigger[aria-expanded=true]');
+    if (!menu || !anchor || menu.querySelector('[data-queue-action=edit]').textContent !== 'Edit') return false;
+    const rect = menu.getBoundingClientRect();
+    return Math.abs(rect.right - anchor.getBoundingClientRect().right) <= 1 && rect.bottom <= innerHeight
+      && menu.scrollWidth <= menu.clientWidth && [...menu.querySelectorAll('button')].every(row => row.scrollHeight <= row.clientHeight);
+  })()`, 'an open menu adapts to enlarged English labels without clipping');
+  await run(`document.querySelector('.queue-actions-popover:popover-open').style.removeProperty('--ui-font-scale');
+    window.dispatchEvent(new Event('resize'));`);
+  await until("!document.querySelector('.queue-actions-popover:popover-open, .queue-actions-trigger[aria-expanded=true]')", 'resize dismisses the queue menu');
+  await run("updateChat({ language: 'zh' })");
   await deleteItem('locked-idle');
   await until("!document.querySelector('.runtime-queue-item')", 'last queued message removed');
   for (const type of ['keyDown', 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: 'Z', modifiers: ['control'] });
@@ -267,6 +303,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run(`updateChat({ interactionContent: h('div', { 'data-queue-confirmation': true }, '请确认接下来如何处理') });`);
   await until("!!document.querySelector('[data-queue-confirmation]') && !!document.querySelector('.interaction-queue-lock .queue-actions-trigger')", 'confirmation keeps the emergency lock accessible');
   await openMenu('.interaction-queue-lock .queue-actions-trigger');
+  await checkMenu(['lock'], true);
   await run("document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock]').dispatchEvent(new KeyboardEvent('keydown', { key: 'L', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))");
   await until('chatProps.queueLocked === false', 'lock shortcut works while a confirmation replaces the composer');
   await run('updateChat({ interactionContent: null })');

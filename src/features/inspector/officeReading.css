@@ -1,0 +1,53 @@
+/* Shared by the full viewer and compatibility reader. Never tint slide artwork. */
+@media screen {
+  html:root, :root body, #office-preview-root, :root .office-preview-shell, :root .office-preview-surface,
+  #office-render-surface :is(.pptx-viewer-shell, .ppt-binary-shell, .excel-wrapper) {
+    --file-viewer-render-surface-background: var(--reader-surround);
+    background: var(--reader-surround);
+    scrollbar-color: var(--reader-rule) transparent;
+  }
+  :root :is(.office-preview-toolbar, .office-reader-toolbar, .sheet-navigation),
+  #office-render-surface .excel-wrapper .toolbar {
+    background: var(--reader-bar);
+    color: var(--reader-ink);
+    border-color: var(--reader-rule);
+  }
+  :root .office-chrome {
+    color: var(--reader-ink);
+    background: var(--reader-bar);
+  }
+  :root :is(.office-preview-readonly, .readonly-badge, .office-preview-zoom, .zoom-controls, .pptx-slideshow-button),
+  #office-render-surface .excel-wrapper .loading-card {
+    background: var(--reader-subtle);
+    color: var(--reader-ink);
+    border-color: var(--reader-rule);
+  }
+  #office-render-surface .excel-wrapper .loading-copy :is(strong, p) { color: var(--reader-ink); }
+  :root :is(.office-preview-progress, .office-preview-boot, .office-status, .slide-counter, .office-loading, .document-header p),
+  #office-render-surface .excel-wrapper :is(.summary, .sheet-loading-summary) { color: var(--reader-muted); }
+  :root :is(.office-preview-toolbar, .office-reader-toolbar, .sheet-navigation) button,
+  #office-render-surface .excel-wrapper .sheet-tab { color: var(--reader-ink); }
+  :root :is(.office-preview-toolbar, .office-reader-toolbar, .sheet-navigation) button:is(:hover, .active, [aria-pressed="true"]):not(:disabled),
+  #office-render-surface .excel-wrapper .sheet-tab:is(:hover, .active) {
+    color: var(--reader-active);
+    background: var(--reader-subtle);
+    border-color: var(--reader-rule);
+  }
+  #office-render-surface .excel-wrapper :is(.table-wrapper, .table-host, .loading),
+  :root[data-app="word"] main, :root .docx-container .docx-wrapper,
+  :root[data-app="excel"] .workbook {
+    isolation: isolate;
+    background: var(--reader-paper) !important;
+  }
+  /* The canvas and the positioned text layer must be recolored together.
+     Excel's charts, pictures and lightbox are siblings of the table target. */
+  #office-render-surface .excel-wrapper .e-virt-table-container,
+  :root :is(section.docx, .word-document, .legacy-section, .legacy-binary, .worksheet) {
+    filter: var(--reader-filter, none);
+    mix-blend-mode: var(--reader-blend, normal);
+  }
+  #office-render-surface .excel-wrapper .e-virt-table-container { background: white; }
+  :root :is(section.docx, .word-document, .worksheet) img {
+    filter: var(--reader-image-filter, none);
+  }
+}

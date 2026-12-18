@@ -61,6 +61,8 @@ const source = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { useInspectorTabs } from '${local('src/hooks/useInspectorTabs.ts')}';
+import { inspectorResourceTab, unusedInspectorStart } from '${local('src/features/inspector/inspectorTargets.ts')}';
+import { newBrowserTab } from '${local('src/features/browser/browserStartPage.ts')}';
 import { workSummaryInspectorTab } from '${local('src/features/inspector/inspectorTabs.ts')}';
 import { InspectorTabPages } from '${local('src/features/inspector/InspectorTabPages.tsx')}';
 import { InspectorActions } from '${local('src/features/inspector/InspectorActions.tsx')}';
@@ -116,9 +118,13 @@ function Harness() {
   const openReview=(initialFilePath='')=>tabs.openTab({id:'review:a',kind:'review',conversationId:'a',title:'审查',initialFilePath,selectionRequestId:crypto.randomUUID()});
   const openShadow=()=>tabs.openTab({id:'shadow:a',kind:'shadow',title:'Shadow',context:{windowId:'shadow:a',sessionId:'a',sourceTurnId:'',title:'源会话',language:'zh',theme:'dark',accentColor:'#6699ff',themeVariables:{},modelConfig:{id:'fixture'},reasoningLevel:'medium',projectDir:'',initialMode:'readonly'}});
   const openResource=(id,target)=>tabs.openTab({id,kind:'resource',detail:{target,title:id}});
+  const openDefault=()=>tabs.openTab({...inspectorResourceTab(newBrowserTab(language),'shared'),defaultStart:true});
+  const openFile=()=>tabs.openResource(inspectorResourceTab({target:'C:/from-chat.md'},'shared'),'shared',unusedInspectorStart(tabs.tabs,nav));
   window.navigation={...tabs,openHistory,openReview,openShadow,openResource,setLayout,setLanguage,setSession,refreshReports:()=>setReports(current=>structuredClone(current))};
   return <div className="app theme-dark" style={{display:'flex',height:'100vh'}}>
-    <main id="conversation-scroll" style={{flex:1,overflow:'auto',height:'100%'}}><button id="outside">会话区</button><div style={{height:2400}}>当前会话：{currentSession}</div></main>
+    <main id="conversation-scroll" style={{flex:1,overflow:'auto',height:'100%'}}><button id="outside">会话区</button>
+      <button id="empty-pane" onClick={openDefault}>Open pane</button><button id="chat-file" onClick={openFile}>from-chat.md</button>
+      <div style={{height:2400}}>当前会话：{currentSession}</div></main>
     <aside id="right-inspector" className="right-inspector" style={{width:520,flex:'0 0 520px','--side-panel-width':'520px'}}>
       <div className="right-inspector-viewport"><div className="right-inspector-content">
       <header className="right-inspector-toolbar with-tabs">

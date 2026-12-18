@@ -18,6 +18,8 @@ export function useInspectorTabs(workspaceId = 'shared', page?: string) {
   }, [workspace]);
   const openTab = useCallback((tab: InspectorTab, owner = workspace.workspaceId, activate = true) =>
     dispatchOwned({ type: 'tabs', workspaceId: owner, action: { type: 'open', tab, activate } }), [workspace, dispatchOwned]);
+  const openResource = useCallback((tab: InspectorResourceTab, owner: string, reuseStartId?: string) =>
+    dispatchOwned({ type: 'tabs', workspaceId: owner, action: { type: 'open', tab }, reuseStartId }), [dispatchOwned]);
   const navigateStartPage = useCallback((tabId: string, pages: (InspectorResourceTab | InspectorHistoryTab)[]) =>
     dispatchOwned({ type: 'navigate-start', workspaceId: workspace.workspaceId, tabId, pages }), [workspace, dispatchOwned]);
   const stepStartHistory = useCallback((tabId: string, step: 'back' | 'forward' | 'discard-forward') =>
@@ -36,6 +38,6 @@ export function useInspectorTabs(workspaceId = 'shared', page?: string) {
     tabs: visible.tabs, activeId: visible.activeId, open: visible.open,
     activeTab: visible.tabs.find(tab => tab.id === visible.activeId) ?? null,
     allTabs, lockedIds: state.lockedIds, toggleLock, ownerOfTab, disposeTabs,
-    openTab, navigateStartPage, stepStartHistory, activateTab, closeTabs, setOpen, bindBrowserTabs, snapshot,
+    openTab, openResource, navigateStartPage, stepStartHistory, activateTab, closeTabs, setOpen, bindBrowserTabs, snapshot,
   };
 }

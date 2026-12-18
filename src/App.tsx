@@ -97,6 +97,7 @@ import { openCanvasFile, useCanvasSessionId as useCreationSessionId } from './fe
 import { canvasErrorMessage } from './features/creationCanvas/canvasErrors';
 import type { CreationInspectorContext } from './features/mdPresentation/CreationConversation';
 import { useInspectorTabs } from './hooks/useInspectorTabs';
+import { DocumentReadingProvider, DocumentReadingSelect } from './features/inspector/DocumentReading';
 import { localInspectorWorkspace, PERSONAL_TAB_WORKSPACE } from './features/inspector/inspectorSessions';
 import { inspectorBrowserReferences } from './features/composer/ComposerReferenceContext';
 import { useInspectorBrowserActions } from './features/inspector/useInspectorBrowserActions';
@@ -207,6 +208,7 @@ import { useRuntimeStartupStatus } from './shared/useRuntimeStartupStatus';
 import { ChatPanel } from './features/chat/ChatPanel';
 import {
   inspectorResourceTab,
+  unusedInspectorStart,
   localCanvasFilePath,
   isInspectorBrowserTarget,
   inspectorTabLabel,
@@ -502,7 +504,8 @@ function CardbushApp() {
     allTabs: retainedInspectorTabs, open: splitOpen, setOpen: setSplitOpen,
     lockedIds: lockedInspectorTabs, toggleLock: toggleInspectorTabLock, ownerOfTab: inspectorTabOwner,
     disposeTabs: disposeInspectorTabs,
-    openTab: openInspectorTab, navigateStartPage, stepStartHistory, activateTab: selectInspectorTab, closeTabs: removeInspectorTabs,
+    openTab: openInspectorTab, openResource: openInspectorResource, navigateStartPage, stepStartHistory,
+    activateTab: selectInspectorTab, closeTabs: removeInspectorTabs,
     bindBrowserTabs: bindInspectorBrowserTabs, snapshot: inspectorSessionSnapshot,
   } = useInspectorTabs(inspectorWorkspaceId, inspectorSplitPage);
   const personalTabs = inspectorSessionSnapshot(PERSONAL_TAB_WORKSPACE).tabs;
@@ -637,6 +640,7 @@ function CardbushApp() {
       await showUiError(uiText(language)('canvasSidebar.openCanvas'), canvasErrorMessage(error, language));
     }
   }, [language]);
+  const unusedStartId = unusedInspectorStart(inspectorTabs, inspectorNavigationByTarget);
   const openInspectorTarget = useCallback((detail: InspectorOpenDetail, workspaceId = inspectorWorkspaceId) => {
     const tab = inspectorResourceTab(detail, workspaceId);
     const { target } = tab.detail;
@@ -649,10 +653,10 @@ function CardbushApp() {
     }
     const canvas = localCanvasFilePath(target);
     if (canvas) { void openDesignFile(canvas); return; }
-    openInspectorTab(tab, workspaceId);
+    openInspectorResource(tab, workspaceId, !detail.newTab && workspaceId === inspectorWorkspaceId ? unusedStartId : undefined);
     setInspectorOpen(true, workspaceId);
     setInspectorTabContextMenu(null);
-  }, [openInspectorTab, setInspectorOpen, inspectorWorkspaceId, language, openDesignFile]);
+  }, [openInspectorResource, setInspectorOpen, inspectorWorkspaceId, language, openDesignFile, unusedStartId]);
   const openNewBrowserInspectorTab = useCallback(() => {
     focusNewBrowserTab.current = true;
     openInspectorTarget(newBrowserTab(language));
@@ -787,9 +791,13 @@ function CardbushApp() {
       closeInspector();
       return;
     }
-    if (!activeInspectorTab) openNewBrowserInspectorTab();
-    else setInspectorOpen(true);
-  }, [activeInspectorTab, closeInspector, inspectorOpen, openNewBrowserInspectorTab]);
+    if (!activeInspectorTab) {
+      focusNewBrowserTab.current = true;
+      openInspectorTab({ ...inspectorResourceTab(newBrowserTab(language), inspectorWorkspaceId), defaultStart: true });
+      setInspectorTabContextMenu(null);
+    }
+    setInspectorOpen(true);
+  }, [activeInspectorTab, closeInspector, inspectorOpen, openInspectorTab, inspectorWorkspaceId, language, setInspectorOpen]);
   // Collapsing retains the pages; only closing a tab should dispose its content.
   const displayedInspectorTab = activeInspectorTab;
   const displayedInspectorTarget = displayedInspectorTab?.kind === 'resource'
@@ -2417,6 +2425,7 @@ function CardbushApp() {
                 softVisible={inspectorPresence.visible}
                 label={uiText(language)('app.dragLeftToCoverContentOrRight')}
               />}
+              <DocumentReadingProvider theme={theme}>
               <div className="right-inspector-viewport">
               <div className="right-inspector-content">
               <header className={`right-inspector-toolbar${
@@ -2622,6 +2631,7 @@ function CardbushApp() {
                       <span>{activeInspectorAddress}</span>
                     </div>
                   )}
+                  <DocumentReadingSelect target={displayedInspectorTarget.target} language={language}/>
                   {!workspacePage && <button type="button" aria-label={uiText(language)('app.selectARegionForAi')} title={uiText(language)('app.clickABlockOrDragToSelect')} aria-pressed={regionSelectionId === activeInspectorTabIdentity}
                     onClick={() => setRegionSelectionId(id => id === activeInspectorTabIdentity ? '' : activeInspectorTabIdentity)}><ScanLine size={16}/></button>}
                   </>}
@@ -2778,6 +2788,7 @@ function CardbushApp() {
               </div>
               </div>
               </div>
+              </DocumentReadingProvider>
               {coverActive && quickInputOpen && <InspectorQuickInput language={language} onTargetChange={setQuickInputTarget}/>}
             </aside>
           ) : null}

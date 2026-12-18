@@ -26,6 +26,107 @@ const { emptyInspectorSessions, inspectorSessionsReducer: reduce, inspectorSessi
 const resource = id => ({ id, kind: 'resource', detail: { target: 'https://example.com/' + id } });
 const open = (state, workspaceId, id) => reduce(reduce(state, { type: 'tabs', workspaceId, action: { type: 'open', tab: resource(id) } }), { type: 'open-state', workspaceId, update: true });
 const act = (state, workspaceId, action) => reduce(state, { type: 'tabs', workspaceId, action });
+const { inspectorResourceTab, unusedInspectorStart } = load('src/features/inspector/inspectorTargets.ts');
+const { newBrowserTab } = load('src/features/browser/browserStartPage.ts');
+
+test('a collapsed default tab accepts one file, preserves history and handles batched clicks', () => {
+  const workspaceId = local('files');
+  const start = { ...inspectorResourceTab(newBrowserTab('zh'), workspaceId), defaultStart: true };
+  let state = act(emptyInspectorSessions, workspaceId, { type: 'open', tab: start });
+  const setOpen = update => { state = reduce(state, { type: 'open-state', workspaceId, update }); };
+  const snapshot = () => view(state, workspaceId);
+  setOpen(true);
+  setOpen(false);
+  const reuseStartId = unusedInspectorStart(snapshot().tabs, {});
+  assert.equal(reuseStartId, start.id);
+  const first = inspectorResourceTab({ target: 'D:/reports/cases.xlsx' }, workspaceId);
+  const second = inspectorResourceTab({ target: 'D:/reports/notes.md' }, workspaceId);
+  const click = tab => {
+    state = reduce(state, { type: 'tabs', workspaceId, action: { type: 'open', tab }, reuseStartId });
+    setOpen(true);
+  };
+  click(first);
+  assert.deepEqual(snapshot().tabs.map(tab => tab.id), [start.id]);
+  assert.equal(snapshot().tabs[0].pageId, first.id);
+  assert.equal(snapshot().tabs[0].detail.target, first.detail.target);
+  assert.equal(snapshot().open, true);
+  click(second);
+  assert.deepEqual(snapshot().tabs.map(tab => tab.detail.target), [first.detail.target, second.detail.target]);
+  assert.equal(snapshot().activeId, second.id);
+  click(first);
+  assert.equal(snapshot().activeId, start.id);
+  assert.equal(snapshot().tabs.length, 2);
+  state = act(state, workspaceId, { type: 'close', ids: new Set([second.id]) });
+  state = reduce(state, { type: 'start-history', tabId: start.id, step: 'back' });
+  assert.equal(snapshot().tabs[0].detail.target, 'about:blank');
+  assert.equal(unusedInspectorStart(snapshot().tabs, {}), undefined, 'a forward entry is not a placeholder');
+  state = reduce(state, { type: 'start-history', tabId: start.id, step: 'forward' });
+  assert.equal(snapshot().tabs[0].detail.target, first.detail.target);
+});
+
+test('only an unused default start page is eligible, even when the original target remains blank', () => {
+  const manual = inspectorResourceTab(newBrowserTab('en'), local('files'));
+  const start = { ...manual, defaultStart: true };
+  const candidate = navigation => unusedInspectorStart([start], { [start.id]: { url: 'about:blank', ...navigation } });
+  assert.equal(candidate({}), start.id);
+  assert.equal(candidate({ loading: true }), start.id, 'the initial guest may still be attaching');
+  assert.equal(unusedInspectorStart([manual], {}), undefined);
+  assert.equal(unusedInspectorStart([start, resource('other')], {}), undefined);
+  for (const navigation of [{ url: 'https://example.org/' }, { canGoBack: true }, { canGoForward: true },
+    { loading: true, guestWebContentsId: 12 }]) assert.equal(candidate(navigation), undefined);
+});
+
+test('an implicit file open leaves locks, neighbors, other sessions and non-file targets alone', () => {
+  const workspaceId = local('a');
+  const start = { ...inspectorResourceTab(newBrowserTab('en'), workspaceId), defaultStart: true };
+  const state = act(emptyInspectorSessions, workspaceId, { type: 'open', tab: start });
+  const locked = reduce(state, { type: 'toggle-lock', id: start.id });
+  const file = inspectorResourceTab({ target: 'file:///C:/notes.md' }, workspaceId);
+  const click = (current, tab, owner = workspaceId) => reduce(current, {
+    type: 'tabs', workspaceId: owner, action: { type: 'open', tab }, reuseStartId: start.id,
+  });
+  for (const [current, tab] of [[locked, file], [open(state, workspaceId, 'other'), file], [state, resource('web')]]) {
+    const before = view(current, workspaceId).tabs;
+    assert.deepEqual(view(click(current, tab), workspaceId).tabs, [...before, tab]);
+  }
+  const other = local('b');
+  const shared = click(locked, inspectorResourceTab(file.detail, other), other);
+  assert.deepEqual(view(shared, workspaceId).tabs, [start]);
+  assert.equal(view(shared, other).tabs.length, 2);
+  assert.equal(view(click(state, file), workspaceId).tabs[0].pageId, file.id);
+});
+
+test('a stale start id cannot consume a new blank tab, a background open, or another workspace', () => {
+  const workspaceId = local('a');
+  const blank = () => ({ ...inspectorResourceTab(newBrowserTab('zh'), workspaceId), defaultStart: true });
+  const start = blank(), replacement = blank();
+  const initial = act(emptyInspectorSessions, workspaceId, { type: 'open', tab: start });
+  const closed = act(initial, workspaceId, { type: 'close', ids: new Set([start.id]) });
+  const reopened = act(closed, workspaceId, { type: 'open', tab: replacement });
+  const click = (state, target, activate = true, owner = workspaceId) => reduce(state, {
+    type: 'tabs', workspaceId: owner, reuseStartId: start.id,
+    action: { type: 'open', activate, tab: inspectorResourceTab({ target }, owner) },
+  });
+  const path = 'ssh://worker-a/reports/quarter%201.xlsx';
+  const other = remote('worker-b', 'a');
+  const cross = click(initial, path, true, other);
+  assert.deepEqual(view(cross, workspaceId).tabs, [start]);
+  assert.equal(view(cross, other).tabs[0].detail.target, path);
+  const background = view(click(initial, path, false), workspaceId);
+  assert.deepEqual(background.tabs[0], start);
+  assert.equal(background.activeId, start.id);
+  assert.equal(background.tabs[1].detail.target, path);
+  assert.deepEqual(view(click(reopened, path), workspaceId).tabs[0], replacement);
+  for (const target of [path, '/tmp/notes #1.md', 'cardbush-file://office-preview/?path=C%3A%5Cwork%5Cnotes.xlsx']) {
+    const [tab, extra] = view(click(initial, target), workspaceId).tabs;
+    assert.equal(extra, undefined);
+    assert.equal(tab.id, start.id);
+    assert.equal(tab.detail.target, target);
+  }
+  for (const target of ['https://example.org/report.xlsx', 'about:blank', 'blob:local/preview.pdf']) {
+    assert.deepEqual(view(click(initial, target), workspaceId).tabs[0], start);
+  }
+});
 
 test('a personal tab never joins a conversation or inherits its locked tabs', () => {
   const assistant = local('personal-assistant'), draft = local(''), chat = local('chat');

@@ -1,4 +1,5 @@
 import { inspectorTabsReducer, type InspectorHistoryTab, type InspectorResourceTab, type InspectorTabsAction, type InspectorTabsState } from './inspectorTabs';
+import { isInspectorFileTarget } from './inspectorTargets';
 import { onConversationDeleted, onConversationDraftAdopted } from '../../shared/conversationDraft';
 
 export const PERSONAL_TAB_WORKSPACE = 'personal-tabs';
@@ -34,7 +35,7 @@ export const emptyInspectorSessions: InspectorSessionsState = { workspaces: {}, 
 export type InspectorSessionsAction =
   | ({ type: 'adopt-draft' } & InspectorDraftAdoption)
   | { type: 'delete-workspace'; workspaceId: string; draftId: string }
-  | { type: 'tabs'; workspaceId: string; action: InspectorTabsAction }
+  | { type: 'tabs'; workspaceId: string; action: InspectorTabsAction; reuseStartId?: string }
   | { type: 'navigate-start'; workspaceId: string; tabId: string; pages: (InspectorHistoryTab | InspectorResourceTab)[] }
   | { type: 'start-history'; tabId: string; step: 'back' | 'forward' | 'discard-forward' }
   | { type: 'open-state'; workspaceId: string; page?: string; update: boolean | ((open: boolean) => boolean) }
@@ -202,6 +203,16 @@ export function inspectorSessionsReducer(state: InspectorSessionsState, action: 
   if (update.type === 'activate') {
     if (own.activeId === update.id || !visible.tabs.some(tab => tab.id === update.id)) return state;
     return { ...state, workspaces: { ...state.workspaces, [action.workspaceId]: { ...own, activeId: update.id } } };
+  }
+  // Resolve against the latest state. Several file clicks can share a render,
+  // but only the first may consume the empty slot.
+  const start = visible.tabs[0];
+  if (action.reuseStartId && visible.tabs.length === 1 && start.id === action.reuseStartId &&
+      start.kind === 'resource' && start.defaultStart && !state.lockedIds.has(start.id) &&
+      update.activate !== false && update.tab.kind === 'resource' && isInspectorFileTarget(update.tab.detail.target)) {
+    return inspectorSessionsReducer(state, {
+      type: 'navigate-start', workspaceId: action.workspaceId, tabId: start.id, pages: [update.tab],
+    });
   }
   const targetId = visible.tabs.some(tab => tab.id === update.tab.id) ? update.tab.id
     : visible.tabs.find(tab => 'pageId' in tab && tab.pageId === update.tab.id)?.id ?? update.tab.id;

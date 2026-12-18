@@ -18,6 +18,8 @@ import { MediaInspectorPreview } from './MediaInspectorPreview';
 import { resolveFilePreview } from './filePreviewRegistry';
 import { inspectorFilePreviewRenderers } from './inspectorFilePreviewRenderers';
 import { DeferredResizePreview } from './DeferredResizePreview';
+import { useReadingPalette } from './DocumentReading';
+import { useOfficeReading } from './useOfficeReading';
 import { InspectorRegionSelection, type RegionConversation } from './InspectorRegionSelection';
 import type { PreviewRegion } from './regionSelection';
 import { BrowserPageTools, type BrowserPageToolsHandle } from '../browser/BrowserPageTools';
@@ -142,6 +144,8 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
   const [loading, setLoading] = useState(true);
   const [hasDocument, setHasDocument] = useState(false);
   const [webviewRevision, setWebviewRevision] = useState(0);
+  const readingPalette = useReadingPalette();
+  useOfficeReading(webviewRef, adapter?.id === 'office' ? source : '', webviewRevision, readingPalette);
   const resourceVersion = useRef({ target, revision: resourceRevision });
   useEffect(() => {
     const previous = resourceVersion.current; resourceVersion.current = { target, revision: resourceRevision };
@@ -498,7 +502,7 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
   return (
     <DeferredResizePreview className={`right-inspector-preview ${loading ? 'loading' : 'ready'}${showStartPage ? ' showing-start-page' : ''}`}>
       {!rendererPreview && browserPage && <BrowserPageTools ref={toolsRef} webviewRef={webviewRef} revision={webviewRevision} language={language}/>}
-      <div className="inspector-selectable-surface" ref={surfaceRef} data-region-enabled={regionEnabled || undefined}>
+      <div className="inspector-selectable-surface" ref={surfaceRef} data-reading-palette={readingPalette} data-region-enabled={regionEnabled || undefined}>
       <InspectorErrorBoundary
         key={`${target}:${filePreviewRevision}:${webviewRevision}`}
         target={target}

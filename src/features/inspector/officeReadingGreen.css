@@ -1,0 +1,16 @@
+@import './officeReading.css';
+
+@media screen {
+  :root {
+    color-scheme: light;
+    --reader-surround: #bdd3c2;
+    --reader-paper: #cfe4d2;
+    --reader-bar: #ddefe0;
+    --reader-subtle: #cbe2d0;
+    --reader-rule: #9fbca7;
+    --reader-ink: #1b372c;
+    --reader-muted: #456151;
+    --reader-active: #105c3d;
+    --reader-blend: multiply;
+  }
+}

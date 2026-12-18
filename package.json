@@ -193,6 +193,7 @@
     "test:session-attention": "node scripts/test-session-attention-contract.mjs && node --test scripts/test-session-attention-delivery.mjs scripts/test-notification-sound.mjs",
     "test:release-cleanup": "node scripts/test-release-cleanup-contract.mjs",
     "test:office-preview": "node scripts/test-office-preview-contract.mjs && node --test scripts/test-pptx-geometry.mjs",
+    "test:document-reading": "tsc -p tsconfig.node.json && vite build && node scripts/test-document-reading.mjs",
     "test:pptx-preview-export": "tsc -p tsconfig.node.json && vite build && npm run build --workspace @cardbush/document-tools && node --test scripts/test-pptx-preview-export.mjs",
     "test:markdown-preview": "node scripts/test-markdown-preview-contract.mjs && node --test scripts/test-file-preview-registry.mjs",
     "test:review-preview": "node --test scripts/test-source-preview-blocks.mjs && node scripts/run-app-views-test.mjs review-preview",

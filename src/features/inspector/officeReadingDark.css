@@ -1,0 +1,17 @@
+@import './officeReading.css';
+
+@media screen {
+  :root {
+    color-scheme: dark;
+    --reader-surround: #191b1e;
+    --reader-paper: #1b1b1b;
+    --reader-bar: #242629;
+    --reader-subtle: #303337;
+    --reader-rule: #41464c;
+    --reader-ink: #e4e7e9;
+    --reader-muted: #b6bcc1;
+    --reader-active: #8ddbb3;
+    --reader-filter: invert(1) hue-rotate(180deg) contrast(.79);
+    --reader-image-filter: invert(1) hue-rotate(180deg);
+  }
+}

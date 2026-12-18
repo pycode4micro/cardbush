@@ -9,6 +9,7 @@ import { BrowserBookmarkButton } from './BrowserBookmarkButton';
 import { BrowserInstallButton } from '../browser/BrowserInstallButton';
 import { useInspectorTileDrag } from './useInspectorTileDrag';
 import { InspectorHistoryButtons } from './InspectorHistoryButtons';
+import { DocumentReadingSelect } from './DocumentReading';
 
 export function InspectorTileFrame({ tab, language, navigation, handle, onStep, onSwap, regionSelected, onSelectRegion }: {
   tab: InspectorTab; language: AppLanguage; navigation?: InspectorNavigationState; handle?: InspectorWebviewHandle;
@@ -38,6 +39,7 @@ export function InspectorTileFrame({ tab, language, navigation, handle, onStep, 
         <BrowserInstallButton language={language} navigation={navigation}/>
         <BrowserBookmarkButton address={address} title={title} language={language}/>
       </form> : <span className="inspector-tile-path" title={address}>{title}</span>}
+      <DocumentReadingSelect target={resource.target} language={language}/>
       {onSelectRegion && <button type="button" aria-label={uiText(language)('app.selectARegionForAi')} aria-pressed={!!regionSelected} onClick={onSelectRegion}><ScanLine size={14}/></button>}
       </>}
     </div>

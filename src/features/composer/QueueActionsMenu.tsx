@@ -1,4 +1,4 @@
-import { Check, MoreHorizontal } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, LockKeyhole, MoreHorizontal, Pencil } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { AppLanguage } from '../../types';
 import { uiText } from '../../i18n';
@@ -33,19 +33,28 @@ export function QueueActionsMenu({ language, locked, lockPending = false, onTogg
 
   useLayoutEffect(() => {
     if (!open || !trigger.current || !menu.current) return;
-    const rect = trigger.current.getBoundingClientRect();
-    const margin = 12, gap = 6;
-    const width = Math.min(220, window.innerWidth - margin * 2);
-    const above = rect.top - gap - margin, below = window.innerHeight - rect.bottom - gap - margin;
-    const upwards = below < 190 && above > below;
-    menu.current.dataset.placement = upwards ? 'above' : 'below';
-    Object.assign(menu.current.style, {
-      left: `${Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin))}px`,
-      top: `${upwards ? rect.top - gap : rect.bottom + gap}px`,
-      width: `${width}px`, maxHeight: `${Math.max(60, upwards ? above : below)}px`,
-    });
-    menu.current.showPopover();
-    menu.current.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+    const button = trigger.current, panel = menu.current;
+    panel.style.maxHeight = '';
+    panel.showPopover();
+    const place = () => {
+      if (!panel.matches(':popover-open')) return;
+      const rect = button.getBoundingClientRect();
+      const { width, height } = panel.getBoundingClientRect();
+      const margin = 10, gap = 4;
+      const above = rect.top - gap - margin, below = window.innerHeight - rect.bottom - gap - margin;
+      const upwards = Math.max(height, panel.scrollHeight) > below && above > below;
+      panel.dataset.placement = upwards ? 'above' : 'below';
+      Object.assign(panel.style, {
+        left: `${Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin))}px`,
+        top: `${upwards ? rect.top - gap : rect.bottom + gap}px`,
+        maxHeight: `${Math.max(0, upwards ? above : below)}px`,
+      });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(panel);
+    panel.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+    return () => observer.disconnect();
   }, [open]);
   useEffect(() => {
     const node = menu.current;
@@ -55,7 +64,9 @@ export function QueueActionsMenu({ language, locked, lockPending = false, onTogg
   }, []);
   useEffect(() => {
     if (!open) return;
-    const dismiss = (event: Event) => { if (!menu.current?.contains(event.target as Node)) close(); };
+    const dismiss = (event: Event) => {
+      if (!(event.target instanceof Node) || !menu.current?.contains(event.target)) close();
+    };
     window.addEventListener('resize', dismiss);
     document.addEventListener('scroll', dismiss, true);
     return () => { window.removeEventListener('resize', dismiss); document.removeEventListener('scroll', dismiss, true); };
@@ -78,7 +89,7 @@ export function QueueActionsMenu({ language, locked, lockPending = false, onTogg
         const index = items.indexOf(document.activeElement as HTMLButtonElement);
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
           : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-        items[next]?.focus({ preventScroll: true });
+        items[next]?.focus();
       }}>
       {open && <>
         {onToggleLock && <button type="button" role="menuitemcheckbox" aria-checked={locked}
@@ -86,18 +97,22 @@ export function QueueActionsMenu({ language, locked, lockPending = false, onTogg
           aria-keyshortcuts={shortcuts.aria('toggleQueueLock')}
           title={[t('queue.lockHint'), shortcuts.label('toggleQueueLock')].filter(Boolean).join(' · ')}
           onClick={() => choose(onToggleLock)}>
+          <LockKeyhole aria-hidden="true" />
           <span className="queue-menu-label">{t('queue.lock')}</span>
-          {locked && <Check size={14} aria-hidden="true" />}
+          {locked && <Check className="queue-menu-check" aria-hidden="true" />}
         </button>}
         {onEdit && <button type="button" role="menuitem" data-queue-action="edit" disabled={busy} onClick={() => choose(onEdit)}>
+          <Pencil aria-hidden="true" />
           <span className="queue-menu-label">{t('common.edit')}</span>
         </button>}
         {(onMoveUp || onMoveDown) && <>
           <div className="queue-menu-divider" role="separator" />
           <button type="button" role="menuitem" data-queue-action="up" disabled={busy || !onMoveUp} onClick={() => choose(onMoveUp)}>
+            <ArrowUp aria-hidden="true" />
             <span className="queue-menu-label">{t('common.moveUp')}</span>
           </button>
           <button type="button" role="menuitem" data-queue-action="down" disabled={busy || !onMoveDown} onClick={() => choose(onMoveDown)}>
+            <ArrowDown aria-hidden="true" />
             <span className="queue-menu-label">{t('common.moveDown')}</span>
           </button>
         </>}

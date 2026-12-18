@@ -11,6 +11,8 @@ const { renderOfficePreview } = require('../dist-electron/officePreview.js');
 const previewScheme = 'cardbush-file';
 const requestedTargets = process.argv.slice(2);
 const selfTest = requestedTargets.includes('--self-test');
+const readingFixture = selfTest && process.env.CARDBUSH_READING_FIXTURE;
+if (readingFixture) app.setPath('userData', path.join(readingFixture, 'profile'));
 let targets = requestedTargets.filter((value) => value !== '--self-test').map((value) => path.resolve(value));
 let selfTestRoot = '';
 
@@ -34,6 +36,15 @@ app.whenReady().then(async () => {
   if (selfTest) {
     selfTestRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cardbush-office-preview-'));
     targets = await createSelfTestDocuments(selfTestRoot);
+    if (readingFixture) {
+      try {
+        await require('./helpers/document-reading.cjs')(readingFixture, targets);
+      } finally {
+        await fs.rm(selfTestRoot, { recursive: true, force: true, maxRetries: 5 });
+      }
+      app.quit();
+      return;
+    }
   }
   if (targets.length === 0) {
     throw new Error('Pass one or more .docx, .xlsx, or .pptx paths, or use --self-test.');
@@ -161,6 +172,11 @@ function registerPreviewProtocol() {
     }
     if (host !== 'office-preview') {
       return new Response('Not found', { status: 404 });
+    }
+    const target = parsed.searchParams.get('path');
+    if (readingFixture && targets.includes(target) &&
+        (target.endsWith('.docx') || parsed.searchParams.get('renderer') === 'compat')) {
+      return new Response(await renderOfficePreview(target), { headers: { 'content-type': 'text/html; charset=utf-8' } });
     }
     const relativePath = parsed.pathname.startsWith('/assets/')
       ? decodeURIComponent(parsed.pathname).replace(/^\/+/, '')

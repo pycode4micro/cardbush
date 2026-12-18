@@ -2,7 +2,24 @@ import { basename, fileUrl, isAbsoluteLocalPath, resourceTargetKind, stripWrappi
 import { isCanvasFilePath } from '@cardbush/bush-protocol';
 import { resolveFilePreview } from './filePreviewRegistry';
 import type { InspectorMediaType, InspectorOpenDetail } from './inspectorEvents';
-import type { InspectorResourceTab } from './inspectorTabs';
+import type { InspectorResourceTab, InspectorTab } from './inspectorTabs';
+import type { InspectorNavigationState } from './InspectorWebview';
+
+export function unusedInspectorStart(tabs: InspectorTab[], navigation: Record<string, InspectorNavigationState>) {
+  const tab = tabs[0];
+  if (tabs.length !== 1 || tab.kind !== 'resource' || !tab.defaultStart || tab.detail.target !== 'about:blank' ||
+      tab.pageId || tab.forwardPage || tab.backToStart) return;
+  // A webview keeps its original target even after navigating to a site.
+  const current = navigation[tab.id];
+  if (current && (current.url !== 'about:blank' || current.canGoBack || current.canGoForward ||
+      (current.loading && current.guestWebContentsId))) return;
+  return tab.id;
+}
+
+export function isInspectorFileTarget(target: string) {
+  const kind = resourceTargetKind(inspectorFilePath(target));
+  return kind === 'local-file' || kind === 'ssh-file';
+}
 
 export function inspectorResourceTab(detail: InspectorOpenDetail, workspaceId: string): InspectorResourceTab {
   const target = stripWrappingQuotes(detail.target.trim());

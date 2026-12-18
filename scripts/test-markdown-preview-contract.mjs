@@ -15,8 +15,8 @@ const desktopTypes = read('src', 'types', 'electron.d.ts');
 const messageBubble = read('src', 'features', 'chatMessages', 'MessageBubble.tsx');
 
 assert.match(app, /function isMarkdownInspectorTarget/);
-assert.match(app, /markdown: MarkdownInspectorPreview/);
-assert.match(app, /text: SourceInspectorPreview/);
+assert.match(app, /markdown: memo\(MarkdownInspectorPreview\)/);
+assert.match(app, /text: memo\(SourceInspectorPreview\)/);
 assert.match(app, /<FilePreview\s/);
 assert.doesNotMatch(app, /<header className="markdown-inspector-header">/);
 assert.match(app, /<SourceSyntaxLines content=\{content\} path=\{path\} language=\{language\}/);

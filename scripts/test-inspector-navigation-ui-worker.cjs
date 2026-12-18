@@ -53,6 +53,27 @@ app.whenReady().then(async () => {
   try {
     await window.loadFile(join(directory,'index.html'));
     await until('Boolean(window.navigation)');
+    await click('#empty-pane');
+    await until('document.querySelector(".inspector-new-tab-page") && navigation.tabs.length===1');
+    const originalTab = await read('navigation.activeId');
+    const fileReady = 'document.querySelector(".markdown-inspector-preview")?.textContent.includes("预览内容")';
+    await click('#chat-file');
+    await until(fileReady);
+    assert.deepEqual(await read('navigation.tabs.map(tab=>tab.id)'),[originalTab],'a file link fills the sole default tab');
+    await checkRoundTrip(originalTab, fileReady);
+    await click('#chat-file');
+    assert.deepEqual(await read('navigation.tabs.map(tab=>tab.id)'),[originalTab],'reopening the file keeps the same physical tab');
+    await read('navigation.closeTabs(new Set([navigation.activeId])); void 0');
+    await until('navigation.tabs.length===0');
+    await click('#add');
+    await until('!!document.querySelector(".inspector-new-tab-page")');
+    const explicitTab = await read('navigation.activeId');
+    await click('#chat-file');
+    await until(fileReady);
+    assert.equal(await read('navigation.tabs.length'),2,'a manually created tab remains open');
+    assert.equal(await read('navigation.tabs[0].id'),explicitTab);
+    await read('navigation.closeTabs(new Set(navigation.tabs.map(tab=>tab.id))); void 0');
+    await until('navigation.tabs.length===0');
     await click('#add');
     const historyTab = await read('navigation.activeId');
     await click('.right-inspector-tab-page.active [data-inspector-action="history"]');

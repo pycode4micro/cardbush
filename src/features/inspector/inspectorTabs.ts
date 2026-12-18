@@ -8,6 +8,8 @@ import type { InspectorOpenDetail } from './inspectorEvents';
 // the destination's ordinary lookup ID for later opens from the conversation.
 export type InspectorResourceTab = {
   id: string; pageId?: string; kind: 'resource'; detail: InspectorOpenDetail;
+  /** Only the unused start page created by opening an empty side pane. */
+  defaultStart?: boolean;
   backToStart?: InspectorOpenDetail; forwardPage?: InspectorResourceTab | InspectorHistoryTab;
 };
 export type InspectorReviewTab = {
