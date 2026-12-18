@@ -1,4 +1,5 @@
 import { memoryCacheEntry, type CacheEntry } from './cacheMaintenance.js';
+import { historicalAction } from './workspaceToolAction.js';
 import { summarizeExecution, type ExecutionHistoryPage } from './executionHistory.js';
 import { isAbsolute, resolve } from 'node:path';
 import {
@@ -351,6 +352,7 @@ function imagePathKey(path: string): string {
 }
 
 function toolExecutionSummary(record: ToolExecutionRecord, deferred?: WeakSet<object>): ToolExecutionSummary {
+  const action = historicalAction(record);
   const activity = agentToolActivity(record);
   const userMessagePrediction = record.outcome === 'returned' ? savedUserMessagePrediction(record.toolCall, record.result, record.recordedAt) : undefined;
   const terminalOutcome = record.outcome === 'returned' ? terminalToolOutcome(record.toolCall.name, record.result) : undefined;
@@ -369,7 +371,7 @@ function toolExecutionSummary(record: ToolExecutionRecord, deferred?: WeakSet<ob
       name: record.toolCall.name,
     },
     outcome: record.outcome,
-    execution: record.execution,
+    execution: record.execution && action ? { ...record.execution, action } : record.execution,
     ...(activity ? { agentActivity: activity } : {}),
     ...(userMessagePrediction ? { userMessagePrediction } : {}),
     ...(terminalOutcome ? { terminalOutcome } : {}),

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AutomationScheduler, InMemoryRuntimeHost, RegisteredAgentStore, SessionStore, ToolRegistry } from '../dist/index.js';
 import { PERSONAL_ASSISTANT_SESSION as assistant } from '@cardbush/bush-protocol';
@@ -207,6 +207,57 @@ test('no child, Fork, remote source, background receipt or approval substitution
   await assert.rejects(f.subscribe(assistant, { target: 'conversation' }));
   await assert.rejects(f.subscribe('a', { ...target, allowed_tools: ['terminal_exec'] }), /event_tool_not_allowed/);
   await assert.rejects(f.subscribe('a', target, { capabilities: [] }), /event_service_changed/);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.streams, []);
+});
+
+test('the shipped employee examples register a role lazily and a declined subscription leaves it dormant', async t => {
+  const f = await fixture(t);
+  const guide = await readFile(new URL('../../../assets/skills/cardbush-docs/references/agent-threads.md', import.meta.url), 'utf8');
+  const section = guide.split('### 直接唤醒注册型 Agent')[1].split('### ')[0];
+  const [save, subscribe] = [...section.matchAll(/```json\s*([\s\S]+?)```/g)].map(([, json]) => JSON.parse(json));
+  subscribe.service.id = f.id;
+  f.steps = [
+    ['save-schema', 'get_tool_schema', { name: 'subagent', action: 'save' }],
+    ['hire', 'call_tool', { name: 'subagent', arguments: save }],
+    ['route-schema', 'get_tool_schema', { name: 'assistant_event', action: 'subscribe' }],
+    ['bind', 'call_tool', { name: 'assistant_event', arguments: subscribe }],
+  ];
+  const { messages, ...parent } = f.owner('a');
+  const turn = f.host.runSessionTurn({ ...parent, protocol: 'bush.session_turn_request.v1', prefixMessages: [],
+    inputMessages: [{ messageId: 'm1', message: messages[0] }] });
+  const permission = () => f.host.events('a', parent.turnId).find(e => e.kind === 'permission_requested')?.payload;
+  await until(() => permission() || f.calls.length > 4);
+  const approval = permission();
+  assert.ok(approval, f.calls.at(-1)?.messages.at(-1)?.content.slice(-400));
+  assert.deepEqual(approval.actions, ['assistant.event.subscribe']);
+  assert.deepEqual(f.streams, []);
+  await f.host.sendCommand({ kind: 'runtime.answer_permission', payload: { protocol: 'bush.runtime_permission_answer.v1',
+    permissionId: approval.permissionId, decision: 'deny', answerId: randomUUID() } });
+  assert.equal((await turn).payload.status, 'completed');
+  const hired = JSON.parse(f.calls[2].messages.find(m => m.toolCallId === 'hire').content);
+  assert.equal(hired.team_event_eligible, true);
+  assert.equal(hired.agent_id, subscribe.service.routes[0].agent_id);
+  assert.deepEqual((await f.agents.get(hired.agent_id)).definition.allowed_tools, []);
+  assert.equal((await f.list('a')).subscription_status, 'unsubscribed');
+  assert.deepEqual(f.streams, []);
+  assert.equal(f.calls.length, 5);
+  for (const request of f.calls) assert.deepEqual(request.tools, f.calls[0].tools);
+});
+
+test('connection and builtin discovery cannot authorize an event employee, even with a valid route capability', async t => {
+  const f = await fixture(t);
+  const builtin = { target: 'agent', agent_id: 'builtin.cardbush' };
+  for (const owner of [assistant, 'a']) {
+    const source = await f.list(owner);
+    assert.equal(source.connected, true);
+    assert.equal(source.subscription_status, 'unsubscribed');
+    const { capabilityIds } = await f.subscribe(owner, target, { approval: true });
+    await assert.rejects(f.subscribe(owner, builtin, { capabilities: capabilityIds }), /event_local_agent_required/);
+    await assert.rejects(f.invoke(owner, { action: 'create', at: future(), text: 'wake', event_target: builtin }),
+      /event_local_agent_required/);
+    assert.equal((await f.list(owner)).routes, undefined);
+  }
   assert.deepEqual(f.calls, []);
   assert.deepEqual(f.streams, []);
 });

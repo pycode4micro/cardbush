@@ -808,6 +808,7 @@ function toolRecord(
     ...(artifacts.length > 0 ? { artifacts } : {}),
     metadata: {
       actionManifest: record.actionManifest,
+      ...(record.execution?.action && { toolAction: record.execution.action }),
       nativeResult: record.result,
       ...(userMessagePrediction ? { userMessagePrediction } : {}),
       ...(activity ? { agentActivity: activity } : {}),

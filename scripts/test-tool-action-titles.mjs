@@ -21,12 +21,64 @@ const event = (sequence, kind, title) => ({ kind, sequence, turnId: 't', created
 const record = { protocol: 'bush.tool_execution_summary.v1', requestId: 'r', sessionId: 's', turnId: 't', round: 1, ordinal: 0, recordedAt: '2026-09-26T00:00:00Z',
   toolCall: { protocol: 'bush.tool_call.v1', id: 'one', name: 'call_tool' }, outcome: 'returned', resultAvailable: true, workspaceChanges: [], display: { title: '核对产品资料' } };
 
+test('native dispatch targets enrich missing titles without leaking commands or overriding intent', () => {
+  const cases = [
+    ['terminal_exec', { kind: 'command', program: 'Add-Type' }, '运行 Add-Type', 'Run Add-Type'],
+    ['read_file', { kind: 'file', file: 'notes.md', startLine: 3, lineCount: 4 }, '读取 notes.md 第 3–6 行', 'Read notes.md lines 3–6'],
+    ['apply_patch', { kind: 'patch', files: [{ kind: 'update', file: 'main.ts' }] }, '修改 main.ts', 'Edit main.ts'],
+    ['apply_patch', { kind: 'patch', files: [{ kind: 'update', file: 'a', moveTo: 'b' }] }, '移动 a → b', 'Move a → b'],
+    ['apply_patch', { kind: 'patch', files: [{ kind: 'add', file: 'a' }, { kind: 'delete', file: 'b' }] }, '修改 2 个文件', 'Edit 2 files'],
+  ];
+  for (const [name, action, zh, en] of cases) {
+    const live = event(1, 'tool_running');
+    Object.assign(live.payload, { toolName: name, action });
+    const history = api.runtimeHistoryToolExecution({ ...record, toolCall: { ...record.toolCall, name },
+      display: undefined, execution: { action }, nativeResult: { command: 'secret' } });
+    for (const row of [api.toolLifecycle(live), history]) {
+      assert.equal(api.toolActionTitle(row, 'zh'), zh);
+      assert.equal(api.toolActionTitle(row, 'en'), en);
+      assert.equal(api.toolActionTitle(row, 'zh'), zh);
+      row.metadata.displayTitle = 'Verify inventory';
+      assert.equal(api.toolActionTitle(row, 'en'), 'Verify inventory');
+      assert.equal(api.toolActionTitle(row, 'en', 'step'), en);
+    }
+  }
+  const row = api.runtimeHistoryToolExecution({ ...record, toolCall: { ...record.toolCall, name: 'terminal_exec' }, display: undefined });
+  row.metadata.toolAction = { kind: 'command', program: 'node --key secret' };
+  assert.equal(api.toolActionTitle(row, 'en'), uiText('en')('toolExecutionState.run_command'));
+});
+
 test('live lifecycle, compact history and full details have the same action title', () => {
   const live = api.toolLifecycle(event(1, 'tool_queued', '核对产品资料'));
   const history = api.runtimeHistoryToolExecution(record);
   const detail = api.runtimeHistoryToolExecution({ ...record, protocol: 'bush.tool_execution_record.v1', result: { state: 'queued', jobId: 'job-1' } });
   for (const row of [live, history, detail]) assert.equal(api.toolActionTitle(row, 'zh'), '核对产品资料');
   assert.equal(api.toolActivityStatus(detail, 'zh', true), '已返回', 'queued external work is not described as a finished deliverable');
+});
+
+test('a rejected display parameter renders as a localized error across live, archived and batch rows', () => {
+  const name = '_display_title';
+  const error = { kind: 'runtime', code: 'tool_not_exposed', message: 'Tool _display_title is not exposed to this Turn.' };
+  const failed = { ...record, toolCall: { ...record.toolCall, name }, display: undefined, outcome: 'failed', error };
+  const live = kind => api.toolLifecycle({ ...event(1, kind), payload: {
+    ...event(1, kind).payload, toolName: name, ...(kind === 'tool_failed' && { error }),
+  } });
+  const history = api.runtimeHistoryToolExecution(failed);
+  const detail = api.runtimeHistoryToolExecution({ ...failed, protocol: 'bush.tool_execution_record.v1',
+    toolCall: { ...failed.toolCall, argumentsText: '{}' } });
+  for (const language of ['zh', 'en', 'zh']) {
+    const t = uiText(language);
+    for (const kind of ['tool_queued', 'tool_running'])
+      assert.equal(api.toolActionTitle(live(kind), language), t('toolExecutionState.call_tool'));
+    for (const row of [live('tool_failed'), history, detail]) {
+      assert.equal(api.toolActionTitle(row, language), t('toolExecutionState.invalidToolCall'));
+      assert.equal(api.toolActionTitle(row, language, 'step'), t('toolExecutionState.invalidToolCall'));
+      assert.equal(row.metadata.error.message, error.message);
+    }
+    assert.equal(api.toolActionTitle({ ...history, name: 'read_file' }, language), t('toolExecutionState.read_file'));
+    assert.equal(api.toolActionTitle({ ...history, name: 'display_title' }, language), 'display_title');
+    assert.equal(api.toolActionTitle({ ...history, state: 'completed', metadata: { displayTitle: 'Native action' } }, language), 'Native action');
+  }
 });
 
 test('late or duplicated events cannot rewind state or replace a title', () => {

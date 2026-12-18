@@ -8,6 +8,7 @@ import { mcpSchemaRequiredError, mcpToolWasDiscovered } from './mcpToolDiscovery
 import { builtinSchemaRequiredError, nativeToolSchemaIsCurrent } from './builtinToolDisclosure.js';
 import {
   BUSH_ACTION_MANIFEST_PROTOCOL,
+  toolActionSchema,
   returnedToolError,
   type ActionManifest,
   type RuntimePermissionAnswer,
@@ -28,7 +29,7 @@ import type { PluginHookResult } from './pluginExtensions.js';
 import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 import { childAgentToolDenial, isChildDelegationApproval } from './childAgentPolicy.js';
 import { presetAllows } from './registeredAgentPresets.js';
-import { stripToolDisplayTitle } from './toolDisplay.js';
+import { displayTitleCallHint, stripToolDisplayTitle } from './toolDisplay.js';
 import { webToolDenial } from './webToolPolicy.js';
 import { ToolResourceScheduler, toolResourceScheduler } from './toolResourceScheduler.js';
 import { resolveExecutionFacts, toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
@@ -39,6 +40,8 @@ import { resultDelivery, transferResultDelivery, type ResultDelivery } from './t
 import { transferChildApproval } from './childApproval.js';
 
 interface ExecutionTrace {
+  inputRewritten?: true;
+  action?: ToolExecutionFacts['action'];
   dispatched: boolean;
   nestedDispatched: boolean;
   nestedEffects: ToolExecutionFacts['effects'];
@@ -65,11 +68,11 @@ export interface ToolExecutionIdentity {
 }
 
 export interface ToolExecutionObserver {
-  running?: (toolCall: ToolCall, identity: ToolExecutionIdentity, executingCall: ToolCall) => void;
+  running?: (toolCall: ToolCall, identity: ToolExecutionIdentity, executingCall: ToolCall, action?: ToolExecutionFacts['action']) => void;
   completed?: (toolCall: ToolCall, identity: ToolExecutionIdentity, outcome: ToolExecutionOutcome) => void;
 }
 
-export type ToolExecutionOutcome = { execution?: ToolExecutionFacts; hookMessages?: string[]; hookFeedback?: string; hookStopTurn?: string; rejectToolResult?: boolean } & (
+export type ToolExecutionOutcome = { execution?: ToolExecutionFacts; inputRewritten?: true; hookMessages?: string[]; hookFeedback?: string; hookStopTurn?: string; rejectToolResult?: boolean } & (
   | {
       kind: "returned";
       activity?: import('./toolActivity.js').ToolActivity;
@@ -152,7 +155,7 @@ export class ToolExecutionCoordinator {
         annotateToolRouteRecovery(error, toolCall, turn?.contextMessages ?? []);
       }
     }
-    return { ...outcome, execution };
+    return { ...outcome, ...(trace.inputRewritten && { inputRewritten: true }), execution };
   }
 
   private async executeAttempt(
@@ -189,7 +192,7 @@ export class ToolExecutionCoordinator {
     ) {
       return failedResult(
         "tool_not_exposed",
-        `Tool ${toolCall.name} is not exposed to this Turn.`,
+        displayTitleCallHint(toolCall.name) ?? `Tool ${toolCall.name} is not exposed to this Turn.`,
       );
     }
     const registration = this.#registry.resolve(toolCall.name);
@@ -211,7 +214,7 @@ export class ToolExecutionCoordinator {
     if (!registration) {
       return failedResult(
         "tool_not_registered",
-        `Tool ${toolCall.name} is not registered in this Runtime host.`,
+        displayTitleCallHint(toolCall.name) ?? `Tool ${toolCall.name} is not registered in this Runtime host.`,
       );
     }
     if (turn && !presetAllows(turn.request, registration)) {
@@ -274,6 +277,7 @@ export class ToolExecutionCoordinator {
         hookResult = await hooks.before({ toolCall, input: parsedArguments, turn, signal });
         if (hookResult.blocked) return { ...failedResult('plugin_hook_blocked', hookResult.blocked, undefined, {}, 'permission'), hookMessages: hookResult.messages, hookStopTurn: hookResult.stopTurn };
         if (hookResult.updatedInput !== undefined) {
+          trace.inputRewritten = true;
           parsedArguments = stripToolDisplayTitle(hookResult.updatedInput, registration.definition);
           input = registration.decodeInput(parsedArguments);
           toolCall = { ...toolCall, argumentsText: JSON.stringify(parsedArguments) };
@@ -473,7 +477,13 @@ export class ToolExecutionCoordinator {
       if ((registration.mcpHook || registration.registrationOwner?.startsWith('extension:')) && this.#registry.resolve(toolCall.name) !== registration) {
         return failedResult('tool_definition_changed', 'The plugin changed while queued. Load its current definition before calling again.', actionManifest, { inputDispatched: false });
       }
-      this.#observer.running?.(lifecycle.toolCall, lifecycle.identity, toolCall);
+      if (registration.describeAction && lifecycle.toolCall.id === toolCall.id) {
+        try {
+          const action = registration.describeAction(input);
+          if (action) trace.action = toolActionSchema.safeParse(action).data;
+        } catch { /* An unavailable label must never suppress dispatch. */ }
+      }
+      this.#observer.running?.(lifecycle.toolCall, lifecycle.identity, toolCall, trace.action);
       trace.dispatched = true;
       const execution = Promise.resolve(registration.execute({
           requestId: identity.requestId,

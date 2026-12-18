@@ -24,7 +24,7 @@ import { assistantConversationRequestSchema, conversationEntrySchema, isAssistan
   type AssistantProfile, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type SubagentTask, type ToolDefinition, type TeamRun } from '@cardbush/bush-protocol';
 import { executeBufferedModelRound, type BufferedModelRetryStatus } from './bufferedModelRetry.js';
 import { ConversationJournal } from './conversationJournal.js';
-import { stripToolDisplayTitle } from './toolDisplay.js';
+import { displayTitleCallHint, stripToolDisplayTitle } from './toolDisplay.js';
 import { toolExecutionPhases } from './toolScheduling.js';
 import { toolHookMessages, type ToolExecutionOutcome } from './toolExecutionCoordinator.js';
 import type { AssistantManagement } from './assistantManagement.js';
@@ -1028,7 +1028,7 @@ export class AssistantConversation {
         try {
           signal.throwIfAborted();
           if (hookStopped) throw hookStopped;
-          if (!tools.some(tool => tool.name === call.name)) throw Object.assign(Error('Tool is not available.'), { code: 'tool_unavailable' });
+          if (!tools.some(tool => tool.name === call.name)) throw Object.assign(Error(displayTitleCallHint(call.name) ?? 'Tool is not available.'), { code: 'tool_unavailable' });
           call = this.deps.management?.resolveInvocation(call, parent, request, nativeTools) ?? call;
           executedNames.set(ordinal, call.name);
           const definition = tools.find(tool => tool.name === call.name);

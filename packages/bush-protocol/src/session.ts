@@ -120,7 +120,7 @@ const preparedTurnToolHandoffSchema = z.object({
   finalMessageIds: z.array(z.string().min(1)).min(1),
 });
 export const recordedTurnToolHandoffSchema = z.object({
-  projectionVersion: z.literal('recorded_v1'),
+  projectionVersion: z.enum(['recorded_v1', 'recorded_v2']),
   sourceDigest: z.string().regex(/^[a-f0-9]{64}$/),
   finalMessageIds: z.array(z.string().min(1)).min(1),
 }).strict();

@@ -13,6 +13,8 @@ import { modelMcpAppReference } from './mcpAppReference.js';
 import type { ToolNameScope } from './toolReferenceNames.js';
 import { scheduledToolName as resolveScheduledToolName, toolExecutionPhases } from './toolScheduling.js';
 import {
+  terminalToolOutcome,
+  type ToolExecutionFacts,
   type ModelMessage,
   type ModelRequest,
   type AssistantManagementSnapshot,
@@ -73,6 +75,7 @@ export interface RuntimeToolRoundResult {
   commitDeliveries?: () => Promise<void>;
   releaseDeliveries?: () => void;
   taskResultReferences?: TaskResultReference[][];
+  recordedExecutions?: (ToolExecutionFacts | undefined)[];
   hookStopTurn?: string;
   childApprovals?: string[];
 }
@@ -171,7 +174,7 @@ export class RuntimeToolLoop {
             this.#appendToolOutcome(executedCall, identity, outcome);
           }
         },
-        running: (toolCall, executionIdentity, executingCall) => {
+        running: (toolCall, executionIdentity, executingCall, action) => {
           if (this.#eventLog.isTerminal(executionIdentity.sessionId, executionIdentity.turnId)) return;
           const active = this.#activeToolControllers.get(toolCall.id);
           if (executingCall.id === toolCall.id) {
@@ -180,7 +183,8 @@ export class RuntimeToolLoop {
           }
           this.#eventLog.append(this.#identity, {
             kind: "tool_running",
-            payload: toolIdentity(executingCall.id === toolCall.id ? executingCall : toolCall, executionIdentity),
+            payload: { ...toolIdentity(executingCall.id === toolCall.id ? executingCall : toolCall, executionIdentity),
+              ...(action && { action }) },
           });
           if (
             this.#permissions.pendingIds().length > 0 &&
@@ -508,6 +512,17 @@ export class RuntimeToolLoop {
     return {
       messages: [...toolMessages, ...hookMessages, ...reminders.values()],
       successfulTools: successful.flatMap((outcome, index) => outcome ? [executedCalls[index]!.name] : []),
+      // Only native, direct, unchanged and settled calls qualify for shortening
+      // arguments in a future checkpoint. No changes to today's model messages.
+      recordedExecutions: successful.map((outcome, index) => {
+        const facts = outcome?.execution;
+        const name = toolCalls[index]!.name;
+        if (!outcome || outcome.inputRewritten || name !== executedCalls[index]!.name ||
+            !facts?.action || facts.dispatch !== 'returned' || facts.result !== 'known') return;
+        if (facts.action.kind === 'command')
+          return terminalToolOutcome(name, outcome.result) === 'succeeded' ? facts : undefined;
+        return facts.effects === 'recorded' ? facts : undefined;
+      }),
       ...(approvals.length && !hookMessages.length && approvals.every((id): id is string => id !== undefined) ? { childApprovals: approvals } : {}),
       taskResultReferences: delivered.map((delivery, index) => delivery?.references(String(toolMessages[index]?.content ?? '')) ?? []),
       requiresDeliveryCheckpoint: delivered.some(delivery => delivery?.requiresCheckpoint === true),
@@ -610,7 +625,8 @@ export class RuntimeToolLoop {
     executionIdentity: ToolExecutionIdentity,
     outcome: ToolExecutionOutcome,
   ): RuntimeEvent {
-    const payload = toolIdentity(toolCall, executionIdentity);
+    const action = outcome.execution?.action;
+    const payload = { ...toolIdentity(toolCall, executionIdentity), ...(action && { action }) };
     if (outcome.kind === "cancelled") {
       return this.#eventLog.append(this.#identity, {
         kind: "tool_cancelled",

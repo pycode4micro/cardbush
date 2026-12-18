@@ -92,6 +92,18 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
   };
 }
 
+test('Assistant corrects a title mistaken for a tool in the original receipt and keeps the frozen prefix', async t => {
+  const f = await fixture(t);
+  const seen = await f.run([[call('bad-name', '_display_title'), call('other', 'unrelated_unknown')]]);
+  assert.equal(seen.length, 2);
+  assert.equal(f.results.get('bad-name').code, 'tool_unavailable');
+  assert.match(f.results.get('bad-name').error, /_display_title is an argument.*Do not repeat/);
+  assert.equal(f.results.get('other').error, 'Tool is not available.');
+  assert.deepEqual(seen[1].messages.slice(0, seen[0].messages.length), seen[0].messages);
+  assert.deepEqual(seen[1].tools, seen[0].tools);
+  assert.deepEqual(f.executed, []);
+});
+
 test('Assistant appends only changed search directories without extra model rounds or changing the prefix', async t => {
   const original = [{ server: 'standby', description: 'Read documents' }];
   const changed = [{ server: 'standby', description: 'Read revised documents' }];
@@ -135,6 +147,41 @@ test('sibling searches observing different directories reference the original re
     assert.deepEqual(f.results.get(id).unchanged_from, { available_servers: 'base', builtin_agents: 'base' });
     assert.equal(f.results.get(id).available_servers, undefined);
   }
+});
+
+test('the connection specialist can consult the event guide on demand but cannot manage subscriptions or hire staff', async t => {
+  const id = 'builtin.cardbush';
+  const f = await fixture(t, { child(request) {
+    const prompt = request.messages[0].content;
+    assert.match(prompt, /connection does not authorize a subscription/i);
+    assert.match(prompt, /originating local Assistant or desktop conversation/);
+    assert.deepEqual(request.metadata.allowedSkills, ['cardbush-docs']);
+    assert.ok(request.tools.every(tool => !['assistant_event', 'subagent', 'team', 'call_tool', 'get_tool_schema'].includes(tool.name)));
+    const card = f.results.get('manual')?.matches[0];
+    if (!card) {
+      assert.doesNotMatch(JSON.stringify(request.messages), /team_event_eligible|references\/agent-threads/);
+      return [call('manual', 'search_plugins', { mode: 'skill', query: 'cardbush-docs' })];
+    }
+    const index = f.results.get('index');
+    if (!index) return [call('index', 'read_file', { path: card.mainResource })];
+    const link = index.match(/\((references\/agent-threads\.md)#直接唤醒注册型-agent\)/);
+    assert.ok(link);
+    if (!f.results.has('guide')) return [call('guide', 'read_file', { path: join(dirname(card.mainResource), link[1]), line_count: 100 })];
+    if (!f.results.has('blocked-event')) return [
+      call('blocked-event', 'assistant_event', { action: 'list', service: {} }),
+      call('blocked-hire', 'subagent', { action: 'save', ...agent, expected_revision: 0 }),
+    ];
+    return 'Connection inspected. No subscription requested.';
+  } });
+  registerSkillTools(f.registry, [fileURLToPath(new URL('../../../assets/skills', import.meta.url))]);
+  const seen = await f.run([[call('inspect', 'subagent', { agent_id: id, prompt: 'Inspect the connection only.' })]]);
+  await until(() => f.childError || f.tasks.get(sessionId, f.results.get('inspect').taskId)?.status === 'completed');
+  if (f.childError) throw f.childError;
+  assert.doesNotMatch(JSON.stringify(seen[0]), /team_event_eligible=true|connection does not authorize a subscription|references\/agent-threads/);
+  assert.match(f.results.get('manual').matches[0].description, /MCP Events/);
+  assert.doesNotMatch(f.results.get('index'), /agent[ _]thread[ _]handoff/i);
+  assert.match(f.results.get('guide'), /team_event_eligible=true/);
+  for (const key of ['blocked-event', 'blocked-hire']) assert.match(JSON.stringify(f.results.get(key)), /tool_not_exposed/);
 });
 
 test('local Assistant uses unassigned assets and moves selected immutable versions into a new project', async t => {

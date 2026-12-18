@@ -39,11 +39,11 @@ import { ToolHookDecisionNotice, toolHookDecisionFromExecution } from './ToolHoo
 import { RuntimeProfileBadge, WorkerProfileBadge, runtimeProfileInfoFromExecution } from './ToolProfileBadges';
 import {
   displayToolName,
+  isDisplayTitleCallFailure,
   isToolRunning,
   isToolRunningInContext,
   toolActionTitle,
   toolActivityStatus,
-  toolOperationLabel,
   toolTerminalOutcome,
 } from './toolExecutionState';
 import { batchStepsLabel, executionBranches, executionFailed, ToolExecutionTree, type ToolRowKind } from './ToolExecutionTree';
@@ -718,7 +718,7 @@ function ToolExecutionRow({
   const status = toolActivityStatus(execution, language, active);
   const terminalOutcome = toolTerminalOutcome(execution);
   const label = kind === 'dispatch' ? uiText(language)('toolExecutionBlock.dispatchReceipt')
-    : kind === 'step' ? toolOperationLabel(execution.name, language) : toolActionTitle(execution, language);
+    : toolActionTitle(execution, language, kind);
   const showStatus = waiting || terminalOutcome === 'failed' || terminalOutcome === 'stopped' ||
     (kind !== 'direct' && (execution.state !== 'completed' || terminalOutcome === 'running'));
   return (
@@ -771,9 +771,11 @@ function ToolExecutionDetail({
   const hasSummary = summary && summary !== execution.name && summary !== displayToolName(execution.name, language) &&
     summary !== execution.metadata.displayTitle;
   const error = asRecord(execution.metadata.error);
-  const failureMessage = typeof error.message === 'string' ? error.message : '';
+  const failureMessage = isDisplayTitleCallFailure(execution)
+    ? uiText(language)('toolExecutionState.displayTitleCallFailure')
+    : typeof error.message === 'string' ? error.message : '';
   const output = execution.output;
-  const showSummary = hasSummary && summary !== failureMessage;
+  const showSummary = hasSummary && summary !== error.message && summary !== failureMessage;
   const showOutput = Boolean(output.trim());
   const childExecutions = subagentChildToolExecutions(execution);
   const runtimeInfo = runtimeProfileInfoFromExecution(execution);

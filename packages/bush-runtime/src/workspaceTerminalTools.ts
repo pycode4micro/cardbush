@@ -1,4 +1,5 @@
 import { sshShellOptions } from '@cardbush/bush-protocol';
+import { commandAction } from './workspaceToolAction.js';
 import { commandShells, defaultCommandShell } from '@cardbush/platform';
 import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -176,6 +177,7 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
     manifest: manifest("terminal.execute", "process_execution", true),
     executionChannel: localCommandExecutionChannel,
     decodeInput: input => decodeTerminal(input, terminalShells),
+    describeAction: commandAction,
     renderModelResult: renderTerminalResult,
     projectModelResult: projectTerminalResult,
     authorize: async (context: ToolAdmissionContext<TerminalInput>) => {

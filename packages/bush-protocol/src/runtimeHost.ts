@@ -2,7 +2,7 @@ import { z } from "zod";
 import { childExecutionReceiptSchema } from './childExecutionReceipt.js';
 
 import { cacheChainObservationPayloadSchema, providerInputObservationSchema } from "./cacheChain.js";
-import { toolDisplaySchema, toolErrorKindSchema, runtimeToolErrorSchema } from "./tool.js";
+import { toolActionSchema, toolDisplaySchema, toolErrorKindSchema, runtimeToolErrorSchema } from "./tool.js";
 import { modelEventSchema, modelFailureDiagnosticsSchema, providerCompatibilityDiagnosticSchema, providerStreamDiagnosticSchema } from "./model.js";
 import { runtimeSolutionSelectionSchema, runtimeSolutionAnswerSchema } from './solutionSelection.js';
 import { permissionModeSchema } from './permissionMode.js';
@@ -124,6 +124,7 @@ const segmentCompletedPayloadSchema = segmentIdentitySchema.extend({
 });
 
 const toolIdentitySchema = z.object({
+  action: toolActionSchema.optional(),
   hosted: z.literal(true).optional(),
   toolCallId: z.string().min(1),
   toolName: z.string().min(1),

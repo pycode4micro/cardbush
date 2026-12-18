@@ -4,6 +4,8 @@ CardBush 已有原生 MCP 客户端。通过宿主提供的管理工具注册服
 
 本机 Assistant 和启用了子 Agent 的桌面普通会话将 MCP 配置和连接管理交给内置 [CardBush Agent](assistant.md#内置-cardbush-agent)。已经授权的第三方工具仍可通过 `search_plugins` 的 `mcp` 模式发现，并在各自的任务中使用。
 
+如果用户要持续监控变化，先在发起会话查找[可订阅事件](agent-threads.md#桌面-mcp-接入)。来源已连接时直接核对路由。缺少连接时才委派接入或排障，收到回执后在原会话重新发现事件。服务器 ID 用于连接管理，订阅使用事件自己的 `service_id`。仅连通服务、安装插件或拿到工具调用权都不会启动监控。
+
 ## 内置文档插件
 
 通过 `search_plugins` 的 `mcp` 模式查找 `plugin_pptx_documents`、`plugin_xlsx_documents`、`plugin_docx_documents` 或 `plugin_pdf_documents`。读取用对应服务的 `inspect_document`，新建用 `author_document`。设计、排版和复杂审校可按需参考同名技能。

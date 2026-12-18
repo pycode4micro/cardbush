@@ -1,9 +1,13 @@
 import type { ModelMessage, ToolCall, ToolDefinition, ToolDisplay } from '@cardbush/bush-protocol';
-import { normalizeToolDisplay } from '@cardbush/bush-protocol';
-export { normalizeToolDisplayTitle } from '@cardbush/bush-protocol';
+import { normalizeToolDisplay, TOOL_DISPLAY_TITLE } from '@cardbush/bush-protocol';
+export { normalizeToolDisplayTitle, TOOL_DISPLAY_TITLE } from '@cardbush/bush-protocol';
 
-// Host presentation metadata. Never forward this field to a tool or MCP server.
-export const TOOL_DISPLAY_TITLE = '_display_title';
+/** Only for a rejected tool name. Never reinterpret a registered tool or its arguments. */
+export function displayTitleCallHint(name: string): string | undefined {
+  if (name !== TOOL_DISPLAY_TITLE) return;
+  return '_display_title is an argument, not a tool. No tool ran. If more work is needed, call an available tool and put _display_title first in its outer arguments only when declared. Do not repeat completed actions to add a title.';
+}
+
 export type DisplayTitleAlias = 'display_title' | 'title';
 export const TOOL_DISPLAY_GUIDANCE = 'tool_display_guidance';
 const hostLabeledTools = new Set(['checkpoint_context', 'summary_for_user', 'await']);

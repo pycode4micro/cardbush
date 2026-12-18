@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { toolDefinitionSchema, type ModelRequest } from '@cardbush/bush-protocol';
 import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
+import { displayTitleCallHint } from './toolDisplay.js';
 
 /** Wire encoding only. Registry identities and recorded arguments stay unchanged. */
 export function portableToolName(name: string): string {
@@ -47,7 +48,7 @@ export function resolveToolReferenceName(name: string, turn?: { request: ModelRe
 }
 
 export function unknownToolReferenceError(name: string, domain: 'native' | 'mcp') {
-  return withToolFailureFacts(Object.assign(new Error(`Unknown or no-longer-loaded tool name/alias: ${name}. ${domain === 'mcp'
+  return withToolFailureFacts(Object.assign(new Error(displayTitleCallHint(name) ?? `Unknown or no-longer-loaded tool name/alias: ${name}. ${domain === 'mcp'
     ? 'Use search_plugins to find the exact name, then load the schema with get_tool_schema and invoke through call_tool.'
     : 'Use get_tool_schema with an exact tool name from the current catalog. Use search_plugins to find MCP tools, then invoke the loaded target with call_tool.'} No tool was executed.`), {
     code: 'tool_not_found', details: { toolName: name },

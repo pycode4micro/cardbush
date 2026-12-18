@@ -191,7 +191,21 @@ export const runtimeToolErrorSchema = z.object({
 
 export type RuntimeToolError = z.infer<typeof runtimeToolErrorSchema>;
 
+// An action describes the input admitted for dispatch. Only the receipt and
+// recorded changes establish the result. Never put raw commands or bodies here.
+const actionFileName = z.string().min(1).max(128).regex(/^[^\\/\p{Cc}\p{Cf}]+$/u);
+export const toolActionSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('file'), file: actionFileName,
+    startLine: z.number().int().positive().optional(), lineCount: z.number().int().positive().optional() }),
+  z.object({ kind: z.literal('patch'), files: z.array(z.object({
+    kind: z.enum(['add', 'update', 'delete']), file: actionFileName, moveTo: actionFileName.optional(),
+  })).min(1).max(64) }),
+  z.object({ kind: z.literal('command'), program: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_+.-]{0,47}$/) }),
+]);
+export type ToolAction = z.infer<typeof toolActionSchema>;
+
 export const toolExecutionFactsSchema = z.object({
+  action: toolActionSchema.optional(),
   dispatch: z.enum(['not_started', 'started', 'returned']),
   effects: z.enum(['none', 'possible', 'recorded']),
   result: z.enum(['known', 'unknown']),

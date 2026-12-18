@@ -1,5 +1,8 @@
 import type { ToolDisplay } from './tool.js';
 
+/** Host presentation metadata on a tool call's outer arguments. */
+export const TOOL_DISPLAY_TITLE = '_display_title';
+
 export function normalizeToolDisplayTitle(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const title = value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();

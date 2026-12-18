@@ -91,12 +91,24 @@ exchanges, instruction files, image exchanges and existing checkpoints stay inta
 
 The whole rebuilt request must shrink and meet the existing token headroom and
 body limits before applying. Otherwise the ordinary model checkpoint below is
-used, including for unfinished active Turns. An immutable `recorded_v1` reference
+used, including for unfinished active Turns. An immutable projection reference
 and source digest are saved through `turn_context_summarized`; original messages
 remain available for history, audit and fork. Restart reconciles applied references
 without replaying business tools. `preferRecordedToolHandoffs: false` disables the
 new path for comparisons. The historical `preferPreparedToolHandoffs` option is
 opt-in; applied model-authored handoffs and old frozen calls remain readable.
+
+Workspace tools can project a bounded action from decoded dispatch input into
+`ToolExecutionFacts.action`. The UI prefers the supplied purpose and otherwise
+uses the file, patch targets or literal command name. The action describes the
+request; the execution disposition and receipt establish what happened.
+For new handoffs, `recorded_v2` binds eligible execution facts in the source
+digest. It may omit a recorded patch body or excerpt long file text and
+successfully exited commands when the entry shrinks. It retains each receipt,
+its identifier and the history locator. Forwarded, rewritten and unresolved
+calls receive no additional shortening. Existing `recorded_v1` projections
+keep their original digest and output, including across restart and fork.
+
 The default `summary_for_user` schema now contains only optional habit/prediction
 fields. Legacy `tool_summary` input is accepted for compatibility, not requested.
 After other tool work is finished, product prompts ask for a standalone call
@@ -118,6 +130,15 @@ requests before and after that boundary retain the prior message prefix and
 fixed model/Tool parameters. Prefix diagnostics describe structural changes;
 only provider usage establishes cache hits. A compaction boundary can invalidate
 part of a cached prefix even when it needs no additional model request.
+
+After building the runtime, run `node scripts/live-tool-facts.mjs --run` from
+the repository root to measure a mixed inventory task. Add `--bulk` for large
+patches. These opt-in tests use a configured DeepSeek API and billable requests.
+Each run checks the files in a private temporary directory, explicitly applies
+one handoff and measures identical follow-up inputs with raw, v1 and v2 history.
+The controls never dispatch tools. Compare both the incremental saving over v1
+and the net saving over raw input. Short calls can cost more to represent as
+records. The forced comparison does not change the runtime admission rules.
 
 `checkpoint_context` is always present in the stable Tool schema and Runtime
 never narrows the Tool list for a compaction round. The model must not invoke it

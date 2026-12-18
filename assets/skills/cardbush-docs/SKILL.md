@@ -1,6 +1,6 @@
 ---
 name: cardbush-docs
-description: CardBush 使用、配置、开发与部署文档。涵盖微信和飞书机器人接入当前会话、独立子代理 Webhook、自有服务通过 STDIO 或 HTTP(S) 续接子 Agent 线程、Assistant 任务派发和后台汇报、Team、资产库、插件打包与安装、MCP 接入、主页组件、桌面外观与窗口材质、主题、日历导入与万年历和中国农历转换、Agent 服务部署和实时语音。CardBush documentation for Assistant, Team, assets, plugins, MCP, webhook bridge setup, Agent thread handoff, desktop appearance, Home components and deployment. 不用于其他宿主或无关应用的配置与部署。
+description: CardBush 使用、配置、开发与部署文档。涵盖 Assistant 与普通会话、员工注册、MCP Events 主动事件订阅与定时唤醒、Team、微信和飞书接入、独立子代理 Webhook、资产库、插件打包与安装、MCP 接入、主页组件、桌面外观与窗口材质、主题、日历导入与万年历和中国农历转换、Agent 服务部署和实时语音。CardBush documentation for registered agents, assets, plugins, subscriptions, webhooks, desktop appearance, Home components and deployment. 不用于其他宿主或无关应用的配置与部署。
 license: Apache-2.0
 ---
 
@@ -20,7 +20,8 @@ license: Apache-2.0
 | 添加 MCP 服务、检查连接、配置插件 OAuth | [MCP 接入](references/mcp-management.md) |
 | 把微信或飞书接到个人 Assistant、配置 CLI 的 Assistant 桥、排查消息或文件投递 | [通过对话配置 Webhook](references/webhook-setup.md) · [Webhook HTTP 接口](references/webhook-http.md) |
 | 让游戏、客服、Bot 或其他服务用 HTTP 直接调用独立子代理，配置角色、对话隔离、轮询和回调 | [独立子代理配置](references/webhook-setup.md#独立子代理接入外部服务) · [角色 Webhook API](references/webhook-http.md#2-独立子代理的会话和回执) |
-| MCP Events 唤醒 Team、岗位或普通子线程，岗位向主管交付，订阅资源更新，接入已有 STDIO、HTTP(S) 服务 | [MCP 事件订阅与子 Agent 唤醒](references/agent-threads.md) |
+| 注册值班员工、监控业务变化、申请订阅和核对是否生效 | [直接唤醒注册型 Agent](references/agent-threads.md#直接唤醒注册型-agent) |
+| MCP Events 唤醒当前会话、子线程或 Team，岗位向主管交付，订阅资源更新，已有 STDIO、HTTP(S) 接入 | [MCP 事件订阅与子 Agent 唤醒](references/agent-threads.md) |
 | Browser Use：本机首次授权与自动重连、手动／远程配对、连接选择 | [浏览器连接](references/browser-use.md) |
 | 创建、打包、安装、更新、停用或卸载 CardBush 插件；在本机或远程 Agent 安装指定包、配置依赖、修复 MCP 启动 | [插件管理](references/plugin-management.md)，格式与入口见 [插件契约](references/plugin-contract.md) |
 | 查看或调整当前桌面外观、配色、字体、云母、亚克力、侧栏透明度和动效 | [桌面外观设置](references/style-management.md#desktop-preferences)，通过 `builtin.cardbush` 读取和更新 |

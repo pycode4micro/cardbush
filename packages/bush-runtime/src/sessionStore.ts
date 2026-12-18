@@ -262,7 +262,7 @@ export class SessionStore {
         }
         if (turn.contextToolHandoff && isRecordedToolHandoff(turn.contextToolHandoff)) {
           // Archive locators were rebased above; bind to the fork's new facts.
-          const handoff = findRecordedToolHandoff(turn);
+          const handoff = findRecordedToolHandoff(turn, turn.contextToolHandoff.projectionVersion);
           if (!handoff) throw new Error('Cannot rebase recorded tool handoff.');
           turn.contextToolHandoff = handoff;
         }

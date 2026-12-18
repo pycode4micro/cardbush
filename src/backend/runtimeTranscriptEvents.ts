@@ -52,6 +52,7 @@ export function toolLifecycle(
     assistantMessageId: event.payload.assistantMessageId,
     metadata: {
       lifecycleSequence: event.sequence,
+      ...(event.payload.action && { toolAction: event.payload.action }),
       ...(event.payload.display?.title ? { displayTitle: event.payload.display.title } : {}),
       ...(event.payload.display?.titles ? { displayTitles: event.payload.display.titles } : {}),
       ...(error ? { error } : {}),

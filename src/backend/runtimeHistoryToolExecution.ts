@@ -38,6 +38,7 @@ export function runtimeHistoryToolExecution(
     ...(artifacts.length > 0 ? { artifacts } : {}),
     metadata: {
       actionManifest: record.actionManifest,
+      ...(record.execution?.action && { toolAction: record.execution.action }),
       ...(userMessagePrediction ? { userMessagePrediction } : {}),
       ...(activity ? { agentActivity: activity } : {}),
       ...('terminalOutcome' in record ? { terminalOutcome: record.terminalOutcome } : {}),

@@ -6,6 +6,8 @@ import { join, dirname, resolve } from 'node:path';
 import { InMemoryRuntimeHost, SessionStore, ToolRegistry, assembleContext, assembleContextProjection,
   FileSessionEventPersistence, InMemoryRuntimeCheckpointStore, InMemoryRuntimeEventLog } from '../dist/index.js';
 import { findRecordedToolHandoff, validateToolHandoff } from '../dist/recordedToolHandoff.js';
+import { patchAction } from '../dist/workspaceToolAction.js';
+import { parseWorkspacePatch } from '@cardbush/bush-protocol';
 import { validateConversation } from '../dist/sessionStore.js';
 import { collectCheckpointSkillExcerpts } from '../dist/checkpointSkillEvidence.js';
 import { readConversationHistory } from '../dist/conversationHistory.js';
@@ -75,6 +77,94 @@ const request = (turnId = 'next', overrides = {}) => ({ protocol: 'bush.session_
   inputMessages: [{ messageId: `${turnId}-user`, message: user('Inspect the existing job. Never resubmit it.') }],
   metadata: { contextWindowTokens: 20000 }, ...overrides });
 const shutdown = host => host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+
+test('workspace dispatch facts shorten only a new handoff; replay keeps the original call and frozen prefixes', async t => {
+  const registry = new ToolRegistry(), persistence = new FileSessionEventPersistence({ root: temp(t) });
+  const store = new SessionStore({ persistence }), seen = [];
+  let invocations = 0;
+  const patch = '*** Begin Patch\n*** Add File: folder/art.py\n+' + 'a'.repeat(60000) + '\n*** End Patch';
+  registry.register({ definition: { name: 'apply_patch', description: 'Offline fixture', inputSchema: { type: 'object',
+      properties: { patch: { type: 'string' } }, required: ['patch'], additionalProperties: false } },
+    manifest: { effect_kind: 'filesystem_change', operation: 'filesystem.patch', risk: 'medium',
+      owner: 'runtime_workspace', dispatch_scope: 'resource', mutating: true },
+    decodeInput: args => ({ files: parseWorkspacePatch(args.patch) }), describeAction: patchAction,
+    execute: context => {
+      invocations++;
+      context.recordWorkspaceChange({ change_id: 'id', path: 'folder/art.py', status: 'added', metadata: {} });
+      return { applied: true, files: [{ path: 'folder/art.py', status: 'added', sha256: 'original-hash' }] };
+    } });
+  const host = new InMemoryRuntimeHost({ sessionStore: store, toolRegistry: registry, registerDefaultWorkspaceTools: false,
+    provider: { countInputTokens: count, async *stream(input) {
+      seen.push(structuredClone(input));
+      if (seen.length === 1) yield* invoke(input, 'patch-id', 'apply_patch', { patch });
+      else yield* done(input);
+    } } });
+  t.after(() => shutdown(host));
+  const run = (id, contextWindowTokens) => host.runSessionTurn(request(id, {
+    tools: registry.definitions(), permissionMode: 'all_free', metadata: { contextWindowTokens } }));
+  for (const id of ['initial', 'follow', 'compact', 'after']) {
+    assert.equal((await run(id, id === 'compact' ? 18000 : 150000)).payload.status, 'completed');
+  }
+  assert.equal(invocations, 1);
+  assert.equal(seen.length, 5);
+  const originalCall = seen[1].messages.find(m => m.toolCalls?.[0]?.id === 'patch-id');
+  assert.equal(originalCall.toolCalls[0].argumentsText, JSON.stringify({ patch }));
+  assert.deepEqual(seen[2].messages.find(m => m.toolCalls?.[0]?.id === 'patch-id'), originalCall);
+  assert.equal(JSON.stringify(seen[1].messages).includes('toolExecution'), false);
+  assert.ok(seen.every(r => !maintenance(r)));
+  for (const id of ['follow', 'after']) {
+    const traces = host.events(sessionId, id).filter(e => e.kind === 'cache_chain_observed');
+    assert.ok(traces.length && traces.every(e => e.payload.prefixComparisonAvailable &&
+      !e.payload.frozenPrefixBreak && !e.payload.parametersChanged));
+  }
+  const entry = entries(seen[3].messages)[0];
+  assert.equal(entry.reason, undefined);
+  assert.deepEqual(entry.arguments.patch, { omitted_chars: patch.length });
+  assert.equal(entry.execution.action.files[0].file, 'art.py');
+  assert.equal(entry.execution.effects, 'recorded');
+  assert.equal(entry.receipt.files[0].sha256, 'original-hash');
+  const reboot = new SessionStore({ persistence }), restored = reboot.snapshot(sessionId);
+  assert.equal(restored.turns[0].contextToolHandoff.projectionVersion, 'recorded_v2');
+  assert.deepEqual(entries(assembleContext({ session: restored }).messages)[0], entry);
+  assert.deepEqual(entries(seen[4].messages)[0], entry);
+  reboot.ensureSession('forked');
+  const fork = reboot.fork(sessionId, 'forked');
+  assert.deepEqual(entries(assembleContext({ session: fork }).messages)[0], entry);
+  const old = restored.turns[0], original = structuredClone(old);
+  old.messages.find(item => item.metadata?.toolExecution).metadata.toolExecution.action.files[0].file = 'forged';
+  assert.throws(() => validateToolHandoff(old, original.contextToolHandoff), /unchanged/);
+});
+
+test('parallel receipts bind by ID; v1, unknown tools, nested arguments and unverified operations keep their evidence', () => {
+  const execution = { dispatch: 'returned', result: 'known', effects: 'possible', recovery: 'none',
+    action: { kind: 'command', program: 'node' } };
+  const command = 'node ' + 'code'.repeat(700);
+  const args = { command, _display_title: 'Check inventory', cwd: 'project', yield_time_ms: 500 };
+  const plugin = { name: 'third_party', arguments: { command, _display_title: 'product', title: 'keep', execution } };
+  const group = { ...assistant(''), toolCalls: [...call('a', 'terminal_exec', args).toolCalls,
+    ...call('b', 'terminal_exec', args).toolCalls, ...call('c', 'call_tool', plugin).toolCalls] };
+  const value = turn('old', [user('Inspect'), group, receipt('c', { ok: true, execution }),
+    receipt('b', { state: 'running' }), receipt('a', { state: 'exited', exitCode: 0 }), assistant(final)]);
+  const previous = findRecordedToolHandoff(value);
+  assert.equal(previous.projectionVersion, 'recorded_v1');
+  const view = handoff => entries(assembleContext({ session: { sessionId, revision: 1, turns: [{ ...value, contextToolHandoff: handoff }] } }).messages);
+  const baseline = view(previous);
+  value.messages[4].metadata = { toolExecution: execution };
+  assert.deepEqual(view(previous), baseline);
+  const [a, b, c] = view(findRecordedToolHandoff(value));
+  assert.equal(a.reason, 'Check inventory');
+  assert.equal(a.arguments.cwd, 'project');
+  assert.equal(a.arguments.command.original_chars, command.length);
+  assert.deepEqual(a.execution, execution);
+  assert.deepEqual(b, baseline[1]);
+  assert.deepEqual(c.arguments, plugin);
+  assert.deepEqual(c, baseline[2]);
+  for (const invalid of [{ result: 'unknown' }, { dispatch: 'not_started' }, { recovery: 'inspect_existing' },
+    { action: { kind: 'command', program: 'node --password' } }]) {
+    value.messages[4].metadata = { toolExecution: { ...execution, ...invalid } };
+    assert.deepEqual(view(findRecordedToolHandoff(value)), baseline);
+  }
+});
 
 test('default path needs no summary call, preserves original facts, and replays at pressure', async t => {
   const journal = [], persistence = { load: () => structuredClone(journal), append: item => journal.push(structuredClone(item)) };

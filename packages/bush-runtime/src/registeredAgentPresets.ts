@@ -30,7 +30,7 @@ const registration: RegisteredAgent = {
 };
 
 // Built-in rows of RegisteredAgentStore, never written to the user's editable employee directory.
-const presets = [{ registration, revision: 4, server, direct, unavailableCode: 'cardbush_agent_unavailable' }];
+const presets = [{ registration, revision: 5, server, direct, unavailableCode: 'cardbush_agent_unavailable' }];
 export const registeredAgentPreset = (id: unknown) => presets.find(preset => preset.registration.id === id);
 /** Informational in discovery. Re-evaluate the live definition for every grant and delivery. */
 export function teamEventEligible(role: AgentDirectoryRecord['definition']) {

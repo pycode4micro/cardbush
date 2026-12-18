@@ -2,7 +2,8 @@ import type { MessageKey } from '../../i18n';
 import { localizedContent } from '../../i18n';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ChatToolExecution } from '../../types';
-import { normalizeToolDisplay, selectToolActivity, terminalToolOutcome, terminalCommandOutcomeSchema } from '@cardbush/bush-protocol';
+import { normalizeToolDisplay, selectToolActivity, terminalToolOutcome, terminalCommandOutcomeSchema, toolActionSchema, TOOL_DISPLAY_TITLE } from '@cardbush/bush-protocol';
+import { asRecord } from './toolPayload';
 
 export function decodeToolExecutionState(value: unknown): ChatToolExecution['state'] {
   if (
@@ -33,9 +34,19 @@ export function runningToolLabel(
   return execution ? `${toolActionTitle(execution, language)} · ${toolActivityStatus(execution, language, true)}` : '';
 }
 
+// Also recognize historical receipts without checking the text of the error.
+export function isDisplayTitleCallFailure(execution: ChatToolExecution) {
+  if (execution.name !== TOOL_DISPLAY_TITLE || execution.state !== 'failed') return false;
+  const code = asRecord(execution.metadata.error).code;
+  return code === 'tool_not_exposed' || code === 'tool_not_registered' || code === 'tool_unavailable' || code === 'tool_not_found';
+}
+
 // Titles describe an intended action; status always comes from runtime facts.
 // Never use raw arguments, shell commands or error payloads as a fallback title.
-export function toolActionTitle(execution: ChatToolExecution, language: AppLanguage): string {
+export function toolActionTitle(execution: ChatToolExecution, language: AppLanguage, kind: 'direct' | 'step' = 'direct'): string {
+  if (isDisplayTitleCallFailure(execution)) return uiText(language)('toolExecutionState.invalidToolCall');
+  if (execution.name === TOOL_DISPLAY_TITLE && isToolRunning(execution)) return uiText(language)('toolExecutionState.call_tool');
+  if (kind === 'step') return actionLabel(execution, language);
   const display = normalizeToolDisplay(execution.metadata.displayTitles) ?? normalizeToolDisplay(execution.metadata.displayTitle);
   const localized = localizedContent(display?.titles, language);
   if (typeof localized === 'string' && localized.trim()) return compactActionTitle(localized);
@@ -43,10 +54,38 @@ export function toolActionTitle(execution: ChatToolExecution, language: AppLangu
   // A single model-authored title follows the conversation language, which may
   // differ from the interface language. Keep that text like other conversation data.
   if (typeof supplied === 'string' && supplied.trim()) return compactActionTitle(supplied);
+  return actionLabel(execution, language);
+}
+
+function actionLabel(execution: ChatToolExecution, language: AppLanguage): string {
+  const data = execution.metadata.toolAction;
+  const action = data ? toolActionSchema.safeParse(data).data : undefined;
+  const t = uiText(language);
+  if (action && action.kind === 'command' && execution.name === 'terminal_exec')
+    return t('toolExecutionState.runProgram', { program: action.program });
+  if (action && action.kind === 'patch' && execution.name === 'apply_patch') {
+    if (action.files.length > 1) return t('toolExecutionState.patchFiles', { count: action.files.length });
+    const { kind, file, moveTo } = action.files[0]!;
+    if (moveTo) return t('toolExecutionState.moveTarget', { file, target: moveTo });
+    if (kind === 'add') return t('toolExecutionState.addTarget', { file });
+    if (kind === 'delete') return t('toolExecutionState.deleteTarget', { file });
+    return t('toolExecutionState.editTarget', { file });
+  }
+  if (action && action.kind === 'file') {
+    const { file, startLine, lineCount } = action;
+    switch (execution.name) {
+      case 'read_file':
+        return startLine && lineCount ? t('toolExecutionState.readRange', { file, start: startLine, end: startLine + lineCount - 1 })
+          : t('toolExecutionState.readTarget', { file });
+      case 'write_file': return t('toolExecutionState.writeTarget', { file });
+      case 'edit_file': return t('toolExecutionState.editTarget', { file });
+      case 'search_file_content': return t('toolExecutionState.searchTarget', { file });
+    }
+  }
   return toolOperationLabel(execution.name, language);
 }
 
-export function toolOperationLabel(toolName: string, language: AppLanguage): string {
+function toolOperationLabel(toolName: string, language: AppLanguage): string {
   const name = toolName.toLowerCase();
   const labels: Record<string, MessageKey> = {
     terminal_exec: 'toolExecutionState.run_command' as const, shell_command: 'toolExecutionState.run_command' as const,

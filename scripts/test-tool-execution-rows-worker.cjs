@@ -179,6 +179,44 @@ app.whenReady().then(async () => {
     await run(`executions=executions.map(e=>({...e,state:'completed'}));renderFixture()`); await pause();
     assert.equal(await run('document.querySelector(".tool-execution-label").textContent'),'核对部门制度',
       'a late approval settling must restore the latest action in both live and replayed history');
+    // Old tool_not_exposed receipts keep their raw diagnostics out of the user-facing row and details.
+    await run(`window.previousRows=executions;messageId='invalid-title';active=true;
+      const failure='Tool _display_title is not exposed to this Turn.';
+      executions=[{...executions[0],id:'invalid-title',name:'_display_title',state:'failed',success:false,
+        output:'',summary:failure,metadata:{error:{code:'tool_not_exposed',message:failure}}}];renderFixture();`);
+    await pause();
+    if(await run('document.querySelector(".tool-execution-summary").getAttribute("aria-expanded")==="false"'))
+      await run('document.querySelector(".tool-execution-summary").click()');
+    await until('Boolean(document.querySelector("[data-execution-id=invalid-title] .tool-execution-row"))');
+    await run('document.querySelector(".tool-execution-row").click()');
+    await until('Boolean(document.querySelector(".tool-execution-error"))');
+    for (const locale of ['zh','en','zh']) {
+      const labels = require('../src/i18n/locales/' + locale + '.json').messages;
+      await run(`language=${JSON.stringify(locale)};renderFixture();`); await pause();
+      assert.equal(await run('document.querySelector(".tool-execution-row-label").textContent'), labels['toolExecutionState.invalidToolCall']);
+      assert.ok((await run('document.querySelector(".tool-execution-row").getAttribute("aria-label")')).includes(labels['toolExecutionState.invalidToolCall']));
+      assert.equal(await run('document.querySelector(".tool-execution-error").textContent'), labels['toolExecutionState.displayTitleCallFailure']);
+      assert.equal(await run('document.body.innerText.includes("_display_title")'), false);
+    }
+    await run('executions=previousRows');
+    // No model title. Use only the admitted action, including after locale changes.
+    await run(`messageId='patch-action';active=true;executions=[{...executions[0],id:'patch-action',name:'apply_patch',
+      state:'running',metadata:{toolAction:{kind:'patch',files:[{kind:'update',file:'main.ts'}]},
+        nativeResult:{patch:'private patch content'}}}];renderFixture();`);
+    await pause();
+    if(await run('document.querySelector(".tool-execution-summary").getAttribute("aria-expanded")==="false"'))
+      await run('document.querySelector(".tool-execution-summary").click()');
+    await until('Boolean(document.querySelector("[data-execution-id=patch-action] .tool-execution-row"))');
+    for (const locale of ['zh','en','zh']) {
+      const labels = require('../src/i18n/locales/' + locale + '.json').messages;
+      const target = labels['toolExecutionState.editTarget'].replace('{file}', 'main.ts');
+      await run('language=' + JSON.stringify(locale) + ';renderFixture();'); await pause();
+      assert.equal(await run('document.querySelector(".tool-execution-label").textContent'), target);
+      assert.equal(await run('document.querySelector(".tool-execution-row-label").textContent'), target);
+      assert.ok((await run('document.querySelector(".tool-execution-row").getAttribute("aria-label")')).includes(target));
+      assert.equal(await run('document.body.innerText.includes("private patch content")'), false);
+    }
+    await run('executions=previousRows');
     // Both collapsed and expanded descriptions switch language without restoring status text.
     await run(`messageId='localized-title';active=true;executions=[{...executions[0],id:'localized',name:'terminal_exec',state:'completed',
       metadata:{displayTitle:'Check project type errors',displayTitles:{zh:'检查项目类型错误',en:'Check project type errors'}}}];renderFixture();`);

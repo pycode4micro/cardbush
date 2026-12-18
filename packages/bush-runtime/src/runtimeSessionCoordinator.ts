@@ -33,7 +33,7 @@ import { findRecordedToolHandoff } from './recordedToolHandoff.js';
 
 function inputMessageMetadata(metadata: Record<string, unknown>): Record<string, unknown> {
   // Input metadata cannot claim delivery on behalf of runtime-generated context.
-  const { taskResultReferences: _hostOwned, ...input } = metadata;
+  const { taskResultReferences: _hostOwned, toolExecution: _execution, ...input } = metadata;
   return input;
 }
 

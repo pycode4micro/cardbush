@@ -83,6 +83,8 @@ export interface ToolHandlerContext<TInput = unknown>
 }
 
 export interface ToolRegistration<TInput = unknown> {
+  /** Host projection of validated dispatch input. Never sent in the tool schema. */
+  describeAction?: (input: TInput) => ToolExecutionFacts['action'];
   /** Accounting evidence from a completed built-in operation, never model-authored. */
   activity?: (input: TInput, result: unknown) => import('./toolActivity.js').ToolActivity | undefined;
   /** Host-only spelling corrections for direct workspace calls. Never part of the model schema. */
@@ -335,6 +337,7 @@ function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): Any
     childDispatchRecovery: candidate.childDispatchRecovery,
     disclosureActions: candidate.disclosureActions,
     activity: trustedBuiltin ? candidate.activity as AnyToolRegistration['activity'] : undefined,
+    describeAction: trustedBuiltin ? candidate.describeAction as AnyToolRegistration['describeAction'] : undefined,
     modelAvailable: hasPresetRoute(candidate)
       ? request => presetAllows(request, candidate) && candidate.modelAvailable?.(request) !== false
       : candidate.modelAvailable,

@@ -4408,6 +4408,7 @@ export class InMemoryRuntimeHost {
         });
         toolRound.messages.forEach((message, index) => {
           const references = toolRound.taskResultReferences?.[index];
+          const toolExecution = toolRound.recordedExecutions?.[index];
           generatedMessages.push({
             messageId:
               message.role === "tool"
@@ -4415,7 +4416,9 @@ export class InMemoryRuntimeHost {
                 : `msg_guidance_${request.turnId}_${round}_${index}`,
             createdAt: this.#sessionNow(),
             message,
-            ...(references?.length ? { metadata: { taskResultReferences: references } } : {}),
+            ...(references?.length || toolExecution ? { metadata: {
+              ...(references?.length && { taskResultReferences: references }), ...(toolExecution && { toolExecution }),
+            } } : {}),
           });
         });
         try {

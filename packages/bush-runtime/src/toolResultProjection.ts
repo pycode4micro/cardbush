@@ -1,5 +1,6 @@
 import { toolExecutionFactsSchema, toolErrorKindSchema, type RuntimeToolError, type ToolExecutionFacts } from '@cardbush/bush-protocol';
 import { fitToolResultPrefix } from './toolResultBudget.js';
+import { boundedFailureFacts } from './toolFailureFacts.js';
 import type { ToolReceiptObserver } from './toolRegistry.js';
 
 export const DIAGNOSTIC_CHARS = 6000;
@@ -45,17 +46,21 @@ export function projectFailure(error: RuntimeToolError, execution?: ToolExecutio
       if (hint && typeof hint === 'object' && JSON.stringify(hint).length <= 512) details[key] = hint;
     }
   }
-  if (execution) details.execution = execution;
+  if (execution) details.execution = boundedFailureFacts(execution);
   return { kind: error.kind, code: diagnosticExcerpt(error.code, 256), message: diagnosticExcerpt(error.message, 500), details };
 }
 
 export type ScriptReceiptObserver = (tool: string, ...receipt: Parameters<ToolReceiptObserver>) => void;
 
+/** Diagnostics have a reserved budget. File lists must not displace recovery
+ * information or split batches with identical execution dispositions. */
+function disposition({ action: _action, ...facts }: ToolExecutionFacts) { return facts; }
+
 /** A script can catch a rejection or replace its return value. Keep the
  * coordinator's observations separately, including prior writes in a batch. */
 export function stepReceipt(tool: string, callId: string, execution: ToolExecutionFacts, error?: RuntimeToolError) {
   const failure = error && projectFailure(error);
-  return { tool, call_id: callId, execution, ...(failure && { code: failure.code, ...failure.details }) };
+  return { tool, call_id: callId, execution: disposition(execution), ...(failure && { code: failure.code, ...failure.details }) };
 }
 
 type Step = ReturnType<typeof stepReceipt>;

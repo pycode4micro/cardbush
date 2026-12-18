@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { toolExecutionFactsSchema } from '@cardbush/bush-protocol';
 import type { CommittedTurn, ModelMessage, RecordedTurnToolHandoff, TurnToolHandoff } from '@cardbush/bush-protocol';
 import { collectCheckpointSkillExcerpts } from './checkpointSkillEvidence.js';
 import { conversationHistoryLocator } from './conversationHistory.js';
@@ -84,9 +85,10 @@ function visible(message: ModelMessage): ModelMessage {
   const { reasoningContent: _reasoning, providerReplay: _replay, ...rest } = message;
   return rest;
 }
-function sourceDigest(turn: CommittedTurn) {
+function sourceDigest(turn: CommittedTurn, version: RecordedTurnToolHandoff['projectionVersion']) {
   return createHash('sha256').update(JSON.stringify({ status: turn.status, checkpoint: turn.contextCheckpoint,
-    messages: turn.messages.map(item => [item.messageId, visible(item.message)]) })).digest('hex');
+    messages: turn.messages.map(item => [item.messageId, visible(item.message),
+      ...(version === 'recorded_v2' ? [item.metadata?.toolExecution] : [])]) })).digest('hex');
 }
 function recordedReason(args?: Record<string, unknown>) {
   if (typeof args?.reason === 'string') return args.reason;
@@ -109,7 +111,8 @@ export function instructionRead({ name, input }: ReturnType<typeof recordedToolI
 
 /** No preparation Tool or model-authored summary is needed. Failed/stopped
  * Turns and incomplete exchanges stay verbatim for on-demand model compaction. */
-export function findRecordedToolHandoff(turn: CommittedTurn): RecordedTurnToolHandoff | undefined {
+export function findRecordedToolHandoff(turn: CommittedTurn, version: RecordedTurnToolHandoff['projectionVersion'] =
+  turn.messages.some(item => item.metadata?.toolExecution) ? 'recorded_v2' : 'recorded_v1'): RecordedTurnToolHandoff | undefined {
   if (turn.status !== 'completed') return;
   let lastWork = -1;
   const callIds = new Set<string>();
@@ -138,17 +141,45 @@ export function findRecordedToolHandoff(turn: CommittedTurn): RecordedTurnToolHa
   const finals = tail.slice(lastGuidance + 1).filter(item => item.message.role === 'assistant' &&
     !item.message.toolCalls.length && item.message.content.trim());
   if (!finals.length) return;
-  return { projectionVersion: 'recorded_v1', sourceDigest: sourceDigest(turn), finalMessageIds: finals.map(item => item.messageId) };
+  return { projectionVersion: version, sourceDigest: sourceDigest(turn, version), finalMessageIds: finals.map(item => item.messageId) };
 }
 
 export function isRecordedToolHandoff(handoff: TurnToolHandoff): handoff is RecordedTurnToolHandoff {
-  return 'projectionVersion' in handoff && handoff.projectionVersion === 'recorded_v1';
+  return 'projectionVersion' in handoff;
 }
 export function validateToolHandoff(turn: CommittedTurn, handoff: TurnToolHandoff): void {
   if (!isRecordedToolHandoff(handoff)) return validatePreparedToolHandoff(turn, handoff);
-  if (!isDeepStrictEqual(findRecordedToolHandoff(turn), handoff)) {
+  if (!isDeepStrictEqual(findRecordedToolHandoff(turn, handoff.projectionVersion), handoff)) {
     throw new Error('Recorded tool handoff must reference unchanged, complete tool exchanges and final replies.');
   }
+}
+
+/** Only host-attested, completed workspace actions can replace a large body.
+ * Keep all other arguments (including path, scope and version checks), and
+ * never infer completion from model arguments or strings inside a receipt. */
+function recordedArguments(name: string, args: Record<string, unknown> | undefined, raw: string, facts: unknown) {
+  if (!args) return { arguments: compactValue(raw) };
+  const { _display_title: _title, ...input } = args;
+  const original = { arguments: compactValue(input) };
+  if (!facts) return original;
+  const execution = toolExecutionFactsSchema.safeParse(facts).data;
+  if (!execution?.action || execution.dispatch !== 'returned' || execution.result !== 'known' || execution.recovery !== 'none') return original;
+  const { kind } = execution.action;
+  const fields = name === 'terminal_exec' && kind === 'command' ? ['command']
+    : execution.effects !== 'recorded' ? []
+    : name === 'apply_patch' && kind === 'patch' ? ['patch']
+    : name === 'write_file' && kind === 'file' ? ['content']
+    : name === 'edit_file' && kind === 'file' ? ['old_text', 'new_text'] : [];
+  let shortened = false;
+  for (const field of fields) {
+    const body = input[field];
+    if (typeof body !== 'string' || body.length <= 320) continue;
+    input[field] = field === 'patch' ? { omitted_chars: body.length } : receiptExcerpt(body, 240);
+    shortened = true;
+  }
+  if (!shortened) return original;
+  const compact = { arguments: compactValue(input), execution };
+  return JSON.stringify(compact).length < JSON.stringify(original).length ? compact : original;
 }
 
 /** Apply to the existing checkpoint projection, not raw pre-checkpoint facts.
@@ -157,6 +188,7 @@ export function recordedToolHandoffMessages(turn: CommittedTurn, handoff: Record
   messages: ModelMessage[]): ModelMessage[] {
   validateToolHandoff(turn, handoff);
   const ids = new Map(turn.messages.map(item => [item.message, item.messageId]));
+  const executions = new Map(turn.messages.map(item => [item.message, item.metadata?.toolExecution]));
   const finals = new Set(handoff.finalMessageIds);
   const skills = new Set(collectCheckpointSkillExcerpts(messages).map(item => item.read));
   const locator = conversationHistoryLocator(turn.turnId);
@@ -186,7 +218,8 @@ export function recordedToolHandoffMessages(turn: CommittedTurn, handoff: Record
       // This labels observations, never promotes a successful dispatch to task
       // success. Keep every receipt, including denied, failed and pending work.
       return { tool: call.name, call_id: call.id, ...(reason === undefined ? {} : { reason }),
-        arguments: compactValue(args ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== '_display_title')) : call.argumentsText),
+        ...recordedArguments(call.name, args, call.argumentsText,
+          handoff.projectionVersion === 'recorded_v2' ? executions.get(receipt) : undefined),
         receipt: compactReceipt(receipt.content), receipt_message_id: ids.get(receipt) };
     });
     projected.push({ role: 'assistant', toolCalls: [], content:

@@ -8,6 +8,7 @@ Assistant 持续使用同一个主会话，负责和用户对话、派发及管�
 - 修改本机样式时，在派发任务里写清要调整和要保留的选项。内置角色通过 `read_appearance` 查看当前设置，用 `update_appearance` 只改指定项。区分已保存的材质和当前生效的材质。详见[桌面外观设置](style-management.md#desktop-preferences)。
 - 预置角色在子 Agent 注册表中声明工具和允许的 Skill。需要产品说明时，用 `search_plugins` 的 `skill` 模式查找 `cardbush-docs`，用 `read_file` 读取返回的手册和相关参考文档。
 - CardBush Agent 启动时直接获得经宿主授权的固定产品工具定义。资产、组件和插件管理、托管解释器、MCP 与 Worker 连接沿用原执行和审批链路。已安装插件提供的业务工具仍由执行原任务的 Agent 调用。
+- 需要主动监控时，内置角色只负责接入、检查和排障，回报服务器 ID、连接状态、可核实的事件信息和阻塞原因。由发起任务的本机 Assistant 或桌面普通会话查找事件、[注册值班员工并申请订阅](agent-threads.md#直接唤醒注册型-agent)。内置角色不能充当值班员工，也不能替用户批准订阅。
 - 在任务里传递明确的项目、文件、资产版本或组件 ID。宿主沿用当前工作区、工具开关和子 Agent 权限配置。工具审批按现有规则处理，例如模型审批由父 Assistant 负责，宿主要求人工确认时交给用户。插件密钥由私有输入界面处理。
 - 派发回执和后台结果沿现有子任务通道返回发起会话。内置 CardBush Agent 完成写入后，结果附带实际工具回执引用，较短的回执正文也会一并返回。普通会话可直接查找和领取资产，项目任务可直接准备解释器和依赖。外部 Webhook 的独立角色使用自己的授权范围。
 
@@ -45,12 +46,14 @@ Assistant 持续使用同一个主会话，负责和用户对话、派发及管�
 - 用户可以先收到真实的阶段进度，再收到后来完成的结果。对已有阶段结果的继续或更正，接上当时的对话。汇报失败的重试只恢复对应的汇报，不重新派发已经执行过的任务。
 - `await` 由当前会话的工具权限决定。语音入口和通知流程见[语音与 Assistant](voice-assistant.md)。
 
+## 主动事件与订阅
+
+本机 Assistant 和桌面普通会话都可以[管理 MCP Events](agent-threads.md#桌面-mcp-接入)。需要保留对话时续接已授权的本地 Clean 子线程，只有声明了结果接收工具的服务才能自动收到其最终回复。每次独立处理可直接唤醒注册员工。需要固定依赖或主管复核时再选用 [Team 或岗位](agent-threads.md#team-与岗位)。注册员工和 Team 的交付正文保留在本机。定时和条件触发见[主动事件的执行目标](automations.md#主动事件的执行目标)。
+
+仅通知本机 Assistant 时选择[通知目标](agent-threads.md#只通知-assistant)。普通会话使用 `target=conversation` 在当前项目独立执行。单条规则按 `route_id` 和最新 `expected_revision` 管理。仅传 `service.id` 撤销会移除当前授权范围内该来源的全部规则。用户批准的订阅可在桌面重启后恢复，普通插件仍按需加载。
+
 ## 外部服务直接调用角色
 
 外部服务可用独立子代理 Webhook 启动和续接专用文本角色。先由本机用户在桌面新建角色连接，再用该连接的接收地址和令牌提交消息。会话按连接、外部对话和发送者隔离，结果由 Webhook 返回原服务。 [角色配置](webhook-setup.md#独立子代理接入外部服务) · [HTTP 接口](webhook-http.md#2-独立子代理的会话和回执)
-
-子线程可以直接调用授权的 MCP 工具。本地 Assistant 可从 `search_plugins` 的 `mcp_event` 匹配项发现[订阅来源](agent-threads.md)，也可用 `assistant_event` 的 `list` 配合 `service: {}` 查询来源和已授权路由。订阅时仅提交 `action="subscribe"` 和 `service={id,routes}`。MCP Events 可以按需增量添加。单独暂停、恢复或撤销时使用 `service={id,route_id,expected_revision}`。只传 `id` 撤销会停用整个来源。普通子线程按任务 ID 续接，只有声明了结果接收工具的服务才能自动收到其最终回复。MCP Events 也能按 [Team 或岗位](agent-threads.md#team-与岗位) 独立启动，交付内容保留在本机。定时和条件触发见[主动事件的执行目标](automations.md#主动事件的执行目标)。
-
-若用户只需要本机 Assistant 接收提醒，可在同一工具中选择[通知目标](agent-threads.md#只通知-assistant)。配置了结果接收工具时，服务仅收到入队确认。用户批准的订阅可在桌面重启后恢复，普通插件仍按需加载。
 
 如果调用方向是让 CardBush 把子任务派给外部执行服务，由父 Agent 通过已注册的[远程 worker](remote-workers.md)分配任务。

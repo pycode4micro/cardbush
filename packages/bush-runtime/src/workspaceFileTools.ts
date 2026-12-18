@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { fileAction, patchAction } from './workspaceToolAction.js';
 import { dirname } from 'node:path';
 import type { CommandSandboxConfiguration } from './commandSandboxPolicy.js';
 import { runtimeExclusiveResources } from './exclusiveResources.js';
@@ -64,11 +65,13 @@ export function registerWorkspaceFileTools(registry: ToolRegistry, observations:
       routed.parallelSafe = true;
       routed.resources = context => workspaceFileResources(context, registration.manifest.mutating);
     }
-    registry.register({ ...routed, displayTitleAliases: ['display_title'] });
+    registry.register({ ...routed, describeAction: registration.describeAction ?? (input => fileAction({ path: input.path })),
+      displayTitleAliases: ['display_title'] });
   }
 
   if (!registry.resolve('apply_patch')) registry.register<{ files: FilePatch[] }>(bindWorkspaceFileAuthorization({
     displayTitleAliases: ['display_title', 'title'],
+    describeAction: patchAction,
     definition: { name: 'apply_patch', description: 'Apply related UTF-8 file changes as one preflighted local-workspace batch. Use *** Begin Patch, *** Add/Update/Delete File: path, optional *** Move to: path, @@ hunks with space/context, -/removed and +/added lines, then *** End Patch. Existing files must first be read at their current revision; contexts must match uniquely. Every path is authorized and every change keeps review/undo evidence. Validation failure writes nothing; I/O failure attempts rollback and reports any surviving changes. SSH workspaces use their existing read_file/write_file/edit_file tools.', inputSchema: objectSchema({ patch: { type: 'string', minLength: 1, maxLength: 2097152 } }, ['patch']) },
     manifest: manifest('filesystem.patch', 'filesystem_change', true), parallelSafe: true,
     decodeInput: value => {
@@ -191,6 +194,7 @@ export function registerWorkspaceFileTools(registry: ToolRegistry, observations:
     eventRead: true,
     parallelSafe: true,
     decodeInput: decodeRead,
+    describeAction: fileAction,
     renderModelResult: (result) => renderTextFields(result, ["content"]),
     projectModelResult: projectFileSourceResult,
     authorize: authorizePath("read"),

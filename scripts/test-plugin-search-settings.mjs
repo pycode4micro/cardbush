@@ -199,9 +199,10 @@ test('one discovery entry serves mixed installation guidance, package inventory 
     return { packages: [{ name: 'production-assets', displayName: 'Asset management', description: '资产管理插件',
       source: 'user', version: '1.0.0', installed: true, enabled: true }] };
   });
-  const management = registry.definitions().map(tool => tool.name);
-  assert.deepEqual(management, ['search_plugins']);
   const request = { sessionId: 'install', turnId: 'turn', tools: registry.definitions(), metadata: { mcpCatalogUpdates: 'additions' } };
+  // The connection specialist has a private inventory tool. Only search belongs in the caller's catalog.
+  assert.deepEqual(request.tools.map(tool => tool.name), ['search_plugins', 'list_installed_plugins']);
+  assert.deepEqual(modelToolDefinitions(registry, request).map(tool => tool.name), ['search_plugins']);
   const search = registry.resolve('search_plugins');
   const run = input => search.execute({ input: search.decodeInput(input), turn: { request } });
   const query = '帮我安装cardbush-pliguns的资产管理插件';
