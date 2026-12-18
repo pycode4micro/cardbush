@@ -125,6 +125,18 @@ test('grant a subset, add without replay, pause/resume on the original cursor an
   assert.deepEqual(deliveries.at(-1), ['C','2']);
 });
 
+test('a Fork cannot be selected as an existing task by scheduled or MCP events', async t => {
+  const { open } = await fixture(t);
+  const tasks = new SubagentTaskStore(), streams = [];
+  tasks.start({ taskId: 'fork', prompt: 'private', parentSessionId: owner.sessionId, parentTurnId: 'origin',
+    childSessionId: 'forked', childTurnId: 'child-turn', inheritContext: true, inheritedMessageCount: 1 });
+  const host = open({ enqueue: () => assert.fail('no Fork admission') }, tasks);
+  const id = connectSource(host, streams);
+  await assert.rejects(approval(host, { id, routes: [{ task_id: 'fork' }] }), /event_fork_not_allowed/);
+  await assert.rejects(host.scheduledGrant(owner, { target: 'child', task_id: 'fork' }, {}), /event_fork_not_allowed/);
+  assert.deepEqual(streams, []);
+});
+
 test('bounded subscriptions expire by task or time without stopping persistent peers', async t => {
   const { open } = await fixture(t);
   const tasks = new SubagentTaskStore(), streams = [];
@@ -267,6 +279,20 @@ test('duplicate read grants fail at the public contract, before accepting a job 
   const s = member(randomUUID(), 'inventory');
   s.routes[0].allowed_tools = ['read_file', 'read_file'];
   assert.equal(eventServiceSchema.safeParse(s).success, false);
+});
+
+test('explicit event normalization accepts an older byte digest without changing plain inbox identity', async t => {
+  const { open } = await fixture(t);
+  const service = { ...grant(), mcp: true };
+  const original = '{"b":2,"a":1}', canonical = '{"a":1,"b":2}';
+  const store = open();
+  store.save(service);
+  const old = store.admit(service, thread, 'old-event', original);
+  assert.deepEqual({ ...store.admit(service, thread, 'old-event', canonical, original) }, old);
+  const raw = store.admit(service, thread, 'plain', original);
+  assert.throws(() => store.admit(service, thread, 'plain', canonical), { code: 'thread_message_conflict', awaitingAck: true });
+  store.transition(raw.taskId, 'delivered');
+  assert.throws(() => store.admit(service, thread, 'plain', canonical), { code: 'thread_message_conflict', awaitingAck: false });
 });
 
 test('10,000 legacy receipts migrate once, allow new messages, and retain conflict identity after compaction', async t => {

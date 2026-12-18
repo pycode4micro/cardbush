@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { eventRecurrenceSchema } from './friends.js';
+import { eventRecurrenceSchema, type ScheduledTargetGrant } from './friends.js';
 
 export const AUTOMATION_COMMAND = 'runtime.automation' as const;
 export const automationTriggerSchema = z.discriminatedUnion('kind', [
@@ -33,6 +33,7 @@ export type AutomationRun = {
   sessionId?: string; readAt?: string; summary?: string; result?: string;
 };
 export type AutomationJob = AutomationDefinition & {
+  executionTarget?: ScheduledTargetGrant;
   registrationKey?: string; archived?: boolean;
   id: string; revision: number; state: 'active' | 'paused' | 'completed'; createdAt: string;
   nextRunAt?: string; lastEventAt?: string; lastEventIds: string[]; runs: AutomationRun[];

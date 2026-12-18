@@ -154,7 +154,7 @@ for (const running of [false, true]) test(`tool budget closes with a read-only r
     assert.equal(JSON.parse(receipts.at(-1).content).team_id, 'saved-team');
     const fact = request.messages.at(-1);
     assert.equal(fact.name, 'assistant_round_limit');
-    assert.deepEqual(JSON.parse(fact.content), { reason: 'tool_round_limit', toolRoundsExecuted: 10, toolExecutionAvailable: false,
+    assert.deepEqual(JSON.parse(fact.content), { reason: 'tool_round_limit', toolRoundsExecuted: 10, toolExecutionAvailable: false, scope: 'current_request_only',
       subagentTasks: running ? [{ taskId: 'current-child', status: 'running' }] : [],
       teamRuns: running ? [{ runId: 'current-run', teamId: 'saved-team', status: 'running' }] : [] });
     yield event(request, 0, 'text_delta', { delta: running ? 'The team has started.' : 'The team definition was saved.' });
@@ -181,17 +181,47 @@ for (const running of [false, true]) test(`tool budget closes with a read-only r
   const reply = f.journal.read(id).at(-1);
   assert.equal(reply.content, running ? 'The team has started.' : 'The team definition was saved.');
   assert.deepEqual(reply.responseTo, ['user-input']);
-  assert.equal(f.journal.modelHistory(id).read().messages.some(message => message.name === 'assistant_round_limit'), false);
+  const closeout = calls.at(-1).messages.at(-1);
+  assert.equal(closeout.visibility, 'internal');
+  assert.deepEqual(f.journal.modelHistory(id).read().messages.filter(m => m.name === 'assistant_round_limit'), [closeout]);
+  assert.ok(!f.journal.read(id).some(entry => entry.content.includes('tool_round_limit')));
+});
+
+for (const [reason, key, language] of [
+  ['token_limit', 'assistantRuntime.tokenLimit', 'zh'],
+  ['time_limit', 'assistantRuntime.timeLimit', 'en'],
+]) test('a failed read-only closeout reports ' + reason + ' without executing another tool', async t => {
+  const requests = [];
+  if (reason === 'time_limit') {
+    const now = performance.now.bind(performance);
+    t.mock.method(performance, 'now', () => now() + (requests.length ? 900000 : 0));
+  }
+  const f = fixture(t, { async *stream(request) {
+    const n = requests.push(request);
+    yield event(request, 0, 'tool_call_delta', { index: 0, toolCallId: 'call-' + n,
+      nameDelta: 'subagent', argumentsDelta: '{"prompt":"Inspect files"}' });
+    yield event(request, 1, 'usage', { inputTokens: reason === 'token_limit' ? 999990 : 100, outputTokens: 10 });
+    yield event(request, 2, 'response_completed', { finishReason: 'tool_calls' });
+  } });
+  f.send({ metadata: { uiLanguage: language } });
+  await until(() => !f.read().busy);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].tools, []);
+  assert.equal(JSON.parse(requests[1].messages.at(-1).content).reason, reason);
+  assert.equal(f.read().error, uiText(language)(key));
+  assert.equal(f.read().canRetry, true);
+  assert.equal(f.delegated.length, 1);
 });
 
 test('an invalid closeout leaves a retryable report without executing its calls or replaying prior receipts', async t => {
-  let calls = 0, catalog;
+  let calls = 0, catalog, closingInput;
   const f = fixture(t, { async *stream(request, options) {
     const round = ++calls;
     if (round === 1) catalog = structuredClone(request.tools);
     if (round !== 11) assert.equal(options.readOnlyTools, undefined);
     if (round <= 11) {
       if (round === 11) {
+        closingInput = structuredClone(request.messages);
         assert.deepEqual(request.tools, []);
         assert.ok(catalog.length);
         assert.deepEqual(options.readOnlyTools, catalog);
@@ -200,6 +230,7 @@ test('an invalid closeout leaves a retryable report without executing its calls 
       yield event(request, 1, 'response_completed', { finishReason: 'tool_calls' });
       return;
     }
+    assert.deepEqual(request.messages.slice(0, closingInput.length), closingInput);
     assert.equal(request.messages.filter(message => message.role === 'tool').length, 10);
     assert.ok(request.tools.some(tool => tool.name === 'subagent'));
     yield event(request, 0, 'text_delta', { delta: 'Recovered from the saved receipts.' });
@@ -220,6 +251,34 @@ test('an invalid closeout leaves a retryable report without executing its calls 
   assert.equal(f.delegated.length, 10);
   assert.equal(f.read().error, '');
   assert.deepEqual(f.journal.read(id).map(entry => entry.content), ['Inspect the files', 'Recovered from the saved receipts.']);
+});
+
+test('a tool_choice rejection keeps the closeout input and attributes usage to the single wire recovery', async t => {
+  const bodies = [];
+  const provider = new OpenAIResponsesProvider({ apiKey: 'fixture', baseURL: 'https://api.openai.com/v1', fetch: async (_, init) => {
+    const n = bodies.push(JSON.parse(init.body));
+    if (n === 2) return Response.json({ error: { type: 'invalid_request_error', code: 'invalid_request_error',
+      param: 'tool_choice', message: 'unsupported' } }, { status: 400 });
+    const output = n === 1 ? [{ type: 'function_call', id: 'fc', call_id: 'call', name: 'subagent',
+      arguments: JSON.stringify({ prompt: 'Inspect files' }) }] : [{ type: 'message', id: 'answer', role: 'assistant',
+      status: 'completed', content: [{ type: 'output_text', text: 'Done.', annotations: [] }] }];
+    const response = { id: 'r' + n, model: 'fixture', status: 'completed', store: false, output,
+      usage: { input_tokens: n === 1 ? 1000000 : 120, output_tokens: 10 } };
+    return new Response('data: ' + JSON.stringify({ type: 'response.completed', response }) + '\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
+  } });
+  const f = fixture(t, provider, undefined, { eventLog: new InMemoryRuntimeEventLog() });
+  f.send();
+  await until(() => !f.read().busy);
+  assert.equal(f.read().error, '');
+  assert.equal(bodies.length, 3);
+  assert.equal(f.delegated.length, 1);
+  assert.equal(bodies[1].tool_choice, 'none');
+  assert.equal(bodies[2].tools, undefined);
+  assert.deepEqual(bodies[2].input, bodies[1].input);
+  const { recent } = f.journal.readCacheChain(id);
+  assert.deepEqual(recent.map(r => [r.ordinal, r.attempt, r.closeout, r.inputTokens]),
+    [[1, 1, false, 1000000], [2, 1, true, undefined], [2, 2, true, 120]]);
 });
 
 for (const [endpoint, expected] of [

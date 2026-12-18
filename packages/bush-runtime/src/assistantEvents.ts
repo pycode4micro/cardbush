@@ -1,5 +1,6 @@
-import { catalogActivity } from './toolActivity.js';
+import { catalogActivity, observationActivity } from './toolActivity.js';
 import type { AgentThreadService } from './agentThreadService.js';
+import { localEventOwner, projectScope } from './eventOwner.js';
 import { assistantEventDefinition, assistantEventDisclosure, assistantEventInput, projectAssistantEvent, reminderTextSchema } from './assistantEventContract.js';
 import { AutomationClock } from './automationClock.js';
 import type { AutomationScheduler } from './automationScheduler.js';
@@ -61,6 +62,7 @@ export class AssistantEvents {
   }) {
     this.scheduler = deps.clock ?? new AutomationClock();
     this.store = new AssistantEventStore(path); this.clock = deps.now ?? Date.now;
+    if (deps.services) deps.conversationScheduler?.bindEventService?.(deps.services);
     this.registerAssistantTool();
     this.registerTools();
     // A fresh host must receive current model bindings and permission configuration
@@ -885,17 +887,20 @@ export class AssistantEvents {
     this.deps.tools.register<ReturnType<typeof assistantEventInput.parse>>({
       definition: assistantEventDefinition,
       disclosureActions: assistantEventDisclosure,
-      activity: (input, value) => input.action === 'list' && input.service ? catalogActivity(input, value) : undefined,
+      activity: (input, value) => input.action === 'list' && input.service ? catalogActivity(input, value)
+        : ['list', 'read', 'results'].includes(input.action) ? observationActivity() : undefined,
       projectModelDefinition: projectAssistantEvent,
       manifest: { effect_kind: 'mutation', operation: 'assistant.event', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: true },
       visibleToChild: false,
-      modelAvailable: request => request.metadata.agentRole !== 'child' && request.metadata.toolExecutionPolicy !== 'none' &&
+      modelAvailable: request => request.metadata.agentRole !== 'child' && request.metadata.subagentMode !== 'fork' && request.metadata.toolExecutionPolicy !== 'none' &&
         (request.sessionId === PERSONAL_ASSISTANT_SESSION || Boolean(this.deps.conversationScheduler) && request.sessionId !== FRIENDS_SESSION &&
           !request.metadata.automationRunId && request.metadata.toolExecutionPolicy !== 'web_restricted'),
       decodeInput: value => assistantEventInput.parse(value),
       authorize: async ({ input, turn }) => {
         if (input.event_target) {
           if (!turn || !this.deps.services) throw Error('event_service_unavailable');
+          if (input.session_hook && turn.request.sessionId === PERSONAL_ASSISTANT_SESSION) throw Error('event_target_invalid');
+          if (input.trigger && turn.request.sessionId !== PERSONAL_ASSISTANT_SESSION) throw Error('event_target_invalid');
           const { capability, grant } = await this.deps.services.scheduledGrant(turn.request, input.event_target, input, this.clock());
           const t = uiText(resolveUiLanguage(turn.request.metadata.uiLanguage));
           return { kind: 'ask', request: { requiresHuman: true, capabilityIds: [capability], actions: ['assistant.event.' + input.action],
@@ -909,7 +914,8 @@ export class AssistantEvents {
       },
       projectModelPage: (value, budget) => projectCatalogPage(value, budget, ['events', 'results', 'services']),
       execute: async ({ input, turn, sessionId, toolCall, capabilityIds }) => {
-        if (!turn || turn.request.metadata.agentRole === 'child' || turn.request.metadata.toolExecutionPolicy === 'none') throw Error('FRIENDS_IDENTITY_REQUIRED');
+        if (!turn || turn.request.metadata.agentRole === 'child' || turn.request.metadata.subagentMode === 'fork' ||
+            turn.request.metadata.toolExecutionPolicy === 'none') throw Error('FRIENDS_IDENTITY_REQUIRED');
         if (input.service) {
           if (!this.deps.services) throw Error('event_service_unavailable');
           if (input.action === 'list') {
@@ -923,7 +929,7 @@ export class AssistantEvents {
         const meta = turn.request.metadata;
         let executionTarget: ScheduledTargetGrant | undefined;
         if (input.event_target) {
-          if (sessionId !== PERSONAL_ASSISTANT_SESSION || !this.deps.services) throw Error('event_service_owner_required');
+          if (sessionId !== turn.request.sessionId || !this.deps.services) throw Error('event_service_owner_required');
           const approval = await this.deps.services.scheduledGrant(turn.request, input.event_target, input, this.clock());
           if (!capabilityIds?.includes(approval.capability)) throw Error('event_service_changed');
           executionTarget = approval.grant;
@@ -936,11 +942,12 @@ export class AssistantEvents {
               meta.botSourceRef || Array.isArray(meta.botSourceRefs) && meta.botSourceRefs.length || input.source_ref || input.destination === 'external') {
             throw Error('Scheduled execution history is available to local conversations.');
           }
-          return conversationEventResults(this.deps.conversationScheduler, input);
+          return conversationEventResults(this.deps.conversationScheduler, input,
+            sessionId !== PERSONAL_ASSISTANT_SESSION && localEventOwner(turn.request) ? sessionId : undefined, sessionId);
         }
         if (sessionId !== PERSONAL_ASSISTANT_SESSION) {
           if (sessionId === FRIENDS_SESSION || !this.deps.conversationScheduler || meta.automationRunId || meta.toolExecutionPolicy === 'web_restricted' || meta.botSourceRef || meta.botSourceRefs) throw Error('Conversation event registration is unavailable in this context.');
-          return manageConversationEvent(this.deps.conversationScheduler, sessionId, input, JSON.stringify([turn.request.turnId, toolCall.id]), this.clock());
+          return manageConversationEvent(this.deps.conversationScheduler, sessionId, input, JSON.stringify([turn.request.turnId, toolCall.id]), this.clock(), executionTarget, projectScope(meta));
         }
         if (input.session_hook) throw Error('Use a runtime trigger for an Assistant event.');
         const refs = typeof meta.botSourceRef === 'string' ? [meta.botSourceRef] :

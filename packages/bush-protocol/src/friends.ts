@@ -99,6 +99,12 @@ export const teamEventGrantSchema = z.object({
   readWorkspaceDir: z.string().min(1).optional(),
 }).strict();
 export type TeamEventGrant = z.infer<typeof teamEventGrantSchema>;
+export const registeredEventTargetSchema = z.object({
+  target: z.literal('agent'), agent_id: eventTargetId, allowed_tools: readTools,
+}).strict();
+export type RegisteredEventTarget = z.infer<typeof registeredEventTargetSchema>;
+export const registeredEventGrantSchema = teamEventGrantSchema.extend({ destination: registeredEventTargetSchema });
+export type RegisteredEventGrant = z.infer<typeof registeredEventGrantSchema>;
 export const scheduledChildSchema = z.object({ target: z.literal('child'), task_id: z.string().min(1).max(256), allowed_tools: readTools }).strict();
 export const eventLifetimeSchema = z.union([
   z.object({ until: z.string().datetime({ offset: true }) }).strict(),
@@ -107,10 +113,10 @@ export const eventLifetimeSchema = z.union([
 const lifetime = eventLifetimeSchema.optional();
 export const scheduledEventTargetSchema = z.union([
   teamEventTargetSchema.options[0].extend({ lifetime }), teamEventTargetSchema.options[1].extend({ lifetime }),
-  scheduledChildSchema.extend({ lifetime }),
+  registeredEventTargetSchema.extend({ lifetime }), scheduledChildSchema.extend({ lifetime }),
 ]);
 export type ScheduledEventTarget = z.infer<typeof scheduledEventTargetSchema>;
-export const scheduledTargetGrantSchema = z.union([teamEventGrantSchema.extend({ lifetime }),
+export const scheduledTargetGrantSchema = z.union([teamEventGrantSchema.extend({ lifetime }), registeredEventGrantSchema.extend({ lifetime }),
   scheduledChildSchema.extend({ contextId: z.string().min(1), lifetime }).strict()]);
 export type ScheduledTargetGrant = z.infer<typeof scheduledTargetGrantSchema>;
 

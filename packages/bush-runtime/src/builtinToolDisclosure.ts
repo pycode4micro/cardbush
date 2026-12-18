@@ -13,8 +13,8 @@ const protocol = TOOL_SCHEMA_PROTOCOL;
 const revision = (definition: ToolDefinition) => createHash('sha256').update(JSON.stringify(definition)).digest('hex');
 const schemaKey = (name: string, action?: string) => action === undefined ? name : JSON.stringify([name, action]);
 
-function scopedDefinition(registry: ToolRegistry, definition: ToolDefinition, sessionId: string) {
-  return registry.resolve(definition.name)?.disclosureActions?.forSession?.(definition, sessionId) ?? definition;
+function scopedDefinition(registry: ToolRegistry, definition: ToolDefinition, sessionId: string, request?: ModelRequest) {
+  return registry.resolve(definition.name)?.disclosureActions?.forSession?.(definition, sessionId, request) ?? definition;
 }
 
 function receiptDefinition(registry: ToolRegistry, definition: ToolDefinition) {
@@ -62,7 +62,7 @@ export function synchronizeBuiltinSchemas(registry: ToolRegistry, request: Model
       const native = registry.resolve(receipt.name ?? '')?.definition;
       if (!native || !request.tools.some(tool => tool.name === native.name) || !parsed.success) continue;
       try {
-        const definition = scopedDefinition(registry, native, request.sessionId);
+        const definition = scopedDefinition(registry, native, request.sessionId, request);
         // Receipts written before action-specific disclosure used the canonical definition.
         const expected = receipt.toolAction === undefined ? { definition, revision: revision(definition) }
           : disclosedDefinition(registry, definition, receipt.toolAction);
@@ -171,7 +171,7 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
         let name: string | undefined;
         try {
           name = resolveToolReferenceName(reference, context.turn);
-          const definition = scopedDefinition(registry, callableDefinition(registry, context.turn?.request, name, true), context.sessionId);
+          const definition = scopedDefinition(registry, callableDefinition(registry, context.turn?.request, name, true), context.sessionId, context.turn?.request);
           if (registry.resolve(definition.name)?.mcpHook && action === undefined) {
             const loaded = loadMcpToolSchema(registry, context.turn!.request, definition.name);
             if (loaded.hostCapabilities) hostCapabilities = loaded.hostCapabilities;
@@ -213,7 +213,7 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
       synchronizeMcpDiscovery(registry, context.turn!.request, context.turn!.contextMessages);
       if (registry.resolve(name)?.mcpHook) mcpInvocationTarget(registry, context.turn, name);
       else {
-        definition = scopedDefinition(registry, definition, context.sessionId);
+        definition = scopedDefinition(registry, definition, context.sessionId, context.turn?.request);
         const loaded = context.turn!.request.metadata.builtinToolSchemas as Record<string, string>;
         const action = registry.resolve(name)?.disclosureActions && typeof context.input.arguments.action === 'string'
           ? context.input.arguments.action : undefined;

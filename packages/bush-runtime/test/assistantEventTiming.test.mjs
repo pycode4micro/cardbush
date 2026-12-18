@@ -157,6 +157,32 @@ test('overflow stops the monitor visibly without discarding the 100 accepted ass
   assert.deepEqual(calls, ['one']);
 });
 
+test('Assistant clock restores a registered Agent grant and dispatches one late occurrence without an Assistant model request', async t => {
+  const calls = [];
+  const services = new AgentThreadService(undefined, {}, { agents: {
+    bind: async destination => ({ destination, revision: 1, fingerprint: 'b'.repeat(64) }),
+    run: async (parent, grant, event, signal) => {
+      signal.throwIfAborted();
+      calls.push({ parent, grant, event });
+      return { id: event.id, text: 'employee receipt' };
+    },
+  } });
+  t.after(() => services.close());
+  const f = await fixture(t, services);
+  const target = { target: 'agent', agent_id: 'inventory' };
+  await f.manage({ action: 'create', at, text: 'review', event_target: target });
+  await f.restart(late);
+  const result = await f.wait(e => e.result || e.error);
+  assert.equal(result.result?.text, 'employee receipt', result.error);
+  assert.equal(calls[0].parent.sessionId, sessionId);
+  assert.deepEqual(calls[0].grant.destination, target);
+  assert.equal(JSON.parse(calls[0].event.text).intent, 'review');
+  await f.restart(tomorrow);
+  await f.wait(e => e.status === 'completed');
+  assert.equal(calls.length, 1);
+  assert.equal(f.requests.length, 0);
+});
+
 test('a targeted subscription lifetime stops future occurrences after an offline deadline', async t => {
   const calls = [];
   const services = new AgentThreadService(undefined, {

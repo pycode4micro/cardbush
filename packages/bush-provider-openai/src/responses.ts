@@ -247,14 +247,21 @@ function responseFailurePayload(response: Response): ModelEventPayload {
   return providerErrorPayload(response.error, { code: 'provider_response_failed', providerRequestId: response.id });
 }
 
+function allowSearchHistory(request: ModelRequest) {
+  return request.requestCapabilities?.webSearch === true ||
+    (!request.tools.length && request.metadata?.replayWebSearch === true && request.requestCapabilities?.webSearch !== false);
+}
+
 export function toResponsesCreateParams(
   request: ModelRequest,
   options: ResponseCreateProjectionOptions = {},
 ): ResponseCreateParamsStreaming {
   const compatibilityMode = options.compatibilityMode ?? historicalCompatibilityMode(request);
-  const webSearch = request.requestCapabilities?.webSearch === true && !options.chatGpt && !compatibilityMode &&
-    !options.disableWebSearch && !historicalWebSearchRejection(request) && request.tools.length > 0 &&
-    !request.tools.some(tool => tool.name === 'web_search') && !['none', 'web_restricted'].includes(String(request.metadata.toolExecutionPolicy));
+  // A read-only round can replay an earlier hosted result without advertising
+  // a hosted tool. Keep explicit opt-outs and compatibility fallbacks intact.
+  const replayWebSearch = allowSearchHistory(request) && !options.chatGpt && !compatibilityMode &&
+    !options.disableWebSearch && !historicalWebSearchRejection(request) &&
+    !request.tools.some(tool => tool.name === 'web_search') && !['none', 'web_restricted'].includes(String(request.metadata?.toolExecutionPolicy));
   const providerState = options.chatGpt || options.disableProviderState || compatibilityMode
     ? undefined
     : request.providerState;
@@ -278,11 +285,11 @@ export function toResponsesCreateParams(
   const clientOnly = retained && cacheEndpoint(options.baseURL) === 'ark' && !request.providerState;
   const tools = responseTools(retained ? { ...request, tools: retained } : request,
     retained ? 'function' : toolSearchMode, !options.chatGpt && !compatibilityMode && isOpenAIEndpoint(options.baseURL));
-  if (webSearch) tools?.push({ type: 'web_search' });
+  if (replayWebSearch && request.tools.length && request.requestCapabilities?.webSearch === true) tools?.push({ type: 'web_search' });
   const projected = uniqueToolDeclarations(request.messages.map((message, messageIndex) => ({
     messageIndex,
     items: projectImages(projectDiscovery(messageIndex,
-      toResponseInputItems(message, messageIndex, request, toolSearchMode, allowSynthesizedReasoning, webSearch))),
+      toResponseInputItems(message, messageIndex, request, toolSearchMode, allowSynthesizedReasoning, replayWebSearch))),
   })), tools, inputMessageOffset);
   const anchor = inputMessageOffset && !projected.replayFromStart ? request.messages[inputMessageOffset - 1] : undefined;
   // For a stored response the provider already owns the original call IDs.
@@ -713,7 +720,7 @@ export class OpenAIResponsesProvider implements ModelProvider {
       ? historicalToolSearchMode(resolvedRequest) ??
         (this.#readCapability(resolvedRequest.model, TOOL_SEARCH_CAPABILITY) === "unsupported" ? "function" : "native")
       : "function");
-    const disableWebSearch = resolvedRequest.requestCapabilities?.webSearch === true &&
+    const disableWebSearch = allowSearchHistory(resolvedRequest) &&
       (options.attempts?.hasRecovery('negotiate_web_search') === true ||
        this.#readCapability(resolvedRequest.model, WEB_SEARCH_CAPABILITY) === 'unsupported');
     const projectionOptions: ResponseCreateProjectionOptions = {

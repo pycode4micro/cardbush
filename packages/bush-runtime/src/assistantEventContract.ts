@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
-import { PERSONAL_ASSISTANT_SESSION, eventPredicateSchema, eventPresentationSchema, eventRecurrenceSchema, scheduledEventTargetSchema, type ToolDefinition } from '@cardbush/bush-protocol';
+import { PERSONAL_ASSISTANT_SESSION, eventPredicateSchema, eventPresentationSchema, eventRecurrenceSchema, scheduledEventTargetSchema, type ToolDefinition, type ModelRequest } from '@cardbush/bush-protocol';
+import { localEventOwner } from './eventOwner.js';
 import { eventServiceSchema } from './agentThreadService.js';
 import { eventTimingFields, hasTimingEdit } from './assistantEventTiming.js';
 import { presentTool, type ToolDefinitionProjector } from './toolPresentation.js';
@@ -25,7 +26,7 @@ export const assistantEventInput = z.object({
   action: z.enum(actions),
   service: eventServiceSchema.optional(),
   event_target: scheduledEventTargetSchema.optional().describe(
-    'Local Assistant only. Bind a timer or condition to a local child, a saved Team, or a clean Team member and optional supervisor. Team roles require team_event_eligible=true. Requires user approval. Omit to use Assistant.'),
+    'Bind a timer or supported trigger to a local clean child, a registered agent (target=agent, agent_id), a saved Team or a Team member. Registered roles require team_event_eligible=true and user approval. Omit for the current owner.'),
   topic: z.string().trim().min(1).max(160).optional(), include_archived: z.boolean().optional(), eventId: z.string().min(1).optional(),
   text: z.string().trim().min(1).max(8000).optional().describe('Full event intent, including unchanged requirements during edits. Omit timing fields on a content-only edit to keep the schedule.'),
   run_ids: z.array(z.string().min(1)).min(1).max(20).optional().describe('Results only. Load the saved output for these exact execution IDs.'),
@@ -62,8 +63,8 @@ export const assistantEventInput = z.object({
   const registration = action === 'create' || action === 'subscribe';
   const triggers = (['at', 'recurrence', 'trigger', 'session_hook'] as const).filter(key => input[key] !== undefined);
   if (triggers.length > 1) issue(triggers[1]!, 'Mutually exclusive triggers: ' + triggers.join(', ') + '.');
-  if (input.event_target && (!registration || !triggers.length || input.session_hook || input.reminderText || input.source_ref || input.destination === 'external'))
-    issue('event_target', 'A local event_target requires create or subscribe with at, recurrence or trigger and no reminder or external delivery.');
+  if (input.event_target && (!registration || !triggers.length || input.reminderText || input.source_ref || input.destination === 'external'))
+    issue('event_target', 'A local event_target requires create or subscribe with at, recurrence, session_hook or trigger and no reminder or external delivery.');
   if (input.run_ids && action !== 'results') issue('run_ids', 'run_ids is only available for results.');
   if (input.offset !== undefined && action !== 'list' && action !== 'results') issue('offset', 'offset requires list or results.');
   for (const key of ['query', 'limit'] as const) if (input[key] !== undefined && action !== 'list') issue(key, key + ' requires list.');
@@ -88,11 +89,14 @@ export const assistantEventDefinition = {
 const projectFields = ['action', 'eventId', 'topic', 'text', 'at', 'recurrence', 'include_archived', ...paging, 'expected_revision'];
 const projectHelp = 'Schedule work in the current project. Create with text and a future at. Subscribe with topic, text and either recurrence or session_hook. Continue edits a job using the observed revision. Run queues one execution. Stop also pauses scheduling.';
 
-function forSession(definition: ToolDefinition, sessionId: string) {
+const projectEvents = ' Local MCP Events: list with service={}, subscribe with service={id,routes}. Use target=conversation for an isolated run here. Use target=agent with agent_id for an eligible registered role. Timers and hooks use event_target. Recall assistant_event by action for the full schema.';
+
+function forSession(definition: ToolDefinition, sessionId: string, request?: ModelRequest) {
   if (sessionId === PERSONAL_ASSISTANT_SESSION) return definition;
+  const events = request && localEventOwner(request);
   return presentTool(definition, {
-    fields: [...projectFields, 'session_hook', 'run_ids', 'time_zone', 'execution_mode'],
-    description: projectHelp + ' The results action reads local execution history, optionally by run_ids.',
+    fields: [...projectFields, ...(events ? ['service', 'event_target'] : []), 'session_hook', 'run_ids', 'time_zone', 'execution_mode'],
+    description: projectHelp + (events ? projectEvents : '') + ' The results action reads local execution history, optionally by run_ids.',
   });
 }
 
@@ -100,8 +104,8 @@ export const projectAssistantEvent: ToolDefinitionProjector = (definition, scope
   if (request && request.sessionId !== PERSONAL_ASSISTANT_SESSION) {
     return scope.canRecall ? presentTool(definition, {
       actions: actions.filter(action => action !== 'results'), fields: projectFields,
-      description: projectHelp + ' Results, session hooks and advanced edits are available through get_tool_schema by name and action.',
-    }) : forSession(definition, request.sessionId);
+      description: projectHelp + (localEventOwner(request) ? projectEvents : '') + ' Results, session hooks and advanced edits are available through get_tool_schema by name and action.',
+    }) : forSession(definition, request.sessionId, request);
   }
   return !scope.canRecall ? definition : presentTool(definition, {
     actions: actions.filter(action => action !== 'results'),

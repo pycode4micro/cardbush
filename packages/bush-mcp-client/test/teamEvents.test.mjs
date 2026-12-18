@@ -262,6 +262,91 @@ test('Team subscriptions replay only unacknowledged status and catch up after a 
   assert.equal(game.opens.length, 2);
 });
 
+const subscription = async game =>
+  (await game.serviceRequest({ action: 'list', service: { id: game.serviceId } })).services[0];
+
+test('a terminated stream needs attention without disconnecting its sibling and resumes from its cursor', async t => {
+  const game = await operations(t, { routes: routes.slice(0, 2) });
+  const [initial, peer] = (await subscription(game)).routes;
+  await game.streams.get('inventory').notify('terminated', { reason: 'source_stopped' });
+  await until(() => game.errors.includes('mcp_events_terminated') && !game.streams.has('inventory'));
+  const late = order('inventory', 'missed'), live = order('shipping', 'ok');
+  await game.send(late, live);
+  await game.result(live);
+  const service = await subscription(game);
+  assert.equal(service.connected, true);
+  assert.equal(service.subscription_status, 'attention');
+  assert.deepEqual(service.routes, [{ ...initial, status: 'terminated', issues: ['mcp_events_terminated'] }, peer]);
+  assert.deepEqual(game.finals.map(f => f.eventId), ['ok']);
+  assert.equal(game.opens.length, 2);
+  const { route_id, expected_revision } = initial;
+  await game.serviceRequest({ action: 'resume', service: { id: game.serviceId, route_id, expected_revision } }, true);
+  await game.result(late);
+  const restored = await subscription(game);
+  assert.equal(restored.subscription_status, 'bound');
+  assert.equal(restored.routes[0].status, 'active');
+  assert.notEqual(restored.routes[0].expected_revision, expected_revision);
+  assert.deepEqual(restored.routes[1], peer);
+  assert.deepEqual(game.finals.map(f => f.eventId), ['ok', 'missed']);
+  assert.equal((await game.teams()).length, 2);
+});
+
+for (const conflict of [false, true]) test('cold ACK retry with ' + (conflict ? 'changed array order' : 'reordered object keys'), async t => {
+  const game = await operations(t, { routes: [routes[0]], rejectAck: (_, state) => state.finals.length === 1 });
+  const first = order('inventory', 'retry'), next = order('inventory', 'next');
+  const payload = { ...JSON.parse(first.text), details: { items: [1, 2], note: 'a' } };
+  // The server will serialize this same occurrence again on reconnect.
+  game.inbox.push(first);
+  await game.streams.get('inventory').notify('event', {
+    name: 'game.turn', timestamp: '2026-12-17T09:00:00Z', eventId: first.eventId, data: payload, cursor: '1',
+  });
+  await until(() => game.errors.includes('mcp_events_delivery_failed'));
+  await game.suspend();
+  const calls = game.calls.length;
+  const replay = Object.fromEntries(Object.entries(payload).reverse());
+  replay.details = { note: 'a', items: conflict ? [2, 1] : [1, 2] };
+  await game.send({ ...first, text: JSON.stringify(replay) }, next);
+  await game.restart();
+  if (conflict) {
+    await until(() => game.errors.includes('thread_message_conflict') && !game.streams.size);
+    const service = await subscription(game);
+    assert.equal(service.subscription_status, 'attention');
+    assert.equal(service.routes[0].status, 'failed');
+    assert.deepEqual(service.routes[0].issues, ['thread_message_conflict']);
+  } else {
+    await game.result(next);
+    assert.ok(!game.errors.includes('thread_message_conflict'));
+    assert.equal((await subscription(game)).subscription_status, 'bound');
+  }
+  await game.restart();
+  await until(() => game.opens.length === 3);
+  assert.deepEqual(game.opens.map(o => o.cursor), [null, '0', conflict ? '0' : '2']);
+  assert.deepEqual(game.finals.map(f => f.eventId), conflict ? ['retry'] : ['retry', 'retry', 'next']);
+  assert.equal(game.calls.length, calls * (conflict ? 1 : 2));
+  assert.equal((await game.teams()).length, conflict ? 1 : 2);
+});
+
+for (const events of ['push', 'poll']) test('MCP ' + events + ' wakes a registered Agent without a Team, output export or parent polling', async t => {
+  const game = await operations(t, { events, routes: [{ target: 'agent', agent_id: 'inventory', thread_id: 'inventory' }],
+    serviceTurn: async () => [] });
+  const item = order('inventory', 'agent-one');
+  const count = game.parentCalls;
+  await game.send(item, item);
+  const result = await game.result(item);
+  await until(() => events === 'poll' ? game.opens.some(o => o.cursor === '2') : game.calls.length > 0);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.text, undefined);
+  assert.equal(game.calls.length, 1);
+  const [call] = game.calls;
+  assert.equal(call.metadata.registeredAgentId, 'inventory');
+  assert.equal(call.metadata.subagentMode, 'clean');
+  assert.equal(call.metadata.teamId, undefined);
+  assert.deepEqual(call.tools, []);
+  assert.equal(game.forbidden, 0);
+  assert.equal(game.parentCalls, count);
+  assert.equal((await game.teams()).length, 0);
+});
+
 test('full Team poll runs the saved graph once and retains its dependency edges', async t => {
   const game = await operations(t, { events: 'poll', routes: [{ target: 'team', team_id, thread_id: 'all' }] });
   const item = order('all', 'batch');

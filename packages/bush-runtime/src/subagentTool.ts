@@ -1,4 +1,5 @@
 import { definitionActivity } from './toolActivity.js';
+import { projectScope } from './eventOwner.js';
 import { decodeRecoveryMode, freshChildInput, recoveryModeField } from './taskRecovery.js';
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
 import { taskReceiptDelivery, withTaskDelivery } from './taskResultDelivery.js';
@@ -105,6 +106,7 @@ export interface SubagentExecutionOptions {
   onStarted?: (identity: { taskId: string; sessionId: string }) => Promise<void>;
   agent?: AgentDirectoryRecord;
   taskId?: string;
+  eventTools?: string[];
   serviceThread?: { claim(): void; reads?: string[]; grant?: AbortSignal };
   team?: { id: string; nodeId: string; runId: string; originMessageIds?: string[]; eventTools?: string[] };
 }
@@ -617,6 +619,8 @@ export function registerSubagentTool(
       if (saved && execution.serviceThread) {
         const { workspaceDir, projectDir, sessionWorkspaceDir, taskRoots, userRoots } = saved.metadata;
         const turn = context.turn!;
+        if (context.sessionId !== PERSONAL_ASSISTANT_SESSION && turn.request.metadata.desktopConversation &&
+            projectScope(saved.metadata) !== projectScope(turn.request.metadata)) throw Error('event_target_changed');
         context = { ...context, turn: { ...turn, request: { ...turn.request,
           metadata: { ...turn.request.metadata, workspaceDir, projectDir, sessionWorkspaceDir, taskRoots, userRoots } } } };
       }
@@ -624,6 +628,7 @@ export function registerSubagentTool(
       if (previous && !queued && tasks.runningForChild(context.sessionId, previous.childSessionId).length) throw new Error('This child session is still running.');
       const childSessionId = previous?.childSessionId ?? createSessionId();
       const childTurnId = createTurnId();
+      const eventTools = execution.team?.eventTools ?? execution.eventTools;
       const registered = saved?.metadata.registeredAgent as DefinitionReceipt<RegisteredAgent> | undefined
         ?? employee;
       const hostRole = registeredAgentPreset(registered?.definition.id);
@@ -641,7 +646,7 @@ export function registerSubagentTool(
             })
           : allowedTools;
         context = { ...context, input: { ...context.input, mode: 'clean', systemPrompt: registered.definition.system_prompt,
-          allowedTools: execution.team?.eventTools?.filter(name => !availableTools || availableTools.includes(name)) ??
+          allowedTools: eventTools?.filter(name => !availableTools || availableTools.includes(name)) ??
             (execution.serviceThread ? context.input.allowedTools?.filter(name =>
             !current.definition.allowed_tools || current.definition.allowed_tools.includes(name)) : availableTools), settings: decodeCleanAgentSettings((hostRole
             ? current.definition.settings : registered.definition.settings) ?? {}) } };
@@ -735,6 +740,7 @@ export function registerSubagentTool(
       // Host adapters validate dependencies after acquiring Agent-local MCP connections.
       if (execution.serviceThread) {
         // Only the intersection of the saved child catalog and the approved service's actions survives.
+        if (inheritContext || saved?.metadata.subagentMode === 'fork') throw Error('event_fork_not_allowed');
         const policy = saved?.metadata.toolExecutionPolicy;
         const actions = saved && policy !== 'none' && policy !== 'web_restricted'
           ? childRequest.tools.filter(tool => context.input.allowedTools?.includes(tool.name)) : [];
@@ -742,16 +748,17 @@ export function registerSubagentTool(
         applyAgentThreadTurnPolicy(childRequest, actions);
         if (execution.serviceThread.reads) childRequest.metadata.eventChildReadTurn = true;
       }
-      else if (execution.team?.eventTools) {
-        const allowed = execution.team.eventTools;
-        applyAgentThreadTurnPolicy(childRequest, childRequest.tools.filter(tool => tool.name === 'team_submit' || allowed.includes(tool.name)));
-        childRequest.metadata.teamEventTurn = true;
+      else if (eventTools) {
+        applyAgentThreadTurnPolicy(childRequest, childRequest.tools.filter(tool =>
+          (execution.team && tool.name === 'team_submit') || eventTools.includes(tool.name)));
+        if (execution.team) childRequest.metadata.teamEventTurn = true;
+        else childRequest.metadata.eventChildReadTurn = true;
       }
       else if (!profile?.mcpServers?.some(server => typeof server !== 'string')) validateAgentSkills(profile, childRequest, registry);
 
       // Copy host-authorized grants before execution, keeping the child's scope
       // independent. Model-supplied URLs or page IDs never grant browser access.
-      if (!hostRole && !execution.serviceThread && !execution.team?.eventTools) await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
+      if (!hostRole && !execution.serviceThread && !eventTools) await options.inheritBrowserScope?.(context.sessionId, childSessionId, context.signal);
       if (profile && options.inheritBrowserScope && !execution.serviceThread) await activePluginAgent(options, pluginAgentId(profile.id), fingerprint);
       if (registered) await activeRegistration(options.agents, registered.definition.id, registered.revision);
       context.signal?.throwIfAborted();
@@ -796,6 +803,7 @@ export function registerSubagentTool(
           }
           if (!execution.serviceThread) await options.saveChildRequest?.(request);
           await execution.onStarted?.({ taskId, sessionId: request.sessionId });
+          childSignal?.throwIfAborted();
           return runChild(request, childSignal, parentAuthority);
         },
         childRequest,

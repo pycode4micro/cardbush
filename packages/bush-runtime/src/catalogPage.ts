@@ -2,14 +2,20 @@ import { createHash } from 'node:crypto';
 import { fitToolResultPage } from './toolResultBudget.js';
 
 // Object key order is not a catalog revision; array order remains significant.
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
-  if (value && typeof value === 'object') return '{' + Object.entries(value).filter(([, item]) => item !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, item]) => JSON.stringify(name) + ':' + canonical(item)).join(',') + '}';
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.entries(value).filter(([, item]) => item !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, item]) => JSON.stringify(name) + ':' + canonicalJson(item)).join(',') + '}';
   return JSON.stringify(value) ?? 'null';
 }
 export function catalogRevision(value: unknown): string {
-  return createHash('sha256').update(canonical(value)).digest('hex');
+  return createHash('sha256').update(canonicalJson(value)).digest('hex');
 }
+
+// Both receipt projection and progress accounting identify rows, independent of page boundaries.
+export const catalogCollections: Record<string, string[]> = {
+  get_tool_schema: ['matches'], list_subagent_options: ['registered_agents', 'remote_agents', 'builtin_agents', 'tools'],
+  team: ['teams', 'runs'], assistant_event: ['services'], tasks: ['tasks'],
+};
 
 /** Discovery receipts are bounded summaries; callers keep full records for explicit reads. */
 export interface CatalogQuery { query?: string; offset?: number; limit?: number }

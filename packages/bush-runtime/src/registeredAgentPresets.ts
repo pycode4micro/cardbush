@@ -2,6 +2,7 @@ import { CARDBUSH_AGENT_ID, definitionReferenceMarkdown, PERSONAL_ASSISTANT_SESS
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { agentInvocation } from './subagentContract.js';
 import type { ToolRegistration } from './toolRegistry.js';
+import { localEventOwner } from './eventOwner.js';
 import { canDelegateLocalService, isLocalRequest, localServiceScope, type AgentRequest } from './hostAgentContext.js';
 
 const server = 'cardbush_management';
@@ -36,7 +37,7 @@ export function teamEventEligible(role: AgentDirectoryRecord['definition']) {
   return role.enabled && !('plugin_id' in role) && !role.remote && !registeredAgentPreset(role.id) && role.hooks?.length === 0;
 }
 export function teamEventStatus(request: AgentRequest, role: AgentDirectoryRecord['definition']) {
-  return request.sessionId === PERSONAL_ASSISTANT_SESSION && isLocalRequest(request)
+  return localEventOwner(request)
     ? { team_event_eligible: teamEventEligible(role) } : {};
 }
 export const presetForProfile = (profile?: string) => presets.find(preset => profile === `registered:${preset.registration.id}`);

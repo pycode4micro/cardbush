@@ -41,7 +41,7 @@ import { presetOptions } from './registeredAgentPresets.js';
 import { AssistantTaskMonitor } from './assistantTaskMonitor.js';
 import type { TurnWakeReason } from './turnSignals.js';
 import { assistantReceipt } from './assistantReceipt.js';
-import { AssistantToolBudget } from './assistantToolBudget.js';
+import { AssistantToolBudget, type AssistantLimitReason } from './assistantToolBudget.js';
 
 const assistantFallbackTools = conversationalSubagentTools.map(tool => tool.name === 'subagent'
   ? { ...tool, inputSchema: z.toJSONSchema(assistantSubagentInput, { io: 'input' }) }
@@ -55,7 +55,12 @@ function localServiceFallback(request: Pick<ModelRequest, 'sessionId' | 'metadat
   return { schema, tools: assistantFallbackTools.map(tool => tool.name === 'subagent'
     ? { ...tool, inputSchema: z.toJSONSchema(schema, { io: 'input' }) } : tool) };
 }
-type AssistantRoundLimit = { reason: 'tool_round_limit'; reportUnavailable?: true };
+type AssistantRoundLimit = { reason: AssistantLimitReason; reportUnavailable?: true };
+const limitMessages = {
+  tool_round_limit: 'assistantRuntime.roundLimit',
+  token_limit: 'assistantRuntime.tokenLimit',
+  time_limit: 'assistantRuntime.timeLimit',
+} as const;
 
 const isChildInteraction = (entry: ConversationEntry) => entry.source === 'task' && entry.id.startsWith('child-interaction-');
 const isChildApproval = (entry: ConversationEntry) => isChildInteraction(entry) && childApprovalNoticeId(entry.content) !== undefined;
@@ -432,11 +437,11 @@ export class AssistantConversation {
     let status: 'completed' | 'stopped' | 'failed' = 'completed';
     try {
       const interruption = await settleAtAbort(this.respond(configured, controller.signal, execution, retryRequested, retryReportId, batch, cacheTrace), controller.signal, 'Assistant reply stopped.');
-      if (interruption?.reason === 'tool_round_limit') {
+      if (interruption) {
         status = 'stopped';
         if (interruption.reportUnavailable && !this.stopped && !controller.signal.aborted) {
           if (this.activeReportId) this.journal.modelHistory(execution.sessionId).settleReport(this.activeReportId, 'round_limit');
-          else this.error = new RuntimeUiError('assistantRuntime.roundLimit');
+          else this.error = new RuntimeUiError(limitMessages[interruption.reason]);
         }
       }
     } catch (error) {
@@ -896,7 +901,7 @@ export class AssistantConversation {
       let result: Awaited<ReturnType<typeof executeBufferedModelRound>>;
       const hosted = new Set<string>();
       const clearHosted = () => { for (const id of hosted) directTools.cancel(id); hosted.clear(); };
-      let attemptNumber = 1, providerInputSequence: number | undefined;
+      let attemptNumber = 0, projected = false, providerInputSequence: number | undefined;
       try {
         await consumeGuidance();
         await consumeCompletions(closing);
@@ -910,6 +915,9 @@ export class AssistantConversation {
           sourceRefs: () => new Set(handledInputs.flatMap(sourceRefs)),
         });
         if (live?.entries.length || completionState?.dirty) { round--; continue; }
+        // Commit the exact internal tail only after the input snapshot is stable.
+        // A later turn must extend this request even if closeout fails.
+        if (roundFacts.length) append(roundFacts);
         result = await this.reasoning.run(live?.turnId ?? executionId, signal, attempt => {
           if (cacheTrace) cacheTrace.append({ kind: 'cache_chain_observed', payload: cacheTrace.tracker.observe(request) });
           return executeBufferedModelRound(this.deps.provider, request, {
@@ -930,8 +938,11 @@ export class AssistantConversation {
             },
             onRetry: status => { clearHosted(); if (!attempt.aborted) this.retry = status; },
             ...(cacheTrace ? {
-              onAttempt: number => { attemptNumber = number; providerInputSequence = undefined; cacheTrace.tracker.beginAttempt(); },
+              onAttempt: () => { attemptNumber++; projected = false; providerInputSequence = undefined; cacheTrace.tracker.beginAttempt(); },
               onInputProjection: projection => {
+                // A provider can recover on the wire inside a single buffered attempt.
+                if (projected) attemptNumber++;
+                projected = true;
                 providerInputSequence = cacheTrace.append({ kind: 'provider_input_observed',
                   payload: cacheTrace.tracker.project(projection, attemptNumber, closing) });
               },
@@ -941,7 +952,7 @@ export class AssistantConversation {
       } catch (error) {
         if (error instanceof ModelRequestInterrupted) { this.retry = undefined; round--; continue; }
         signal.throwIfAborted();
-        if (closing) return { reason: 'tool_round_limit', reportUnavailable: true };
+        if (closing) return { reason: limit, reportUnavailable: true };
         throw error;
       } finally { clearHosted(); }
       signal.throwIfAborted();
@@ -974,7 +985,7 @@ export class AssistantConversation {
       // even if a provider returns unexpected tool calls with an empty catalog.
       if (closing && (result.status !== 'completed' || result.toolCalls.length || outputLimited ||
           !conversationEntrySchema.shape.content.safeParse(result.text).success)) {
-        return { reason: 'tool_round_limit', reportUnavailable: true };
+        return { reason: limit, reportUnavailable: true };
       }
       if (result.status !== 'completed') {
         if (result.error.retryable && retried) throw new RuntimeUiError('assistantRuntime.retriesExhausted', { code: result.error.code });
@@ -999,7 +1010,7 @@ export class AssistantConversation {
         }
         if (reportId) history.settleReport(reportId, 'closed');
         else history.append([], [], [], []);
-        return closing ? { reason: 'tool_round_limit' } : undefined;
+        return closing ? { reason: limit } : undefined;
       }
       // A new tool round supersedes an earlier final-display signal.
       expression = undefined;
@@ -1160,7 +1171,7 @@ export class AssistantConversation {
       }
     }
   }
-  private async roundLimitFact(parent: RuntimeSessionTurnRequest, evidence: ConversationEntry[], signal: AbortSignal, toolRoundsExecuted: number, reason: string): Promise<ModelMessage> {
+  private async roundLimitFact(parent: RuntimeSessionTurnRequest, evidence: ConversationEntry[], signal: AbortSignal, toolRoundsExecuted: number, reason: AssistantLimitReason): Promise<ModelMessage> {
     const messages = new Set(evidence.map(entry => entry.id));
     const turns = new Set([parent.turnId, ...evidence.flatMap(entry => entry.originTurnId ? [entry.originTurnId] : [])]);
     const belongs = (work: Pick<SubagentTask, 'originMessageIds' | 'parentTurnId'>) => work.originMessageIds?.length
@@ -1170,7 +1181,7 @@ export class AssistantConversation {
     const subagentTasks = this.deps.tasks(parent.sessionId).filter(task => task.origin !== 'team' && belongs(task))
       .map(task => ({ taskId: task.taskId, status: task.status }));
     return { role: 'user', name: 'assistant_round_limit', visibility: 'internal', content: JSON.stringify({
-      reason, toolRoundsExecuted, toolExecutionAvailable: false,
+      reason, toolRoundsExecuted, toolExecutionAvailable: false, scope: 'current_request_only',
       subagentTasks, teamRuns: teamRuns?.filter(belongs).map(run => ({ runId: run.id, teamId: run.teamId, status: run.status })),
     }) };
   }

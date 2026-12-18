@@ -1,8 +1,9 @@
 import { isAbsolute } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { BUSH_ACTION_MANIFEST_PROTOCOL, BUSH_TOOL_CALL_PROTOCOL, PERSONAL_ASSISTANT_SESSION,
+import { BUSH_ACTION_MANIFEST_PROTOCOL, BUSH_TOOL_CALL_PROTOCOL, PERSONAL_ASSISTANT_SESSION, type RegisteredEventGrant,
   type ModelRequest, type TeamEventGrant, type TeamEventTarget, type TeamRun, type TeamWorkflow } from '@cardbush/bush-protocol';
+import { isLocalDesktopConversation } from './hostAgentContext.js';
 import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
 
 export interface EventOccurrence {
@@ -42,7 +43,7 @@ export function isEventRead(registry: ToolRegistry, name: string, parent?: Model
       (!Array.isArray(parent.metadata.disabledTools) || !parent.metadata.disabledTools.includes(name)) &&
       !disabledForChild(parent, name) && parent.metadata.toolExecutionPolicy !== 'none'));
 }
-function disabledForChild(parent: ModelRequest, name: string) {
+export function disabledForChild(parent: Pick<ModelRequest, 'metadata'>, name: string) {
   const policy = parent.metadata.childAgentPolicy;
   return !!policy && typeof policy === 'object' && 'disabledTools' in policy &&
     Array.isArray(policy.disabledTools) && policy.disabledTools.includes(name);
@@ -57,16 +58,17 @@ export function eventTools(registry: ToolRegistry, target: { allowed_tools?: str
 
 /** Pin just the active local working directory when a caller approves reads.
  * Never fall back to the host process directory or add a root on replay. */
-export async function eventReadWorkspace(request: ModelRequest) {
+export async function eventReadWorkspace(request: Pick<ModelRequest, 'metadata'>) {
   const root = [request.metadata.workspaceDir, request.metadata.projectDir, request.metadata.sessionWorkspaceDir]
     .find((path): path is string => typeof path === 'string' && Boolean(path.trim()));
   return root && isAbsolute(root) ? realpath(root) : undefined;
 }
 
-export function eventContext(registry: ToolRegistry, parent: ModelRequest, grant: TeamEventGrant,
+export function eventContext(registry: ToolRegistry, parent: ModelRequest, grant: TeamEventGrant | RegisteredEventGrant,
   event: EventOccurrence, signal: AbortSignal): ToolHandlerContext<{ action: 'run' }> {
-  const registration = registry.resolve('team');
-  if (!registration || parent.sessionId !== PERSONAL_ASSISTANT_SESSION) throw eventFault('event_service_owner_required');
+  const name = grant.destination.target === 'agent' ? 'subagent' : 'team';
+  const registration = registry.resolve(name);
+  if (!registration || (parent.sessionId !== PERSONAL_ASSISTANT_SESSION && !isLocalDesktopConversation(parent))) throw eventFault('event_service_owner_required');
   // The grant pins the owner's working directory, never a path from the
   // occurrence or the current foreground session. Do not inherit additional
   // roots, parent permissions or discovery settings into a background run.
@@ -78,7 +80,7 @@ export function eventContext(registry: ToolRegistry, parent: ModelRequest, grant
     metadata: { ...workspace, allowedSkills: [], mcpCatalogUpdates: false, subagentPermissionRouting: 'user',
       individuation: { habits: false, predictions: false } } };
   return { requestId: event.id, sessionId: request.sessionId, turnId: request.turnId, signal,
-    toolCall: { protocol: BUSH_TOOL_CALL_PROTOCOL, id: event.id, name: 'team', argumentsText: '{}' },
+    toolCall: { protocol: BUSH_TOOL_CALL_PROTOCOL, id: event.id, name, argumentsText: '{}' },
     actionManifest: { protocol: BUSH_ACTION_MANIFEST_PROTOCOL, manifest_id: event.id, ...registration.manifest },
     input: { action: 'run' }, turn: { request, contextMessages: [], signal }, capabilityIds: [],
     invokeTool: async () => { throw eventFault('event_tool_not_allowed'); }, recordWorkspaceChange: () => {} };

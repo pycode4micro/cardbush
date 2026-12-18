@@ -15,7 +15,9 @@ CardBush 的 Runtime 运行时负责检测到期时间、执行权限检查和�
 
 ## 主动事件的执行目标
 
-本地 Assistant 的 `create` 和 `subscribe` 可为 `at`、`recurrence` 或 `trigger` 指定 `event_target`。省略时沿用 Assistant。普通本地子线程用 `{"target":"child","task_id":"已有任务 ID"}` 续接，保留原对话。默认无工作工具，可通过 `allowed_tools` 申请原有子线程已具备的本机只读工具，例如 `["read_file"]`。已保存的 Team 用 `{"target":"team","team_id":"operations"}`。单岗示例使用 UTC+8 每日九点，主管节点必须直接依赖该岗位。
+本地 Assistant 和桌面普通会话都可以在 `create` 或 `subscribe` 时用 `event_target` 指定执行目标。两者支持 `at` 和 `recurrence`，Assistant 还支持 `trigger`，普通会话还支持 `session_hook`。省略目标时沿用各自原有调度方式。
+
+用 `{"target":"agent","agent_id":"inventory"}` 直接唤醒已启用、无钩子的本地注册员工。每次触发以独立 Clean 任务执行。用户审批后，实际可用工具仍受员工配置和只读范围限制。更换角色或修改计划需要重新授权。已有本地 Clean 子线程用 `{"target":"child","task_id":"已有任务 ID"}` 续接，保留原对话。默认无工作工具，可通过 `allowed_tools` 申请原有子线程已具备的本机只读工具，例如 `["read_file"]`。已保存的 Team 用 `{"target":"team","team_id":"operations"}`。单岗示例使用 UTC+8 每日九点，主管节点必须直接依赖该岗位。
 
 ```json
 {
@@ -31,4 +33,4 @@ CardBush 的 Runtime 运行时负责检测到期时间、执行权限检查和�
 
 目标和触发条件一并由用户确认。触发时直接执行，结果在本机记录并通知，不能同时指定原文提醒或桥接收件人。暂停和恢复沿用原配置。修改任务、计划或岗位需删除后重新授权。外部服务推送和轮询使用 [MCP Events 路由](agent-threads.md#team-与岗位)。
 
-指定执行目标后，每个匹配的 Runtime 观察事件分别排队。正在处理的任务失败时，后续已接纳的事件保留，恢复订阅后继续执行。主动事件队列已有 100 条信号时，新匹配的事件不会入队，相关监听停止并报告 `FRIENDS_QUEUE_FULL`。恢复前请核对这段时间的业务记录。普通 Assistant 提醒仍可合并多条观察。
+Assistant 指定执行目标后，每个匹配的 Runtime 观察事件分别排队。正在处理的任务失败时，后续已接纳的事件保留，恢复订阅后继续执行。主动事件队列已有 100 条信号时，新匹配的事件不会入队，相关监听停止并报告 `FRIENDS_QUEUE_FULL`。恢复前请核对这段时间的业务记录。普通 Assistant 提醒仍可合并多条观察。

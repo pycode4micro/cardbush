@@ -1,17 +1,28 @@
-import { catalogRevision } from './catalogPage.js';
+import { catalogCollections, catalogRevision } from './catalogPage.js';
 
 // Internal accounting only. Tool payloads cannot declare their own progress.
-export type ToolActivity = { kind: 'catalog' | 'wait' | 'commit'; keys: string[] };
+export type ToolActivity = { kind: 'catalog' | 'wait' | 'commit' | 'observation'; keys: string[] };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';
+const collections = new Set(Object.values(catalogCollections).flat());
+
+export function observationActivity(): ToolActivity {
+  return { kind: 'observation', keys: [] };
+}
 
 export function catalogActivity(_input: unknown, value: unknown): ToolActivity {
-  if (!record(value)) return { kind: 'catalog', keys: [] };
+  if (!record(value)) return observationActivity();
   // Changing the search string, page cursor or order alone is not progress.
-  if (Array.isArray(value.matches)) {
-    const keys = value.matches.map(catalogRevision);
-    if (record(value.directory_revisions)) keys.push(catalogRevision(value.directory_revisions));
-    return { kind: 'catalog', keys };
+  const keys: string[] = [];
+  let page = false;
+  for (const field of collections) {
+    const rows = value[field];
+    if (!Array.isArray(rows)) continue;
+    page = true;
+    for (const row of rows) {
+      if (record(row) && !row.unchanged_from) keys.push(catalogRevision([field, row]));
+    }
   }
+  if (page) return { kind: 'catalog', keys };
   return { kind: 'catalog', keys: [catalogRevision(value)] };
 }
 export function schemaActivity(_input: unknown, value: unknown): ToolActivity {

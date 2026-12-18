@@ -31,6 +31,7 @@ import { REALTIME_AGENT_TOOL_COMMAND, realtimeAgentToolRequestSchema } from '@ca
 import { AGENT_THREAD_SERVICE_COMMAND } from '@cardbush/bush-protocol';
 import { RuntimeShutdown } from './runtimeShutdown.js';
 import { eventTools } from './teamEvent.js';
+import { RegisteredAgentEvents } from './registeredAgentEvents.js';
 import { AgentThreadService, type McpThreadEndpoint } from './agentThreadService.js';
 import { REALTIME_CONTEXT_COMPACTION_COMMAND, realtimeContextRequestSchema } from '@cardbush/bush-protocol';
 import { compactRealtimeContext } from './realtimeContextCompaction.js';
@@ -881,6 +882,10 @@ export class InMemoryRuntimeHost {
       readArchive: (locator, signal, session) => this.#readArchivedToolResultText(locator, signal, session),
     });
     this.#agentThreads = new AgentThreadService(options.dataRoot ? join(runtimeDataRoot, 'agent-threads', 'services.json') : undefined, this.#subagentTasks, {
+      agents: subagents && new RegisteredAgentEvents(this.#toolRegistry, this.#agentSources.agents, this.#subagentTasks, subagents),
+      activeOwner: async (parent, required) => !this.#trash.has(parent.sessionId) && this.#sessions.hasSession(parent.sessionId) &&
+        !!options.automation && options.automation.ownsProject(parent, required),
+      conversation: options.automation && ((parent, event, signal) => options.automation!.wakeSubscription(parent, event, signal)),
       notifyAssistant: (id, origins, content) => this.#assistant.notifyPluginEvent(id, origins, content),
       teams: () => this.#teams,
       reads: (names, parent) => eventTools(this.#toolRegistry, { allowed_tools: names }, parent),
@@ -1624,6 +1629,8 @@ export class InMemoryRuntimeHost {
           }
           if (request.action === 'move') {
             await this.#assertSessionDeletable(sessionId);
+            this.#agentThreads.revokeOwner(sessionId);
+            await this.#automation?.revokeTargets(sessionId);
             this.#trash.move(session);
           } else {
             this.#trash.verify(session, request.ticket);
@@ -1692,6 +1699,10 @@ export class InMemoryRuntimeHost {
           const workspace = await this.#taskWorkspaces.rebind(input.sessionId, input.projectDir ? targetDir : null);
           const projectDir = workspace?.sourceDir ?? null;
           const taskDir = projectDir ? null : targetDir;
+          if (current.metadata?.projectDir !== projectDir || oldRoot !== targetDir || current.metadata?.projectId !== input.projectId) {
+            this.#agentThreads.revokeOwner(input.sessionId);
+            await this.#automation?.revokeTargets(input.sessionId);
+          }
           // Preserve history/metadata edits which may have arrived while preparing the binding.
           const latest = this.#sessions.snapshot(input.sessionId)!;
           return this.#sessions.updateMetadata({ sessionId: input.sessionId, expectedRevision: latest.revision, metadata: {
@@ -1771,7 +1782,7 @@ export class InMemoryRuntimeHost {
           input.entry = await this.#attachments.retainConversationEntry(input.sessionId, input.entry);
         }
         const result = this.#assistant.command(input);
-        if (input.action === 'reset' && input.sessionId === PERSONAL_ASSISTANT_SESSION) this.#agentThreads.revokeSubscriptions();
+        if (input.action === 'reset' && input.sessionId === PERSONAL_ASSISTANT_SESSION) this.#agentThreads.revokeOwner(input.sessionId);
         return result;
       }
       case FRIENDS_COMMAND: {
@@ -1846,7 +1857,7 @@ export class InMemoryRuntimeHost {
         }
         const key = JSON.stringify([guidance.sessionId, guidance.turnId]);
         if (this.#automation) {
-          try { guidance.metadata = { ...guidance.metadata, automationReminder: await this.#automation.reminder() }; }
+          try { guidance.metadata = { ...guidance.metadata, automationReminder: await this.#automation.reminder(guidance.sessionId) }; }
           catch (error) { this.#onRecoveryError?.(error instanceof Error ? error : new Error(String(error))); }
         }
         // A transport retry may arrive after the queue was drained, or after the
@@ -2236,7 +2247,7 @@ export class InMemoryRuntimeHost {
     }
     if (authoredInput && this.#automation && !candidate.metadata.automationRunId && candidate.metadata.agentRole !== 'child') {
       try {
-        unreadReminder = await this.#automation.reminder();
+        unreadReminder = await this.#automation.reminder(candidate.metadata.desktopConversation ? candidate.sessionId : undefined, candidate.sessionId);
         authoredInput.metadata = { ...authoredInput.metadata, automationReminder: unreadReminder };
       } catch (error) { this.#onRecoveryError?.(error instanceof Error ? error : new Error(String(error))); }
     }
@@ -5223,7 +5234,7 @@ export class InMemoryRuntimeHost {
 
   async #deleteSession(sessionId: string) {
     if (sessionId === FRIENDS_SESSION) await this.#assistantEvents.disconnect();
-    if (sessionId === PERSONAL_ASSISTANT_SESSION) this.#agentThreads.revokeSubscriptions();
+    this.#agentThreads.revokeOwner(sessionId);
     this.#assistant.forget(sessionId);
     this.#subagentTasks.delivery.forget(sessionId);
     this.#conversations.forget(sessionId);

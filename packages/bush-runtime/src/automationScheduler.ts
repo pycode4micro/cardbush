@@ -1,3 +1,6 @@
+import type { AgentThreadService } from './agentThreadService.js';
+import { disabledForChild, eventHash, eventFault, type EventOccurrence } from './teamEvent.js';
+import { eventParent, localEventOwner, projectScope } from './eventOwner.js';
 import { AutomationClock } from './automationClock.js';
 import { nextEventOccurrence } from './eventRecurrence.js';
 import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
@@ -5,7 +8,7 @@ import { dirname } from 'node:path';
 import { blobCacheEntries } from './cacheMaintenance.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { automationCommandSchema, automationDefinitionSchema, runtimeSessionTurnRequestSchema, modelGenerationParametersSchema, isAutomationResult, type AutomationJob, type AutomationRun, type AutomationOverview, type AutomationReminder, type AutomationConversation, type RuntimeSessionTurnRequest } from '@cardbush/bush-protocol';
+import { scheduledTargetGrantSchema, type ModelRequest, type ScheduledTargetGrant, automationCommandSchema, automationDefinitionSchema, runtimeSessionTurnRequestSchema, modelGenerationParametersSchema, isAutomationResult, type AutomationJob, type AutomationRun, type AutomationOverview, type AutomationReminder, type AutomationConversation, type RuntimeSessionTurnRequest } from '@cardbush/bush-protocol';
 
 type Context = z.infer<typeof contextSchema>;
 type State = { version: 1; jobs: AutomationJob[]; contexts: Record<string, Context>; jobContexts: Record<string, Context> };
@@ -15,9 +18,11 @@ const runSchema = z.object({ id: z.string(), turnId: z.string(), queuedAt: z.str
   status: z.enum(['queued', 'running', 'completed', 'failed', 'stopped', 'interrupted', 'awaiting_user_action']), reason: z.string(), error: z.string().optional(),
   sessionId: z.string().optional(), readAt: z.string().optional(), summary: z.string().optional(), result: z.string().optional() });
 const jobSchema = automationDefinitionSchema.extend({ id: z.string(), revision: z.number().int().positive(), state: z.enum(['active', 'paused', 'completed']), createdAt: z.string(),
-  registrationKey: z.string().optional(), archived: z.boolean().optional(),
+  executionTarget: scheduledTargetGrantSchema.optional(), registrationKey: z.string().optional(), archived: z.boolean().optional(),
   nextRunAt: z.string().optional(), lastEventAt: z.string().optional(), lastEventIds: z.array(z.string()), runs: z.array(runSchema),
   plugin: z.object({ id: z.string(), hookId: z.string(), definitionHash: z.string() }).optional() });
+const subscription = (job: AutomationJob) => job.registrationKey?.startsWith('mcp:') === true;
+const bound = (job: AutomationJob) => !!job.executionTarget || subscription(job);
 const activeRun = (job: AutomationJob) => job.runs.find(run => run.status === 'queued' || run.status === 'running');
 const executionMode = (definition: { trigger: AutomationJob['trigger']; executionMode?: AutomationJob['executionMode'] }) =>
   definition.trigger.kind === 'event' ? (definition.executionMode ?? 'conversation') : 'isolated';
@@ -41,6 +46,10 @@ export class AutomationScheduler {
   private armedAt?: number;
   private readonly waitingSessions = new Set<string>();
   private readonly running = new Map<string, { sessionId: string; controller: AbortController }>();
+  private services?: Pick<AgentThreadService, 'dispatchScheduled' | 'watchScheduled'>;
+  private readonly arrivals = new Map<string, { signal: AbortSignal; finish(): void }>();
+  bindEventService(services: Pick<AgentThreadService, 'dispatchScheduled' | 'watchScheduled'>) { this.services = services; }
+
   private readonly executions = new Set<Promise<void>>();
   constructor(private readonly options: {
     path: string; now?: () => number; clock?: AutomationClock; canRun: (sessionId: string) => boolean; sessionExists?: (sessionId: string) => boolean;
@@ -63,7 +72,7 @@ export class AutomationScheduler {
     // Only unstarted clock runs can move to a temporary conversation. Recorded
     // sessions stay intact, and plugin wakeups remain bound to their source.
     for (const job of this.state.jobs) {
-      const mode = job.plugin ? 'conversation' : executionMode(job);
+      const mode = bound(job) ? 'isolated' : job.plugin ? 'conversation' : executionMode(job);
       if (job.executionMode !== mode) { job.executionMode = mode; changed = true; }
       for (const run of job.runs) run.sessionId ??= job.sessionId;
       if (mode === 'isolated') {
@@ -116,9 +125,16 @@ export class AutomationScheduler {
   private launchContext(job: AutomationJob) {
     return job.registrationKey || job.executionMode === 'isolated' ? this.state.jobContexts[job.id] : this.state.contexts[job.sessionId];
   }
+  private ownsJob(job: AutomationJob, owner?: string) {
+    if (!owner) return true;
+    if (job.sessionId !== owner) return false;
+    if (!bound(job)) return true;
+    const context = this.state.contexts[owner], pinned = this.state.jobContexts[job.id];
+    return !!context && !!pinned && projectScope(context.metadata) === projectScope(pinned.metadata);
+  }
   async list(sessionId?: string): Promise<AutomationOverview> {
     await this.ready; await this.queue;
-    return structuredClone({ jobs: this.state.jobs.filter(job => !sessionId || job.sessionId === sessionId).map(job => ({ ...job, runs: job.runs.map(({ result: _result, ...run }) => run) })),
+    return structuredClone({ jobs: this.state.jobs.filter(job => this.ownsJob(job, sessionId)).map(job => ({ ...job, runs: job.runs.map(({ result: _result, ...run }) => run) })),
       sessions: Object.entries(this.state.contexts).filter(([id, context]) => (!sessionId || id === sessionId) &&
         (!context.metadata.automationRunId || this.state.jobs.some(job => job.sessionId === id)) && this.sourceExists(id))
         .map(([id, context]) => ({ id, title: context.title, model: context.model })), available: !this.closed });
@@ -129,7 +145,38 @@ export class AutomationScheduler {
     return blobCacheEntries(dirname(this.options.path), 'automation_temporary', name => /^automations\.json\.[a-f0-9-]{36}\.tmp$/.test(name), 24 * 60 * 60_000);
   }
 
+  async ownsProject(parent: ModelRequest, required?: { delegate: string; reads?: string[] }) {
+    await this.ready; await this.queue;
+    const source = this.state.contexts[parent.sessionId];
+    if (!source || !this.sourceExists(parent.sessionId) || !localEventOwner({ ...source, sessionId: parent.sessionId }) ||
+        projectScope(source.metadata) !== projectScope(parent.metadata)) return false;
+    if (!required) return true;
+    const { disabledTools } = source.metadata;
+    const enabled = (name: string) => source.tools.some(t => t.name === name) &&
+      !(Array.isArray(disabledTools) && disabledTools.includes(name));
+    if (required.delegate === 'team' && (!enabled('subagent') ||
+        Array.isArray(disabledTools) && disabledTools.includes('team_submit'))) return false;
+    return enabled(required.delegate) && !required.reads?.some(name => !enabled(name) || disabledForChild(source, name));
+  }
+
+  async revokeTargets(sessionId: string) {
+    await this.ready; await this.queue;
+    if (!this.state.jobs.some(job => job.sessionId === sessionId && bound(job))) return;
+    const stopped = await this.mutate(() => {
+      const ids: string[] = [];
+      for (const job of this.state.jobs) if (job.sessionId === sessionId && bound(job)) {
+        job.state = 'paused'; job.archived = true; job.revision++; delete job.nextRunAt;
+        const run = activeRun(job);
+        if (run) ids.push(run.id);
+        if (run?.status === 'queued') { run.status = 'stopped'; run.finishedAt = new Date(this.now()).toISOString(); }
+      }
+      return ids;
+    });
+    for (const id of stopped) { this.running.get(id)?.controller.abort(); this.arrivals.get(id)?.finish(); }
+  }
+
   async sessionDeleted(sessionId: string) {
+    await this.revokeTargets(sessionId);
     await this.ready; await this.queue;
     if (!this.state.contexts[sessionId] && !this.state.jobs.some(job => job.sessionId === sessionId && job.state === 'active')) return;
     await this.mutate(() => {
@@ -155,20 +202,22 @@ export class AutomationScheduler {
     });
     return { removed: removed.length + unusedJobs.length, roots: structuredClone(this.state) };
   }
-  async reminder(): Promise<AutomationReminder> {
+  async reminder(ownerSessionId?: string, resultOwner?: string): Promise<AutomationReminder> {
     await this.ready; await this.queue;
-    const unread = this.state.jobs.flatMap(job => job.runs.filter(run => isAutomationResult(run) && !run.readAt).map(run => ({
+    const unread = this.state.jobs.filter(job => this.ownsJob(job, ownerSessionId) &&
+      (!bound(job) || this.ownsJob(job, resultOwner))).flatMap(job => job.runs.filter(run => isAutomationResult(run) && !run.readAt).map(run => ({
       jobId: job.id, runId: run.id, sessionId: run.sessionId ?? job.sessionId, title: job.name, status: run.status, finishedAt: run.finishedAt,
     }))).sort((a, b) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? ''));
     return { asOf: new Date(this.now()).toISOString(), total: unread.length, items: unread.slice(0, 8) };
   }
-  async manage(input: unknown, ownerSessionId?: string, eventOperation?: { registrationKey?: string; editKey?: string; cancelOnDelete?: boolean }) {
+  async manage(input: unknown, ownerSessionId?: string, eventOperation?: { registrationKey?: string; editKey?: string; cancelOnDelete?: boolean; target?: ScheduledTargetGrant; scope?: string; resultOwner?: string }) {
     const command = automationCommandSchema.parse(input);
     if (command.action === 'list') return this.list(ownerSessionId);
-    if (command.action === 'reminder') return this.reminder();
+    if (command.action === 'reminder') return this.reminder(ownerSessionId);
     if (command.action === 'results' || command.action === 'conversation') {
       await this.ready; await this.queue;
-      const entries = this.state.jobs.filter(job => !ownerSessionId || job.sessionId === ownerSessionId).flatMap(job => job.runs.map(run => ({ job, run })))
+      const entries = this.state.jobs.filter(job => this.ownsJob(job, ownerSessionId) &&
+        (!bound(job) || this.ownsJob(job, eventOperation?.resultOwner))).flatMap(job => job.runs.map(run => ({ job, run })))
         .filter(({ job, run }) => (!command.id || job.id === command.id) && (!command.runIds || command.runIds.includes(run.id)))
         .sort((a, b) => b.run.queuedAt.localeCompare(a.run.queuedAt));
       if (command.action === 'results') return structuredClone({ total: entries.length, results: entries.slice(command.offset ?? 0, (command.offset ?? 0) + 20).map(({ job, run }) => ({ jobId: job.id, title: job.name, ...run })) });
@@ -194,7 +243,7 @@ export class AutomationScheduler {
     const result = await this.mutate(() => {
       if (command.action === 'mark_read' || command.action === 'mark_unread') {
         if (!command.runIds?.length) throw new Error('Select execution results to update.');
-        const runs = this.state.jobs.filter(job => (!ownerSessionId || job.sessionId === ownerSessionId) && (!command.id || job.id === command.id))
+        const runs = this.state.jobs.filter(job => this.ownsJob(job, ownerSessionId) && (!command.id || job.id === command.id))
           .flatMap(job => job.runs).filter(run => command.runIds!.includes(run.id));
         if (new Set(runs.map(run => run.id)).size !== new Set(command.runIds).size) throw new Error('Automation result not found.');
         if (runs.some(run => !isAutomationResult(run))) throw new Error('Wait for execution to finish before marking it read.');
@@ -209,22 +258,35 @@ export class AutomationScheduler {
       if (command.action === 'create') {
         if (!definition) throw new Error('An automation definition is required.');
         const key = eventOperation?.registrationKey;
-        const existing = key && this.state.jobs.find(item => item.sessionId === definition.sessionId && item.registrationKey === key &&
+        const existing = key && this.state.jobs.find(item => this.ownsJob(item, definition.sessionId) && item.registrationKey === key &&
           (!key.startsWith('topic:') || !item.archived && item.state !== 'completed'));
-        if (existing) return existing;
+        if (existing) {
+          if (eventHash([existing.executionTarget]) !== eventHash([eventOperation?.target])) throw eventFault('event_target_conflict');
+          return existing;
+        }
         if (!this.state.contexts[definition.sessionId] || !this.sourceExists(definition.sessionId)) throw new Error('Send a message in the target conversation before scheduling it.');
         if (this.state.jobs.length >= 500) throw new Error('Remove an automation before creating more (limit: 500).');
         const job: AutomationJob = { ...definition, executionMode: executionMode(definition), id: `automation_${randomUUID()}`, revision: 1, state: 'active', createdAt: new Date(this.now()).toISOString(),
           ...(definition.trigger.kind !== 'event' ? { nextRunAt: definition.trigger.at } : {}), lastEventIds: [], runs: [] };
+        if (eventOperation?.target) {
+          if (!key || !ownerSessionId || eventOperation.scope !== projectScope(this.state.contexts[ownerSessionId]!.metadata))
+            throw eventFault('event_service_owner_required');
+          job.executionTarget = structuredClone(eventOperation.target);
+          job.executionMode = 'isolated';
+        }
         if (key) job.registrationKey = key;
         if (key || job.executionMode === 'isolated') this.state.jobContexts[job.id] = structuredClone(this.state.contexts[job.sessionId]);
         this.state.jobs.push(job); return job;
       }
-      const job = this.state.jobs.find(job => job.id === command.id && (!ownerSessionId || job.sessionId === ownerSessionId));
+      const job = this.state.jobs.find(job => job.id === command.id && this.ownsJob(job, ownerSessionId));
       if (!job) throw new Error('Automation not found.');
+      if (bound(job) && (command.action === 'update' || command.action === 'run' || command.action === 'restore' ||
+          command.action === 'resume' && (job.archived || subscription(job) || job.state === 'completed' ||
+            job.trigger.kind === 'once' && job.runs.length))) throw eventFault('event_target_requires_new_grant');
       if (eventOperation?.editKey && job.lastEventIds.includes(eventOperation.editKey)) return job;
       if (command.expectedRevision !== undefined && job.revision !== command.expectedRevision) throw new Error('Automation changed. Refresh before saving.');
       const active = activeRun(job);
+      if (subscription(job) && active && ['pause', 'delete', 'stop', 'archive'].includes(command.action)) stopRunId = active.id;
       if (command.action === 'delete') {
         if (active?.status === 'running') {
           if (!eventOperation?.cancelOnDelete) throw new Error('Stop the running automation before deleting it.');
@@ -254,6 +316,7 @@ export class AutomationScheduler {
       } else if (command.action === 'restore') {
         job.archived = false;
       } else if (command.action === 'pause' || command.action === 'archive') {
+        if (bound(job) && active?.status === 'running') stopRunId = active.id;
         if (command.action === 'archive') { job.archived = true; if (active?.status === 'running') stopRunId = active.id; }
         job.state = 'paused';
         if (active?.status === 'queued') { active.status = 'stopped'; active.finishedAt = new Date(this.now()).toISOString(); }
@@ -273,7 +336,10 @@ export class AutomationScheduler {
       }
       job.revision++; return job;
     });
-    if (stopRunId) this.running.get(stopRunId)?.controller.abort();
+    if (stopRunId) {
+      this.running.get(stopRunId)?.controller.abort();
+      this.arrivals.get(stopRunId)?.finish();
+    }
     this.requestDispatch();
     return result;
   }
@@ -323,6 +389,73 @@ export class AutomationScheduler {
     });
     if (enqueued) this.wakeIfStarted();
   }
+  /** Reuse isolated automation admission and history. A queued MCP occurrence
+   * cannot start until its live grant rejoins it, including after restart. */
+  async wakeSubscription(parent: ModelRequest, event: EventOccurrence & { generation?: string }, signal: AbortSignal) {
+    const route = 'mcp:' + eventHash([parent.sessionId, projectScope(parent.metadata), event.source, event.route]) + ':';
+    const key = route + (event.generation ?? '');
+    const id = event.id;
+    const pending = await this.mutate(() => {
+      signal.throwIfAborted();
+      if (this.closed || !this.sourceExists(parent.sessionId) || !this.state.contexts[parent.sessionId] ||
+          projectScope(parent.metadata) !== projectScope(this.state.contexts[parent.sessionId]!.metadata)) throw eventFault('event_target_changed');
+      let job = this.state.jobs.find(item => item.sessionId === parent.sessionId && item.registrationKey?.startsWith(route));
+      const previous = job?.runs.find(run => run.id === id);
+      if (previous) return previous.status === 'queued';
+      const now = new Date(this.now()).toISOString();
+      if (!job) {
+        if (this.state.jobs.length >= 500) throw new Error('Automation limit reached.');
+        job = { id: 'automation_' + randomUUID(), sessionId: parent.sessionId, name: 'MCP · ' + event.route, prompt: '',
+          trigger: { kind: 'once', at: now }, executionMode: 'isolated', state: 'active', revision: 1, createdAt: now,
+          timeZone: 'UTC', registrationKey: key, lastEventIds: [], runs: [] };
+        this.state.jobs.push(job);
+      }
+      // On cold start an old grant can still own an unclaimed queue entry.
+      // A fresh approval for the same route must neither run nor wait for it.
+      if (job.registrationKey !== key) {
+        const stale = activeRun(job);
+        if (stale?.status === 'queued') { stale.status = 'stopped'; stale.finishedAt = now; }
+        job.registrationKey = key;
+      }
+      if (activeRun(job)) throw eventFault('runtime_session_busy');
+      job.state = 'active'; job.revision++; job.archived = false;
+      job.prompt = JSON.stringify({ eventId: event.eventId, source: event.source, observation: event.text });
+      if (job.prompt.length > 32000) throw eventFault('event_child_incomplete');
+      const source = eventParent(parent);
+      this.state.jobContexts[job.id] = contextSchema.parse({ ...source, title: job.name, prefixMessages: [],
+        metadata: { ...source.metadata, toolExecutionPolicy: 'none', mcpCatalogUpdates: false } });
+      this.enqueue(job, 'MCP');
+      job.runs.at(-1)!.id = id;
+      return true;
+    });
+    if (pending) {
+      let finish!: () => void;
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      this.arrivals.set(id, { signal, finish });
+      signal.addEventListener('abort', finish, { once: true });
+      try {
+        signal.throwIfAborted();
+        if (this.closed) throw eventFault('event_service_unavailable');
+        this.requestDispatch();
+        await done;
+        if (this.closed) throw eventFault('event_service_unavailable');
+      } finally {
+        signal.removeEventListener('abort', finish);
+        this.arrivals.delete(id);
+        if (signal.aborted && !this.closed) await this.mutate(() => {
+          const job = this.state.jobs.find(item => item.registrationKey === key);
+          const run = job?.runs.find(r => r.id === id);
+          if (job && run?.status === 'queued') {
+            job.state = 'paused'; job.revision++; run.status = 'stopped'; run.finishedAt = new Date(this.now()).toISOString();
+          }
+        });
+      }
+    }
+    signal.throwIfAborted();
+    const run = this.state.jobs.find(item => item.registrationKey === key)?.runs.find(r => r.id === id);
+    if (run?.status !== 'completed') throw eventFault('event_child_incomplete');
+  }
+
   start() { if (!this.started && !this.closed) { this.started = true; this.requestDispatch(); } }
   private requestDispatch() { void this.tick().catch(error => this.options.onError?.(error)); }
   private wakeIfStarted() { if (this.started) this.requestDispatch(); }
@@ -377,7 +510,7 @@ export class AutomationScheduler {
     for (const job of this.state.jobs) {
       const run = activeRun(job);
       if (this.closed || this.running.size >= 3) break;
-      if (!run || run.status !== 'queued') continue;
+      if (!run || run.status !== 'queued' || subscription(job) && !this.arrivals.has(run.id)) continue;
       const sessionId = run.sessionId ?? job.sessionId;
       if ([...this.running.values()].some(work => work.sessionId === sessionId)) continue;
       if (!this.options.canRun(sessionId)) { this.waitingSessions.add(sessionId); continue; }
@@ -388,7 +521,7 @@ export class AutomationScheduler {
         if (!current || pending?.status !== 'queued') return;
         pending.status = 'running'; pending.startedAt = new Date(this.now()).toISOString(); current.revision++;
         const source = this.launchContext(current);
-        if (pending.sessionId && pending.sessionId !== current.sessionId) {
+        if (!current.executionTarget && pending.sessionId && pending.sessionId !== current.sessionId) {
           if (source) this.state.contexts[pending.sessionId] ??= { ...structuredClone(source), title: current.name,
             metadata: { ...source.metadata, automationRunId: pending.id, automationId: current.id } };
         }
@@ -406,7 +539,34 @@ export class AutomationScheduler {
     try {
       controller.signal.throwIfAborted();
       if (!input.context) throw new Error('No conversation execution context is available.');
-      const result = await this.options.run(input.job, input.run, input.context, controller.signal); status = result.status; resultText = result.result?.slice(0, 12000); if (status === 'failed') error = result.reason;
+      const { job, run, context } = input;
+      if (job.executionTarget) {
+        if (!this.services) throw eventFault('event_service_unavailable');
+        const parent: ModelRequest = { ...context, protocol: 'bush.model_request.v1', sessionId: job.sessionId,
+          turnId: run.turnId, requestId: run.id, messages: [] };
+        const lifetime = job.executionTarget.lifetime;
+        const watcher = new AbortController();
+        try {
+          if (lifetime) this.services.watchScheduled(lifetime, this.clock, () => this.now(), watcher.signal,
+            () => controller.abort(), parent.sessionId);
+          const result = await this.services.dispatchScheduled(parent, job.executionTarget, {
+            id: 'scheduled-' + eventHash([job.sessionId, job.id, run.id]), source: 'assistant_event', route: job.id, eventId: run.id,
+            text: JSON.stringify({ eventId: run.id, intent: job.prompt, trigger: run.reason, queuedAt: run.queuedAt }),
+          }, controller.signal, this.now());
+          controller.signal.throwIfAborted();
+          status = 'completed'; resultText = result.text.slice(0, 12000);
+        } finally { watcher.abort(); }
+      } else {
+        const arrival = this.arrivals.get(run.id);
+        if (subscription(job) && (!arrival || !this.ownsJob(job, job.sessionId) ||
+            !localEventOwner({ ...this.state.contexts[job.sessionId]!, sessionId: job.sessionId }))) throw eventFault('event_target_changed');
+        const signal = arrival ? AbortSignal.any([controller.signal, arrival.signal]) : controller.signal;
+        signal.throwIfAborted();
+        const result = await this.options.run(job, run, context, signal);
+        signal.throwIfAborted();
+        status = result.status; resultText = result.result?.slice(0, 12000);
+        if (status === 'failed') error = result.reason;
+      }
     }
     catch (caught) {
       // Admission lost a race before any model or tools ran.
@@ -425,9 +585,11 @@ export class AutomationScheduler {
       else if (job.trigger.kind === 'once' && job.state === 'active') { job.state = 'completed'; delete job.nextRunAt; }
       if (job.nextRunAt && Date.parse(job.nextRunAt) <= this.now()) job.nextRunAt = nextInterval(job, this.now());
     }); } catch (caught) { this.options.onError?.(caught); }
+    if (status !== 'queued') this.arrivals.get(input.run.id)?.finish();
   }
   async close() {
     this.closed = true; this.clock.cancel(this.wake);
+    for (const arrival of this.arrivals.values()) arrival.finish();
     for (const { controller } of this.running.values()) controller.abort();
     if (this.dispatching) await Promise.allSettled([this.dispatching]);
     await Promise.allSettled([...this.executions]); await this.queue;

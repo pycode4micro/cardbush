@@ -1015,9 +1015,17 @@ for (const [scenario, count, step] of [
   ['mixed batches', 10, i => [load('load-' + i, 'team'), call('tasks-' + i, 'tasks', { action: 'list' })]],
   ['failed discovery', 10, i => i ? [call('invalid-' + i, 'get_tool_schema', { names: 1 })] : [call('teams', 'team', { action: 'list' })]],
   ['alternating catalog tools alone', 10, i => i % 2 ? [call('teams-' + i, 'team', { action: 'list' })] : [load('load-' + i, 'team')]],
-  ['independent catalogs plus actions', 18, i => i % 2 || i === 16 ? [call('tasks-' + i, 'tasks', { action: 'list' })]
-    : [load('load-' + i, 'team', ['get', 'run', 'resume', 'list', 'diagnostics', 'rerun', 'save', 'delete'][i / 2])]],
-  ['repeated catalog plus actions', 11, i => i % 2 ? [call('tasks-' + i, 'tasks', { action: 'list' })] : [load('load-' + i, 'team')]],
+  ['independent catalogs plus task polling', 10, i => i % 2 ? [call('tasks-' + i, 'tasks', { action: 'list' })]
+    : [load('load-' + i, 'team', ['get', 'run', 'resume', 'list', 'diagnostics'][i / 2])]],
+  ['repeated catalog plus task polling', 10, i => i % 2 ? [call('tasks-' + i, 'tasks', { action: 'list' })] : [load('load-' + i, 'team')]],
+  ['task polling then changing empty offsets', 10, i => i === 0 ? [call('tasks', 'tasks', { action: 'list' })]
+    : [call('teams-' + i, 'team', { action: 'list', offset: i })]],
+  ['independent catalogs plus registration', 18, i => i === 0 ? [load('prepare', 'subagent', 'save')]
+    : i === 1 ? [invoke('save', 'subagent', { action: 'save', agent, expected_revision: 0 })]
+    : [load('load-' + i, 'team', ['get', 'run', 'resume', 'list', 'diagnostics', 'rerun'][i % 6])]],
+  ['repeated catalog plus mixed registration', 11, i => i === 1
+    ? [invoke('save', 'subagent', { action: 'save', agent, expected_revision: 0 }), call('tasks', 'tasks', { action: 'list' })]
+    : [load('load-' + i, 'subagent', 'save')]],
 ]) test('Assistant bounds tool rounds for ' + scenario, async t => {
   const f = await fixture(t);
   const seen = await f.run(Array.from({ length: count }, (_, i) => step(i)));

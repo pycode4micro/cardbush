@@ -5,6 +5,7 @@ const maxRounds = 20;
 const maxTokens = 1_000_000;
 const maxElapsedMs = 15 * 60_000;
 type Usage = { inputTokens?: number; outputTokens?: number };
+export type AssistantLimitReason = 'token_limit' | 'time_limit' | 'tool_round_limit';
 
 /** Per reply. Check at model boundaries only, never interrupt an admitted write
  * or invalidate a pending permission. No counters enter the model prefix. */
@@ -22,7 +23,7 @@ export class AssistantToolBudget {
     this.tokens += (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
   }
 
-  limit(rounds: number) {
+  limit(rounds: number): AssistantLimitReason | undefined {
     if (this.interactive && this.tokens >= maxTokens) return 'token_limit';
     if (this.interactive && this.clock() - this.start >= maxElapsedMs) return 'time_limit';
     if (rounds >= Math.min(maxRounds, baseRounds + (this.executedWork ? this.credits : 0))) return 'tool_round_limit';

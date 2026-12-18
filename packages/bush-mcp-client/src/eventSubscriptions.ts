@@ -49,7 +49,10 @@ export function eventSource(client: EventsClient, type: EventType, stdio: boolea
       // The grant selects the destination. Never use a thread or task id from external data.
       try { await dispatch({ threadId: route.threadId, eventId, text }); }
       catch (error) {
-        if ((error as { code?: string }).code !== 'thread_message_conflict') throw error;
+        const conflict = error as { code?: string; awaitingAck?: boolean };
+        // A conflicting duplicate of a settled event can be skipped. Never advance
+        // past an outstanding receipt, even via a later heartbeat or poll cursor.
+        if (conflict?.code !== 'thread_message_conflict' || conflict.awaitingAck !== false) throw error;
         report('thread_message_conflict');
       }
       if (position !== undefined && type.delivery.includes('push')) checkpoint(position);
@@ -60,7 +63,7 @@ export function eventSource(client: EventsClient, type: EventType, stdio: boolea
       try {
         if (type.delivery.includes('push')) {
           const ended = await listen(client, params, stdio, signal, deliver, checkpoint, report, gap);
-          if (ended === 'terminated') return;
+          if (ended === 'terminated') return route.stopped?.('mcp_events_terminated');
         } else {
           const result = await client.request({ method: 'events/poll', params: { ...params, maxEvents: 128 } }, batch, { signal });
           if (result.truncated) gap();
@@ -76,8 +79,10 @@ export function eventSource(client: EventsClient, type: EventType, stdio: boolea
         if (signal.aborted) return;
         const code = (error as { code?: unknown })?.code;
         if (code === 'event_target_changed') { report(code); return; }
+        if (code === 'thread_message_conflict') { report(code); return route.stopped?.(code); }
         report('mcp_events_delivery_failed');
-        if (typeof code === 'number' || code === 'CLIENT_HTTP_FORBIDDEN' || code === 'CLIENT_HTTP_AUTHENTICATION') return;
+        if (typeof code === 'number' || code === 'CLIENT_HTTP_FORBIDDEN' || code === 'CLIENT_HTTP_AUTHENTICATION')
+          return route.stopped?.('mcp_events_subscription_failed');
       }
       // A broken subscription must not tear down other seats, resource watches or in-flight actions.
       await delay(backoff, undefined, { signal });
@@ -86,7 +91,10 @@ export function eventSource(client: EventsClient, type: EventType, stdio: boolea
   }
   const listenRoutes: McpThreadEndpoint['listen'] = (dispatch, signal, routes) => {
     for (const route of routes) void run(route, dispatch, signal).catch(() => {
-      if (!signal.aborted) report('mcp_events_subscription_failed');
+      if (!signal.aborted) {
+        report('mcp_events_subscription_failed');
+        route.stopped?.('mcp_events_subscription_failed');
+      }
     });
   };
   return { event: { name, description, inputSchema, payloadSchema: type.payloadSchema, validate }, listen: listenRoutes };

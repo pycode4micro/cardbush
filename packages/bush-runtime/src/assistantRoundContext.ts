@@ -48,9 +48,13 @@ export async function assistantRoundRequest(deps: AssistantRoundServices, round:
   const requestId = randomUUID();
   const messages = await assembleMessages(deps, round);
   signal.throwIfAborted();
+  // Only an authorized search history can survive the read-only closeout.
+  // Keep execution capabilities tied to the actual (empty) round catalog.
+  const replayWebSearch = !roundTools.length && round.roundFacts.length > 0 &&
+    roundCapabilities(parent, round.modelTools)?.webSearch === true;
   return { ...parent, protocol: 'bush.model_request.v1', requestId, messages, tools: roundTools,
     requestCapabilities: { ...roundCapabilities(parent, roundTools), interactiveRequests: false },
-    metadata: { ...parent.metadata, personalAssistant: true } };
+    metadata: { ...parent.metadata, personalAssistant: true, ...(replayWebSearch && { replayWebSearch }) } };
 }
 
 /** Retaining declarations is optional. Never compact or displace a receipt just

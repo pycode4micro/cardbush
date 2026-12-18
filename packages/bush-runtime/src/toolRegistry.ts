@@ -94,7 +94,7 @@ export interface ToolRegistration<TInput = unknown> {
   /** Optional operation-specific definitions for schema discovery. Execution keeps the canonical decoder. */
   disclosureActions?: {
     /** Restrict both full and action-specific schema receipts to this session. */
-    forSession?: (definition: ToolDefinition, sessionId: string) => ToolDefinition;
+    forSession?: (definition: ToolDefinition, sessionId: string, request?: ModelRequest) => ToolDefinition;
     /** Compact only the recalled receipt, never the frozen provider declaration or decoder. */
     projectReceipt?: (definition: ToolDefinition) => ToolDefinition;
     /** Omit to keep the full schema for unqualified and batch requests. */

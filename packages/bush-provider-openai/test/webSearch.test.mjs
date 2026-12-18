@@ -113,6 +113,16 @@ test('hosted search streams once, no local tool or follow-up; citations attach t
   assert.equal(withWebCitations(result.text, result.webCitations), '结果内容 [example.org](<https://example.org/docs>)');
   const next = request({ messages: history(input, result) });
   assert.deepEqual(toResponsesCreateParams(next).input.slice(1), [web(), prefix, message()]);
+  const closing = { ...next, tools: [], requestCapabilities: {}, metadata: { replayWebSearch: true } };
+  const readOnly = toResponsesCreateParams(closing);
+  assert.deepEqual(readOnly.input, toResponsesCreateParams(next).input);
+  assert.equal(hosted(readOnly), false);
+  assert.equal(toResponsesCreateParams({ ...closing, metadata: {} }).input.some(item => item.type === 'web_search_call'), false);
+  assert.equal(hosted(toResponsesCreateParams({ ...closing, tools: next.tools })), false);
+  for (const options of [{ compatibilityMode: true }, { chatGpt: true }, { disableWebSearch: true }])
+    assert.equal(toResponsesCreateParams(closing, options).input.some(item => item.type === 'web_search_call'), false);
+  assert.equal(toResponsesCreateParams({ ...closing, requestCapabilities: { webSearch: false } }).input
+    .some(item => item.type === 'web_search_call'), false);
   assert.equal(toResponsesCreateParams(next, { compatibilityMode: true }).input.some(item => item.type === 'web_search_call'), false);
   await f.provider.countInputTokens(input);
   assert.deepEqual(f.calls.at(-1).tools, f.calls[0].tools);
@@ -246,13 +256,19 @@ test('interrupted and failed hosted activities terminate once without a local ca
   }
 });
 
-test('Assistant management catalog enables native search, links displayed results and preserves the provider transcript', async t => {
+async function assistantFixture(t, respond) {
   const sessionId = PERSONAL_ASSISTANT_SESSION;
   const root = await mkdtemp(join(tmpdir(), 'web-assistant-'));
-  const f = fixture(() => [finish(web(), message())]);
-  const sessions = new SessionStore(), tools = new ToolRegistry();
-  sessions.ensureSession(sessionId);
-  const host = new InMemoryRuntimeHost({ dataRoot: root, sessionStore: sessions, toolRegistry: tools, provider: f.provider });
+  const f = fixture(respond);
+  let host, tools;
+  const restart = async () => {
+    if (host) await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+    const sessions = new SessionStore();
+    tools = new ToolRegistry();
+    sessions.ensureSession(sessionId);
+    host = new InMemoryRuntimeHost({ dataRoot: root, sessionStore: sessions, toolRegistry: tools, provider: f.provider });
+  };
+  await restart();
   t.after(async () => {
     await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
     await rm(root, { recursive: true, force: true });
@@ -269,11 +285,39 @@ test('Assistant management catalog enables native search, links displayed result
     }
     assert.equal(snapshot.busy, false);
     assert.equal(snapshot.error, '');
-    assert.equal(snapshot.entries.at(-1).content, '内容 [example.org](<https://example.org/docs>)');
+    return snapshot.entries.at(-1).content;
   };
-  await send('lookup');
-  await send('next');
+  return { ...f, send, restart };
+}
+
+test('Assistant management catalog enables native search, links displayed results and preserves the provider transcript', async t => {
+  const f = await assistantFixture(t, () => [finish(web(), message())]);
+  for (const id of ['lookup', 'next']) assert.equal(await f.send(id), '内容 [example.org](<https://example.org/docs>)');
   assert.deepEqual(f.calls.map(hosted), [true, true]);
   assert.ok(f.calls[1].input.some(item => item.type === 'web_search_call'));
   assert.ok(!JSON.stringify(f.calls[1].input).includes('[example.org]'));
+});
+
+test('Assistant extends the exact hosted-search input through read-only closeout, restart and the next turn', async t => {
+  const f = await assistantFixture(t, (_, n) => {
+    if (n === 1) return [finish(web(), message())];
+    if (n <= 11) return [finish({ type: 'function_call', id: 'fc' + n, call_id: 'call' + n,
+      name: 'team', arguments: JSON.stringify({ action: 'list', offset: n, _display_title: 'Inspect teams' }), status: 'completed' })];
+    return reply;
+  });
+  await f.send('lookup');
+  assert.equal(await f.send('manage'), 'OK');
+  await f.restart();
+  assert.equal(await f.send('next'), 'OK');
+  assert.equal(f.calls.length, 13);
+  const closing = f.calls[11], next = f.calls[12];
+  assert.equal(hosted(closing), false);
+  assert.equal(closing.tool_choice, 'none');
+  assert.equal(hosted(next), true);
+  assert.equal(closing.input.filter(i => i.type === 'function_call_output').length, 10);
+  assert.equal(closing.input.filter(i => i.type === 'web_search_call').length, 1);
+  assert.match(closing.input.at(-1).content, /assistant_round_limit/);
+  assert.equal(next.input.filter(i => i.content === closing.input.at(-1).content).length, 1);
+  for (const [index, previous] of f.calls.slice(0, -1).entries())
+    assert.deepEqual(f.calls[index + 1].input.slice(0, previous.input.length), previous.input, 'request ' + (index + 2));
 });

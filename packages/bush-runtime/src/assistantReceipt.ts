@@ -1,13 +1,9 @@
 import type { ModelMessage } from '@cardbush/bush-protocol';
 import { pairedToolReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
-import { catalogRevision } from './catalogPage.js';
+import { catalogCollections as collections, catalogRevision } from './catalogPage.js';
 
 type Row = Record<string, unknown>;
 const record = (value: unknown): value is Row => !!value && typeof value === 'object' && !Array.isArray(value);
-const collections: Record<string, string[]> = {
-  get_tool_schema: ['matches'], list_subagent_options: ['registered_agents', 'remote_agents', 'builtin_agents', 'tools'],
-  team: ['teams', 'runs'], assistant_event: ['services'], tasks: ['tasks'],
-};
 
 // A compact result can point only at an identical full row still visible in
 // this request. No separate cache survives compaction, restart or revocation.

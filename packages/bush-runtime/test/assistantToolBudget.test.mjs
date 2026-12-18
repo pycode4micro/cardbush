@@ -13,10 +13,10 @@ const activity = ([name, result]) => {
 };
 const page = i => ['get_tool_schema', { matches: [{ name: 'schema-' + i }] }];
 const schema = ['get_tool_schema', { matches: [{ name: 'subagent' }] }];
-const teams = ['team', { teams: [] }];
+const teams = ['team', { teams: [{ id: 'ops', revision: 1 }] }];
 const save = ['team', { team_id: 'ops', revision: 1 }];
 const dispatch = ['subagent', { taskId: 'launched', status: 'running' }];
-const sources = ['assistant_event', { services: [] }];
+const sources = ['assistant_event', { services: [{ id: 'table' }] }];
 const done = (...ids) => ['await', { wake_reason: 'task_completed',
   tasks: ids.map(task_id => ({ task_id, status: 'completed' })) }];
 function settle(budget, batch, outcome = { kind: 'returned' }, failed = false) {
@@ -90,6 +90,26 @@ test('repeated discovery, an incomplete batch, and a payload claiming progress d
   budget.settled(new Map([[0, 'test']]), new Map([[0, { activity: { kind: 'commit', keys: ['fake'] } }]]),
     new Map([[0, { kind: 'returned' }]]), false);
   limit(budget, 11);
+});
+
+test('empty pages, overlapping pages and reordered rows do not earn discovery credits even after real work', () => {
+  const budget = new AssistantToolBudget(true);
+  settle(budget, [dispatch]);
+  for (const field of ['teams', 'runs', 'services', 'tools', 'registered_agents', 'remote_agents', 'builtin_agents', 'matches']) {
+    for (let offset = 0; offset < 3; offset++) {
+      const page = { [field]: [], total: 0, offset, directory_revisions: { tools: offset } };
+      assert.deepEqual(catalogActivity({}, page).keys, []);
+      settle(budget, [['list', page]]);
+    }
+  }
+  limit(budget, 10);
+  const a = { id: 'ops', revision: 1 }, b = { id: 'shop', revision: 2 };
+  for (const [offset, teams] of [[0, [a, b]], [1, [b]], [0, [b, { revision: 1, id: 'ops' }]]]) {
+    settle(budget, [['team', { teams, offset, total: 2 }]]);
+  }
+  limit(budget, 11);
+  settle(budget, [['team', { teams: [a, { ...b, revision: 3 }] }]]);
+  limit(budget, 12);
 });
 
 test('time and token stops act at a model boundary without affecting non-interactive budgets', () => {

@@ -1,4 +1,4 @@
-import { catalogActivity, definitionActivity } from './toolActivity.js';
+import { catalogActivity, definitionActivity, observationActivity } from './toolActivity.js';
 import { assistantDelegationOrigins } from './assistantDelegationOrigins.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -126,7 +126,8 @@ export class TeamWorkflowManager {
         } } },
       disclosureActions: discloseActionFields(teamActions),
       activity: (input, value) => input.action === 'save' ? definitionActivity(value, 'team_id')
-        : input.action === 'list' || input.action === 'get' ? catalogActivity(input, value) : undefined,
+        : input.action === 'list' || input.action === 'get' ? catalogActivity(input, value)
+        : input.action === 'diagnostics' ? observationActivity() : undefined,
       projectModelDefinition: (definition, scope) => {
         if (!scope.canRecall) return definition;
         const actions = ['list', 'get', 'run', 'resume', 'rerun', 'diagnostics'] as const;

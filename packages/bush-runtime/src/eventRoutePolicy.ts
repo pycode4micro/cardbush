@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { eventLifetimeSchema, scheduledChildSchema, teamEventTargetSchema } from '@cardbush/bush-protocol';
+import { eventLifetimeSchema, registeredEventTargetSchema, scheduledChildSchema, teamEventTargetSchema } from '@cardbush/bush-protocol';
 import { AutomationClock } from './automationClock.js';
 import { fault, routeMatch, type Binding, type Service } from './agentThreadStore.js';
 import type { SubagentTaskStore } from './subagentTaskStore.js';
@@ -17,12 +17,14 @@ export const eventServiceSchema = z.object({
   routes: z.array(z.union([
     scheduledChildSchema.omit({ target: true }).extend(route),
     z.object({ ...route, target: z.literal('assistant') }).strict(),
+    z.object({ ...route, target: z.literal('conversation') }).strict(),
+    registeredEventTargetSchema.extend(route),
     teamEventTargetSchema.options[0].extend(route),
     teamEventTargetSchema.options[1].extend(route),
-  ])).min(1).max(24).optional().describe('Only the requested scope. New routes are additive. Optional allowed_tools is a subset of event_read_tools from the service list. Omit for no work tools. Team employees and supervisors require team_event_eligible=true (enabled local registrations without hooks, excluding built-ins). A report_to handoff does not subscribe the supervisor to unrelated events.'),
+  ])).min(1).max(24).optional().describe('Only the requested scope. New routes are additive. Optional allowed_tools is a subset of event_read_tools from the service list. Omit for no work tools. Registered agents (target=agent, agent_id), Team employees and supervisors require team_event_eligible=true (enabled local registrations without hooks, excluding built-ins). A report_to handoff does not subscribe the supervisor to unrelated events.'),
   route_id: z.string().min(1).max(80).optional(),
   expected_revision: z.string().uuid().optional(),
-}).strict().describe('Local Assistant only. Add only requested routes. Each route independently binds a local child, Assistant, Team or Team member. Unmatched events have no implicit fallback.');
+}).strict().describe('Local owner only. Add only requested routes. Target the originating assistant or conversation, a local clean child, registered agent, Team or Team member. Unmatched events have no implicit fallback.');
 export type Selection = z.infer<typeof eventServiceSchema>;
 export type RouteAction = 'pause' | 'resume' | 'delete';
 export function assertScope(tasks: SubagentTaskStore, owner: string, lifetime?: Binding['lifetime'], now = Date.now()) {
@@ -37,7 +39,7 @@ export function assertScope(tasks: SubagentTaskStore, owner: string, lifetime?: 
 
 export function validateBindings(threads: Binding[], allowFilteredAssistant: boolean) {
   if (threads.length > 24) throw fault('thread_service_capacity');
-  const identities = threads.map(t => 'team' in t ? [t.team.destination.team_id,
+  const identities = threads.map(t => 'agent' in t ? ['agent', t.agent.destination.agent_id, t.arguments, t.match] : 'team' in t ? [t.team.destination.team_id,
     t.team.destination.target === 'team_member' ? t.team.destination.node_id : null, t.arguments, t.match]
     : 'contextId' in t ? t.contextId : allowFilteredAssistant ? [t.arguments, t.match] : null);
   if (new Set(threads.map(t => t.threadId)).size !== threads.length ||
@@ -46,9 +48,13 @@ export function validateBindings(threads: Binding[], allowFilteredAssistant: boo
     throw fault('duplicate_thread_binding');
 }
 
-export function routeView(t: Binding, issues?: string[]) {
+export function routeView(t: Binding, issues?: string[], stopped?: string) {
+  const status = t.state ?? (issues?.includes('event_target_changed') ? 'blocked' :
+    stopped === 'mcp_events_terminated' ? 'terminated' : stopped ? 'failed' : 'active');
+  if (stopped) issues = [...(issues ?? []), stopped];
   return { threadId: t.threadId,
-    ...(t.revision && { route_id: t.threadId, expected_revision: t.revision, status: t.state ?? (issues?.includes('event_target_changed') ? 'blocked' : 'active') }),
+    ...(t.revision && { route_id: t.threadId, expected_revision: t.revision, status }),
+    ...('agent' in t && { ...t.agent.destination, revision: t.agent.revision }),
     ...('team' in t && { ...t.team.destination, revision: t.team.revision }),
     ...('taskId' in t && { task_id: t.taskId, ...(t.reads && { allowed_tools: t.reads }) }),
     ...('target' in t && { target: t.target }),

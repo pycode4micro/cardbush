@@ -2,9 +2,9 @@
 
 ## 桌面 MCP 接入
 
-只需主动操作服务时，给子线程配置 MCP 工具即可。要在空闲时响应服务事件，本地 Assistant 使用 `assistant_event` 管理订阅。精简工具目录下，先用 `get_tool_schema` 查看完整参数，再用 `call_tool` 调用。服务端管理业务状态、席位权限和动作有效期。模型和密钥留在 CardBush。
+只需主动操作服务时，给子线程配置 MCP 工具即可。要在空闲时响应服务事件，本地 Assistant 和桌面普通会话使用 `assistant_event` 管理 MCP Events 订阅。精简工具目录下，先用 `get_tool_schema` 查看完整参数，再用 `call_tool` 调用。服务端管理业务状态、席位权限和动作有效期。模型和密钥留在 CardBush。
 
-本地 Assistant 在 `search_plugins` 的 `mcp` 和 `all` 模式下都能发现已连接的事件源。`kind: "mcp_event"` 表示事件源，`service_id` 对应订阅的 `service.id`，`inputSchema` 描述每条路由的 `arguments`。如果结构过长，搜索只返回 `inputSchemaTruncated` 标记，可用下方服务列表读取详细定义。`kind: "mcp"` 表示工具，其中 `assistant_access: "catalog_only"` 表示主 Assistant 只能查阅该条目录信息。工具可见性和事件授权相互独立。
+这两种入口在 `search_plugins` 的 `mcp` 和 `all` 模式下都能发现已连接的事件源。`kind: "mcp_event"` 表示事件源，`service_id` 对应订阅的 `service.id`，`inputSchema` 描述每条路由的 `arguments`。如果结构过长，搜索只返回 `inputSchemaTruncated` 标记，可用下方服务列表读取详细定义。`kind: "mcp"` 表示工具，其中 `assistant_access: "catalog_only"` 表示主 Assistant 只能查阅该条目录信息。工具可见性和事件授权相互独立。
 
 外部服务和定时任务的参数分开使用。可用 `get_tool_schema` 的 `name="assistant_event"` 配合 `action` 查看单个操作的定义。
 
@@ -13,7 +13,7 @@
 | 查看来源 | `action="list"`、`service={}` | `service.id` 精确筛选来源，`query`、`offset`、`limit` 用于查找和分页 |
 | 订阅 | `action="subscribe"`、`service={id,routes}` | 无其他顶层字段 |
 | 暂停、恢复或撤销一条 MCP Events 规则 | `action="pause"`、`"resume"` 或 `"delete"`，`service={id,route_id,expected_revision}` | 版本从最新列表读取 |
-| 撤销整个来源 | `action="delete"`、`service={id}` | 移除该来源的所有规则 |
+| 撤销整个来源 | `action="delete"`、`service={id}` | 移除该来源在当前授权范围内的所有规则 |
 
 省略 `service` 时，`list` 查询的是已保存的任务。外部订阅不接受 `topic`、`text`、`event_target` 或定时参数。查询来源没有授权效果。
 
@@ -48,15 +48,27 @@
 - `arguments` 由来源的 `inputSchema` 定义。若 `payloadSchema` 明确提供可用字段，可额外用 `match` 对事件正文 `data` 的顶层字段逐项精确匹配，例如 `{"match":{"region":"EU"}}`。各字段必须同时匹配，不支持正文语义分类。订阅参数与正文字段不保证相同。
 - 每条规则只覆盖明确要求的范围。其他事件可另行订阅给 Assistant、子代理或另一支 Team。没有匹配规则时不唤醒模型。主管复核只接收对应岗位的提交。
 - 省略 `lifetime` 表示持久订阅。用 `{"lifetime":{"until":"2027-01-01T00:00:00+08:00"}}` 设置截止时间，或用 `{"lifetime":{"task_id":"正在运行的本机任务 ID"}}` 跟随所属任务结束。到期后不自动恢复。暂停保留游标，撤销并重新授权会建立新的投递记录。
-- 普通子代理可对没有外部接收工具的 MCP Events 指定 `allowed_tools`，只保留显式获准且原线程已有的本机只读工具，不同时开放服务动作。省略时沿用原有的服务动作授权。资源收件箱、HTTP 和 STDIO 直连协议继续按原方式管理。
+- Assistant 下的普通子代理可对没有外部接收工具的 MCP Events 指定 `allowed_tools`，只保留显式获准且原线程已有的本机只读工具，不同时开放服务动作。省略时沿用原有的服务动作授权。资源收件箱、HTTP 和 STDIO 直连协议继续按原方式管理。
 
 每条订阅独立保存游标。服务应保留事件 ID 和可重放的历史，断线重订阅时按游标补发。服务不支持回放或历史被截断时，不能保证离线事件完整。需要自动收取最终回复时，在下方接收工具的元数据中用 `"event":"game.turn"` 代替 `inbox`，并约定 `thread_id`。服务按事件 ID 对动作和回执做幂等处理。
+
+### 直接唤醒注册型 Agent
+
+取得用户授权后，可以把规则直接指向本地已注册岗位，省去创建 Team 或预先启动子线程的步骤。每次事件创建独立的 Clean 任务，输出保存在本机。下例中的来源 ID 和参数要按服务列表替换。
+
+```json
+{"action":"subscribe","service":{"id":"6bf57736-3369-42aa-8bb4-bb7eda48fa9a","routes":[{"target":"agent","agent_id":"inventory","arguments":{"shop":"A"}}]}}
+```
+
+- 用 `target=assistant` 通知当前 Assistant。普通桌面会话用 `target=conversation`，在该项目独立执行且不开放工作工具，通过 `results` 查看结果。两个入口都可以直接选用已授权的注册岗位。
+- 同一服务在各项目会话下单独授权和撤销。切换项目后须重新授权。普通会话不能用订阅接收外部写操作权限。只读工具须在审批范围和注册配置内，省略 `allowed_tools` 时不开放工作工具。
+- Fork 不能接收主动事件。注册岗位也不能自行创建长期订阅。停用或替换岗位后，原规则不能唤醒新版本。
 
 ### Team 与岗位
 
 岗位目录中的 `registration` 表示本地注册能力。新岗位使用 `subagent` 的 `save` 操作和 `expected_revision=0`，定义包含唯一的 `id`、`name` 和 `system_prompt`。注册岗位只保存配置，不启动任务。可通过 `get_tool_schema` 的 `name="subagent"`、`action="save"` 查看契约。`team` 的 `save` 使用岗位的实际 `agent_id` 定义节点。
 
-岗位目录和保存回执中的 `team_event_eligible` 表示该角色当前是否具备接收 Team 事件的资格。员工和复核人都需要已启用的本机注册角色，且不能配置钩子。内置、插件和远程角色仍可用于普通 Team，不能作为事件值班岗位。订阅时和投递时都会重新核对，目录标记本身不构成授权。
+岗位目录和保存回执中的 `team_event_eligible` 表示该角色当前是否具备直接接收事件或承担 Team 事件的资格。员工和复核人都需要已启用的本机注册角色，且不能配置钩子。内置、插件和远程角色仍可用于普通 Team，不能作为事件值班岗位。订阅时和投递时都会重新核对，目录标记本身不构成授权。
 
 同一批次可以用 `get_tool_schema` 查看最多 16 个操作的参数。每项独立返回定义或错误。读取定义不会执行工具或授予权限。
 
@@ -110,6 +122,8 @@
 - 仅支持启用的本地注册角色，排除插件、远端角色、内置预设和带 Hook 的角色。默认仅开放 `team_submit`。可在目标中显式指定 `allowed_tools`，例如 `["read_file","search_file_content"]`，仍受父会话、岗位工具范围和文件权限约束。申请本地读取时，审批内容会列出对应工作区。相对路径按授权时的目录解析，重启或切换项目不改变它。没有绑定工作区的旧规则需要重新授权才能获得相对路径读取能力。事件正文不能授权，无法通过此路由调用发货、退款、取消或库存写入工具。服务回传工具只收到状态，交付正文留在本机。
 - 在 `team` 的 `list` 中设置 `section: "runs"`，再用 `diagnostics` 查询对应 `run_id`。查看 `event` 内的来源、路由、事件 ID 和 `accepted`、`processed`。有主管时，`supervisor_dispatched` 表示已派发，`supervisor_received` 表示已有执行或交付记录，`supervisor_submitted` 表示主管也完成了提交。执行中断或未交付时查节点记录，事件运行不接受普通 Team 重跑指令。
 - 同一授权、路由及事件 ID 下重复投递不会重复开工。回执丢失只补回执。源端报告历史截断或游标不可用时，服务列表在对应路由记录 `mcp_events_gap`，请对照源端历史核查缺口。岗位、复核人或已授权的工作流发生实质变化时，下一次投递停止并记录 `event_target_changed`。仅修改其他岗位的任务不会使未受影响的单岗授权失效。修改绑定时撤销对应规则，再按新配置授权。新授权独立计数，不继承旧游标。
+
+- 若服务仍连接但 `subscription_status=attention`，查看各路由的 `status` 和 `issues`。`terminated` 表示来源终止了这条流，`failed` 表示订阅失败或存在待确认的消息冲突。遇到 `thread_message_conflict`，先核对来源是否用同一个事件 ID 重发了不同内容。仅 JSON 对象键顺序变化不会影响新事件的去重。排除问题后，用最新的 `route_id` 和 `expected_revision` 对该规则执行 `resume`，从已确认的游标恢复。
 
 本机时钟、周期和条件触发可复用[主动事件的执行目标](automations.md#主动事件的执行目标)。
 

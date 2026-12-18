@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { modelRequestSchema, teamEventGrantSchema, eventLifetimeSchema } from '@cardbush/bush-protocol';
+import { modelRequestSchema, registeredEventGrantSchema, teamEventGrantSchema, eventLifetimeSchema } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 
 export const routeMatch = z.record(z.string().min(1).max(128), z.union([z.string(), z.number(), z.boolean(), z.null()]))
@@ -15,12 +15,15 @@ const binding = {
   state: z.enum(['paused', 'expired']).optional(), parent: modelRequestSchema.optional(),
 };
 const bindingSchema = z.union([
+  z.object({ ...binding, agent: registeredEventGrantSchema }).strict(),
+  z.object({ ...binding, target: z.literal('conversation') }).strict(),
   z.object({ ...binding, team: teamEventGrantSchema }).strict(),
   z.object({ ...binding, taskId: z.string(), contextId: z.string(), reads: z.array(z.string()).optional() }).strict(),
   z.object({ ...binding, target: z.literal('assistant'), origins: z.array(z.string()).min(1) }).strict(),
 ]);
 const serviceSchema = z.object({
   id: z.string().uuid(), name: z.string(), authHash: z.string().regex(/^[a-f0-9]{64}$/),
+  sourceId: z.string().uuid().optional(),
   mcp: z.literal(true).optional(), pluginId: z.string().optional(), activationHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   generation: z.string().uuid().optional(), configId: z.string().uuid().optional(),
   positions: z.record(z.string(), z.string().nullable()).optional(),
@@ -176,7 +179,7 @@ export class AgentThreadStore {
     return row?.route ? JSON.parse(String(row.route)) : undefined;
   }
 
-  admit(service: Service, thread: Binding, messageId: string, text: string): Receipt {
+  admit(service: Service, thread: Binding, messageId: string, text: string, originalText = text): Receipt {
     const { threadId } = thread;
     const taskId = key(service.id, threadId, messageId, receiptGeneration(service, thread)), digest = sha256(text);
     // An MCP inbox owns its pending data. HTTP needs a durable queue until dispatch takes ownership.
@@ -185,7 +188,9 @@ export class AgentThreadStore {
       .run(taskId, service.id, digest, JSON.stringify({ threadId, messageId }), service.mcp ? null : JSON.stringify(text));
     if (added.changes) return { taskId, digest, state: 'pending' };
     const previous = this.receipt(service.id, threadId, messageId, receiptGeneration(service, thread));
-    if (previous?.digest !== digest) throw fault('thread_message_conflict');
+    // Pre-normalization receipts retain only the digest of the original envelope.
+    if (previous?.digest !== digest && previous?.digest !== sha256(originalText))
+      throw Object.assign(fault('thread_message_conflict'), { awaitingAck: previous?.state !== 'delivered' });
     return previous;
   }
 

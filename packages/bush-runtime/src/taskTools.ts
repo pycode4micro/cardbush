@@ -1,4 +1,4 @@
-import { waitActivity } from './toolActivity.js';
+import { observationActivity, waitActivity } from './toolActivity.js';
 import { TASK_WAIT_MAX_MS, TASK_BATCH_LIMIT, TASK_PAGE_DEFAULT } from './taskLimits.js';
 import type { RuntimeTaskProgress } from './runtimeTaskProgress.js';
 import { TEAM_WORKFLOW_MAX_NODES, type ModelRequest } from '@cardbush/bush-protocol';
@@ -122,6 +122,7 @@ export class RuntimeTaskTools {
       }),
       manifest: { effect_kind: 'delegation', operation: 'tasks.manage', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: true },
       delegatesToolExecution: true, nestedCallable: false, executionChannel: 'runtime:tasks',
+      activity: (input: z.infer<typeof schema>) => input.action === 'stop' || input.action === 'cancel_observation' ? undefined : observationActivity(),
       projectModelPage: (value, budget) => projectCatalogPage(value, budget, ['tasks'], 'total', page => ({ ...page,
         after: Object.fromEntries((page.tasks as RuntimeTaskHandle[]).map(task => [task.task_id, task.revision])) })),
       decodeInput: value => schema.parse(value), execute: context => this.execute(context),
