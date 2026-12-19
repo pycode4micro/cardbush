@@ -46,6 +46,155 @@ const indexed = input => input.messages.findLast(m => m.name === 'context_pressu
   .filter(line => line.startsWith('{')).map(JSON.parse).filter(row => row.source !== undefined);
 const indexedUpdates = input => indexed(input).map(row => ({ source: row.source, summary: summaries[row.source] }));
 
+function batchInput() {
+  const sources = [...history, [user('Current task.'), assistant('In progress.')]];
+  const messages = [user('Stable.'), ...sources.flat()];
+  const ranges = sources.map((_, index) => ({
+    turnId: index === 3 ? 'current' : 'old_' + index, target: 'source ' + index,
+    startMessage: 1 + index * 2, endMessageExclusive: 3 + index * 2,
+    userRequest: { message: 1 + index * 2, excerpt: sources[index][0].content },
+  }));
+  return { messages, sources: ranges, prefixMessageCount: 1, currentInputMessages: [sources[3][0]],
+    state: { ...state, totalTurns: 3, unsummarizedTurnIds: ranges.slice(0, 3).map(r => r.turnId) },
+    isolateSources: true, historyBatchLimit: 3, inputFormat: 'incremental',
+    outputTokens: 32000, maximumOutputTokens: 32000, pressure: { usableInputTokens: 160000 } };
+}
+const numbers = tx => indexed(tx.job()).map(row => row.source);
+
+test('isolated handoff locators quote bounded non-overlapping edges from the right source', () => {
+  const options = batchInput();
+  const replies = ['Short.', 'Review QC-17. ' + 'x'.repeat(170), 'Draft only. ' + 'y'.repeat(500) + 'No release.'];
+  replies.forEach((text, i) => { options.messages[options.sources[i].endMessageExclusive - 1] = assistant(text); });
+  const original = structuredClone(options.messages);
+  const rows = indexed(new ContextCompactionTransaction(options).job());
+  assert.equal(rows[0].last.openingExcerpt, undefined);
+  assert.equal(rows[0].last.excerpt, replies[0]);
+  assert.equal(rows[1].last.openingExcerpt + rows[1].last.excerpt, replies[1]);
+  assert.equal(rows[2].last.openingExcerpt, replies[2].slice(0, 160));
+  assert.equal(rows[2].last.excerpt, replies[2].slice(-160));
+  assert.deepEqual(options.messages, original);
+});
+
+test('batch examples cover every supplied source and the active end anchor stops before the retained tail', () => {
+  const options = batchInput();
+  const current = options.sources.at(-1);
+  const call = { id: 'last-read', name: 'read_file', argumentsText: '{"path":"draft.txt"}' };
+  options.messages.splice(current.startMessage + 1, 1,
+    { ...assistant(''), toolCalls: [call] }, { role: 'tool', toolCallId: call.id, content: 'Pending review QC-71.' },
+    assistant('Retained later correction QC-82.'));
+  current.endMessageExclusive++;
+  options.sources.push({ turnId: current.turnId, target: 'not_requested',
+    startMessage: current.endMessageExclusive, endMessageExclusive: options.messages.length });
+  const tx = new ContextCompactionTransaction(options);
+  const batch = tx.job();
+  const example = batch.messages.at(-1).content.match(/^Submit (\{.*\}) using/m)[1];
+  assert.deepEqual(JSON.parse(example).updates.map(row => row.source), [0, 1, 2]);
+  tx.accept(result('history', { updates: indexedUpdates(batch) }));
+  const active = tx.job();
+  const [row] = indexed(active);
+  assert.equal(row.source, 3);
+  assert.deepEqual(row.last, { role: 'tool', toolCallId: call.id });
+  assert.equal(active.messages[row.endMessageExclusive - 1].toolCallId, call.id);
+  assert.doesNotMatch(JSON.stringify(active.messages), /QC-82/);
+  const restored = new ContextCompactionTransaction({ ...options, continuation: structuredClone(tx.incremental.history) });
+  assert.deepEqual(restored.job(), active);
+});
+
+for (const ids of [[1, 2, 3], [0, 1, '2'], [0, 2, 99], [1, 1, 2, 3]]) {
+  test('unindexed batch numbers quarantine the whole exchange across restart: ' + JSON.stringify(ids), () => {
+    const options = batchInput();
+    const tx = new ContextCompactionTransaction(options);
+    assert.deepEqual(numbers(tx), [0, 1, 2]);
+    const updates = ids.map((source, index) => ({ source, summary: 'Wrong binding ' + index }));
+    assert.equal(tx.accept(result('bad-batch', { updates })), false);
+    const saved = structuredClone(tx.incremental.history);
+    const rejected = JSON.parse(saved.findLast(m => m.role === 'tool').content);
+    assert.deepEqual(rejected.accepted_sources, []);
+    assert.match(rejected.rejected[0].reason, /unindexed/);
+    assert.deepEqual(JSON.parse(saved.find(m => m.role === 'assistant').toolCalls[0].argumentsText).updates, updates);
+    const resumed = new ContextCompactionTransaction({ ...options, continuation: saved });
+    assert.deepEqual(resumed.job(), tx.job());
+    const expected = [...summaries, 'Current work pending.'];
+    for (const [source, summary] of expected.entries()) {
+      assert.deepEqual(numbers(resumed), [source]);
+      assert.doesNotMatch(JSON.stringify(resumed.job().messages), /Wrong binding/);
+      assert.equal(resumed.accept(result('retry-' + source, { updates: [{ source, summary }] })), source === 3);
+    }
+    assert.deepEqual(resumed.incremental.value.summaries, expected);
+  });
+}
+
+test('partial history batches retain accepted work across restart and isolate repairs and the active loop', () => {
+  const options = batchInput();
+  let tx = new ContextCompactionTransaction(options);
+  assert.deepEqual(numbers(tx), [0, 1, 2]);
+  assert.equal(tx.accept(result('batch', { updates: [
+    { source: 1, summary: summaries[1] }, { source: 1, summary: 'Duplicate' },
+    { source: 2, summary: '' },
+  ] })), false);
+  assert.throws(() => tx.incremental.checkpoint, /Pending/);
+  for (const source of [0, 2, 3]) {
+    const resumed = new ContextCompactionTransaction({ ...options, continuation: structuredClone(tx.incremental.history) });
+    assert.deepEqual(resumed.job(), tx.job());
+    tx = resumed;
+    assert.deepEqual(numbers(tx), [source]);
+    const row = indexed(tx.job())[0];
+    assert.equal(tx.job().messages[row.userRequest.message].content, options.sources[source].userRequest.excerpt);
+    assert.equal(tx.accept(result('repair-' + source, { updates: [{ source, summary: summaries[source] ?? 'Still pending.' }] })), source === 3);
+  }
+  assert.deepEqual(tx.incremental.value.summaries, [...summaries, 'Still pending.']);
+});
+
+for (const failure of ['budget', 'truncated', 'malformed']) test('history batch recovers as bounded individual requests: ' + failure, () => {
+  const options = batchInput();
+  const tx = new ContextCompactionTransaction(options);
+  if (failure === 'budget') assert.equal(tx.partition(), true);
+  if (failure === 'truncated') assert.equal(tx.retry('Shorten the output.', true), true);
+  if (failure === 'malformed') {
+    tx.accept(result('broken', '{"updates":['));
+    assert.match(tx.incremental.rejection, /Invalid JSON/);
+  }
+  const restored = new ContextCompactionTransaction({ ...options, continuation: structuredClone(tx.incremental.history) });
+  assert.deepEqual(restored.job(), tx.job());
+  for (const source of [0, 1, 2, 3]) {
+    assert.deepEqual(numbers(restored), [source]);
+    restored.accept(result('valid-' + source, { updates: [{ source, summary: 'Verified ' + source }] }));
+  }
+  assert.equal(restored.incremental.complete, true);
+});
+
+test('old transactions, inherited evidence and small budgets never silently expand source scope', () => {
+  const options = batchInput();
+  assert.deepEqual(numbers(new ContextCompactionTransaction({ ...options, historyBatchLimit: undefined })), [0]);
+  assert.deepEqual(numbers(new ContextCompactionTransaction({ ...options, outputTokens: 13000 })), [0, 1]);
+  assert.deepEqual(numbers(new ContextCompactionTransaction({ ...options, pressure: { usableInputTokens: 100 } })), [0]);
+  options.sources[1].history = { kind: 'checkpoint', turnCount: 2 };
+  assert.deepEqual(numbers(new ContextCompactionTransaction(options)), [0]);
+  delete options.sources[1].history;
+  options.messages[3] = { ...options.messages[3], images: [{ url: 'https://example.test/preview' }] };
+  assert.deepEqual(numbers(new ContextCompactionTransaction(options)), [0]);
+});
+
+test('oversized singleton after batch fallback stages only its own units, including across restart', () => {
+  const options = batchInput();
+  let tx = new ContextCompactionTransaction(options);
+  assert.ok(tx.partition());
+  assert.ok(tx.partition());
+  for (let index = 0; index < 3; index++) {
+    const job = tx.job();
+    assert.deepEqual(numbers(tx), [0]);
+    assert.deepEqual(job.sourceRanges.map(range => range.turnId), ['old_0']);
+    assert.equal(tx.isRoot, index === 2);
+    tx.accept(result('part-' + index, { updates: [{ source: 0, summary: 'Fragment ' + index }] }));
+    const recovered = new ContextCompactionTransaction({ ...options, continuation: structuredClone(tx.incremental.history) });
+    assert.deepEqual(recovered.job(), tx.job());
+    tx = recovered;
+  }
+  assert.deepEqual(numbers(tx), [1]);
+  assert.equal(tx.incremental.hasAccepted(0), true);
+  assert.equal(tx.incremental.hasAccepted(1), false);
+});
+
 test('an oversized summary reports its actual length while preserving accepted sources', () => {
   const loop = new IncrementalCheckpoint(state, notice);
   loop.submit(result('length-one', { updates: [{ source: 0, summary: 'Keep this accepted fact.' }, { source: 1, summary: 'x'.repeat(6010) }] }));
@@ -162,7 +311,8 @@ test('host completes compaction with a stray display title and resumes the task 
   t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
   const terminal = await host.runSessionTurn(request());
   assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
-  assert.equal(maintenanceCalls, 3);
+  assert.equal(maintenanceCalls, 1);
+  assert.deepEqual(JSON.parse(argumentsText).updates.map(item => item.source), [0, 1, 2]);
   assert.equal(host.events('s', 'current').filter(e => e.kind === 'context_compaction_completed').length, 1);
   assert.equal(host.events('s', 'current').filter(e => e.kind === 'context_compaction_failed').length, 0);
   assert.deepEqual(store.snapshot('s').turns.slice(0, original.length), original);
@@ -171,7 +321,45 @@ test('host completes compaction with a stray display title and resumes the task 
     assembleContext({ session: store.snapshot('s'), prefix: request().prefixMessages }));
 });
 
-test('each source receives isolated native input and earlier accepted summaries, then all accepted texts persist in the final receipt', async t => {
+test('out-of-order batch updates keep their source, restrictions and pending work through reload and append', async t => {
+  const { store, journal } = seeded();
+  const seen = [];
+  const host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false, provider: {
+    countInputTokens: pressureCount,
+    async *stream(input) {
+      seen.push(structuredClone(input));
+      if (isMaintenance(input)) {
+        yield* checkpoint(input, 'batch-reversed', indexedUpdates(input).reverse());
+        return;
+      }
+      yield event(input, 0, 'text_delta', { delta: 'Checked.' });
+      yield event(input, 1, 'response_completed', { finishReason: 'stop' });
+    },
+  } });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const initial = await host.runSessionTurn(request());
+  assert.equal(initial.payload.status, 'completed', JSON.stringify(initial.payload));
+  assert.equal(seen.length, 2);
+  assert.deepEqual(indexed(seen[0]).map(row => seen[0].messages.slice(row.startMessage, row.endMessageExclusive)), history);
+  const resumed = seen[1];
+  const call = resumed.messages.find(m => m.role === 'assistant' && m.toolCalls[0]?.id === 'batch-reversed').toolCalls[0];
+  assert.deepEqual(JSON.parse(call.argumentsText).updates.map(row => row.source), [2, 1, 0]);
+  const receipt = JSON.parse(resumed.messages.find(m => m.role === 'tool' && m.toolCallId === call.id).content);
+  assert.deepEqual(receipt.summaries.map(({ source, turn_id, summary }) => [source, turn_id, summary]),
+    summaries.map((summary, i) => [i, 'old_' + i, summary]));
+  const restored = new SessionStore({ persistence: { load: () => journal, append() {} } });
+  const projection = assembleContext({ session: restored.snapshot('s'), prefix: request().prefixMessages }).messages;
+  assert.deepEqual(projection.slice(0, resumed.messages.length), resumed.messages);
+  const next = await host.runSessionTurn({ ...request(), requestId: 'next', turnId: 'next',
+    inputMessages: [{ messageId: 'follow-up', message: user('Check the draft status.') }] });
+  assert.equal(next.payload.status, 'completed', JSON.stringify(next.payload));
+  assert.equal(seen.length, 3);
+  const before = toResponsesCreateParams(resumed), after = toResponsesCreateParams(seen[2]);
+  assert.deepEqual(after.input.slice(0, before.input.length), before.input);
+  assert.deepEqual(after.tools, before.tools);
+});
+
+test('small output budget isolates native input and earlier accepted summaries, then all accepted texts persist in the final receipt', async t => {
   const { store, journal } = seeded();
   const original = structuredClone(store.snapshot('s').turns);
   const observed = [];
@@ -192,7 +380,7 @@ test('each source receives isolated native input and earlier accepted summaries,
     },
   } });
   t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
-  const terminal = await host.runSessionTurn(request());
+  const terminal = await host.runSessionTurn({ ...request(), maxOutputTokens: 8192, metadata: { contextWindowTokens: 280192 } });
   assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
   assert.equal(observed.length, 4, 'No extra consolidation call.');
   for (let index = 1; index < 3; index++) {

@@ -129,9 +129,16 @@ test('targeted plugin search reports a launch failure and distinguishes a fixed 
       turn: { request: { sessionId: 's', turnId: 't', tools: registry.definitions(),
         metadata: { mcpToolDiscovery: true, mcpCatalogUpdates: 'additions', ...metadata } } } });
   };
-  assert.deepEqual((await search({})).unavailable_servers, [failure]);
+  const outage = await search({});
+  assert.deepEqual(outage.unavailable_servers, [failure]);
+  assert.equal(outage.mcp_status, 'server_unavailable');
+  const automation = await search({ automationRunId: 'report' });
+  assert.equal(automation.mcp_status, 'no_match_in_scope');
+  assert.equal(automation.can_expand_scope, false);
+  assert.equal(automation.unavailable_servers, undefined);
   const child = await search({ agentRole: 'child', childToolAllowlist: ['search_plugins'] });
   assert.equal(child.mcp_scope, 'current_turn');
+  assert.equal(child.mcp_status, 'no_match_in_scope');
   assert.equal(child.unavailable_servers, undefined);
   assert.deepEqual(child.matches, []);
 });

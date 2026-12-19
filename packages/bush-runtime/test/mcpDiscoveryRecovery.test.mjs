@@ -3,6 +3,7 @@ import test from 'node:test';
 import { ToolRegistry, RuntimeToolLoop, InMemoryRuntimeEventLog, ToolExecutionStore,
   registerMcpDiscovery, synchronizeMcpDiscovery } from '../dist/index.js';
 import { registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
+import { schemaSnapshot, schemaReloadDelta } from '../dist/mcpToolDiscovery.js';
 
 const toolName = 'mcp__browser_fixture__list_pages';
 const manifest = { effect_kind: 'observation', operation: 'fixture.read', risk: 'low', owner: 'fixture', dispatch_scope: 'parent_session', mutating: false };
@@ -41,6 +42,7 @@ for (const route of ['direct', 'call_tool']) test(`${route}: omitted load return
   const failed = await f.invoke(route);
   const error = failed.model.runtimeError;
   assert.equal(error.code, 'mcp_discovery_required');
+  assert.equal(error.details.availability, 'schema_required');
   assert.equal(error.details.toolName, toolName);
   assert.deepEqual(error.details.load, { name: 'get_tool_schema', arguments: { name: toolName } });
   assert.deepEqual(failed.record.error.details, error.details, 'model feedback and execution journal describe the same recovery');
@@ -72,9 +74,47 @@ for (const change of ['other-session', 'interface-only', 'removed-from-turn']) t
   for (const route of ['direct', 'call_tool']) {
     const error = (await f.invoke(route)).model.runtimeError;
     assert.equal(error.code, 'tool_not_exposed'); assert.equal(error.details.load, undefined);
+    assert.equal(error.details.availability, 'not_exposed');
+    assert.equal(error.details.retryWithSameScope, false);
   }
+  const batch = (await f.call('get_tool_schema', { names: [toolName, 'unknown_name'] })).model;
+  assert.equal(batch.errors[0].code, 'tool_not_exposed');
+  assert.equal(batch.errors[0].availability, 'not_exposed');
+  assert.equal(batch.errors[0].retryWithSameScope, false);
+  assert.equal(batch.errors[1].code, 'tool_not_found');
+  assert.equal(batch.errors[1].availability, undefined);
   assert.equal((await f.call('search_plugins', { query: toolName })).model.total, 0);
   assert.equal(f.state.executed, 0); assert.equal(f.state.asked, 0);
+});
+
+test('schema loss is informational only, excludes retained, revoked, partial and cross-session definitions', async () => {
+  const { registry, request, call, messages, state } = fixture();
+  await call('get_tool_schema', { name: toolName });
+  const snapshot = history => schemaSnapshot(registry, request, history);
+  const before = snapshot(messages), frozen = structuredClone(request);
+  const delta = history => schemaReloadDelta(registry, request, before, history);
+  assert.equal(delta(messages), undefined);
+  assert.deepEqual(delta([]), { noLongerLoaded: [{ name: toolName }], reloadBeforeUse: 'get_tool_schema' });
+  assert.deepEqual(request, frozen);
+  assert.equal(snapshot(messages.slice(1)).targets.size, 0);
+  const partial = structuredClone(messages);
+  partial[1].content = partial[1].content.slice(0, -1);
+  assert.equal(snapshot(partial).targets.size, 0);
+  const other = { ...request, sessionId: 'elsewhere' };
+  assert.equal(schemaSnapshot(registry, other, messages).targets.size, 0);
+  assert.equal(schemaReloadDelta(registry, other, before, []), undefined);
+  assert.equal(schemaReloadDelta(registry, { ...request, turnId: 'new' }, before, []), undefined);
+  for (const metadata of [{ disabledTools: [toolName] }, { disabledTools: ['get_tool_schema'] }, { toolExecutionPolicy: 'none' }]) {
+    request.metadata = { ...frozen.metadata, ...metadata };
+    assert.equal(delta([]), undefined);
+  }
+  request.metadata = frozen.metadata;
+  registry.resolve(toolName).mcpHook.modelVisible = false;
+  assert.equal(delta([]), undefined);
+  registry.resolve(toolName).mcpHook.modelVisible = true;
+  request.tools = request.tools.filter(tool => tool.name !== toolName);
+  assert.equal(delta([]), undefined);
+  assert.equal(state.asked + state.executed, 0);
 });
 
 for (const change of ['compaction', 'schema-revision']) test(`${change}: stale definitions return the same precise recovery and can be reloaded`, async () => {

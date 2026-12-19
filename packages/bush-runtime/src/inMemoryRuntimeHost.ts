@@ -151,7 +151,7 @@ import {
 } from "./childTurn.js";
 import { CacheChainTracker } from "./cacheChainTracker.js";
 import { modelToolCallIds } from './modelReplay.js';
-import { calibrateInputTokens, inputTokenBasis, reusableInputTokenFloor, runtimeInputTokenProjection,
+import { calibrateInputTokens, hostedCachedRepeatTokens, inputTokenBasis, reusableInputTokenFloor, runtimeInputTokenProjection,
   type InputTokenUsage } from "./inputTokenBasis.js";
 import {
   CHECKPOINT_CONTEXT_TOOL,
@@ -199,7 +199,7 @@ import { PluginTerminalHooks } from './pluginToolHooks.js';
 import { pluginCommandDeniesTool, registerPluginCommandTools, parsePluginCommandInvocation } from './pluginCommandTools.js';
 import { buildChildTurnRequest, resolveChildTurn } from './childTurn.js';
 import { pluginAgentTools, resolvePluginForkRole, PLUGIN_AGENT_DEFAULT_MAX_TURNS, PLUGIN_INVOCATION_MAX_DEPTH } from './pluginExtensions.js';
-import { registerMcpDiscovery, modelToolDefinitions, clearMcpDiscovery, synchronizeMcpDiscovery, synchronizeMcpCatalog, mcpEntryPoints, builtinEntryPoints } from './mcpToolDiscovery.js';
+import { registerMcpDiscovery, modelToolDefinitions, clearMcpDiscovery, synchronizeMcpDiscovery, synchronizeMcpCatalog, mcpEntryPoints, builtinEntryPoints, schemaSnapshot, schemaReloadDelta } from './mcpToolDiscovery.js';
 import { configurePluginSearch } from './pluginSearch.js';
 import { createToolNameScope, type ToolNameScope } from './toolReferenceNames.js';
 import { registerBuiltinToolDisclosure } from './builtinToolDisclosure.js';
@@ -2637,7 +2637,9 @@ export class InMemoryRuntimeHost {
     let compactionTransaction: ContextCompactionTransaction | undefined;
     let compactionScope: ContextCompactionScope | undefined;
     let isolateCheckpointSources = true;
+    let historyBatchLimit = 1;
     let compactionInputTokensBefore: number | undefined;
+    let schemasBeforeCompaction: ReturnType<typeof schemaSnapshot> | undefined;
     let preparedProjectionChecked = false;
     const priorOverflowRetries = this.#eventLog.replay(request.sessionId, request.turnId)
       .filter(event => event.kind === 'provider_retry' && event.payload.code === 'context_length_recovery');
@@ -2748,7 +2750,7 @@ export class InMemoryRuntimeHost {
             outputLimitContinuations: 0,
             toolCallRepairAttempts,
             taskModelRounds,
-            ...(activeContextCheckpoint ? { activeContextCheckpoint } : {}),
+            activeContextCheckpoint,
           }
         : undefined;
     const priorContextCompactionEvents = effectiveContextCompactionEvents(
@@ -2782,6 +2784,8 @@ export class InMemoryRuntimeHost {
       if (activeContextCompaction) return;
       const hooks = await runHook('PreCompact', { signal: input.signal, trigger: 'auto' });
       if (hooks.stopTurn !== undefined) return hooks.stopTurn;
+      if (!fixedCatalog && request.metadata.environmentContext === true)
+        schemasBeforeCompaction = schemaSnapshot(this.#toolRegistry, request, modelMemoryHistory(messages));
       usage.conversationInputTokens = pressure.estimatedPromptTokens;
       contextCompactionOrdinal += 1;
       const assistantAnchor = latestAssistantAnchor();
@@ -2817,7 +2821,8 @@ export class InMemoryRuntimeHost {
           ...(compactionScope ? { sourceRanges: compactionScope.sourceRanges,
             targetInputTokens: compactionScope.targetInputTokens, recentTokenBudget: compactionScope.recentTokenBudget,
             retainedInputTokens: compactionScope.retainedInputTokens,
-            summaryGroupTurnIds: compactionScope.summaryGroupTurnIds, isolateSources: isolateCheckpointSources } : {}),
+            summaryGroupTurnIds: compactionScope.summaryGroupTurnIds, isolateSources: isolateCheckpointSources,
+            ...(historyBatchLimit > 1 ? { historyBatchLimit } : {}) } : {}),
         },
       });
     };
@@ -3183,8 +3188,11 @@ export class InMemoryRuntimeHost {
         const bufferApprovalText = approvalInputs.length > 0 && approvalInputs.every(id => id !== undefined);
 
         if (request.metadata.environmentContext === true && !compactionTransaction && !activeContextCompaction) {
+          const schemaDelta = schemasBeforeCompaction && schemaReloadDelta(this.#toolRegistry, request,
+            schemasBeforeCompaction, modelMemoryHistory(messages), boundTools);
+          schemasBeforeCompaction = undefined;
           const observation = await this.#environment.message(request, messages, input.signal,
-            mcpEntryPoints(this.#toolRegistry, request), builtinEntryPoints(this.#toolRegistry, request, boundTools));
+            mcpEntryPoints(this.#toolRegistry, request), builtinEntryPoints(this.#toolRegistry, request, boundTools), schemaDelta);
           if (observation) {
             messages.push(observation);
             generatedMessages.push({ messageId: `environment_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message: observation });
@@ -3211,7 +3219,8 @@ export class InMemoryRuntimeHost {
               const ids = started.payload.preparedTurnIds ?? [];
               const local = started.payload.method === 'active_tool_handoff' && activeContextCheckpoint?.projectionVersion === 'local_tools_v1'
                 ? { turnId: request.turnId, throughMessageId: activeContextCheckpoint.throughMessageId } : undefined;
-              if (local || ids.length && ids.every(id => session.turns.find(turn => turn.turnId === id)?.contextToolHandoff)) {
+              const historyApplied = ids.every(id => session.turns.find(turn => turn.turnId === id)?.contextToolHandoff);
+              if (historyApplied && (started.payload.method === 'active_tool_handoff' ? local : ids.length)) {
                 compactionInputTokensBefore = started.payload.estimatedInputTokens;
                 const measured = await measureMemoryContext(messages, providerState);
                 completeContextCompaction({ summaries: ids.map(turnId => ({ turnId })), activeTurn: local }, measured, started.payload.method);
@@ -3219,6 +3228,13 @@ export class InMemoryRuntimeHost {
                 const stopped = await resumeAfterCompaction();
                 if (stopped !== undefined) return await finalize({ status: 'stopped', reason: 'plugin_hook_stopped', details: { message: stopped } });
               } else {
+                // The active selection was staged before the history commit.
+                // Roll it back if the other journal never committed its half.
+                if (local && !historyApplied) {
+                  activeContextCheckpoint = undefined;
+                  messages = this.#rebuildCompactedMessages(request.sessionId, request.turnId, input.sessionCommit, generatedMessages);
+                  providerState = freshResponseChain();
+                }
                 this.#eventLog.append(identity, { kind: 'context_compaction_cancelled', payload: {
                   ...activeContextCompaction!, round, reason: 'prepared_handoff_interrupted_before_apply',
                 } });
@@ -3268,6 +3284,7 @@ export class InMemoryRuntimeHost {
                 details: { message: 'The unchanged compacted request reached the context limit again before new work was added. Another identical compaction was not started; original history is preserved.',
                   estimatedPromptTokens: pressure.estimatedPromptTokens } });
             }
+            let pendingHistory: ReturnType<RuntimeSessionCoordinator['prepareToolHandoffContext']>;
             if ((this.#preferRecordedToolHandoffs || this.#preferPreparedToolHandoffs) && !activeContextCompaction) {
               const method = this.#preferRecordedToolHandoffs ? 'recorded_tool_handoff' : 'prepared_tool_handoff';
               const prepared = this.#sessions.prepareToolHandoffContext({ sessionId: request.sessionId,
@@ -3299,6 +3316,7 @@ export class InMemoryRuntimeHost {
                   if (hookStop !== undefined) return await finalize({ status: 'stopped', reason: 'plugin_hook_stopped', details: { message: hookStop } });
                   continue;
                 }
+                pendingHistory = prepared;
               }
             }
             // Freeze once per active Turn. Do not slide a window across the new prefix,
@@ -3312,20 +3330,36 @@ export class InMemoryRuntimeHost {
                 archiveAvailable: this.#modelToolDefinitions(request).some(tool => tool.name === 'read_archived_tool_result'),
               });
               for (const plan of plans) {
-                const candidate = this.#rebuildCompactedMessages(request.sessionId, request.turnId, input.sessionCommit,
+                let candidate = this.#rebuildCompactedMessages(request.sessionId, request.turnId, input.sessionCommit,
                   sourceGenerated, plan);
-                const measured = await measureLocalHandoff(pressure, candidate);
+                let measured = await measureLocalHandoff(pressure, candidate);
+                // Prefer the smaller edit. Only try both projections together
+                // after each independent admission has failed.
+                const combined = !measured && plan === plans.at(-1) ? pendingHistory : undefined;
+                if (combined) {
+                  candidate = combined.withCurrent(projectActiveTurnContext({ turnId: request.turnId,
+                    inputMessages: input.sessionCommit.inputMessages, generatedMessages: sourceGenerated,
+                    checkpoint: plan, includeResumeInstruction: true })).messages;
+                  measured = await measureLocalHandoff(pressure, candidate);
+                }
                 if (!measured) continue;
                 const activeTurn = { turnId: request.turnId, throughMessageId: plan.throughMessageId };
-                const stopped = await beginContextCompaction({ ...state, unsummarizedTurnIds: [], activeTurn }, pressure, undefined, 'active_tool_handoff');
+                const ids = combined?.summaries.map(item => item.turnId);
+                const stopped = await beginContextCompaction({ ...state, unsummarizedTurnIds: ids ?? [], activeTurn }, pressure, ids, 'active_tool_handoff');
                 if (stopped !== undefined) return await finalize({ status: 'stopped', reason: 'plugin_hook_stopped', details: { message: stopped } });
                 input.signal?.throwIfAborted();
+                if (combined) {
+                  this.#recovery.save({ request, messages, nextRound: round, cacheChainState: cacheChain.snapshot(),
+                    sessionCommit: { ...sessionCommitCheckpoint()!, activeContextCheckpoint: plan } });
+                  this.#sessions.applyPreparedToolHandoffs({ sessionId: request.sessionId, activeTurnId: request.turnId,
+                    expectedRevision: combined.expectedRevision, summaries: combined.summaries });
+                }
                 compactionInputTokensBefore = pressure.estimatedPromptTokens;
                 activeContextCheckpoint = plan;
                 messages = candidate;
                 this.#recovery.save({ request, messages, nextRound: round,
                   cacheChainState: cacheChain.snapshot(), sessionCommit: sessionCommitCheckpoint() });
-                completeContextCompaction({ summaries: [], activeTurn }, measured, 'active_tool_handoff');
+                completeContextCompaction({ summaries: combined?.summaries ?? [], activeTurn }, measured, 'active_tool_handoff');
                 const hookStop = await resumeAfterCompaction();
                 if (hookStop !== undefined) return await finalize({ status: 'stopped', reason: 'plugin_hook_stopped', details: { message: hookStop } });
                 break;
@@ -3349,6 +3383,7 @@ export class InMemoryRuntimeHost {
               event.payload.compactionId === activeContextCompaction?.compactionId);
             const saved = savedStart?.kind === 'context_compaction_started' ? savedStart.payload : undefined;
             isolateCheckpointSources = !saved || saved.isolateSources === true;
+            historyBatchLimit = saved ? saved.historyBatchLimit ?? 1 : checkpointFormat === 'incremental' ? 3 : 1;
             compactionInputTokensBefore = saved?.estimatedInputTokens ?? pressure.estimatedPromptTokens;
             if (saved) usage.conversationInputTokens = compactionInputTokensBefore;
             compactionScope = selectContextCompactionScope({ messages: sourceMessages, sources: allSources,
@@ -3405,7 +3440,7 @@ export class InMemoryRuntimeHost {
               messages: projectedSource, prefixMessageCount: input.sessionCommit.prefixMessages.length,
               continuation: continuation && modelMemoryHistory(continuation),
               sources: compactionScope.sources, state, pressure, inputFormat: checkpointFormat,
-              isolateSources: isolateCheckpointSources,
+              isolateSources: isolateCheckpointSources, historyBatchLimit,
               originalSourceRanges: allSources,
               currentInputMessages: modelMemoryHistory(input.sessionCommit.inputMessages.map(item => item.message)),
               handoffEvidence: new Map(turns.flatMap(turn => turn.handoffEvidence ? [[turn.turnId, turn.handoffEvidence] as const] : [])),
@@ -3643,6 +3678,7 @@ export class InMemoryRuntimeHost {
           > = [];
           let result;
           const observedUsage: ModelRoundUsage = {};
+          const completedHostedTools = new Set<number>();
           let dispatchedInputProjection: ProviderInputProjection | undefined;
           let providerInputSequence: number | undefined;
           const archiveMaintenanceResponse = () => {
@@ -3679,6 +3715,7 @@ export class InMemoryRuntimeHost {
                   onInputProjection: projection => {
                     if (!current()) return;
                     dispatchedInputProjection = structuredClone(projection);
+                    completedHostedTools.clear();
                     providerInputSequence = this.#eventLog.append(identity, {
                       kind: "provider_input_observed",
                       payload: cacheChain.observeProviderInput(projection),
@@ -3687,6 +3724,7 @@ export class InMemoryRuntimeHost {
                   onEvent: (event) => {
                     if (!current()) throw abortError('Model request is no longer active.');
                     input.execution.observe(event);
+                    if (event.kind === 'hosted_tool' && event.status === 'completed') completedHostedTools.add(event.index);
                     if (event.kind === 'usage') updateRoundUsage(observedUsage, event);
                     if (deferProviderProjection) deferredProviderEvents.push(event);
                     else if (!bufferApprovalText || event.kind !== 'text_delta') projector.accept(event);
@@ -3744,8 +3782,11 @@ export class InMemoryRuntimeHost {
           projector.finishFileEdits(result.status === 'completed' ? result.toolCalls : []);
           mergeUsage(usage, result.usage);
           replaceLastRequestUsage(usage, result.usage);
+          const repeated = !contextCompactionRequired && !isMaintenanceResponse && result.status === 'completed'
+            ? hostedCachedRepeatTokens(completedHostedTools.size, result.usage, dispatchPressure, dispatchedInputProjection)
+            : undefined;
           if (!contextCompactionRequired && !isMaintenanceResponse && result.usage.inputTokens !== undefined) {
-            usage.conversationInputTokens = result.usage.inputTokens;
+            usage.conversationInputTokens = result.usage.inputTokens - (repeated ?? 0);
           }
           if (result.usage.inputTokens !== undefined) {
             // Bind usage to the actual dispatch attempt, including any native
@@ -3754,6 +3795,7 @@ export class InMemoryRuntimeHost {
               (dispatchPressure?.inputProjection?.format === "bush.runtime.input.v1"
                 ? runtimeInputTokenProjection(roundRequest) : undefined);
             usage.lastRequestInputBasis = { ...inputTokenBasis(roundRequest),
+              ...(repeated ? { hostedCachedRepeatTokens: repeated } : {}),
               ...(projection ? { projection } : {}) };
             inputTokenUsage = { lastRequestInputTokens: result.usage.inputTokens,
               lastRequestInputBasis: structuredClone(usage.lastRequestInputBasis) };
@@ -3774,6 +3816,7 @@ export class InMemoryRuntimeHost {
                   : {}),
                 maxOutputTokens: roundRequest.maxOutputTokens,
                 ...result.usage, inputTokens: result.usage.inputTokens,
+                ...(repeated ? { hostedCachedRepeatTokens: repeated } : {}),
                 ...(result.providerResponseId
                   ? { providerResponseId: result.providerResponseId }
                   : {}),

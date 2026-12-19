@@ -171,11 +171,16 @@ export class TerminalSessionManager {
     let guarded: GuardedProcess;
     let admitted = false;
     try {
-      await input.workspaceWrites?.validate();
       // Reserve through the existing governor before spawn, so an admission
       // rejection is distinguishable from a process that ran and then failed.
       const resourceLease = this.#resourceGovernor
-        ? this.#resourceGovernor.acquire('task') : await reserveProcessResources('task', input.signal);
+        ? await this.#resourceGovernor.acquireQueued('task', input.signal) : await reserveProcessResources('task', input.signal);
+      try {
+        input.signal?.throwIfAborted();
+        await input.workspaceWrites?.validate();
+        input.signal?.throwIfAborted();
+        if (this.#closing) throw codedError('terminal_manager_closed', 'The terminal host is shutting down.');
+      } catch (error) { resourceLease.release(); throw error; }
       admitted = true;
       guarded = await spawnResourceManagedProcess({
         executable: invocation.executable,

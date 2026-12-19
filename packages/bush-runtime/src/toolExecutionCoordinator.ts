@@ -33,7 +33,7 @@ import { displayTitleCallHint, stripToolDisplayTitle } from './toolDisplay.js';
 import { webToolDenial } from './webToolPolicy.js';
 import { ToolResourceScheduler, toolResourceScheduler } from './toolResourceScheduler.js';
 import { resolveExecutionFacts, toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
-import { resolveToolReferenceName } from './toolReferenceNames.js';
+import { resolveToolReferenceName, toolNotExposedFacts } from './toolReferenceNames.js';
 import { annotateToolRouteRecovery } from './toolRouteRecovery.js';
 import { mcpSchedulingResources } from './toolScheduling.js';
 import { resultDelivery, transferResultDelivery, type ResultDelivery } from './taskResultDelivery.js';
@@ -149,6 +149,7 @@ export class ToolExecutionCoordinator {
     const execution = resolveExecutionFacts(outcome.kind, error, trace, mutating, outcome.workspaceChanges.length > 0);
     if (error) {
       if (execution.effects === 'none' && execution.dispatch === 'not_started') {
+        if (error.code === 'tool_not_exposed') error.details = { ...error.details, ...toolNotExposedFacts };
         if (outcome.kind === 'returned' && outcome.result && typeof outcome.result === 'object') {
           withToolFailureFacts(outcome.result, { ...execution, dispatch: 'not_started' });
         }

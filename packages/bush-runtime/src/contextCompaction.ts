@@ -96,7 +96,7 @@ export interface ContextCompactionSource {
   startMessage: number;
   endMessageExclusive: number;
   first?: ReturnType<typeof contextSourceAnchor>;
-  last?: ReturnType<typeof contextSourceAnchor>;
+  last?: ReturnType<typeof contextSourceAnchor> & { openingExcerpt?: string };
   userRequest?: { message: number; excerpt: string };
   // Locators into genuine staged checkpoint calls when one exchange contains
   // summaries of several sources. These are not another copy of their facts.
@@ -163,14 +163,25 @@ export function locateContextCompactionSources(input: {
   return sources;
 }
 
+const SOURCE_ANCHOR_CHARS = 160;
+
 function contextSourceAnchor(message: ModelMessage, edge: 'start' | 'end') {
   return {
     role: message.role,
     ...('name' in message && message.name ? { name: message.name } : {}),
     ...(message.role === 'tool' ? { toolCallId: message.toolCallId }
-      : { excerpt: edge === 'start' ? message.content.slice(0, 160) : message.content.slice(-160) }),
+      : { excerpt: edge === 'start' ? message.content.slice(0, SOURCE_ANCHOR_CHARS) : message.content.slice(-SOURCE_ANCHOR_CHARS) }),
     ...(message.role === 'assistant' && message.toolCalls.length ? { toolCallIds: message.toolCalls.map(call => call.id) } : {}),
   };
+}
+
+/** Re-anchor the actual dispatched end, which may precede a retained tail.
+ * Long assistant handoffs can state the outcome before lengthy supporting
+ * material. Quote both edges without overlap. Tool anchors stay ID-only. */
+export function dispatchedSourceEnd(message: ModelMessage): ContextCompactionSource['last'] {
+  const last = contextSourceAnchor(message, 'end');
+  if (message.role !== 'assistant' || message.content.length <= SOURCE_ANCHOR_CHARS) return last;
+  return { ...last, openingExcerpt: message.content.slice(0, Math.min(SOURCE_ANCHOR_CHARS, message.content.length - SOURCE_ANCHOR_CHARS)) };
 }
 
 export interface ContextPressure {
@@ -595,11 +606,17 @@ export function contextPressureNotice(
   pressure: ContextPressure,
   format: ContextCheckpointFormat = 'ordered',
   sources: ContextCompactionSource[] = [],
+  dispatch: 'default' | 'history_batch' = 'default',
 ): ModelMessage {
   const slots = contextCheckpointSlots(state, format);
   const activeSlot = slots.find(slot => slot.active);
   const firstSupplied = sources.find(source => source.target !== 'not_requested');
   const exampleSource = slots.findIndex(slot => slot.turnId === firstSupplied?.turnId);
+  const batchExample = dispatch === 'history_batch' ? JSON.stringify({
+    updates: sources.filter(source => source.target !== 'not_requested').map(source => ({
+      source: slots.findIndex(slot => slot.turnId === source.turnId), summary: '...',
+    })),
+  }) : undefined;
   const inheritedGuidance = 'A source with history is inherited conversation memory, not merely the carrier Turn or its userRequest excerpt. ' +
     'Read every summary inside its checkpoint calls and receipts (summary_from_call references the paired native call) and retain still-applicable earlier facts, user corrections and pending work. ' +
     'A pause/acknowledgment does not cancel the history it carries. A merged_history source combines the indexed older Turns into ONE concise chronological handoff, not one recap per Turn. ' +
@@ -612,8 +629,12 @@ export function contextPressureNotice(
   if (format === 'incremental') return {
     role: 'developer', name: 'context_pressure', content: [
       '<context_pressure mode="required">',
-      'Context compaction is required before normal work can continue. Call checkpoint_context alone. Choose only pending sources supplied in the current index; one per call is enough.',
-      `Submit {"updates":[{"source":${Math.max(0, exampleSource)},"summary":"..."}]} using the actual indexed source number. Valid entries are kept even when other entries are rejected. Correct rejected entries; never rewrite accepted summaries.`,
+      batchExample
+        ? 'Call checkpoint_context alone with one updates array covering the indexed sources together. Bind each summary to its own source number, user request and evidence. Do not mix facts between ranges.'
+        : 'Context compaction is required before normal work can continue. Call checkpoint_context alone. Choose only pending sources supplied in the current index; one per call is enough.',
+      batchExample
+        ? `Submit ${batchExample} using exactly these source numbers. Replace only "..." with each summary. An unindexed number invalidates the entire batch. Never renumber or add fields.`
+        : `Submit {"updates":[{"source":${Math.max(0, exampleSource)},"summary":"..."}]} using the actual indexed source number. Valid entries are kept even when other entries are rejected. Correct rejected entries; never rewrite accepted summaries.`,
       `Each summary has a hard limit of ${CHECKPOINT_SUMMARY_MAX_CHARACTERS} characters (not tokens). Aim for at most 4000 characters per source, including Skill constraints and evidence references. Prefer one source per call when several would exceed the output budget. Preserve findings and exact locators instead of copying code, logs or full Skill instructions.`,
       'Source numbers stay fixed throughout this loop. Message ranges below are zero-based in this dispatched conversation before this notice; endMessageExclusive is excluded. Oversized requests may contain only indexed sources or complete fragments. Summarize only the indexed content; never infer unseen portions.',
       'Only the indexed old ranges are being replaced. Ranges marked not_requested remain verbatim and need no summary. A selected range may cover only the beginning of a Turn; do not claim its retained recent work is covered or completed.',

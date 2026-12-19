@@ -375,6 +375,7 @@ export const runtimeEventSchema = z.discriminatedUnion("kind", [
       providerResponseId: z.string().min(1).optional(),
       preflightInputTokens: z.number().int().nonnegative().optional(),
       preflightMeasurement: z.enum(["provider", "fallback_estimate"]).optional(),
+      hostedCachedRepeatTokens: z.number().int().positive().optional(),
       requestBody: z.object({ bytes: z.number().int().nonnegative(), maxBytes: z.number().int().positive() }).optional(),
       usableInputTokens: z.number().int().positive().optional(),
       inputCalibration: z.object({
@@ -426,6 +427,7 @@ export const runtimeEventSchema = z.discriminatedUnion("kind", [
       retainedInputTokens: z.number().int().nonnegative().optional(),
       summaryGroupTurnIds: z.array(z.string().min(1)).optional(),
       isolateSources: z.boolean().optional(),
+      historyBatchLimit: z.number().int().min(1).max(3).optional(),
       method: z.enum(['checkpoint', 'prepared_tool_handoff', 'recorded_tool_handoff', 'active_tool_handoff']).optional(),
       preparedTurnIds: z.array(z.string().min(1)).optional(),
     }),

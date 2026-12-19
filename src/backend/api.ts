@@ -297,6 +297,7 @@ export interface ShadowConversationRecord {
   id: string;
   sessionId: string;
   sourceTurnId: string;
+  sourceActiveTurnId?: string;
   sourceMessages?: ChatMessage[];
   workspaceDir: string;
   agentName: string;

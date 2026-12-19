@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { AutomationScheduler, InMemoryRuntimeHost, SessionStore, ToolRegistry, ToolExecutionCoordinator } from '../dist/index.js';
 import { registerBuiltinToolDisclosure, synchronizeBuiltinSchemas } from '../dist/builtinToolDisclosure.js';
-import { modelToolDefinitions } from '../dist/mcpToolDiscovery.js';
+import { modelToolDefinitions, schemaSnapshot, schemaReloadDelta } from '../dist/mcpToolDiscovery.js';
 import { toolDefinitionUsage } from '../dist/toolDefinitionUsage.js';
 import { PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
 
@@ -63,7 +63,10 @@ test('schema loading preserves the frozen presentation and execution admission',
   delete f.registry.resolve('native_fixture').authorize;
   assert.equal((await f.run('call_tool', { name: 'native_fixture', arguments: {} })).kind, 'returned');
   assert.deepEqual(f.definitions(), original);
+  const before = schemaSnapshot(f.registry, f.request, f.messages);
   f.messages.length = 0; synchronizeBuiltinSchemas(f.registry, f.request, []);
+  assert.deepEqual(schemaReloadDelta(f.registry, f.request, before, []),
+    { noLongerLoaded: [{ name: 'native_fixture' }], reloadBeforeUse: 'get_tool_schema' });
   assert.equal((await f.run('call_tool', { name: 'native_fixture', arguments: {} })).error.code, 'builtin_schema_required');
 });
 

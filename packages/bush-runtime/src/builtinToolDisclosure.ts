@@ -5,7 +5,7 @@ import { toolDefinitionSchema, type ModelMessage, type ModelRequest, type ToolDe
 import type { ToolRegistry } from './toolRegistry.js';
 import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
 import { TOOL_DISPLAY_TITLE, withToolDisplayTitle } from './toolDisplay.js';
-import { resolveToolReferenceName, unknownToolReferenceError } from './toolReferenceNames.js';
+import { resolveToolReferenceName, toolNotExposedFacts, unknownToolReferenceError } from './toolReferenceNames.js';
 import { loadMcpToolSchema, mcpInvocationTarget, synchronizeMcpDiscovery, TOOL_SCHEMA_BATCH_LIMIT } from './mcpToolDiscovery.js';
 import { presetAllows, presetToolRoute } from './registeredAgentPresets.js';
 
@@ -52,7 +52,8 @@ export function projectBuiltinDefinitions(registry: ToolRegistry, request: Model
 }
 
 /** Rebuild invocation prerequisites from delivered results, never change provider declarations. */
-export function synchronizeBuiltinSchemas(registry: ToolRegistry, request: ModelRequest, messages: ModelMessage[]) {
+export function visibleBuiltinSchemas(registry: ToolRegistry, request: ModelRequest, messages: ModelMessage[],
+  onReceipt?: (name: string, action?: string) => void) {
   const loaded: Record<string, string> = {};
   for (const { output } of toolSchemaReceipts(messages, request.sessionId, 'get_tool_schema', protocol)) {
     for (const candidate of output.matches) {
@@ -73,19 +74,25 @@ export function synchronizeBuiltinSchemas(registry: ToolRegistry, request: Model
         // Never resolve a reference supplied by the model or a plugin.
         if (received === JSON.stringify(expected.definition) ||
             received === JSON.stringify(receiptDefinition(registry, expected.definition)) ||
-            (previous && received === JSON.stringify(previous(expected.definition))))
+            (previous && received === JSON.stringify(previous(expected.definition)))) {
           loaded[schemaKey(definition.name, receipt.toolAction)] = receipt.revision;
+          onReceipt?.(definition.name, receipt.toolAction);
+        }
       } catch { /* A removed action no longer satisfies the prerequisite. */ }
     }
   }
-  request.metadata.builtinToolSchemas = loaded;
+  return loaded;
+}
+
+export function synchronizeBuiltinSchemas(registry: ToolRegistry, request: ModelRequest, messages: ModelMessage[]) {
+  request.metadata.builtinToolSchemas = visibleBuiltinSchemas(registry, request, messages);
 }
 
 export function builtinSchemaRequiredError(name: string, action?: string) {
   const load = { name, ...(action ? { action } : {}) };
   return Object.assign(new Error(`Load the current definition with get_tool_schema(${JSON.stringify(load)}), then call it through call_tool using the returned arguments. No tool was executed.`), {
     code: 'builtin_schema_required',
-    details: { toolName: name, load: { name: 'get_tool_schema', arguments: load } },
+    details: { toolName: name, availability: 'schema_required', load: { name: 'get_tool_schema', arguments: load } },
   });
 }
 
@@ -186,7 +193,9 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
           if (single !== undefined) throw error;
           const registration = name && registry.resolve(name);
           const agent = registration && context.turn && presetToolRoute(context.turn.request, registration);
-          errors.push({ name: reference, ...(action && { action }), error: error instanceof Error ? error.message : String(error), ...(agent ? { agent } : {}) });
+          const code = (error as { code?: unknown })?.code;
+          errors.push({ name: reference, ...(action && { action }), error: error instanceof Error ? error.message : String(error),
+            ...(typeof code === 'string' && { code }), ...(code === 'tool_not_exposed' && toolNotExposedFacts), ...(agent ? { agent } : {}) });
         }
       }
       return { protocol, sessionId: context.sessionId, action: 'load', matches,

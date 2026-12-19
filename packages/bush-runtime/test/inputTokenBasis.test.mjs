@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { modelRequestSchema } from '@cardbush/bush-protocol';
-import { inputTokenBasis, reusableInputTokenFloor, calibrateInputTokens, runtimeInputTokenProjection } from '../dist/inputTokenBasis.js';
+import { InMemoryRuntimeHost, SessionStore, ToolRegistry } from '../dist/index.js';
+import { inputTokenBasis, hostedCachedRepeatTokens, reusableInputTokenFloor, calibrateInputTokens, runtimeInputTokenProjection } from '../dist/inputTokenBasis.js';
 import { estimateContextPressure, requiresContextCompactionBeforeRound } from '../dist/contextCompaction.js';
 
 test('token calibration follows the measured prefix rather than the last turn number', () => {
@@ -30,6 +31,85 @@ const request = (content = 'a'.repeat(400000)) => modelRequestSchema.parse({
 const append = (r, content) => ({ ...r, messages: [...r.messages, { role: 'user', content }] });
 const measured = (r, tokens, projection = runtimeInputTokenProjection(r)) => ({ lastRequestInputTokens: tokens,
   lastRequestInputBasis: { ...inputTokenBasis(r), projection } });
+
+test('hosted passes keep raw usage, and discount only repeated cached prefixes on the same continuation', () => {
+  const r = request('stable');
+  const sent = { ...runtimeInputTokenProjection(r), format: 'openai.responses.input.v1', transport: 'continuation' };
+  for (const [count, before, estimate, total, cached, expected] of [
+    [2, 148332, 151030, 458079, 453376, 161415],
+    [1, 154921, 158750, 323549, 317568, 168628],
+  ]) {
+    const preflight = { measurement: 'fallback_estimate', inputProjection: sent,
+      calibration: { prefixInputTokens: before, inputTokens: estimate } };
+    const raw = { inputTokens: total, cachedInputTokens: cached };
+    const usage = measured(r, total, sent);
+    usage.lastRequestInputBasis.hostedCachedRepeatTokens = hostedCachedRepeatTokens(count, raw, preflight, sent);
+    assert.equal(reusableInputTokenFloor(structuredClone(usage), r, sent), expected);
+    assert.equal(usage.lastRequestInputTokens, total);
+    assert.equal(reusableInputTokenFloor(usage, r, { ...sent, inputDigests: ['changed'] }), undefined);
+    for (const [passes, data, plan, wire] of [
+      [0], [count + 1], [count, { ...raw, cachedInputTokens: before }],
+      [count, { ...raw, inputTokens: total * 2 }], [count, { inputTokens: estimate, cachedInputTokens: before }],
+      [count, raw, { ...preflight, measurement: 'provider' }], [count, raw, { ...preflight, calibration: undefined }],
+      [count, raw, preflight, { ...sent, transport: 'full' }],
+      [count, raw, preflight, { ...sent, format: 'other' }],
+      [count, raw, preflight, { ...sent, parameterDigests: { changed: 'yes' } }],
+      [count, raw, preflight, { ...sent, inputDigests: sent.inputDigests.map(() => 'changed') }],
+    ]) assert.equal(hostedCachedRepeatTokens(passes, data ?? raw, plan ?? preflight, wire ?? sent), undefined);
+  }
+});
+
+test('hosted continuation keeps full billing while the next request uses the corrected prefix once', async t => {
+  const sessionStore = new SessionStore(), toolRegistry = new ToolRegistry();
+  toolRegistry.register({ definition: { name: 'fixture_probe', description: 'Check status.', inputSchema: { type: 'object' } },
+    manifest: { effect_kind: 'observation', operation: 'fixture', risk: 'low', owner: 'fixture', dispatch_scope: 'turn', mutating: false },
+    decodeInput: x => x, execute: () => ({ status: 'ok' }) });
+  let calls = 0;
+  const project = input => {
+    const projection = runtimeInputTokenProjection(input);
+    projection.format = 'openai.responses.input.v1';
+    projection.transport = calls ? 'continuation' : 'full';
+    projection.tokenEstimate.tokens = 150000 + input.messages.length * 100;
+    return projection;
+  };
+  const host = new InMemoryRuntimeHost({ sessionStore, toolRegistry, registerDefaultWorkspaceTools: false, provider: {
+    estimateInputTokens(input, options) {
+      const p = project(input);
+      options.onInputProjection(p);
+      return p.tokenEstimate.tokens;
+    },
+    async *stream(input, options) {
+      options.onInputProjection(project(input));
+      assert.ok(!input.messages.some(m => m.name === 'context_pressure'));
+      const n = ++calls;
+      let sequence = 0;
+      const emit = (kind, data) => ({ protocol: 'bush.model_event.v1', requestId: input.requestId, kind,
+        sequence: sequence++, createdAt: '2026-12-19T07:00:00Z', ...data });
+      if (n === 2) for (const status of ['running', 'completed', 'completed'])
+        yield emit('hosted_tool', { name: 'web_search', index: 0, status });
+      if (n < 3) yield emit('tool_call_delta', { index: 0, toolCallId: 'probe-' + n, nameDelta: 'fixture_probe', argumentsDelta: '{}' });
+      else yield emit('text_delta', { delta: 'Done.' });
+      yield emit('usage', { inputTokens: n === 2 ? 305000 : 150000, cachedInputTokens: n === 2 ? 300000 : 0 });
+      yield emit('response_completed', { finishReason: n === 3 ? 'stop' : 'tool_calls' });
+    },
+  } });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const terminal = await host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: 'hosted', sessionId: 's',
+    turnId: 't', model: 'fixture', maxOutputTokens: 128000, metadata: { contextWindowTokens: 530000 },
+    prefixMessages: [], inputMessages: [{ messageId: 'user', message: { role: 'user', content: 'Check.' } }],
+    tools: toolRegistry.definitions(), permissionMode: 'all_free' });
+  assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
+  const events = host.events('s', 't');
+  const usage = events.filter(e => e.kind === 'model_request_usage').map(e => e.payload);
+  assert.equal(calls, 3);
+  assert.equal(usage[1].hostedCachedRepeatTokens, 150000);
+  assert.equal(usage[1].conversationInputTokens, 155000);
+  assert.equal(usage[2].inputCalibration.prefixInputTokens, 155000);
+  assert.equal(usage[2].conversationInputTokens, 150000);
+  assert.equal(sessionStore.snapshot('s').turns[0].usage.inputTokens, 605000);
+  assert.ok(events.filter(e => e.kind === 'cache_chain_observed' || e.kind === 'provider_input_observed')
+    .every(e => !e.payload.frozenPrefixBreak));
+});
 
 test('tool image bytes affect prefix identity but are counted as images, not Base64 text', () => {
   const withImage = url => ({ ...request('inspect'), messages: [

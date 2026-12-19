@@ -32,6 +32,6 @@ export function mcpDiscoveryIssue(server: Server): McpDiscoveryIssue | undefined
 export function mcpDiscoveryError(issue: McpDiscoveryIssue, diagnostic: string) {
   const { code: causeCode, ...details } = issue;
   return withToolFailureFacts(Object.assign(new Error(`MCP service ${issue.server} is unavailable during ${issue.phase}. ${diagnostic}`), {
-    code: 'mcp_discovery_unavailable', details: { ...details, causeCode, targetDispatched: false },
+    code: 'mcp_discovery_unavailable', details: { ...details, availability: 'server_unavailable', causeCode, targetDispatched: false },
   }), { effects: 'none', result: 'known', recovery: 'inspect_existing' });
 }

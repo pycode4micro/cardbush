@@ -12,6 +12,35 @@ export interface InputTokenCalibration {
   safetyTokens: number;
 }
 
+/** Some Responses continuations report the sum of all hosted passes. Only
+ * discount repeats supported by BOTH the completed passes and cached usage.
+ * Keep an entire measured prefix, all uncached input and any unexplained
+ * excess. This is a one-dispatch occupancy estimate, never a billing change. */
+export function hostedCachedRepeatTokens(
+  completed: number, usage: { inputTokens?: number; cachedInputTokens?: number },
+  preflight?: { inputProjection?: ProviderInputProjection; calibration?: InputTokenCalibration; measurement: string },
+  sent?: ProviderInputProjection,
+): number | undefined {
+  const { inputTokens: total, cachedInputTokens: cached } = usage;
+  const measured = preflight?.calibration;
+  const planned = preflight?.inputProjection;
+  if (!completed || !total || !cached || cached > total || !measured || !planned ||
+      preflight.measurement !== 'fallback_estimate' || sent?.format !== 'openai.responses.input.v1' ||
+      sent.transport !== 'continuation' || !sent.tokenEstimate ||
+      sent.tokenEstimate.tokens !== planned.tokenEstimate?.tokens ||
+      sent.inputDigests.length !== planned.inputDigests.length || !extendsInputProjection(planned, sent)) return;
+  const passes = completed + 1;
+  const expected = measured.inputTokens * passes;
+  // A large receipt, genuine prefix growth or a partial cache hit alone
+  // cannot establish multi-pass accounting. Reject ambiguous multiples.
+  const tolerance = Math.min(expected * 0.05, measured.inputTokens * 0.25);
+  if (Math.abs(total - expected) > tolerance || cached < expected - tolerance ||
+      measured.prefixInputTokens < measured.inputTokens * 0.85) return;
+  const repeated = Math.min(total - measured.inputTokens,
+    completed * Math.min(measured.prefixInputTokens, Math.floor(cached / passes)));
+  return repeated > 0 ? repeated : undefined;
+}
+
 /** Usage is valid as an input floor only for extensions of the measured
  * context. A compaction, edit, provider switch or prefix update ends that basis.
  */
@@ -41,8 +70,10 @@ export function reusableInputTokenFloor(usage: InputTokenUsage | undefined,
   const current = inputTokenBasis(request, basis.messageCount);
   const sameShape = basis.inputShapeDigest
     ? current.inputShapeDigest === basis.inputShapeDigest : current.requestShapeDigest === basis.requestShapeDigest;
-  return sameShape && current.messagePrefixDigest === basis.messagePrefixDigest
-    ? usage.lastRequestInputTokens : undefined;
+  if (!sameShape || current.messagePrefixDigest !== basis.messagePrefixDigest) return;
+  const total = usage.lastRequestInputTokens!;
+  const repeated = basis.hostedCachedRepeatTokens;
+  return repeated && repeated < total ? total - repeated : total;
 }
 
 function extendsCountedInputProjection(previous: ProviderInputProjection, current: ProviderInputProjection): boolean {

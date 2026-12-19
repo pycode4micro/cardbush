@@ -70,6 +70,8 @@ export const sessionUsageSchema = z.object({
     messageCount: z.number().int().nonnegative(),
     messagePrefixDigest: z.string().min(1),
     projection: providerInputProjectionSchema.optional(),
+    // Estimated repeats inside a hosted-tool dispatch. Never discount billed usage.
+    hostedCachedRepeatTokens: z.number().int().positive().optional(),
   }).optional(),
 });
 

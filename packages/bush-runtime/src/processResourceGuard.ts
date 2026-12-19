@@ -16,6 +16,14 @@ import type { WindowsSandboxScopePool } from './windowsSandboxScope.js';
 
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
+const MEMORY_ADMISSION_WAIT_MS = 5_000;
+const MEMORY_RECHECK_MS = 250;
+const MEMORY_PRESSURE_IDLE_MS = 30_000;
+type AdmissionQueue = {
+  pending: Array<() => number>;
+  timer?: ReturnType<typeof setTimeout>;
+  pressure?: { deadline: number; lastCheck: number };
+};
 export type ProcessResourceKind = 'task' | 'service' | 'io';
 
 export interface ProcessResourceLimits {
@@ -59,7 +67,7 @@ export class ProcessResourceGovernor {
   readonly limits: ProcessResourceLimits;
   readonly #availableMemory: () => number;
   readonly #leases = new Map<string, { lifetime: ProcessResourceKind; reservation: number; replaces?: string; ready?: boolean }>();
-  readonly #ioQueue: Array<() => void> = [];
+  readonly #queues: Record<'io' | 'task', AdmissionQueue> = { io: { pending: [] }, task: { pending: [] } };
   readonly #observer?: ProcessResourceObserver;
   readonly #linuxMemory?: LinuxProcessMemory;
   #sample?: ResourceSample;
@@ -108,25 +116,59 @@ export class ProcessResourceGovernor {
 
   acquireQueued(lifetime: ProcessResourceKind = 'task', signal?: AbortSignal, replace?: string): Promise<ProcessResourceLease> {
     signal?.throwIfAborted();
-    if (lifetime !== 'io') return Promise.resolve(this.acquire(lifetime, replace));
+    if (lifetime === 'service') return Promise.resolve(this.acquire(lifetime, replace));
+    const queue = this.#queues[lifetime];
+    const queuedAt = Date.now();
     return new Promise((resolve, reject) => {
       const abort = () => {
-        const index = this.#ioQueue.indexOf(grant); if (index >= 0) this.#ioQueue.splice(index, 1);
+        const index = queue.pending.indexOf(grant);
+        if (index >= 0) queue.pending.splice(index, 1);
         reject(signal!.reason);
+        if (index === 0) this.#drain(lifetime);
       };
+      // Only the pre-launch reservation can wait. No handler, command or write
+      // is retried, and each check uses the current host measurements and limits.
       const grant = () => {
+        try { signal?.throwIfAborted(); resolve(this.acquire(lifetime)); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'resource_memory_pressure') {
+            // Short bursts can recover locally. A continuously pressured host
+            // gets one wait budget per reservation class, even across turns.
+            const now = Date.now();
+            if (!queue.pressure || queuedAt - queue.pressure.lastCheck > MEMORY_PRESSURE_IDLE_MS)
+              queue.pressure = { deadline: now + MEMORY_ADMISSION_WAIT_MS, lastCheck: now };
+            queue.pressure.lastCheck = now;
+            const remaining = Math.min(queue.pressure.deadline, queuedAt + MEMORY_ADMISSION_WAIT_MS) - now;
+            if (remaining > 0) return Math.min(remaining, MEMORY_RECHECK_MS);
+            const failure = error as Error & { details?: Record<string, unknown> };
+            failure.details = { ...failure.details, admissionWaitMs: now - queuedAt, retryAfter: 'memory_recovery' };
+          }
+          reject(error);
+        }
         signal?.removeEventListener('abort', abort);
-        try { signal?.throwIfAborted(); resolve(this.acquire('io')); } catch (error) { reject(error); }
+        return 0;
       };
-      if (this.#ioQueue.length >= 256) { reject(resourceError('resource_io_capacity_busy', 'The bounded file I/O queue is full. Wait before requesting more file operations.')); return; }
-      this.#ioQueue.push(grant); signal?.addEventListener('abort', abort, { once: true });
-      this.#drainIo();
+      if (queue.pending.length >= 256) {
+        reject(lifetime === 'io' ? resourceError('resource_io_capacity_busy', 'The bounded file I/O queue is full. Wait before requesting more file operations.')
+          : resourceError('resource_capacity_busy', 'The task admission queue is full. Wait before requesting more tasks.'));
+        return;
+      }
+      queue.pending.push(grant); signal?.addEventListener('abort', abort, { once: true });
+      if (queue.pending.length === 1) this.#drain(lifetime);
     });
   }
 
-  #drainIo() {
-    while (this.#ioQueue.length && [...this.#leases.values()].filter(lease => lease.lifetime === 'io').length < (this.limits.maxConcurrentIo ?? 2)) {
-      this.#ioQueue.shift()!();
+  #drain(lifetime: 'io' | 'task') {
+    const queue = this.#queues[lifetime];
+    clearTimeout(queue.timer);
+    while (queue.pending.length) {
+      if (lifetime === 'io' && [...this.#leases.values()].filter(lease => lease.lifetime === 'io').length >= (this.limits.maxConcurrentIo ?? 2)) return;
+      const wait = queue.pending[0]!();
+      if (wait) {
+        queue.timer = setTimeout(() => this.#drain(lifetime), wait);
+        return;
+      }
+      queue.pending.shift();
     }
   }
 
@@ -181,6 +223,7 @@ export class ProcessResourceGovernor {
           groupHeadroomBytes: Math.max(0, sharedAvailable), totalMemoryBytes: this.limits.totalMemoryBytes,
           taskMemoryBytes: this.limits.taskMemoryBytes });
     }
+    if (lifetime !== 'service') this.#queues[lifetime].pressure = undefined;
     const id = randomUUID();
     if (!this.#leases.size) this.#startedAt = Date.now();
     this.#leases.set(id, { lifetime, reservation, replaces });
@@ -205,7 +248,8 @@ export class ProcessResourceGovernor {
         this.#linuxMemory?.release(id);
         this.#observer?.track([...this.#leases.keys()]);
         if (!this.#leases.size) { this.#sample = undefined; this.#sampleAt = 0; }
-        this.#drainIo();
+        this.#drain('io');
+        this.#drain('task');
       },
     };
   }

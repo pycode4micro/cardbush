@@ -49,7 +49,7 @@ function* done(input) {
 }
 const shutdown = host => host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
 
-for (const total of [63, 64, 128]) test(`${total} long sources fit through isolated source requests in a 530000-token window`, async t => {
+for (const total of [63, 64, 128]) test(`${total} long sources fit through bounded batches in a 530000-token window`, async t => {
   // Remain larger than the input capacity after reserving the conversation output allowance.
   const { store, original } = seed(total, 5000), batches = [];
   let normal = 0;
@@ -76,8 +76,9 @@ for (const total of [63, 64, 128]) test(`${total} long sources fit through isola
   const terminal = await host.runSessionTurn(input);
   assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
   assert.equal(normal, 1);
-  assert.equal(batches.length, total - 1, 'one request per selected source, with no extra consolidation');
-  assert.ok(batches.every(batch => batch.length === 1));
+  assert.equal(batches.length, Math.ceil((total - 1) / 3), 'no extra consolidation');
+  assert.ok(batches.every(batch => batch.length > 0 && batch.length <= 3));
+  assert.deepEqual(batches.flat(), Array.from({ length: total - 1 }, (_, index) => index));
   assert.deepEqual(store.snapshot('s').turns.slice(0, total), original);
 });
 

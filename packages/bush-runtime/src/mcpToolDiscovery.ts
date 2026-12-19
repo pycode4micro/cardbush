@@ -1,8 +1,8 @@
 import { hasFixedChildCatalog } from './hostAgentContext.js';
-import { configurePluginSearch, type PluginPackageSource } from './pluginSearch.js';
+import { configurePluginSearch, mcpSearchStatus, type PluginPackageSource } from './pluginSearch.js';
 import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
 import { withToolDisplayTitle } from './toolDisplay.js';
-import { projectBuiltinDefinitions, synchronizeBuiltinSchemas } from './builtinToolDisclosure.js';
+import { projectBuiltinDefinitions, synchronizeBuiltinSchemas, visibleBuiltinSchemas } from './builtinToolDisclosure.js';
 import { searchLimitParameter, searchResultLimitSchema, toolDefinitionSchema, type McpDiscoveryIssue, type ModelMessage, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
 import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
 import { MCP_HOST_CAPABILITIES } from './mcpHostCapabilities.js';
@@ -203,7 +203,7 @@ export function mcpSchemaRequiredError(name: string) {
   const load = { name: 'get_tool_schema', arguments: { name } };
   return withToolFailureFacts(Object.assign(new Error('This tool is available, but its current schema is not loaded in the model context. Follow details.load, read the complete schema, then call the target through call_tool. Do not run the dependent call in parallel with loading. The tool has not executed; this does not indicate a service connection failure.'), {
     code: 'mcp_discovery_required',
-    details: { toolName: name, load },
+    details: { toolName: name, availability: 'schema_required', load },
   }), { effects: 'none', result: 'known' });
 }
 
@@ -239,8 +239,7 @@ export function* mcpDiscoveryResults(messages: ModelMessage[], sessionId: string
   }
 }
 
-export function synchronizeMcpDiscovery(registry: ToolRegistry, request: ModelRequest, messages: ModelMessage[]): void {
-  synchronizeBuiltinSchemas(registry, request, messages);
+function visibleMcpSchemas(registry: ToolRegistry, request: ModelRequest, messages: ModelMessage[]) {
   const loaded: LoadedTools = new Map();
   const visible = new Set(request.tools.map(tool => tool.name));
   for (const { output } of mcpDiscoveryResults(messages, request.sessionId)) {
@@ -253,7 +252,54 @@ export function synchronizeMcpDiscovery(registry: ToolRegistry, request: ModelRe
       if (definition.success && revision(registry, definition.data) === match.revision) loaded.set(match.name, match.revision);
     }
   }
-  remember(registry, request, loaded);
+  return loaded;
+}
+
+export function synchronizeMcpDiscovery(registry: ToolRegistry, request: ModelRequest, messages: ModelMessage[]): void {
+  synchronizeBuiltinSchemas(registry, request, messages);
+  remember(registry, request, visibleMcpSchemas(registry, request, messages));
+}
+
+type SchemaTarget = { name: string; action?: string };
+
+// Only compare complete, validated receipts at a projection boundary. Capturing
+// these names must never change the actual discovery cache or the provider tools.
+export function schemaSnapshot(registry: ToolRegistry, request: ModelRequest, messages: ModelMessage[]) {
+  const targets = new Map<string, SchemaTarget>();
+  const add = (name: string, action?: string) => {
+    const target = action === undefined ? { name } : { name, action };
+    targets.set(JSON.stringify(target), target);
+  };
+  visibleBuiltinSchemas(registry, request, messages, add);
+  for (const name of visibleMcpSchemas(registry, request, messages).keys()) add(name);
+  return { identity: key(request), targets };
+}
+
+export function schemaReloadDelta(registry: ToolRegistry, request: ModelRequest, before: ReturnType<typeof schemaSnapshot>,
+  history: ModelMessage[], boundTools?: readonly ToolDefinition[]) {
+  if (before.identity !== key(request) || !before.targets.size || hasFixedChildCatalog(request)) return;
+  const scope = entryPointScope(registry, request, boundTools);
+  if (!scope) return;
+  const disabled = new Set(Array.isArray(request.metadata.disabledTools) ? request.metadata.disabledTools : []);
+  if (disabled.has('get_tool_schema') || disabled.has('call_tool')) return;
+  const retained = schemaSnapshot(registry, request, history).targets;
+  const missing: SchemaTarget[] = [];
+  let budget = 1536;
+  for (const [id, target] of before.targets) {
+    const { name } = target, tool = registry.resolve(name);
+    if (retained.has(id) || retained.has(JSON.stringify({ name })) || id.length > budget ||
+        !tool || disabled.has(name) || !scope.allowed(name) ||
+        tool.modelAvailable?.(request) === false || !presetAllows(request, tool) ||
+        (tool.sessionScope && tool.sessionScope !== request.sessionId)) continue;
+    if (tool.mcpHook) {
+      if (!request.metadata.mcpToolDiscovery || tool.mcpHook.modelVisible === false) continue;
+    } else if (tool.directInvocation || tool.forwardToolCall ||
+        (target.action !== undefined && !Object.hasOwn(tool.disclosureActions?.project ?? {}, target.action))) continue;
+    missing.push(target);
+    budget -= id.length;
+    if (missing.length === TOOL_SCHEMA_BATCH_LIMIT) break;
+  }
+  if (missing.length) return { noLongerLoaded: missing, reloadBeforeUse: 'get_tool_schema' as const };
 }
 
 type CatalogState = { identity: string; tools: Record<string, string>; extensions: string[] };
@@ -409,8 +455,9 @@ export function registerMcpDiscovery(registry: ToolRegistry, loadSearchResultLim
       if (unknown.length) throw new Error(`Unknown MCP search fields: ${unknown.join(', ')}. Use get_tool_schema to load definitions.`);
       if (value.server !== undefined && (typeof value.server !== 'string' || value.server.length > 512)) throw new Error('server must be a string of at most 512 characters.');
       if (value.cursor !== undefined) {
-        if (value.query !== undefined || value.server !== undefined) throw new Error('cursor continues its original search; omit query and server.');
         const cursor = readMcpSearchCursor(value.cursor);
+        if ((value.query !== undefined && value.query !== cursor.query) || (value.server !== undefined && value.server !== cursor.server))
+          throw new Error('cursor continues its original search; omit query and server.');
         return { query: cursor.query, server: cursor.server, cursor, limit: searchResultLimitSchema.optional().parse(value.limit) };
       }
       if (typeof value.query !== 'string' || !value.query.trim() || value.query.length > MCP_SEARCH_QUERY_LIMIT) throw new Error('query must be nonempty and within the query length limit.');
@@ -419,7 +466,7 @@ export function registerMcpDiscovery(registry: ToolRegistry, loadSearchResultLim
     execute: async context => {
       if (!context.turn) throw new Error('MCP discovery requires a task.');
       const request = context.turn.request, limit = await resolveSearchResultLimit(context.input.limit, loadSearchResultLimit);
-      const { candidates, standby, unavailable } = await searchMcp(request, context.input.query, context.input.server, context.signal);
+      const { candidates, standby, unavailable, catalogScope } = await searchMcp(request, context.input.query, context.input.server, context.signal);
       const fingerprint = mcpSearchFingerprint(request.sessionId, context.input.query, context.input.server, candidates);
       if (context.input.cursor && context.input.cursor.fingerprint !== fingerprint) throw Object.assign(new Error('This MCP search cursor belongs to another conversation or its results changed. Start a new search; no page was skipped.'), { code: 'mcp_search_cursor_stale' });
       const loaded = loadedTools(registry, request), offset = context.input.cursor?.offset ?? 0;
@@ -428,6 +475,7 @@ export function registerMcpDiscovery(registry: ToolRegistry, loadSearchResultLim
       remember(registry, request, loaded);
       const next = offset + matches.length;
       return { protocol: MCP_DISCOVERY_PROTOCOL, sessionId: request.sessionId, action: 'search', matches, total: candidates.length,
+        ...mcpSearchStatus(catalogScope, context.input.server, candidates.length > 0, unavailable),
         ...(unavailable.length ? { unavailable_servers: unavailable } : {}),
         ...(standby.length && !context.input.server ? { available_servers: standby, instruction: 'Search again with the exact server ID to load its tools on demand.' } : {}),
         more: candidates.length > next, query: context.input.query,

@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const zh = require('../../src/i18n/locales/zh.json').messages;
+const en = require('../../src/i18n/locales/en.json').messages;
 
 module.exports = async ({ run, until, pause, window, root }) => {
   window.setContentSize(1162,760);
@@ -6,9 +8,22 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await window.webContents.insertCSS(require('node:fs').readFileSync(require('node:path').join(root,'src/features/desktop/desktopCollection.css'),'utf8'));
   await run(`
     window.crypto.randomUUID ??= () => require('node:crypto').randomUUID();
+    const sourceTime = seconds => new Date(Date.UTC(2026, 11, 19, 1, 0, seconds)).toISOString();
+    const segments = [16, 32, 57, 63, 66, 72, 80].map((seconds, index, times) => ({
+      id: 'segment-' + index, role: 'assistant', turnId: 'source-turn', conversationId: 'source',
+      createdAt: sourceTime(seconds), content: '', metadata: {
+        transcript_kind: 'assistant_segment', assistant_segment_index: index + 1,
+        cardbush_turn_started_at: sourceTime(0), cardbush_segment_duration_ms: (seconds - (times[index - 1] ?? 0)) * 1000,
+        toolCalls: [{ id: 'call-' + index, name: 'read_file', argumentsText: '{}' }],
+      },
+      toolExecutions: [{ id: 'call-' + index, name: 'read_file', state: 'completed', success: true,
+        assistantMessageId: 'segment-' + index, turnId: 'source-turn', summary: 'Checked', output: '',
+        durationMs: 10, metadata: { displayTitle: 'Inspect step ' + index }, createdAt: sourceTime(seconds) }],
+    }));
     window.shadowFixture = {
       createShadowConversation: async input => ({ id: input.clientConversationId, mode: input.mode, sourceTurnId: 'source-turn', workspaceDir: 'D:/fixture',
-        sourceMessages: [{ id: 'live-source-user', role: 'user', content: 'Current running task', turnId: 'source-turn' }] }),
+        sourceActiveTurnId: 'source-turn',
+        sourceMessages: [{ id: 'live-source-user', role: 'user', content: 'Current running task', turnId: 'source-turn', createdAt: sourceTime(0) }, ...segments] }),
       closeShadowConversation: async () => {},
       fetchSessionMessages: async () => { throw Error('Frozen source must not be replaced by newer parent history'); },
       updateShadowConversationMode: (id, mode) => new Promise(resolve => { window.finishShadowMode = () => resolve({ id, mode, workspaceDir: 'D:/fixture' }); }),
@@ -40,6 +55,19 @@ module.exports = async ({ run, until, pause, window, root }) => {
     void 0;
   `);
   await until("document.body.textContent.includes('Current running task')", 'running first Turn is visible immediately');
+  const summaries = '.shadow-window-message.source .assistant-completed-summary';
+  assert.equal(await run(`document.querySelectorAll('${summaries}').length`), 1, 'one frozen process per running turn');
+  const snapshot = zh['messageBubble.progressSnapshotDuration'].replace('{duration}', '1m 20s');
+  assert.equal(await run(`document.querySelector('${summaries}').textContent`), snapshot);
+  await run(`document.querySelector('${summaries}').click()`);
+  await until("!!document.querySelector('.shadow-window-message.source .assistant-completed-content')", 'source tool history expands');
+  const history = '.shadow-window-message.source .assistant-completed-content';
+  assert.match(await run(`document.querySelector('${history} .tool-execution-summary').textContent`), /Inspect step 6/);
+  await run(`document.querySelector('${history} .tool-execution-summary').click()`);
+  await until(`!!document.querySelector('${history} [data-execution-id]')`, 'frozen tool group expands');
+  const steps = await run(`Array.from(document.querySelectorAll('${history} [data-execution-id]'), row => row.dataset.executionId)`);
+  assert.deepEqual(steps.sort(), Array.from({ length: 7 }, (_, i) => 'call-' + i));
+  await run(`document.querySelector('${summaries}').click()`);
   // The remaining scenarios also exercise compatibility with older records.
   await run("shadowFixture.createShadowConversation = async input => ({id:input.clientConversationId,mode:input.mode,sourceTurnId:'source-turn',workspaceDir:'D:/fixture'}); shadowFixture.fetchSessionMessages=async()=>({messages:[]}); void 0");
   await until('document.querySelector(".shadow-window-composer textarea")?.disabled === false', 'Shadow history initialized');
@@ -56,6 +84,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await animation(), 'none');
   await run(`document.querySelector('${send}').click()`);
   await until(`document.querySelector('${send}.stop') !== null`, 'active reply shows Stop');
+  assert.equal(await run(`document.querySelector('${summaries}').textContent`), snapshot, 'a new Shadow request leaves the source clock frozen');
   assert.equal(await animation(), 'none', 'Stop is not a spinner');
   assert.equal(await run('getComputedStyle(document.querySelector(".shadow-window-message.streaming")).contentVisibility'), 'visible', 'an active Shadow turn keeps its real height');
   await run('appendShadowReply("Shadow first"); appendShadowReply(" snapshot")');
@@ -72,6 +101,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await animation(), 'none', 'switching mode does not animate the disabled arrow');
   await run('finishShadowMode()');
   await until('document.querySelector(".shadow-mode-fork") !== null && !document.querySelector(".shadow-window-mode-switch button").disabled', 'Fork ready');
+  assert.equal(await run(`document.querySelectorAll('${summaries}').length`), 1, 'changing Shadow mode keeps the source snapshot grouped');
   assert.equal(await animation(), 'none');
   await run("document.querySelector('.desktop-shell').classList.add('inspector-covered')");
   await until('shadowFits()', 'entire Fork composer is visible and hit-testable in the full tab workspace');
@@ -81,9 +111,26 @@ module.exports = async ({ run, until, pause, window, root }) => {
     typeShadowDraft('Old in-flight question'); document.querySelector('.shadow-window-send').click();`);
   await until('heldShadowReplies.length===1', 'old Shadow turn remains in flight');
   await run(`shadowFixture.createShadowConversation=async input=>({id:input.clientConversationId,mode:input.mode,
-    sourceTurnId:'next-source-turn',workspaceDir:'D:/fixture',sourceMessages:[{id:'next-source-user',role:'user',content:'Next frozen source'}]});
-    renderDockedShadow({...shadowContext,sessionId:'next-source',sourceTurnId:'next-source-turn'});`);
+    sourceTurnId:'next-source-turn',sourceActiveTurnId:'next-source-turn',workspaceDir:'D:/fixture',sourceMessages:[
+      {id:'previous-final',role:'assistant',turnId:'previous-turn',content:'Previous finished answer',
+        metadata:{transcript_kind:'assistant_final',cardbush_turn_duration_ms:9000}},
+      {id:'next-source-user',role:'user',turnId:'next-source-turn',content:'Next frozen source'},
+      {id:'before-guidance',role:'assistant',turnId:'next-source-turn',content:'Earlier progress',
+        metadata:{transcript_kind:'assistant_segment',assistant_segment_index:1,segment_boundary:'turn_guidance',sealed_by_client_message_id:'guide'}},
+      {id:'guide',role:'user',turnId:'next-source-turn',content:'Adjust the plan',metadata:{name:'turn_guidance',turn_guidance:true}},
+      {id:'no-receipt',role:'assistant',turnId:'next-source-turn',content:'',
+        metadata:{transcript_kind:'assistant_segment',assistant_segment_index:2,cardbush_turn_started_at:'2026-12-19T01:00:00Z'}},
+      {id:'solo',role:'assistant',turnId:'next-source-turn',content:'',metadata:{transcript_kind:'assistant_segment',assistant_segment_index:3},
+        toolExecutions:[{id:'solo-call',name:'read_file',state:'completed',success:true,assistantMessageId:'solo',
+          turnId:'next-source-turn',summary:'Checked',output:'',metadata:{displayTitle:'Single source step'}}]},
+    ]});
+    renderDockedShadow({...shadowContext,language:'en',sessionId:'next-source',sourceTurnId:'next-source-turn'});`);
   await until("document.body.textContent.includes('Next frozen source') && !document.querySelector('.shadow-window-composer textarea').disabled", 'replacement context initialized');
+  assert.equal(await run("document.body.textContent.includes('Previous finished answer')"), true);
+  assert.match(await run("document.querySelector('.shadow-window-transcript-content').textContent"), /Earlier progress.*Adjust the plan/s, 'guidance remains a separate boundary');
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('${summaries}'), button => button.textContent)`), [en['messageBubble.progressSnapshot']]);
+  await run(`document.querySelector('${summaries}').click()`);
+  await until(`document.querySelector('${history}')?.textContent.includes('Single source step')`, 'single frozen tool is visible without prior loop history');
   assert.equal(await run('closedShadows.length'), 1, 'replaced Shadow session is closed');
   assert.equal(await run("document.body.textContent.includes('Old in-flight question') || document.body.textContent.includes('Shadow fixture completed')"), false, 'replacement clears both prior histories');
   await run("typeShadowDraft('New question'); document.querySelector('.shadow-window-send').click()");

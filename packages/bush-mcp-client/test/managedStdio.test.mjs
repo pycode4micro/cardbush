@@ -126,6 +126,7 @@ test('discovery keeps healthy tools, reuses the failed handshake and recovers af
   for (let i = 0; i < 2; i++) {
     const failed = await search({ query: '*', server: 'assets' });
     assert.equal(failed.error.code, 'mcp_discovery_unavailable');
+    assert.equal(failed.error.details.availability, 'server_unavailable');
     assert.match(failed.error.message, /dependency\.mjs/);
     assert.deepEqual(failed.execution, { dispatch: 'started', effects: 'none', result: 'known', recovery: 'inspect_existing' });
     assert.equal(failed.error.details.targetDispatched, false);

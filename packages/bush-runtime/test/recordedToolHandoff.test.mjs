@@ -80,6 +80,41 @@ const request = (turnId = 'next', overrides = {}) => ({ protocol: 'bush.session_
   metadata: { contextWindowTokens: 20000 }, ...overrides });
 const shutdown = host => host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
 
+test('a local handoff emits one environment delta for lost schemas and keeps the new prefix frozen', async t => {
+  const registry = new ToolRegistry(), seen = [], name = 'mcp__fixture__report';
+  let executed = 0;
+  registry.register({ definition: { name, description: 'Fixture report', inputSchema: { type: 'object' } },
+    manifest: { effect_kind: 'observation', operation: 'fixture.read', risk: 'low', owner: 'fixture', dispatch_scope: 'parent_session', mutating: false },
+    mcpHook: { server: 'fixture', tool: 'report', call: async () => ({}) },
+    decodeInput: input => input, execute: () => { executed++; return { report: log }; } });
+  const host = new InMemoryRuntimeHost({ toolRegistry: registry, registerDefaultWorkspaceTools: false,
+    provider: { countInputTokens: count, async *stream(input) {
+      seen.push(structuredClone(input));
+      if (seen.length === 1 || seen.length === 4) yield* invoke(input, 'load-' + seen.length, 'get_tool_schema', { name });
+      else if (seen.length === 2) yield* invoke(input, 'report', 'call_tool', { name, arguments: { content: log } });
+      else yield* done(input);
+    } } });
+  t.after(() => shutdown(host));
+  for (const id of ['initial', 'compact', 'after']) {
+    const result = await host.runSessionTurn(request(id, { tools: registry.definitions(), permissionMode: 'all_free',
+      metadata: { contextWindowTokens: id === 'compact' ? 18000 : 150000, environmentContext: true, mcpToolDiscovery: true } }));
+    assert.equal(result.payload.status, 'completed', result.payload.reason);
+  }
+  assert.equal(executed, 1);
+  assert.equal(seen.length, 6);
+  const deltas = r => r.messages.filter(m => m.name === 'runtime_environment').flatMap(m => JSON.parse(m.content).schemaDelta ?? []);
+  assert.ok(seen.every(r => !maintenance(r)));
+  assert.deepEqual(seen.map(r => deltas(r).length), [0, 0, 0, 1, 1, 1]);
+  assert.deepEqual(deltas(seen[3])[0], { noLongerLoaded: [{ name }], reloadBeforeUse: 'get_tool_schema' });
+  for (const input of seen.slice(4)) {
+    assert.deepEqual(input.tools, seen[0].tools);
+    assert.deepEqual(input.messages.slice(0, seen[3].messages.length), seen[3].messages);
+  }
+  const traces = host.events(sessionId, 'after').filter(e => e.kind === 'cache_chain_observed');
+  assert.ok(traces.length && traces.every(e => e.payload.prefixComparisonAvailable &&
+    !e.payload.frozenPrefixBreak && !e.payload.parametersChanged));
+});
+
 test('workspace dispatch facts shorten only a new handoff; replay keeps the original call and frozen prefixes', async t => {
   const registry = new ToolRegistry(), persistence = new FileSessionEventPersistence({ root: temp(t) });
   const store = new SessionStore({ persistence }), seen = [];

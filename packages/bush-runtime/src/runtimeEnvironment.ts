@@ -3,6 +3,7 @@ import type { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { canonical } from './environmentEncoding.js';
 import { projectProcesses, type ProcessFact } from './processObservation.js';
+import type { schemaReloadDelta } from './mcpToolDiscovery.js';
 
 export type EnvironmentRequest = Pick<ModelRequest, 'sessionId' | 'turnId' | 'metadata'> & Partial<Pick<ModelRequest, 'permissionMode' | 'requestCapabilities' | 'tools'>>;
 export interface EnvironmentReadContext { request: EnvironmentRequest; signal?: AbortSignal }
@@ -107,18 +108,19 @@ export class RuntimeEnvironment {
     } finally { clearTimeout(timeout); context.signal?.removeEventListener('abort', abort); observer.abort(); }
   }
   async message(request: EnvironmentRequest, history: ModelMessage[], signal?: AbortSignal, entryPoints?: readonly string[],
-    builtinUsage?: Readonly<Record<string, string>>): Promise<ModelMessage | undefined> {
-    return (await this.modelObservation(request, history, signal, entryPoints, builtinUsage)).message;
+    builtinUsage?: Readonly<Record<string, string>>, schemaDelta?: ReturnType<typeof schemaReloadDelta>): Promise<ModelMessage | undefined> {
+    return (await this.modelObservation(request, history, signal, entryPoints, builtinUsage, schemaDelta)).message;
   }
   /** The current host observation is available even when its model delta is empty. */
   async modelObservation(request: EnvironmentRequest, history: ModelMessage[], signal?: AbortSignal, entryPoints?: readonly string[],
-    builtinUsage?: Readonly<Record<string, string>>) {
+    builtinUsage?: Readonly<Record<string, string>>, schemaDelta?: ReturnType<typeof schemaReloadDelta>) {
     const snapshot = await this.snapshot(request, signal, true);
     if (entryPoints?.length) snapshot.sections.mcpEntryPoints = { names: entryPoints, guidance: renderPromptTemplate('mcp-entry-points') };
     if (builtinUsage) snapshot.sections.builtinEntryPoints = { tools: builtinUsage, guidance: renderPromptTemplate('builtin-entry-points') };
-    return { snapshot, message: this.projectMessage(request, history, snapshot) };
+    return { snapshot, message: this.projectMessage(request, history, snapshot, schemaDelta) };
   }
-  private projectMessage(request: EnvironmentRequest, history: ModelMessage[], snapshot: RuntimeEnvironmentSnapshot): ModelMessage | undefined {
+  private projectMessage(request: EnvironmentRequest, history: ModelMessage[], snapshot: RuntimeEnvironmentSnapshot,
+    schemaDelta?: ReturnType<typeof schemaReloadDelta>): ModelMessage | undefined {
     const previous: Record<string, unknown> = Object.create(null);
     const observation = renderPromptTemplate('runtime-environment-observation');
     const sessionFacts: ProcessFact[] = [];
@@ -147,10 +149,11 @@ export class RuntimeEnvironment {
       : undefined;
     if (processes?.kind === 'full') changes.processes = snapshot.sections.processes;
     if (processes?.kind === 'delta' || processes?.kind === 'unchanged') delete changes.processes;
-    if (hasObservation && processes?.kind !== 'delta' && !Object.keys(changes).length) return;
+    if (!schemaDelta && hasObservation && processes?.kind !== 'delta' && !Object.keys(changes).length) return;
     const processFields = processes?.kind === 'unchanged' ? undefined : processes?.fields;
     return { role: 'user', name: 'runtime_environment', visibility: 'internal', content: canonical({
       ...snapshot, kind: hasSnapshot ? 'update' : 'snapshot', sections: changes, ...processFields,
+      ...(schemaDelta && { schemaDelta }),
       ...(!hasObservation && { observation }),
     }) };
   }

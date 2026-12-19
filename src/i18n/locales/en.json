@@ -3972,6 +3972,8 @@
     "assistantThinkingProcessLine.file": "file ",
     "mcpActivationStatus.mcp": "MCP · ",
     "messageBubble.processed": "Processed",
+    "messageBubble.progressSnapshot": "Progress snapshot",
+    "messageBubble.progressSnapshotDuration": "Progress snapshot · {duration}",
     "sourceMemoReference.source": "Source ",
     "componentsApp.html": "HTML",
     "componentsApp.main_main": "<main>...</main>",

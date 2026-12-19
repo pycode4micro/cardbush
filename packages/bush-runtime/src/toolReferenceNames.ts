@@ -4,6 +4,8 @@ import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.j
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import { displayTitleCallHint } from './toolDisplay.js';
 
+export const toolNotExposedFacts = { availability: 'not_exposed', scope: 'current_turn', retryWithSameScope: false } as const;
+
 /** Wire encoding only. Registry identities and recorded arguments stay unchanged. */
 export function portableToolName(name: string): string {
   if (/^[a-zA-Z0-9_-]{1,64}$/.test(name) && !name.startsWith('cb_mcp_')) return name;

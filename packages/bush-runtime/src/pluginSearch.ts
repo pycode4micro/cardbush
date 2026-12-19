@@ -27,10 +27,11 @@ function continuation(page: Page) { return prefix + Buffer.from(JSON.stringify(p
 function decode(input: unknown) {
   const { query, mode, server, limit, cursor } = args.parse(input);
   if (cursor) {
-    if (query || mode || server) throw new Error('Continue with cursor only; optionally change limit.');
     if (!cursor.startsWith(prefix)) throw new Error('Invalid plugin search cursor.');
     const page = cursorSchema.parse(JSON.parse(Buffer.from(cursor.slice(prefix.length), 'base64url').toString('utf8')));
     if (!page.offset || (page.server && page.mode !== 'mcp')) throw new Error('Invalid plugin search cursor.');
+    if ((query !== undefined && query !== page.query) || (mode !== undefined && mode !== page.mode) ||
+        (server !== undefined && server !== page.server)) throw new Error('Continue with cursor only; optionally change limit.');
     return { query: page.query, mode: page.mode, server: page.server, limit, page };
   }
   if (!query) throw new Error('Start a search with query. Use * to browse.');
@@ -81,6 +82,12 @@ function registerInstalledPluginInventory(registry: ToolRegistry, packages: Plug
     },
   });
 }
+export function mcpSearchStatus(scope: 'current_turn' | undefined, server: string | undefined, hasMatches: boolean, unavailable?: McpDiscoveryIssue[]) {
+  if (server && unavailable?.some(issue => issue.server === server)) return { mcp_status: 'server_unavailable' as const };
+  if (scope) return { mcp_scope: scope, ...(!hasMatches && { mcp_status: 'no_match_in_scope' as const, can_expand_scope: false }) };
+  return {};
+}
+
 type Result = { query: string; mode: Page['mode']; total: number; matches: Card[]; available_servers?: Server[];
   builtin_agents?: ReturnType<typeof presetOptions>;
   unavailable_modes?: string[]; unavailable_servers?: McpDiscoveryIssue[]; mcp_scope?: 'current_turn'; _page: Page };
@@ -253,7 +260,8 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
       const result: Result = { query, mode, matches: ranked.slice(offset, offset + limit).map(({ card }) => card), total: ranked.length,
         ...(builtins.length ? { builtin_agents: builtins } : {}),
         ...(standby.length && !server ? { available_servers: standby } : {}), ...(unavailable.length ? { unavailable_modes: unavailable } : {}),
-        ...(unavailableServers?.length ? { unavailable_servers: unavailableServers } : {}), ...(mcpScope ? { mcp_scope: mcpScope } : {}),
+        ...(unavailableServers?.length ? { unavailable_servers: unavailableServers } : {}),
+        ...mcpSearchStatus(mcpScope, server, ranked.some(({ card }) => card.kind === 'mcp' || card.kind === 'mcp_event'), unavailableServers),
         _page: { query, mode, ...(server ? { server } : {}), offset, fingerprint } };
       return { ...present(result, result.matches.length), _page: result._page };
     },

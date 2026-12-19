@@ -368,7 +368,7 @@ test('Runtime splits only the failing isolated source after malformed JSON and o
     },
   } });
   t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
-  const terminal = await host.runSessionTurn(request);
+  const terminal = await host.runSessionTurn({ ...request, maxOutputTokens: 8192 });
   assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload.details));
   assert.equal(observed.length, 7);
   assert.deepEqual(observed[1].messages.slice(0, observed[0].messages.length - 1), observed[0].messages.slice(0, -1));

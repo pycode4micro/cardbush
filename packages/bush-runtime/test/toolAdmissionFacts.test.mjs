@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { commandSandboxPlan } from '../dist/commandSandboxAdmission.js';
 import { toolFailureFacts } from '../dist/toolFailureFacts.js';
 import {
-  ToolRegistry, ToolExecutionCoordinator, registerWorkspaceTools, TerminalSessionManager,
+  InMemoryRuntimeHost, ToolRegistry, ToolExecutionCoordinator, registerWorkspaceTools, TerminalSessionManager,
   ProcessResourceGovernor, defaultProcessResourceLimits, configureProcessResourceClient,
 } from '../dist/index.js';
 
@@ -35,6 +36,66 @@ function fixture(terminals) {
     verifySchemas: () => { assert.equal(JSON.stringify(registry.definitions()), schemas); assert.equal(JSON.stringify(request.tools), schemas); },
   };
 }
+
+test('transient pressure rechecks the host budget without a second command or model retry', async t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'cardbush-admission-'));
+  let checks = 0, grants = 0;
+  const governor = new ProcessResourceGovernor({ availableMemory: () => ++checks <= 2 ? 1 : 8 * 1024 ** 3 });
+  configureProcessResourceClient({ async acquire(...args) {
+    const lease = await governor.acquireQueued(...args);
+    grants++;
+    return lease;
+  } });
+  const registry = new ToolRegistry(), requests = [];
+  const host = new InMemoryRuntimeHost({ toolRegistry: registry, dataRoot: path.join(root, 'state'),
+    provider: { async *stream(request) {
+      const previous = request.messages.findLast(m => m.role === 'tool');
+      const run = !previous || previous.content.includes('resource_memory_pressure') && requests.length < 4;
+      requests.push(structuredClone(request));
+      const event = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
+      if (run) yield { ...event, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: 'cmd' + requests.length,
+        nameDelta: 'terminal_exec', argumentsDelta: JSON.stringify({ command: 'echo checked',
+          shell: process.platform === 'win32' ? 'powershell' : 'posix', yield_time_ms: 10000, _display_title: 'Check output' }) };
+      else yield { ...event, sequence: 0, kind: 'text_delta', delta: 'done' };
+      yield { ...event, sequence: 1, kind: 'response_completed', finishReason: run ? 'tool_calls' : 'stop' };
+    } } });
+  t.after(async () => {
+    configureProcessResourceClient();
+    await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+    assert.equal(path.dirname(root), path.resolve(tmpdir()));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+  });
+  const end = await host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: 'req', sessionId: 's',
+    turnId: 't', model: 'fixture', prefixMessages: [], inputMessages: [{ messageId: 'user', message: { role: 'user', content: 'test' } }],
+    tools: registry.definitions().filter(tool => tool.name === 'terminal_exec'), permissionMode: 'all_free',
+    metadata: { workspaceDir: root, desktopConversation: true, individuation: { habits: false, predictions: false } } });
+  assert.equal(end.payload.status, 'completed');
+  assert.equal(checks, 3);
+  assert.equal(grants, 1);
+  assert.equal(requests.length, 2);
+  assert.equal(host.events('s', 't').filter(e => e.kind === 'tool_returned').length, 1);
+  assert.deepEqual(requests[1].tools, requests[0].tools);
+  assert.deepEqual(requests[1].messages.slice(0, requests[0].messages.length), requests[0].messages);
+});
+
+test('a write revision that changes during admission aborts launch and frees the task slot', async t => {
+  let ready = false, validations = 0;
+  const governor = new ProcessResourceGovernor({ limits: { ...defaultProcessResourceLimits(), maxConcurrentTasks: 1 },
+    availableMemory: () => ready ? 8 * 1024 ** 3 : 1 });
+  const manager = new TerminalSessionManager({ resourceGovernor: governor });
+  t.after(() => manager.close());
+  const pending = manager.start({ ownerSessionId: 'probe', command: 'echo unexpected', cwd: process.cwd(),
+    shell: process.platform === 'win32' ? 'powershell' : 'posix', yieldTimeMs: 1,
+    workspaceWrites: { paths: [], validate: async () => {
+      validations++;
+      if (ready) throw Object.assign(Error('changed during wait'), { code: 'workspace_revision_conflict' });
+    } } });
+  ready = true;
+  await assert.rejects(pending, error => error.code === 'workspace_revision_conflict' &&
+    toolFailureFacts(error).dispatch === 'not_started');
+  assert.equal(validations, 1);
+  governor.acquire().release();
+});
 
 test('terminal resource admission reports no execution through direct and delegated calls without weakening the guard', async () => {
   const limits = defaultProcessResourceLimits(8 * 1024 ** 3);

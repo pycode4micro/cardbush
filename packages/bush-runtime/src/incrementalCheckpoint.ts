@@ -121,7 +121,9 @@ export class IncrementalCheckpoint {
   }
   /** The receipt already counted this failed submission, including after restart. */
   get rejection(): string | undefined {
-    const receipt = this.history.at(-1);
+    let receipt = this.history.at(-1);
+    if (receipt && isContextMaintenanceNotice(receipt, 'context_compaction_progress') &&
+        JSON.parse(receipt.content).kind === 'isolate') receipt = this.history.at(-2);
     if (!this.failures || receipt?.role !== 'tool') return undefined;
     const { accepted, rejected } = JSON.parse(receipt.content);
     if (accepted.length || !rejected.length) return undefined;
@@ -148,7 +150,9 @@ export class IncrementalCheckpoint {
       const call = entries[i]!;
       if (isContextMaintenanceNotice(call, 'context_compaction_progress')) {
         const progress = JSON.parse(call.content);
-        if (progress.kind === 'partition' && progress.correctionAt !== undefined) pending.length = 0;
+        // A rejected batch may have shifted every source number. Its draft
+        // belongs to the journal, never to the single-source repair input.
+        if (progress.kind === 'isolate' || (progress.kind === 'partition' && progress.correctionAt !== undefined)) pending.length = 0;
         if (progress.kind !== 'refinement') continue;
         accepted.push(call);
         continue;
@@ -189,7 +193,8 @@ export class IncrementalCheckpoint {
   }
 
   submit(result: CompletedModelRound, requiredSkillConstraintSources: ReadonlySet<number> = new Set(),
-    skillContracts: ReadonlyMap<number, CheckpointSkillContract> = new Map(), suppliedSources?: ReadonlySet<number>): boolean {
+    skillContracts: ReadonlyMap<number, CheckpointSkillContract> = new Map(), suppliedSources?: ReadonlySet<number>,
+    dispatch: 'default' | 'history_batch' = 'default'): boolean {
     const call = result.toolCalls[0]!;
     if (call.name !== 'checkpoint_context' || this.#calls.has(call.id)) throw new Error('Checkpoint calls must have unique identities.');
     const slots = contextCheckpointSlots(this.state);
@@ -207,6 +212,11 @@ export class IncrementalCheckpoint {
       if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) ||
         Object.keys(candidate).some(key => key !== 'updates') || !Array.isArray(candidate.updates) || !candidate.updates.length) {
         rejected.push({ reason: 'Expected only updates, an array with at least one {source, summary} entry.' });
+      } else if (dispatch === 'history_batch' && candidate.updates.some(item =>
+        !Number.isInteger(item?.source) || !suppliedSources?.has(item.source))) {
+        // E.g. [1, 2, 3] for [0, 1, 2] gives two superficially valid but
+        // potentially misbound summaries. Check before mutating any slot.
+        rejected.push({ reason: 'Batch contains an unindexed source. No summaries were accepted. Use the exact source number in the current index.' });
       } else {
         for (const [entry, value] of candidate.updates.entries()) {
           const item = value as Record<string, unknown> | null;

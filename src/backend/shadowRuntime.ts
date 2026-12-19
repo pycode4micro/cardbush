@@ -136,7 +136,8 @@ export async function createRuntimeShadowConversation(input: {
       // snapshot belong in Shadow's transcript, even within the same Turn.
       return records.filter(record => ids.has(record.toolCall.id)).map(runtimeHistoryToolExecution);
     }))).flat();
-    return { ...publicRecord(state), sourceMessages: attachHistoryToolExecutions(sourceMessages, executions) };
+    return { ...publicRecord(state), sourceActiveTurnId: sourceActiveTurn?.turnId,
+      sourceMessages: attachHistoryToolExecutions(sourceMessages, executions) };
   } finally {
     runtime.dispose();
   }

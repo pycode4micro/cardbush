@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { CacheChainTracker, InMemoryRuntimeHost, InMemoryRuntimeCheckpointStore, InMemoryRuntimeEventLog,
   RuntimeRecoveryCoordinator, SessionStore, ToolExecutionStore, ToolRegistry, assembleContext } from '../dist/index.js';
 import { activeToolHandoffPlans, projectActiveToolHandoff } from '../dist/activeToolHandoff.js';
+import { findRecordedToolHandoff } from '../dist/recordedToolHandoff.js';
 import { validateConversation } from '../dist/sessionStore.js';
 import { contextCompactionTarget } from '../dist/contextCompactionScope.js';
 import { collectCheckpointSkillContract } from '../dist/checkpointSkillEvidence.js';
@@ -138,10 +139,23 @@ test('structured stdout and writes keep their exact data; unverified file receip
   assert.ok(project(activeToolHandoffPlans(options).at(-1)).includes(facts[5].message));
 });
 
-function harness(t, { estimate = messages => Math.ceil(JSON.stringify(messages).length / 4), restore, readBack = false } = {}) {
+function harness(t, { estimate = messages => Math.ceil(JSON.stringify(messages).length / 4), restore, readBack = false, prior = false } = {}) {
   const { facts, records } = fixture();
   const seen = [], candidates = [], executions = [];
   const toolRegistry = new ToolRegistry(), sessionStore = new SessionStore();
+  const earlier = prior ? [{ role: 'user', content: 'Do not resubmit.' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'old', name: 'fixture_render', argumentsText: '{}' }] },
+    { role: 'tool', toolCallId: 'old', content: JSON.stringify({ status: 'ok', job: 'A-12', log: 'routine '.repeat(4500) }) },
+    { role: 'assistant', content: 'Draft only.', toolCalls: [] }] : [];
+  if (prior) sessionStore.commitTurn(identity.sessionId, { turnId: 'earlier', turnSequence: 1, createdAt: now,
+    completedAt: now, status: 'completed', reason: 'model_response_completed', usage: {},
+    messages: earlier.map((message, messageIndex) => ({ messageId: 'old-' + messageIndex, turnId: 'earlier', turnSequence: 1,
+      messageIndex, createdAt: now, message })) });
+  if (restore?.historyApplied) {
+    const session = sessionStore.snapshot(identity.sessionId);
+    sessionStore.summarizeTurns({ sessionId: identity.sessionId, expectedRevision: session.revision,
+      summaries: [{ turnId: 'earlier', toolHandoff: findRecordedToolHandoff(session.turns[0]) }] });
+  }
   const eventLog = new InMemoryRuntimeEventLog(), checkpoints = new InMemoryRuntimeCheckpointStore();
   const toolExecutionStore = new ToolExecutionStore({ persistence: {
     load: () => restore ? [] : [...records.values()], append: record => executions.push(record.toolCall.name),
@@ -172,14 +186,14 @@ function harness(t, { estimate = messages => Math.ceil(JSON.stringify(messages).
     toolExecutionStore, registerDefaultWorkspaceTools: false });
   t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
   const inputMessages = [{ messageId: 'user', createdAt: now, message: { role: 'user', content: 'Inspect only.' } }];
-  const messages = [...inputMessages, ...facts].map(item => item.message);
+  const messages = [...earlier, ...[...inputMessages, ...facts].map(item => item.message)];
   const tools = [orderedCheckpointTool, toolRegistry.resolve('read_archived_tool_result').definition];
   const request = { protocol: 'bush.model_request.v1', ...identity, model: 'fixture', messages, tools,
     maxOutputTokens: 4000, metadata: { contextWindowTokens: 20000 } };
   eventLog.append(identity, { kind: 'turn_accepted', payload: { status: 'accepted' } });
   eventLog.append(identity, { kind: 'turn_started', payload: { status: 'running' } });
   const checkpoint = { request, messages, nextRound: 7, cacheChainState: new CacheChainTracker().snapshot(),
-    sessionCommit: { turnSequence: 1, createdAt: now, initialMessageCount: 1, prefixMessages: [], inputMessages,
+    sessionCommit: { turnSequence: prior ? 2 : 1, createdAt: now, initialMessageCount: earlier.length + 1, prefixMessages: [], inputMessages,
       generatedMessages: facts, usage: {} } };
   if (restore) {
     eventLog.append(identity, { kind: 'context_compaction_started', payload: restore.started });
@@ -192,9 +206,43 @@ function harness(t, { estimate = messages => Math.ceil(JSON.stringify(messages).
     async run() {
       const { payload } = await host.resumeModelTurn(identity.sessionId, identity.turnId);
       assert.equal(payload.status, 'completed', JSON.stringify(payload).slice(0, 450));
-      return sessionStore.snapshot(identity.sessionId).turns[0];
+      return sessionStore.snapshot(identity.sessionId).turns.at(-1);
     } };
 }
+
+test('history and loop pass only together, preserving the frozen receipts with a single model dispatch', async t => {
+  const h = harness(t, { prior: true, estimate: messages => {
+    const history = !messages.some(m => m.toolCallId === 'old');
+    const active = unpack(messages).some(entry => entry?.call_id === 'a');
+    return active && history ? 5000 : 15000;
+  } });
+  const turn = await h.run();
+  assert.equal(h.seen.length, 1);
+  assert.equal(turn.contextCheckpoint?.projectionVersion, 'local_tools_v1');
+  const snapshot = h.sessionStore.snapshot(identity.sessionId);
+  assert.ok(snapshot.turns[0].contextToolHandoff);
+  assert.deepEqual(snapshot.turns.flatMap(t => t.messages.map(m => m.message)).slice(0, -1), h.messages);
+  assert.deepEqual(assembleContext({ session: snapshot, prefix: [] }).messages.slice(0, -1), h.seen[0].messages);
+  const completed = h.events().filter(e => e.kind === 'context_compaction_completed');
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].payload.summarizedTurnCount, 1);
+  assert.equal(completed[0].payload.activeTurnCheckpointed, true);
+  assert.deepEqual(h.executions, []);
+
+  const started = h.events().find(e => e.kind === 'context_compaction_started').payload;
+  assert.deepEqual(started.preparedTurnIds, ['earlier']);
+  for (const historyApplied of [false, true]) {
+    const resumed = harness(t, { prior: true, estimate: () => 5000, restore: {
+      started, projected: h.messages, plan: turn.contextCheckpoint, historyApplied,
+    } });
+    const recovered = await resumed.run();
+    assert.equal(resumed.seen.length, 1);
+    assert.deepEqual(resumed.seen[0].messages, historyApplied ? h.seen[0].messages : h.messages);
+    assert.equal(Boolean(recovered.contextCheckpoint), historyApplied);
+    assert.equal(resumed.events().filter(e => e.kind === 'context_compaction_completed').length, Number(historyApplied));
+    assert.equal(resumed.events().filter(e => e.kind === 'context_compaction_cancelled').length, Number(!historyApplied));
+  }
+});
 
 test('host admits the complete request once, recovers after the freeze and preserves the next cache chain', async t => {
   const h = harness(t);

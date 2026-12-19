@@ -31,7 +31,10 @@ import {
   MessageFileReferenceScope,
   projectRenderableChatMessages,
 } from './features/chatMessages';
-import { normalizeChatMessagesForDisplay } from './features/chatMessages/transcript/messageProjection';
+import {
+  normalizeActiveTurnTranscriptForDisplay,
+  normalizeChatMessagesForDisplay,
+} from './features/chatMessages/transcript/messageProjection';
 import { useBatchedTranscript } from './features/chatMessages/useBatchedTranscript';
 import { ShadowCloneIcon } from './components/ShadowCloneIcon';
 import { GlobalTooltip } from './components/GlobalTooltip';
@@ -63,6 +66,15 @@ function historyThroughTurn(messages: ChatMessage[], sourceTurnId: string) {
   return lastIndex >= 0 ? messages.slice(0, lastIndex + 1) : messages;
 }
 
+// A frozen live turn has no final assistant segment yet. Group its tool
+// history once at capture, independently of Shadow's own mode and stream.
+function projectFrozenSource(sourceMessages: ChatMessage[], sourceActiveTurnId?: string) {
+  const normalized = normalizeChatMessagesForDisplay(sourceMessages);
+  return projectRenderableChatMessages(sourceActiveTurnId
+    ? normalizeActiveTurnTranscriptForDisplay(normalized, sourceActiveTurnId)
+    : normalized);
+}
+
 const ignoreAsync = async () => undefined;
 const shadowScrollBottomTolerance = 42;
 
@@ -82,6 +94,7 @@ export function ShadowWindow({
   const [mode, setMode] = useState<ShadowMode>('readonly');
   const [conversation, setConversation] = useState<ShadowConversationRecord | null>(null);
   const [sourceMessages, setSourceMessages] = useState<ChatMessage[]>([]);
+  const [sourceActiveTurnId, setSourceActiveTurnId] = useState<string>();
   const [shadowMessages, setShadowMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -181,6 +194,7 @@ export function ShadowWindow({
     setModeSwitching(false);
     setConversation(null);
     setSourceMessages([]);
+    setSourceActiveTurnId(undefined);
     setShadowMessages([]);
     setDraft('');
     setBusy(false);
@@ -205,6 +219,7 @@ export function ShadowWindow({
       conversationRef.current = next;
       setConversation(next);
       setMode(next.mode);
+      setSourceActiveTurnId(next.sourceActiveTurnId);
       if (next.sourceMessages) {
         setSourceMessages(next.sourceMessages);
         return;
@@ -403,8 +418,8 @@ export function ShadowWindow({
   };
   const language = context?.language ?? 'zh';
   const renderedSourceMessages = useMemo(
-    () => projectRenderableChatMessages(normalizeChatMessagesForDisplay(sourceMessages)),
-    [sourceMessages],
+    () => projectFrozenSource(sourceMessages, sourceActiveTurnId),
+    [sourceMessages, sourceActiveTurnId],
   );
   const renderedShadowMessages = useMemo(
     () => projectRenderableChatMessages(normalizeChatMessagesForDisplay(visibleShadowMessages)),
@@ -501,6 +516,8 @@ export function ShadowWindow({
                   )}
                   <MessageBubble
                     message={message}
+                    frozenProcess={index < renderedSourceMessages.length && message.role === 'assistant' &&
+                      !!sourceActiveTurnId && message.turnId === sourceActiveTurnId}
                     language={language}
                     sending={busy}
                     activeTurnId=""

@@ -184,8 +184,8 @@ export class RuntimeSessionCoordinator {
       const contextToolHandoff = chosen.get(turn.turnId);
       return contextToolHandoff ? { ...turn, contextToolHandoff } : turn;
     }) };
-    return { expectedRevision: session.revision, summaries,
-      context: assembleContext({ ...input, session: candidate }) };
+    const withCurrent = (current: ModelMessage[]) => assembleContext({ ...input, session: candidate, current });
+    return { expectedRevision: session.revision, summaries, context: withCurrent(input.current), withCurrent };
   }
 
   applyPreparedToolHandoffs(input: { sessionId: string; activeTurnId: string; expectedRevision: number;

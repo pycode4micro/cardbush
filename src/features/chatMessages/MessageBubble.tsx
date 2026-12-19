@@ -717,6 +717,7 @@ function MessageBubbleView({
   keepActionsVisible = false,
   selectedModel = '',
   readOnlyActions = false,
+  frozenProcess = false,
   canRevertWorkspace = true,
   onRegenerate,
   onEditUserMessage,
@@ -735,6 +736,7 @@ function MessageBubbleView({
   keepActionsVisible?: boolean;
   selectedModel?: string;
   readOnlyActions?: boolean;
+  frozenProcess?: boolean;
   guidanceAvailable?: boolean;
   canRevertWorkspace?: boolean;
   onRegenerate: (message: ChatMessage) => Promise<void>;
@@ -1088,8 +1090,11 @@ function MessageBubbleView({
   const showActiveProcess = isActiveAssistantTurn && !streamingFinalResponse;
   const guidanceBoundaryRound =
     !isActiveAssistantTurn && isGuidanceBoundaryAssistantMessage(message);
+  // A snapshot has no final answer to carry the last segment into history.
+  // Include that segment in the static transcript, even for a single tool.
   const freezeTerminalTranscript =
-    (stoppedAssistantRound || failedAssistantRound || guidanceBoundaryRound) && loopHistory.length > 0;
+    (frozenProcess && !isFinalAssistantDisplayMessage(message)) ||
+    ((stoppedAssistantRound || failedAssistantRound || guidanceBoundaryRound) && loopHistory.length > 0);
   const visibleLoopHistory =
     showActiveProcess || freezeTerminalTranscript ? [] : loopHistory;
   const activeTranscriptMessages = showActiveProcess || freezeTerminalTranscript
@@ -1183,7 +1188,9 @@ function MessageBubbleView({
       completedChangeReport ||
       hookSummary,
   );
-  if (!showAssistantProgress && !hasAssistantBody) {
+  // Timing alone can drive a live header, but a snapshot with no receipt
+  // or narration would leave an empty disclosure that can never fill in.
+  if (!hasAssistantBody && (frozenProcess || !showAssistantProgress)) {
     return null;
   }
   const assistantBodyContent = (
@@ -1333,6 +1340,7 @@ function MessageBubbleView({
               message={message}
               executions={assistantProgressExecutions}
               language={language}
+              frozenProcess={frozenProcess}
             >
               {assistantBody}
             </AssistantCompletedDisclosure>
@@ -1906,6 +1914,7 @@ function hasAssistantProgressSource(
 type AssistantProgressProps = {
   executions: ChatToolExecution[];
   isActive: boolean;
+  frozenProcess?: boolean;
   message: ChatMessage;
   language: AppLanguage;
 };
@@ -1913,6 +1922,7 @@ type AssistantProgressProps = {
 const AssistantProgressText = memo(function AssistantProgressText({
   executions,
   isActive,
+  frozenProcess,
   message,
   language,
 }: AssistantProgressProps) {
@@ -1934,6 +1944,11 @@ const AssistantProgressText = memo(function AssistantProgressText({
 
   const liveElapsedMs = startedAt == null ? null : Math.max(0, (completedAt ?? Date.now()) - startedAt);
   const elapsedMs = isActive ? liveElapsedMs : assistantTurnElapsedMs(message, executions);
+  if (frozenProcess) {
+    const duration = formatCompactDuration(elapsedMs);
+    const t = uiText(language);
+    return duration ? t('messageBubble.progressSnapshotDuration', { duration }) : t('messageBubble.progressSnapshot');
+  }
   return assistantProgressLabel(elapsedMs, isActive, language, activity);
 });
 
@@ -1951,12 +1966,14 @@ function AssistantCompletedDisclosure({
   executions,
   language,
   active = false,
+  frozenProcess = false,
   children,
 }: {
   message: ChatMessage;
   executions: ChatToolExecution[];
   language: AppLanguage;
   active?: boolean;
+  frozenProcess?: boolean;
   children: ReactNode;
 }) {
   const disclosureId = assistantMessageDisclosureId(message);
@@ -2011,7 +2028,7 @@ function AssistantCompletedDisclosure({
         aria-controls={contentId}
         onClick={toggleExpanded}
       >
-        <span><AssistantProgressText message={message} executions={executions} isActive={active} language={language} /></span>
+        <span><AssistantProgressText message={message} executions={executions} isActive={active} language={language} frozenProcess={frozenProcess} /></span>
         <i className="assistant-run-divider" />
         <ChevronDown size={16} className={expanded ? 'expanded' : ''} />
       </button>
@@ -2916,6 +2933,7 @@ function sameMessageBubbleProps(
     previous.keepActionsVisible !== next.keepActionsVisible ||
     previous.selectedModel !== next.selectedModel ||
     previous.readOnlyActions !== next.readOnlyActions ||
+    previous.frozenProcess !== next.frozenProcess ||
     previous.guidanceAvailable !== next.guidanceAvailable ||
     previous.canRevertWorkspace !== next.canRevertWorkspace ||
     previous.onRegenerate !== next.onRegenerate ||

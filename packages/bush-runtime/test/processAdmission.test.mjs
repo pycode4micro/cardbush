@@ -11,6 +11,90 @@ import { userDirectories } from '../dist/userDirectories.js';
 import { SandboxFileHandle } from '../dist/workspaceSandboxFile.js';
 import { PassThrough } from 'node:stream';
 
+for (const kind of ['io', 'task']) {
+  test(kind + ' waits only for transient pressure, releases on abort and never weakens reservations', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
+    const limits = defaultProcessResourceLimits(8 * 1024 ** 3);
+    const needed = kind === 'io' ? limits.ioStartupMemoryBytes : limits.startupMemoryBytes;
+    let free = 1, checks = 0;
+    const governor = new ProcessResourceGovernor({ limits, availableMemory: () => { checks++; return free; } });
+    const controller = new AbortController();
+    const aborted = assert.rejects(governor.acquireQueued(kind, controller.signal), { name: 'AbortError' });
+    const first = governor.acquireQueued(kind);
+    let secondGranted = false;
+    const second = governor.acquireQueued(kind).then(lease => { secondGranted = true; return lease; });
+    assert.equal(checks, 1, 'one resource check for the entire queue');
+    controller.abort(); await aborted;
+    t.mock.timers.tick(250);
+    free = limits.memoryReserveBytes + needed;
+    t.mock.timers.tick(250);
+    const lease = await first;
+    await Promise.resolve();
+    assert.equal(secondGranted, false);
+    lease.release();
+    (await second).release();
+    const settled = checks;
+    t.mock.timers.tick(10000);
+    assert.equal(checks, settled, 'no checks or late admissions after settlement');
+  });
+
+  test(kind + ' stops at the admission deadline and retains the last pressure diagnostics', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
+    let free = 1, checks = 0;
+    const governor = new ProcessResourceGovernor({ availableMemory: () => { checks++; return free; } });
+    const pending = governor.acquireQueued(kind);
+    t.mock.timers.tick(4999);
+    free = 1024;
+    t.mock.timers.tick(1);
+    await assert.rejects(pending, error => error.code === 'resource_memory_pressure' &&
+      error.details.availableMemoryBytes === free && error.details.lifetime === kind &&
+      error.details.admissionWaitMs === 5000 && error.details.retryAfter === 'memory_recovery');
+    await assert.rejects(governor.acquireQueued(kind), error => error.details.admissionWaitMs === 0,
+      'consecutive pressure does not restart the waiting budget');
+    const settled = checks;
+    free = 8 * 1024 ** 3;
+    t.mock.timers.tick(10000);
+    assert.equal(checks, settled);
+    (await governor.acquireQueued(kind)).release();
+    free = 1;
+    const afterRecovery = governor.acquireQueued(kind);
+    free = 8 * 1024 ** 3;
+    t.mock.timers.tick(250);
+    (await afterRecovery).release();
+  });
+}
+
+test('a continuous pressure episode shares the waiting deadline, separate classes and idle bursts get their own budget', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
+  const governor = new ProcessResourceGovernor({ availableMemory: () => 1 });
+  const wait = (kind, ms) => assert.rejects(governor.acquireQueued(kind), e =>
+    e.code === 'resource_memory_pressure' && e.details.admissionWaitMs === ms);
+  const first = wait('task', 5000);
+  t.mock.timers.tick(4000);
+  const next = wait('task', 1000), io = wait('io', 5000);
+  t.mock.timers.tick(1000);
+  await Promise.all([first, next]);
+  t.mock.timers.tick(4000);
+  await io;
+  await wait('task', 0);
+  t.mock.timers.tick(31000);
+  const later = wait('task', 5000);
+  t.mock.timers.tick(5000);
+  await later;
+});
+
+test('memory waits do not retry capacity, services or unrelated failures', async () => {
+  const limits = { ...defaultProcessResourceLimits(), maxConcurrentTasks: 1 };
+  let free = 8 * 1024 ** 3;
+  const governor = new ProcessResourceGovernor({ limits, availableMemory: () => free });
+  const task = governor.acquire();
+  await assert.rejects(governor.acquireQueued('task'), { code: 'resource_capacity_busy' });
+  task.release(); free = 1;
+  assert.throws(() => governor.acquireQueued('service'), { code: 'resource_memory_pressure' });
+  const failed = new ProcessResourceGovernor({ availableMemory: () => { throw Error('measurement failure'); } });
+  await assert.rejects(failed.acquireQueued('task'), /measurement failure/);
+});
+
 test('I/O admission is FIFO, independently bounded, cancellable and shares memory limits', async () => {
   const MiB = 1024 ** 2;
   let available = 8 * 1024 ** 3;

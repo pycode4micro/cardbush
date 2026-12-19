@@ -159,6 +159,7 @@ for (const firstTurn of [true, false]) test(`Shadow freezes a running ${firstTur
   const conversation = await f.shadow.createRuntimeShadowConversation({ sessionId: 'source', sourceTurnId: active.turnId,
     clientConversationId: randomUUID(), mode: 'readonly' });
   assert.equal(conversation.sourceTurnId, active.turnId);
+  assert.equal(conversation.sourceActiveTurnId, active.turnId);
   assert.ok(conversation.sourceMessages.some(message => message.content === 'Current task'));
   assert.equal(JSON.stringify(conversation.sourceMessages.flatMap(message => message.toolExecutions ?? []).map(tool => tool.id)), '["read"]', 'tool cards include frozen receipts only');
   const before = await f.send(conversation);
@@ -181,6 +182,7 @@ test('selecting a historical Turn excludes a newer live Turn', async () => {
   f.sessions.get('source').activeTurn = { turnId: 'newer-turn', messages: [], supersededMessageIds: [] };
   const conversation = await f.shadow.createRuntimeShadowConversation({ sessionId: 'source', sourceTurnId: 'source-turn', clientConversationId: randomUUID(), mode: 'readonly' });
   assert.equal(conversation.sourceTurnId, 'source-turn');
+  assert.equal(conversation.sourceActiveTurnId, undefined);
   assert.equal(conversation.raw.sourceActiveTurn, undefined);
   assert.equal((await f.send(conversation)).prefixMessages.at(-1).content, 'Original result');
   await f.shadow.closeRuntimeShadowConversation(conversation.id);

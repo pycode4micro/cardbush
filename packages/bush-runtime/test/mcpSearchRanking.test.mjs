@@ -71,6 +71,29 @@ test('cursor pages preserve all results without duplication, allow page-size cha
     (await search({ query: '*', limit: 10 })).matches.map(item => item.name));
 });
 
+for (const name of ['search_plugins', 'mcp_search']) test(name + ': echoed filters do not change the page or bypass cursor binding', async () => {
+  const { registry, request, add } = fixture();
+  add('browser_use', 'test_a', 'Probe A');
+  add('browser_use', 'test_b', 'Probe B');
+  const tool = registry.resolve(name);
+  const search = args => tool.execute({ input: tool.decodeInput(args), turn: { request, contextMessages: [] } });
+  const filters = { query: '*', server: 'browser_use', ...(name === 'search_plugins' && { mode: 'mcp' }) };
+  const cursor = (await search({ ...filters, limit: 1 })).next_cursor;
+  assert.ok(cursor);
+  const second = await search({ cursor, limit: 2 });
+  for (const echo of [filters, { server: filters.server }, { query: '*' }, ...(name === 'search_plugins' ? [{ mode: 'mcp' }] : [])])
+    assert.deepEqual(await search({ cursor, ...echo, limit: 2 }), second);
+  for (const conflict of [{ query: 'a' }, { server: 'elsewhere' }, { mode: 'all' }])
+    assert.throws(() => search({ cursor, ...conflict }), /cursor|Unknown MCP search fields/);
+  const open = await search({ query: '*', limit: 1 });
+  assert.throws(() => search({ cursor: open.next_cursor, server: 'browser_use' }), /cursor/);
+  request.sessionId = 'different';
+  await assert.rejects(search({ cursor, ...filters }), /conversation/);
+  request.sessionId = 'search-session';
+  add('browser_use', 'test_c', 'Probe C');
+  await assert.rejects(search({ cursor, ...filters }), /changed/);
+});
+
 test('changing a search cannot silently reuse an old page offset or cursor', async () => {
   const { search } = fixture();
   const first = await search({ query: '*', limit: 1 });
