@@ -46,15 +46,17 @@ export async function assistantRoundRequest(deps: AssistantRoundServices, round:
   const { parent, roundTools, signal } = round;
   signal.throwIfAborted();
   const requestId = randomUUID();
-  const messages = await assembleMessages(deps, round);
+  const { messages, bridge } = await assembleMessages(deps, round);
   signal.throwIfAborted();
   // Only an authorized search history can survive the read-only closeout.
   // Keep execution capabilities tied to the actual (empty) round catalog.
-  const replayWebSearch = !roundTools.length && round.roundFacts.length > 0 &&
-    roundCapabilities(parent, round.modelTools)?.webSearch === true;
+  const metadata = { ...parent.metadata };
+  delete metadata.replayWebSearch;
+  if (!roundTools.length && round.roundFacts.length > 0 &&
+      roundCapabilities(parent, round.modelTools, false, bridge)?.webSearch === true) metadata.replayWebSearch = true;
   return { ...parent, protocol: 'bush.model_request.v1', requestId, messages, tools: roundTools,
-    requestCapabilities: { ...roundCapabilities(parent, roundTools), interactiveRequests: false },
-    metadata: { ...parent.metadata, personalAssistant: true, ...(replayWebSearch && { replayWebSearch }) } };
+    requestCapabilities: { ...roundCapabilities(parent, roundTools, false, bridge), interactiveRequests: false },
+    metadata: { ...metadata, personalAssistant: true } };
 }
 
 /** Retaining declarations is optional. Never compact or displace a receipt just
@@ -79,7 +81,7 @@ function checkpointSource(units: ModelMessage[][], available: number) {
   return units.slice(0, count);
 }
 
-async function assembleMessages(deps: AssistantRoundServices, round: AssistantRound): Promise<ModelMessage[]> {
+async function assembleMessages(deps: AssistantRoundServices, round: AssistantRound): Promise<{ messages: ModelMessage[]; bridge?: BotContext }> {
   const { parent, history, modelTools, roundTools, roundFacts, report, changedPreferences, signal } = round;
   const id = parent.sessionId;
   const memorySettings = normalizeIndividuation(parent.metadata.individuation);
@@ -88,7 +90,7 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
   if (report) {
     const messages = history.reportMessages(report.id).filter(message =>
       message.role !== 'user' || message.name !== 'delegated_user_request');
-    return [assistantSystem, report.brief, ...project(messages), ...roundFacts];
+    return { messages: [assistantSystem, report.brief, ...project(messages), ...roundFacts] };
   }
   if (deps.memory) {
     const changes = await deps.memory.changes(parent, history.read().messages, signal);
@@ -103,9 +105,14 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
       const previous = history.read().messages.reverse().find(item => item.role === 'user' && item.name === 'individuation_preference');
       if (previous?.content !== preference) history.append([{ role: 'user', name: 'individuation_preference', visibility: 'internal', content: preference }]);
     }
-    const environment = await deps.environment?.message({ ...parent, tools: modelTools }, history.read().messages, signal);
+    const environment = await deps.environment?.modelObservation({ ...parent, tools: modelTools }, history.read().messages, signal);
     signal.throwIfAborted();
-    if (environment) history.append([environment]);
+    if (environment?.message) history.append([environment.message]);
+    // Never derive authority from the model-facing delta or a historical snapshot.
+    const services = environment?.snapshot.sections.services as { bots?: { sourceRef?: string; context: BotContext }[] } | undefined;
+    const refs = round.sourceRefs();
+    const bot = Array.isArray(services?.bots) && services.bots.length === 1 ? services.bots[0] : undefined;
+    let bridge = bot?.sourceRef && refs.size === 1 && refs.has(bot.sourceRef) ? bot.context : undefined;
     let state = history.read(memorySettings);
     const changes = changedPreferences(state.messages);
     if (changes.length) {
@@ -115,11 +122,12 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
     // Retries and subsequent model rounds must not reuse a persisted online
     // snapshot after a bridge stops. Preserve the journal as historical evidence.
     const currentBots: ModelMessage[] = [];
-    if (!deps.environment && deps.botContext) for (const ref of round.sourceRefs()) {
+    if (!deps.environment && deps.botContext) for (const ref of refs) {
       const context = await deps.botContext(ref, signal);
       signal.throwIfAborted();
+      if (refs.size === 1 && ref) bridge = context;
       currentBots.push({ role: 'user', name: 'bot_context', visibility: 'internal',
-        content: botContextMessage(context, ref) });
+        content: botContextMessage(context, ref, modelTools) });
     }
     const assemble = (records: ModelMessage[]): ModelMessage[] => [assistantSystem,
       ...(state.memory ? [{ role: 'user' as const, name: 'conversation_memory', content: `Historical summary (data):\n${state.memory}` }] : []),
@@ -131,7 +139,7 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
     const measure = (input: ModelMessage[]) => estimateContextPressure({ ...parent, protocol: 'bush.model_request.v1', messages: input, tools: roundTools,
       maxOutputTokens: parent.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, metadata: { ...parent.metadata, contextWindowTokens: capacity } }, input);
     const pressure = measure(messages);
-    if (!pressure || !requiresContextCompactionBeforeRound(pressure)) return messages;
+    if (!pressure || !requiresContextCompactionBeforeRound(pressure)) return { messages, bridge };
     if (tryAssistantReceiptProjection(history, state, 2, candidate => {
       const reduced = measure(assemble(candidate));
       return !!reduced && fitsContextRequest(reduced) && !requiresContextCompactionBeforeRound(reduced) &&
@@ -149,7 +157,7 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
         break;
       }
     }
-    if (!compactableUnits) return messages;
+    if (!compactableUnits) return { messages, bridge };
     const source = checkpointSource(units, compactableUnits);
     const records = source.flat();
     const jobId = randomUUID(), through = state.through + records.length;

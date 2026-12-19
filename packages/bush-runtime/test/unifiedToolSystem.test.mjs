@@ -389,7 +389,8 @@ test('patch preflight is all-or-none and a successful add/update/move/delete ret
   for (const path of ['a.md', 'delete.md']) await f.run('read_file', { path });
   const invalid = await f.run('apply_patch', { patch: '*** Begin Patch\n*** Add File: untouched.md\n+new\n*** Update File: a.md\n@@\n-missing\n+new\n*** End Patch' });
   assert.equal(invalid.kind, 'failed'); assert.equal(existsSync(join(f.root, 'untouched.md')), false); assert.match(readFileSync(join(f.root, 'a.md'), 'utf8'), /old/);
-  assert.deepEqual(invalid.execution, { dispatch: 'started', effects: 'none', result: 'known', recovery: 'correct_input' });
+  assert.deepEqual(invalid.execution, { dispatch: 'started', effects: 'none', result: 'known', recovery: 'correct_input',
+    action: { kind: 'patch', files: [{ kind: 'add', file: 'untouched.md' }, { kind: 'update', file: 'a.md' }] } });
   assert.deepEqual(invalid.error.details.execution, invalid.execution);
   assert.deepEqual(f.store.listByTool('s', 'apply_patch')[0].execution, invalid.execution, 'journal preserves the same facts');
   const applied = await f.run('apply_patch', { patch: '*** Begin Patch\n*** Update File: a.md\n*** Move to: nested/moved.md\n@@\n 中文\n-old\n+新\n*** Delete File: delete.md\n*** Add File: add.md\n+added\n*** End Patch' });
@@ -407,8 +408,10 @@ test('patch rejects stale revisions, duplicate aliases and ambiguous hunks witho
   assert.equal(duplicate.kind, 'failed'); assert.equal(readFileSync(path, 'utf8'), 'one\none\n');
   writeFileSync(path, 'changed'); const stale = await f.run('apply_patch', { patch: '*** Begin Patch\n*** Delete File: a.md\n*** End Patch' });
   assert.equal(stale.kind, 'failed'); assert.equal(readFileSync(path, 'utf8'), 'changed');
-  for (const result of [ambiguous, duplicate, stale]) assert.deepEqual(result.execution,
-    { dispatch: 'started', effects: 'none', result: 'known', recovery: 'correct_input' });
+  for (const [result, kinds] of [[ambiguous, ['update']], [duplicate, ['delete', 'delete']], [stale, ['delete']]]) {
+    assert.deepEqual(result.execution, { dispatch: 'started', effects: 'none', result: 'known', recovery: 'correct_input',
+      action: { kind: 'patch', files: kinds.map(kind => ({ kind, file: 'a.md' })) } });
+  }
 });
 
 test('an I/O failure after the first patch write restores prior bytes and retains no phantom changes', async t => {
@@ -425,7 +428,8 @@ test('an I/O failure after the first patch write restores prior bytes and retain
     const result = await f.run('apply_patch', { patch: '*** Begin Patch\n*** Update File: a.md\n@@\n-before\n+after\n*** Add File: b.md\n+new\n*** End Patch' });
     assert.ok(sawFirstWrite); assert.equal(result.kind, 'failed'); assert.match(result.error.message, /rolled back/);
     assert.equal(readFileSync(path, 'utf8'), 'before\n'); assert.equal(existsSync(join(f.root, 'b.md')), false); assert.equal(result.workspaceChanges.length, 0);
-    assert.deepEqual(result.execution, { dispatch: 'started', effects: 'possible', result: 'unknown', recovery: 'inspect_existing' });
+    assert.deepEqual(result.execution, { dispatch: 'started', effects: 'possible', result: 'unknown', recovery: 'inspect_existing',
+      action: { kind: 'patch', files: [{ kind: 'update', file: 'a.md' }, { kind: 'add', file: 'b.md' }] } });
   } finally { mocked.mock.restore(); }
 });
 
@@ -445,7 +449,8 @@ test('a patch that cannot restore a write keeps recorded effects and requires in
     assert.equal(readFileSync(path, 'utf8'), 'changed externally\n');
     assert.equal(result.workspaceChanges.length, 1);
     assert.deepEqual(result.error.details.remaining_paths, [path]);
-    assert.deepEqual(result.execution, { dispatch: 'started', effects: 'recorded', result: 'unknown', recovery: 'inspect_existing' });
+    assert.deepEqual(result.execution, { dispatch: 'started', effects: 'recorded', result: 'unknown', recovery: 'inspect_existing',
+      action: { kind: 'patch', files: [{ kind: 'update', file: 'a.md' }, { kind: 'add', file: 'b.md' }] } });
   } finally { mocked.mock.restore(); }
 });
 

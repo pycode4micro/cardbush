@@ -328,12 +328,13 @@ export class TeamWorkflowManager {
     return run;
   }
   async taskHandles(parentSessionId: string): Promise<RuntimeTaskHandle[]> {
-    return (await this.listRuns(parentSessionId)).map(run => ({ task_id: run.id, kind: 'team', status: run.status,
+    return (await this.listRuns(parentSessionId)).map<RuntimeTaskHandle>(run => ({ task_id: run.id, kind: 'team', status: run.status,
       revision: run.updatedAt + ':' + run.status, summary: run.teamId,
-      readResult: async (nodeIds?: string[]) => {
+      readResult: async (nodeIds, action) => {
         const current = await this.readRun(run.id, parentSessionId);
         if (nodeIds?.some(id => !current.nodes.some(node => node.id === id))) throw new Error('Unknown Team node ID. Use tasks inspect to read this run first.');
-        const result = this.result(current, nodeIds ?? teamResultNodeIds(current));
+        const detail = action === 'inspect' && !nodeIds ? 'summary' : 'full';
+        const result = this.result(current, nodeIds ?? teamResultNodeIds(current), detail);
         const reference = teamResultReference(parentSessionId, result);
         return { result, status: current.status, revision: current.updatedAt + ':' + current.status,
           reserveResult: reference ? () => this.options.resultDelivery?.reserveReference(reference) : undefined };

@@ -163,7 +163,7 @@ test('Assistant applies input arriving before initial context admission exactly 
 test('Assistant discards a context snapshot prepared before new guidance', async t => {
   const prepared = Promise.withResolvers(); let entered = false;
   const f = fixture(t, async function* (request) { yield* reply(request, 'Current context'); }, {
-    environment: { message: async () => { entered = true; await prepared.promise; return undefined; } },
+    environment: { modelObservation: async () => { entered = true; await prepared.promise; return undefined; } },
   });
   t.after(() => prepared.resolve());
   f.send('first', 'First input'); await until(() => entered);
@@ -328,8 +328,8 @@ test('Assistant never merges local guidance into an external-recipient reply', a
 for (const action of ['stop', 'reset']) test(`late environment preparation after ${action} cannot write into the next turn`, async t => {
   const old = Promise.withResolvers(); let environmentCalls = 0;
   const f = fixture(t, async function* (request) { yield* reply(request, 'Fresh answer'); }, {
-    environment: { message: async () => {
-      if (++environmentCalls === 1) { await old.promise; return { role: 'user', name: 'runtime_environment', content: 'STALE_ENVIRONMENT' }; }
+    environment: { modelObservation: async () => {
+      if (++environmentCalls === 1) { await old.promise; return { snapshot: { sections: {} }, message: { role: 'user', name: 'runtime_environment', content: 'STALE_ENVIRONMENT' } }; }
     } },
   });
   t.after(() => old.resolve());

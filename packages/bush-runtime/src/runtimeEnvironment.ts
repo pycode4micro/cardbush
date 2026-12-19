@@ -108,9 +108,17 @@ export class RuntimeEnvironment {
   }
   async message(request: EnvironmentRequest, history: ModelMessage[], signal?: AbortSignal, entryPoints?: readonly string[],
     builtinUsage?: Readonly<Record<string, string>>): Promise<ModelMessage | undefined> {
+    return (await this.modelObservation(request, history, signal, entryPoints, builtinUsage)).message;
+  }
+  /** The current host observation is available even when its model delta is empty. */
+  async modelObservation(request: EnvironmentRequest, history: ModelMessage[], signal?: AbortSignal, entryPoints?: readonly string[],
+    builtinUsage?: Readonly<Record<string, string>>) {
     const snapshot = await this.snapshot(request, signal, true);
     if (entryPoints?.length) snapshot.sections.mcpEntryPoints = { names: entryPoints, guidance: renderPromptTemplate('mcp-entry-points') };
     if (builtinUsage) snapshot.sections.builtinEntryPoints = { tools: builtinUsage, guidance: renderPromptTemplate('builtin-entry-points') };
+    return { snapshot, message: this.projectMessage(request, history, snapshot) };
+  }
+  private projectMessage(request: EnvironmentRequest, history: ModelMessage[], snapshot: RuntimeEnvironmentSnapshot): ModelMessage | undefined {
     const previous: Record<string, unknown> = Object.create(null);
     const observation = renderPromptTemplate('runtime-environment-observation');
     const sessionFacts: ProcessFact[] = [];

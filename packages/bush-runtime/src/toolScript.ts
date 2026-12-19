@@ -59,7 +59,7 @@ export async function executeToolScript(code: string, context: ToolHandlerContex
     if (++calls > TOOL_SCRIPT_CALL_LIMIT) throw new Error(`Tool script limit: ${TOOL_SCRIPT_CALL_LIMIT} calls total.`);
     if (text.length > 2 * 1024 * 1024) throw new Error('Tool arguments exceed 2 MiB.');
     const registration = registry.resolve(name);
-    if (!registration) throw unknownToolReferenceError(name, 'native');
+    if (!registration) throw unknownToolReferenceError(name, context.turn?.request);
     if (registration.nestedCallable === false) throw new Error('Tool is unavailable for nested execution. Call it directly.');
     const input = JSON.parse(text), promise = vm.newPromise(); deferred.add(promise);
     const target = scheduledToolName(name, input, context.turn);

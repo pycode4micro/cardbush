@@ -833,7 +833,13 @@ for (const [foregroundRead, followUp] of [[false, false], [true, false], [true, 
         input: reader.decodeInput({ action: 'inspect', task_ids: [run.run_id] }) })).tasks[0]?.status === 'completed');
       yield* response(request, { calls: [{ id: 'read-team-result', name: 'tasks', args: { action: 'inspect', task_ids: [run.run_id] } }] }); return;
     }
-    assert.equal(result.nodes[0].output, 'Inventory verified for order 42.');
+    assert.equal(result.nodes[0].delivery.submission.summary, 'Inventory verified for order 42.');
+    if (foregroundRead) {
+      assert.equal(result.detail, 'summary');
+      assert.equal(result.nodes[0].output, undefined);
+    } else {
+      assert.equal(result.nodes[0].output, 'Inventory verified for order 42.');
+    }
     assert.equal(request.messages.filter(message => message.content.includes('Inventory verified for order 42.')).length, 1);
     yield* response(request, { text: '团队已确认库存。' });
   } } });

@@ -68,10 +68,12 @@ export function synchronizeBuiltinSchemas(registry: ToolRegistry, request: Model
           : disclosedDefinition(registry, definition, receipt.toolAction);
         if (receipt.revision !== expected.revision) continue;
         const received = JSON.stringify(parsed.data);
-        // Both representations must be generated from the live scoped definition.
+        const previous = registry.resolve(native.name)?.disclosureActions?.previousReceipt;
+        // All representations must be generated from the live scoped definition.
         // Never resolve a reference supplied by the model or a plugin.
         if (received === JSON.stringify(expected.definition) ||
-            received === JSON.stringify(receiptDefinition(registry, expected.definition)))
+            received === JSON.stringify(receiptDefinition(registry, expected.definition)) ||
+            (previous && received === JSON.stringify(previous(expected.definition))))
           loaded[schemaKey(definition.name, receipt.toolAction)] = receipt.revision;
       } catch { /* A removed action no longer satisfies the prerequisite. */ }
     }
@@ -122,7 +124,7 @@ export function nativeToolInvocation(registry: ToolRegistry, name: string, reque
 
 function callableDefinition(registry: ToolRegistry, request: ModelRequest | undefined, name: string, discovery = false) {
   const registration = registry.resolve(name);
-  if (!registration) throw unknownToolReferenceError(name, 'native');
+  if (!registration) throw unknownToolReferenceError(name, request);
   if (!request || !request.tools.some(tool => tool.name === name) || registration.mcpHook?.modelVisible === false ||
     !available(registry, request, name) || registration.sessionScope && registration.sessionScope !== request.sessionId) {
     throw Object.assign(new Error('This tool is not available to this turn. Loading a schema grants no access.'), { code: 'tool_not_exposed' });

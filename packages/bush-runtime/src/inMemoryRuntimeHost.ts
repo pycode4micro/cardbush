@@ -62,7 +62,7 @@ import { registerDesignTool } from './designTool.js';
 import { AssetLibrary } from './assetLibrary.js';
 import { registerAssetTools } from './assetTools.js';
 import { BridgePluginTools, type BotMessagingBridge } from './botMessaging.js';
-import { PERSONAL_ASSISTANT_SESSION, botContextMessage, unavailableBotContext } from '@cardbush/bush-protocol';
+import { PERSONAL_ASSISTANT_SESSION, botContextForTools, botContextMessage, unavailableBotContext } from '@cardbush/bush-protocol';
 import { LIST_RUNTIME_SESSION_SUMMARIES_COMMAND, GET_RUNTIME_SESSION_HISTORY_COMMAND, sessionHistoryRequestSchema, finalReplySessionSnapshot } from '@cardbush/bush-protocol';
 import {
   ANSWER_RUNTIME_PERMISSION_COMMAND,
@@ -1046,7 +1046,7 @@ export class InMemoryRuntimeHost {
       const sourceRef = typeof request.metadata.botSourceRef === 'string' ? request.metadata.botSourceRef : undefined;
       const localOnly = request.metadata.botDeliveryLocalOnly === true;
       const bots = localOnly ? [] : await Promise.all((refs.length ? refs : [sourceRef]).map(async ref => ({
-        ...(ref ? { sourceRef: ref } : {}), context: await this.#observeBotContext(request.sessionId, ref, signal),
+        ...(ref ? { sourceRef: ref } : {}), context: botContextForTools(await this.#observeBotContext(request.sessionId, ref, signal), request.tools),
       })));
       const registeredMcpServers = [...new Set(this.#toolRegistry.definitions().flatMap(tool => {
         const registration = this.#toolRegistry.resolve(tool.name);
@@ -2242,7 +2242,7 @@ export class InMemoryRuntimeHost {
       authoredInput.metadata = { ...authoredInput.metadata, botContext: state };
       if (!candidate.metadata.environmentContext) candidate.inputMessages.splice(candidate.inputMessages.indexOf(authoredInput), 0, {
         messageId: `${authoredInput.messageId}:bot-context`, createdAt: authoredInput.createdAt,
-        message: { role: 'user', name: 'bot_context', visibility: 'internal', content: botContextMessage(state, sourceRef) },
+        message: { role: 'user', name: 'bot_context', visibility: 'internal', content: botContextMessage(state, sourceRef, candidate.tools) },
       });
     }
     if (authoredInput && this.#automation && !candidate.metadata.automationRunId && candidate.metadata.agentRole !== 'child') {

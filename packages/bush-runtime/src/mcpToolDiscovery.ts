@@ -210,11 +210,11 @@ export function mcpSchemaRequiredError(name: string) {
 /** Shared preflight only; execution still re-enters the normal coordinator for every call. */
 export function mcpInvocationTarget(registry: ToolRegistry, turn: ToolHandlerContext['turn'], reference: string, readOnly = false) {
   const name = resolveToolReferenceName(reference, turn), registration = registry.resolve(name);
-  if (!registration) throw unknownToolReferenceError(reference, 'mcp');
+  if (!registration) throw unknownToolReferenceError(reference, turn?.request);
   if (!turn || !turn.request.tools.some(tool => tool.name === name) || registration.mcpHook?.modelVisible === false ||
     registration.modelAvailable?.(turn.request) === false ||
     registration.sessionScope && registration.sessionScope !== turn.request.sessionId) {
-    throw withToolFailureFacts(Object.assign(new Error('This MCP tool is not available to this turn. Use search_plugins to check the current catalog; loading a schema cannot restore an unavailable tool.'), { code: 'tool_not_exposed' }), { effects: 'none', result: 'known' });
+    throw withToolFailureFacts(Object.assign(new Error('This MCP tool is not available to this turn. Loading a schema grants no access.'), { code: 'tool_not_exposed' }), { effects: 'none', result: 'known' });
   }
   if (!presetAllows(turn.request, registration)) {
     const agent = presetToolRoute(turn.request, registration);

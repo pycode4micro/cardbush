@@ -256,7 +256,7 @@ test('interrupted and failed hosted activities terminate once without a local ca
   }
 });
 
-async function assistantFixture(t, respond) {
+async function assistantFixture(t, respond, botMessaging) {
   const sessionId = PERSONAL_ASSISTANT_SESSION;
   const root = await mkdtemp(join(tmpdir(), 'web-assistant-'));
   const f = fixture(respond);
@@ -266,7 +266,7 @@ async function assistantFixture(t, respond) {
     const sessions = new SessionStore();
     tools = new ToolRegistry();
     sessions.ensureSession(sessionId);
-    host = new InMemoryRuntimeHost({ dataRoot: root, sessionStore: sessions, toolRegistry: tools, provider: f.provider });
+    host = new InMemoryRuntimeHost({ dataRoot: root, sessionStore: sessions, toolRegistry: tools, provider: f.provider, botMessaging });
   };
   await restart();
   t.after(async () => {
@@ -274,9 +274,10 @@ async function assistantFixture(t, respond) {
     await rm(root, { recursive: true, force: true });
   });
   const command = payload => host.sendCommand({ kind: 'runtime.assistant_conversation', payload: { sessionId, ...payload } });
-  const send = async id => {
-    await command({ action: 'turn', parent: { ...turn(sessionId), turnId: id, tools: tools.definitions() },
-      entry: { id, role: 'user', source: 'text', content: id, visibility: 'conversation', createdAt: new Date().toISOString() },
+  const send = async (id, botSourceRef) => {
+    await command({ action: 'turn', parent: { ...turn(sessionId, { botSourceRef }), turnId: id, tools: tools.definitions() },
+      entry: { id, role: 'user', source: 'text', content: id, visibility: 'conversation', createdAt: new Date().toISOString(),
+        ...(botSourceRef && { botSourceRef, originTurnId: id, botRecipientKey: 'a'.repeat(64) }) },
       profile: assistantProfileSchema.parse({}) });
     let snapshot = await command({ action: 'read' });
     for (let i = 0; i < 400 && snapshot.busy; i++) {
@@ -296,6 +297,61 @@ test('Assistant management catalog enables native search, links displayed result
   assert.deepEqual(f.calls.map(hosted), [true, true]);
   assert.ok(f.calls[1].input.some(item => item.type === 'web_search_call'));
   assert.ok(!JSON.stringify(f.calls[1].input).includes('[example.org]'));
+});
+
+const bridgeContext = sourceRef => ({
+  discovery: 'search_plugins', available: true, targets: [],
+  source: { sourceRef, connectionId: 'bound', available: true, botName: 'Fixture' },
+  connections: [{ connectionId: 'bound', status: 'connected' }],
+});
+
+test('a connected Assistant bridge gets hosted search without inheriting local discovery, even across identical observations', async t => {
+  let online = true;
+  const f = await assistantFixture(t, (_, n) => {
+    if (n === 1) return [finish({ type: 'function_call', id: 'fc', call_id: 'call', name: 'get_tool_schema',
+      arguments: JSON.stringify({ names: ['web_search', 'browser_use'], _display_title: 'Inspect available tools' }), status: 'completed' })];
+    return n === 2 ? [finish(web(), message())] : reply;
+  }, { catalog: async () => [], context: async (_, ref) => online ? bridgeContext(ref) : { available: false, targets: [] } });
+  assert.equal(await f.send('webhook-first', 'webhook:first'), '内容 [example.org](<https://example.org/docs>)');
+  online = false;
+  await f.restart();
+  await f.send('webhook-next', 'webhook:next');
+  assert.deepEqual(f.calls.map(hosted), [true, true, false]);
+  const lookup = f.calls[1].input.find(item => item.type === 'function_call_output' && item.call_id === 'call');
+  assert.match(lookup.output, /provider-hosted/);
+  assert.doesNotMatch(lookup.output, /search_plugins/);
+  for (const body of f.calls) {
+    assert.equal(body.tools.some(tool => tool.name === 'search_plugins'), false);
+    for (const item of body.input) if (typeof item.content === 'string') assert.doesNotMatch(item.content, /"discovery":"search_plugins"/);
+  }
+  assert.ok(!f.calls[2].input.some(item => item.type === 'web_search_call'));
+});
+
+test('hosted bridge search requires a single live authored source, never a cached or inherited capability', () => {
+  const botSourceRef = 'webhook:receipt', context = bridgeContext(botSourceRef);
+  const base = request({ sessionId: PERSONAL_ASSISTANT_SESSION, metadata: {
+    botSourceRef, botSourceRefs: [botSourceRef], assistantUserRequest: true, userQuestionDelivery: 'final_reply',
+  } });
+  const tools = base.tools.filter(tool => tool.name !== 'search_plugins');
+  const canSearch = (patch, observed = context, projected = tools) =>
+    roundCapabilities({ ...base, tools, metadata: { ...base.metadata, ...patch } }, projected, false, observed).webSearch === true;
+  assert.ok(canSearch({}));
+  for (const patch of [{ agentRole: 'child', inheritedPluginDiscovery: true }, { botSourceRef: 'webhook:other' },
+    { botSourceRefs: [botSourceRef, 'webhook:other'] }, { botSourceRefs: [] }, { assistantUserRequest: false },
+    { assistantReportId: 'report' }, { assistantOutputMode: 'voice' }, { toolExecutionPolicy: 'web_restricted' },
+    { mcpCatalogUpdates: 'restricted' }, { mcpPluginDiscovery: false }, { disabledTools: ['WebSearch'] },
+    { pluginCommandDisallowedTools: ['WebFetch'] }, { remoteDelegation: true }, { automationRunId: 'job' }])
+    assert.equal(canSearch(patch), false, JSON.stringify(patch));
+  for (const live of [{}, { ...context, available: false }, { ...context, source: { ...context.source, available: false } },
+    { ...context, connections: [{ connectionId: 'other', status: 'connected' }] },
+    { ...context, source: { sourceRef: botSourceRef, available: true }, connections: [{ status: 'connected' }] },
+    { ...context, connections: [...context.connections, { connectionId: 'bound', status: 'offline' }] },
+    { ...context, connections: {} },
+    { ...context, connections: [{ connectionId: 'bound', status: 'disabled' }] }]) assert.equal(canSearch({}, live), false);
+  assert.ok(canSearch({}, { ...context, connections: [...context.connections, { connectionId: 'another', status: 'offline' }] }));
+  assert.equal(canSearch({}, context, []), false);
+  assert.equal(roundCapabilities(base, tools, true, context).webSearch, undefined);
+  assert.equal(roundCapabilities({ ...base, requestCapabilities: { webSearch: false } }, tools, false, context).webSearch, false);
 });
 
 test('Assistant extends the exact hosted-search input through read-only closeout, restart and the next turn', async t => {

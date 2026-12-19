@@ -104,7 +104,21 @@ export class AssistantManagement {
           scope.canRecall && (registration.deferredSchema || registration.projectModelDefinition?.(registration.definition, scope) === null))
         ? [registration.definition] : [];
     });
-    return { ...request, tools, metadata: { ...request.metadata }, requestCapabilities: parent.requestCapabilities };
+    return { ...request, tools, metadata: { ...request.metadata } };
+  }
+  /** The child catalog is evaluated against the full parent turn. Annotate only
+   * its visible page with the Assistant's narrower direct and recallable scope. */
+  projectSubagentOptions(value: unknown, parent: RuntimeSessionTurnRequest, request: ModelRequest, nativeTools: ToolDefinition[]) {
+    if (!value || typeof value !== 'object') return value;
+    const page = value as Record<string, unknown>;
+    if (!Array.isArray(page.tools) && !('skill_discovery' in page)) return value;
+    const direct = new Set(request.tools.map(tool => tool.name));
+    for (const tool of this.disclosureRequest(parent, request, nativeTools).tools) direct.add(tool.name);
+    const projected = { ...page };
+    if (!direct.has('search_plugins')) delete projected.skill_discovery;
+    if (Array.isArray(page.tools)) projected.tools = page.tools.map(row =>
+      typeof row?.name === 'string' ? { ...row, assistant_available: direct.has(row.name) } : row);
+    return projected;
   }
   /** Resolve only the envelope with the ordinary decoder/revision gate. The
    * selected tool still runs through its existing dispatcher and coordinator. */

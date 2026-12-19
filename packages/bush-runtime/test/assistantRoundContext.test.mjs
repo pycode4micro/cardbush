@@ -3,10 +3,11 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runtimeSessionTurnRequestSchema } from '@cardbush/bush-protocol';
+import { PERSONAL_ASSISTANT_SESSION, runtimeSessionTurnRequestSchema } from '@cardbush/bush-protocol';
 import { AssistantModelHistory } from '../dist/assistantModelHistory.js';
 import { deferredAssistantImages } from '../dist/assistantImageInputs.js';
 import { assistantRoundRequest } from '../dist/assistantRoundContext.js';
+import { RuntimeEnvironment } from '../dist/runtimeEnvironment.js';
 
 const internal = (name, content) => ({ role: 'user', name, content, visibility: 'internal' });
 async function fixture(t) {
@@ -67,7 +68,7 @@ test('each report sees its own receipts on retry, preserving the foreground hist
   for (const id of ['A', 'B']) history.append([internal('delegated_user_request', 'persisted brief'),
     internal('background_task_result', 'result ' + id)], [id], [], [id], id);
   const deps = { memory: { changes: () => assert.fail('reports must not read live preferences') },
-    environment: { message: () => assert.fail('reports must not append environment snapshots') } };
+    environment: { modelObservation: () => assert.fail('reports must not append environment snapshots') } };
   const last = internal('closeout', 'fact');
   for (const id of ['B', 'A', 'B']) {
     const brief = internal('delegated_user_request', 'request ' + id);
@@ -112,4 +113,47 @@ test('each retry reads fresh bridge facts without appending transient routing da
   }
   assert.deepEqual(refs, ['one', 'two', 'one', 'two']);
   assert.deepEqual(history.read().messages, before);
+});
+
+test('bridge retries recheck the exact source and live connection even when the visible delta is empty', async t => {
+  const { round, history, reopen } = await fixture(t);
+  const ref = 'webhook:current', other = 'webhook:other';
+  const parent = { ...round.parent, sessionId: PERSONAL_ASSISTANT_SESSION,
+    metadata: { botSourceRef: ref, botSourceRefs: [ref], assistantUserRequest: true, userQuestionDelivery: 'final_reply' } };
+  const online = { sourceRef: ref, context: { available: true, source: { sourceRef: ref, connectionId: 'A', available: true },
+    connections: [{ connectionId: 'A', status: 'connected' }] } };
+  let bots = [online], reads = 0;
+  const environment = new RuntimeEnvironment();
+  t.after(() => environment.close());
+  environment.register('services', () => { reads++; if (!bots) throw Error('offline'); return { bots }; });
+  const run = (refs = [ref], changes = {}) => assistantRoundRequest({ environment }, {
+    ...round, parent, sourceRefs: () => new Set(refs), ...changes,
+  });
+  const first = await run();
+  assert.equal(first.requestCapabilities.webSearch, true);
+  const again = await run();
+  assert.equal(again.requestCapabilities.webSearch, true);
+  assert.deepEqual(again.messages, first.messages);
+  assert.equal(reads, 2, 'one observation per request');
+  for (const refs of [[ref, undefined], [ref, other], [other], []]) {
+    assert.notEqual((await run(refs)).requestCapabilities.webSearch, true);
+  }
+  for (const unavailable of [[online, online], [{ ...online, sourceRef: other }],
+    [{ ...online, context: { ...online.context, connections: [{ connectionId: 'A', status: 'offline' }] } }], undefined]) {
+    bots = unavailable;
+    assert.notEqual((await run()).requestCapabilities.webSearch, true);
+  }
+  bots = [online];
+  const closeout = { roundTools: [], roundFacts: [internal('assistant_round_limit', 'done')] };
+  const closing = await run([ref], closeout);
+  assert.equal(closing.metadata.replayWebSearch, true);
+  assert.notEqual(closing.requestCapabilities.webSearch, true);
+  // A resumed request can carry a previous read-only projection. Only the
+  // current observation can authorize replay, including after journal restart.
+  bots = [];
+  const resumed = await run([ref], { ...closeout, history: reopen(), parent: { ...parent, metadata: closing.metadata } });
+  assert.notEqual(resumed.metadata.replayWebSearch, true);
+  assert.notEqual(resumed.requestCapabilities.webSearch, true);
+  assert.equal(closing.metadata.replayWebSearch, true);
+  assert.ok(history.read().messages.some(message => message.name === 'runtime_environment'));
 });

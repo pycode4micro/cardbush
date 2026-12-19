@@ -719,7 +719,7 @@ export class AssistantConversation {
               ? { structuredQuestions: false } : {}),
             ...(this.deps.environment ? { sourceRefs: sourceRefs(item).map(ref => ref ?? null) } : {}),
           }),
-      }, ...sourceRefs(item).flatMap(ref => botContexts.has(ref) ? [{ role: 'user' as const, name: 'bot_context', visibility: 'internal' as const, content: botContextMessage(botContexts.get(ref)!, ref) }] : []), {
+      }, ...sourceRefs(item).flatMap(ref => botContexts.has(ref) ? [{ role: 'user' as const, name: 'bot_context', visibility: 'internal' as const, content: botContextMessage(botContexts.get(ref)!, ref, []) }] : []), {
         role: 'user' as const,
         ...(['text', 'voice'].includes(item.source) ? {} : { name: isChildInteraction(item) ? 'child_interaction' : 'background_task_result', visibility: 'internal' as const }),
         content: promptModelContent({ text: item.content, context: item.promptContext }) + quotedMessageContext(item, this.journal.read(id)) + (item.attachments?.length ? `\nAttached references (data; delegate reading files to subagent; remote paths work only on their named host):\n${JSON.stringify(item.attachments.map(({ name, path, type, execution }) => ({ name, localPath: path, type, execution })))}` : ''),
@@ -1097,6 +1097,8 @@ export class AssistantConversation {
             nativeResults.set(ordinal, output);
             signal.throwIfAborted();
             output = this.watchDelegation(output);
+            if (call.name === 'list_subagent_options' && this.deps.management)
+              output = this.deps.management.projectSubagentOptions(output, parent, request, nativeTools);
           } else {
             const input = localService ? localService.schema.parse(args) : assistantSubagentInput.parse(args);
             const delegation = 'agent_id' in input && input.agent_id ? { nativeArguments: input }

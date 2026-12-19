@@ -82,7 +82,8 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
       steps = plan; round = 0; turns++;
       const start = requests.length;
       await command({ action: 'turn', parent: { ...parent(), ...patch }, profile: assistantProfileSchema.parse(profile),
-        entry: { id: `input-${turns}-${Date.now()}`, role: 'user', source: 'text', visibility: 'conversation', content: 'Manage the requested work.', createdAt: new Date().toISOString() } });
+        entry: { id: `input-${turns}-${Date.now()}`, role: 'user', source: 'text', visibility: 'conversation', content: 'Manage the requested work.', createdAt: new Date().toISOString(),
+          ...(patch.metadata?.botSourceRef && { originTurnId: patch.turnId, botSourceRef: patch.metadata.botSourceRef }) } });
       await until(async () => !(await read()).busy);
       if (childError) throw childError;
       const error = (await read()).error;
@@ -102,6 +103,34 @@ test('Assistant corrects a title mistaken for a tool in the original receipt and
   assert.deepEqual(seen[1].messages.slice(0, seen[0].messages.length), seen[0].messages);
   assert.deepEqual(seen[1].tools, seen[0].tools);
   assert.deepEqual(f.executed, []);
+});
+
+test('bridge discovery errors and catalog rows reflect the Assistant scope without granting child tools', async t => {
+  const f = await fixture(t);
+  const browser = 'mcp__fixture__secret';
+  const options = (id, query) => call(id, 'list_subagent_options', { section: 'tools', query });
+  const parent = f.parent();
+  const seen = await f.run([
+    [load('unknown', ['web_search', 'browser_use']), load('missing', 'not_registered')],
+    [options('lookup', 'fixture'), options('scope', 'search_plugins'), options('both', 'get_tool_schema')],
+    [load('denied', [browser, 'search_plugins']), invoke('blocked', browser, {})],
+    [call('settings', 'list_subagent_options', { section: 'settings' })],
+  ], { ...parent, turnId: 'webhook-fixture', metadata: { ...parent.metadata, botSourceRef: 'webhook:fixture' } });
+  assert.ok(seen.every(r => !r.tools.some(t => t.name === 'search_plugins') && !r.requestCapabilities.webSearch));
+  for (const key of ['unknown', 'missing', 'settings']) assert.doesNotMatch(JSON.stringify(f.results.get(key)), /search_plugins/);
+  assert.equal(f.results.get('missing').code, 'tool_not_found');
+  assert.equal(f.results.get('unknown').errors.length, 2);
+  for (const key of ['lookup', 'scope']) {
+    const row = f.results.get(key).tools[0];
+    assert.equal(row.assistant_available, false);
+    assert.equal(row.child_available, true);
+  }
+  assert.equal(f.results.get('both').tools[0].assistant_available, true);
+  assert.equal(f.results.get('denied').matches.length, 0);
+  assert.equal(f.results.get('blocked').code, 'tool_not_exposed');
+  assert.deepEqual(f.forbidden, []);
+  await f.run([[options('local', 'search_plugins')]]);
+  assert.equal(f.results.get('local').tools[0].assistant_available, true);
 });
 
 test('Assistant appends only changed search directories without extra model rounds or changing the prefix', async t => {
@@ -1335,7 +1364,15 @@ test('a wrapped foreground tasks receipt consumes Team completion without anothe
     },
   ]);
   assert.equal(seen.length, 5);
-  assert.equal(f.results.get('read').tasks[0].result.nodes[0].output, 'Inventory verified.');
+  const result = f.results.get('read').tasks[0].result;
+  assert.equal(result.nodes[0].delivery.submission.summary, 'Inventory verified.');
+  assert.equal(result.nodes[0].output, undefined);
+  const tool = f.registry.resolve('tasks');
+  const full = await tool.execute({ sessionId, turnId: 'detail', input: tool.decodeInput({
+    action: 'inspect', task_ids: [result.run_id], node_ids: result.result_node_ids,
+  }) });
+  assert.equal(full.tasks[0].result.nodes[0].output, 'Inventory verified.');
+  assert.equal(full.tasks[0].result.result_version, result.result_version);
   assert.equal((await f.run([])).length, 1);
   assert.ok(f.requests.every(request => !request.messages.some(message => message.name === 'background_task_result')));
   assert.equal(f.children.length, 2, 'the child explicitly submitted before completion');

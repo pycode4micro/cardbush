@@ -8,6 +8,7 @@ import { join, resolve, sep } from 'node:path';
 import { teamWorkflowSchema, teamRunOverviewSchema, developmentDesktop, PERSONAL_ASSISTANT_SESSION, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import { RegisteredAgentStore, TeamWorkflowManager, ToolRegistry, registerSubagentTool, SubagentTaskStore } from '../dist/index.js';
 import { teamCompletionAlreadyRead, teamCompletionNotice, teamRunResult } from '../dist/teamResults.js';
+import { TaskResultDelivery, resultDelivery } from '../dist/taskResultDelivery.js';
 import { teamResultResolver } from '../dist/remoteChildResult.js';
 import { toolFailureFacts } from '../dist/toolFailureFacts.js';
 
@@ -31,7 +32,7 @@ async function setup(t, run, options = {}) {
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(), saved = new Map();
   const subagents = registerSubagentTool(registry, tasks, run, { agents, saveChildRequest: async request => { saved.set(request.sessionId, structuredClone(request)); }, loadChildRequest: async id => saved.get(id), ...options });
   const manager = new TeamWorkflowManager(agents, subagents.dispatch, { directory: join(root, 'teams'), readConversation: subagents.readConversation,
-    loadPluginAgents: options.loadPluginAgents, remoteNodes: teamResultResolver(tasks, options.remoteAgents) });
+    loadPluginAgents: options.loadPluginAgents, resultDelivery: options.resultDelivery, remoteNodes: teamResultResolver(tasks, options.remoteAgents) });
   manager.register(registry);
   const parent = new AbortController(); let serial = 0;
   const call = async (input, overrides = {}, signal = parent.signal, invokeTool = async () => { throw Error('unexpected nested tool'); }) => {
@@ -424,6 +425,9 @@ test('Team completion notices deliver final outputs and deduplicate only complet
     workflow: { nodes: [{ id: 'final', depends_on: [] }] }, nodes: [{ id: 'final', taskId: 'attempt-1', status: 'completed', error: '', output: 'PRIVATE NODE OUTPUT' }] };
   const content = JSON.stringify(teamCompletionNotice(run));
   assert.equal(JSON.parse(content).nodes[0].output, 'PRIVATE NODE OUTPUT');
+  const legacy = teamRunResult(run, ['final'], 'summary');
+  assert.equal(legacy.nodes[0].delivery.status, 'legacy_unconfirmed');
+  assert.equal(legacy.nodes[0].output, 'PRIVATE NODE OUTPUT');
   const call = { role: 'assistant', content: '', toolCalls: [{ id: 'wait', name: 'await', argumentsText: JSON.stringify({ task_ids: [run.id] }) }] };
   const receipt = { role: 'tool', toolCallId: 'wait', content: JSON.stringify({ tasks: [{ task_id: run.id, kind: 'team', result: teamRunResult(run, ['final']) }] }) };
   assert.equal(teamCompletionAlreadyRead(content, [call, receipt]), true);
@@ -587,6 +591,7 @@ test('explicit resume retains completed nodes and resumes the failed employee co
   const run = await f.call({ action: 'run', team_id: 'fulfil', input: 'Order 42' });
   const failed = await f.waitFor({ task_ids: [run.run_id] });
   assert.equal(failed.agents, undefined, 'status receipts do not duplicate employee system prompts');
+  assert.deepEqual((await f.observe({ action: 'inspect', task_ids: [run.run_id] })).nodes[2], failed.nodes[2]);
   assert.equal(failed.status, 'failed'); const session = failed.nodes[2].sessionId;
   await f.call({ action: 'resume', run_id: run.run_id });
   const finished = await f.waitFor({ task_ids: [run.run_id] });
@@ -618,6 +623,84 @@ test('Team wait returns final outputs by default, selected evidence on demand, a
     await assert.rejects(f.waitFor({ task_ids: [run.run_id], node_ids }), /node/i);
   }
   assert.ok((await f.observe({ action: 'inspect', task_ids: [run.run_id], node_ids: ['stock'] })).nodes.find(node => node.id === 'stock').output);
+});
+
+test('ordinary Team inspection carries the submitted handoff and preserves exact details on request', async t => {
+  const checks = ['passed', 'failed', 'not_checked', 'passed'].map((result, index) =>
+    ({ criterion: 'condition-' + index, result, evidence: 'private evidence '.repeat(100) }));
+  const declaration = { status: 'submitted', summary: 'Released with a waiver', artifacts: ['delivery/report.md'], checks };
+  const reply = 'Detailed handoff '.repeat(200);
+  const f = await setup(t, async request => outcome(request, reply, false, declaration));
+  await f.call({ action: 'save', definition: flow, expected_revision: 0 });
+  const run = await f.call({ action: 'run', team_id: flow.id, input: 'Order 42' });
+  const task_ids = [run.run_id], input = { action: 'inspect', task_ids };
+  const full = await f.waitFor({ task_ids });
+  const summary = await f.observe(input);
+  assert.equal(summary.detail, 'summary');
+  assert.equal(summary.result_version, full.result_version);
+  assert.deepEqual(summary.result_node_ids, ['review']);
+  assert.equal(summary.content_verified_by_host, false);
+  assert.deepEqual(summary.nodes[2].delivery, { status: 'submitted',
+    submission: { status: 'submitted', summary: declaration.summary, artifacts: declaration.artifacts },
+    check_counts: { passed: 2, failed: 1, not_checked: 1 } });
+  assert.ok(summary.nodes.every(node => node.has_output && node.taskId && !('output' in node)));
+  assert.deepEqual(summary.nodes[0].delivery, { status: 'submitted' });
+  assert.doesNotMatch(JSON.stringify(summary), /Detailed handoff|private evidence|diagnostics|sessionId|attemptId/);
+  assert.ok(JSON.stringify(summary).length < JSON.stringify(full).length / 4);
+  const after = { [run.run_id]: full.updatedAt + ':' + full.status };
+  assert.equal(await f.observe({ ...input, after }), undefined);
+  const details = await f.observe({ ...input, node_ids: ['review'], after });
+  assert.deepEqual(details, full);
+  assert.equal(details.nodes[2].output, reply);
+  assert.deepEqual(details.nodes[2].delivery.submission, declaration);
+  assert.ok(details.nodes[2].diagnostics);
+  assert.deepEqual(await f.observe(input), summary);
+  const stored = await f.manager.configure({ action: 'status', run_id: run.run_id });
+  const recall = run => teamRunResult(run, ['review'], 'summary');
+  const modified = structuredClone(stored);
+  modified.nodes[2].delivery.submission.checks[0].evidence = 'Updated evidence';
+  assert.deepEqual(recall(modified).nodes, summary.nodes);
+  const newVersion = recall(modified).result_version;
+  assert.notEqual(newVersion, summary.result_version);
+  modified.nodes[2].output = 'Revised final reply';
+  assert.notEqual(recall(modified).result_version, newVersion);
+  assert.deepEqual(recall(stored), summary);
+  await assert.rejects(f.observe({ ...input, node_ids: ['unknown'] }), /Unknown Team node/);
+  await assert.rejects(f.observe({ ...input, node_ids: ['review'] }, { sessionId: 'other' }), /not available/);
+});
+
+test('only committed complete summary rows acknowledge their own Team versions in a batch', async t => {
+  const delivery = new TaskResultDelivery();
+  const f = await setup(t, async request => outcome(request, 'Returned text'), { resultDelivery: delivery });
+  await f.call({ action: 'save', definition: { ...flow, nodes: flow.nodes.slice(0, 2) }, expected_revision: 0 });
+  const ids = [];
+  for (const input of ['Order 42', 'Order 43']) {
+    const run = await f.call({ action: 'run', team_id: flow.id, input });
+    await f.waitFor({ task_ids: [run.run_id] });
+    ids.push(run.run_id);
+  }
+  const tool = f.registry.resolve('tasks');
+  const read = (task_ids, node_ids) => tool.execute({ sessionId: 'parent', turnId: 'check',
+    input: tool.decodeInput({ action: 'inspect', task_ids, node_ids }) });
+  await assert.rejects(read(ids, ['stock']), /one explicit Team/);
+  const part = await read([ids[0]], ['stock']);
+  assert.equal(resultDelivery(part), undefined);
+  const batch = await read(ids);
+  const refs = batch.tasks.map(task => ({ sessionId: 'parent', taskId: task.task_id, attempt: task.result.result_version }));
+  assert.ok(batch.tasks.every(task => task.result.nodes.every(node => node.delivery.submission.summary === 'Returned text')));
+  const receipt = resultDelivery(batch);
+  assert.deepEqual(receipt.references('{}'), []);
+  const altered = structuredClone(batch);
+  delete altered.tasks[1].result.nodes[0].delivery.submission;
+  assert.deepEqual(receipt.references(JSON.stringify(altered)), [refs[0]]);
+  assert.equal(delivery.isDelivered(refs[0]), false);
+  await receipt.commit(JSON.stringify(altered));
+  assert.equal(delivery.isDelivered(refs[0]), true);
+  assert.equal(delivery.isDelivered(refs[1]), false);
+  const retry = await read(ids);
+  assert.deepEqual(resultDelivery(retry).references(JSON.stringify(retry)), [refs[1]]);
+  resultDelivery(retry).release();
+  assert.equal(delivery.isDelivered(refs[1]), false);
 });
 
 test('Team wait includes every final branch without truncating their outputs', async t => {
@@ -724,6 +807,7 @@ test('ending a reply without submission pauses delivery without failing executio
   assert.equal(result.nodes[0].status, 'completed'); assert.equal(result.nodes[0].delivery.status, 'unsubmitted');
   assert.equal(result.nodes[1].status, 'pending'); assert.deepEqual(seen, ['stock']);
   assert.ok(result.result_node_ids.includes('stock'), 'unsubmitted responses remain inspectable');
+  assert.equal((await f.observe({ action: 'inspect', task_ids: [start.run_id] })).nodes[0].output, 'I will start now.');
   const diagnostics = await f.call({ action: 'diagnostics', run_id: start.run_id });
   assert.equal(diagnostics.nodes[0].execution.toolCalls, 0); assert.equal(diagnostics.nodes[0].execution.finishReason, 'stop');
   assert.equal(diagnostics.nodes[0].execution.inputTokens, 42);
@@ -748,6 +832,7 @@ test('reviewer blocking is its own submission and never a runtime content verdic
   assert.equal(result.status, 'paused'); assert.equal(result.delivery_status, 'blocked');
   assert.deepEqual(result.nodes.map(node => node.status), ['completed', 'completed', 'pending']);
   assert.equal(result.nodes[1].delivery.submission.summary, 'Missing evidence');
+  assert.deepEqual((await f.observe({ action: 'inspect', task_ids: [start.run_id] })).nodes[1], result.nodes[1]);
 });
 
 test('rerun starts fresh identities, invalidates transitive dependents and preserves independent branches and history', async t => {

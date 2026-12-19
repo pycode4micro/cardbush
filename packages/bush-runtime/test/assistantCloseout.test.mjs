@@ -86,6 +86,17 @@ test('only exact delivered event schemas unlock invocation, including previously
   const compact = assistantEventDisclosure.projectReceipt(definition);
   assert.equal(loaded(definition), revision);
   assert.equal(loaded(compact), revision);
+  const previous = assistantEventDisclosure.previousReceipt(definition);
+  assert.equal(loaded(previous), revision);
+  assert.equal(loaded(previous, { sessionId: 'project' }), undefined);
+  assert.equal(loaded(previous, { digest: 'expired' }), undefined);
+  assert.deepEqual(compact.inputSchema.$defs.dateTime, definition.inputSchema.properties.at);
+  assert.ok(JSON.stringify(compact).length + 800 < JSON.stringify(previous).length);
+  const edited = structuredClone(compact);
+  edited.inputSchema.$defs.dateTime.pattern = '.*';
+  assert.equal(loaded(edited), undefined);
+  previous.inputSchema.properties.at.pattern = '.*';
+  assert.equal(loaded(previous), undefined);
   assert.equal(loaded(compact, { sessionId: 'project' }), undefined);
   assert.equal(loaded(compact, { paired: false }), undefined);
   assert.equal(loaded(compact, { digest: 'expired' }), undefined);

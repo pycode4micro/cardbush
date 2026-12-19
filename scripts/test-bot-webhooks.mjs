@@ -188,6 +188,10 @@ test(`Assistant: real model tool dispatch sends the requested file using per-mes
     assert.equal(result.status, 'completed', JSON.stringify(result));
     await until(() => sent.length === 1);
     assert.equal(sent.length, 1); assert.equal(sent[0].messageId, 'requested-file'); assert.equal(sent[0].senderId, 'original-user');
+    assert.equal(calls[0].requestCapabilities.webSearch, true, 'live inbound Assistant can use hosted search');
+    assert.ok(calls.filter(call => call.sessionId === sessionId).every(call => !call.tools.some(tool => tool.name === 'search_plugins')));
+    assert.ok(calls.some(call => call.metadata.agentRole === 'child'));
+    assert.ok(calls.filter(call => call.metadata.agentRole === 'child').every(call => !call.requestCapabilities?.webSearch));
     assert.ok(calls.every(call => !call.tools.some(tool => tool.name === 'send_to_bot')), 'no permanent forwarding tool');
     assert.ok(JSON.stringify(calls).includes('bridge-schema-call'), 'schema discovery precedes execution');
     assert.ok(!JSON.stringify(calls).includes(connection.token)); assert.ok(!JSON.stringify(calls).includes('callback-secret'));

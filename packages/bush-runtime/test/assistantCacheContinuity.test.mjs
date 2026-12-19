@@ -599,8 +599,9 @@ test('foreground compaction preserves the active user input when runtime metadat
     const summary = { updates: [{ source: 0, summary: 'Old account discussed.' }] };
     yield* reply(request, request.metadata.runtimeMaintenance === 'assistant_context_compaction'
       ? { calls: [{ id: 'checkpoint-' + requests.length, name: 'checkpoint_context', args: summary }] } : { text: 'Ready.' });
-  } }, undefined, checkpoint, { message: () => ({ role: 'user', name: 'runtime_environment', visibility: 'internal',
-    content: 'runtime snapshot ' + (++snapshots) + ' ' + 'resource '.repeat(4000) }) });
+  } }, undefined, checkpoint, { modelObservation: () => ({ snapshot: { sections: {} },
+    message: { role: 'user', name: 'runtime_environment', visibility: 'internal',
+      content: 'runtime snapshot ' + (++snapshots) + ' ' + 'resource '.repeat(4000) } }) });
   const app = f.create();
   app.journal.modelHistory(id).append([{ role: 'user', content: 'Use the old account.' },
     { role: 'assistant', content: 'Old history is still around. '.repeat(600), toolCalls: [] }]);

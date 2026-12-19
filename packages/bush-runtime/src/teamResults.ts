@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ModelMessage, TeamRun } from '@cardbush/bush-protocol';
+import type { ModelMessage, TeamRun, TeamSubmission } from '@cardbush/bush-protocol';
 import { briefText } from './catalogPage.js';
 import { teamEventReceipt } from './teamEvent.js';
 import type { TaskResultReference } from './taskResultDelivery.js';
@@ -25,7 +25,7 @@ export function teamResultNodeIds(run: TeamRun): string[] {
 }
 
 /** Model receipts are progressive; the stored run and native UI retain every output. */
-export function teamRunResult(run: TeamRun, outputNodeIds?: string[]) {
+export function teamRunResult(run: TeamRun, outputNodeIds?: string[], detail: 'full' | 'summary' = 'full') {
   const selected = new Set(outputNodeIds);
   return { run_id: run.id, ...(run.recoveredFromRunId && { recovered_from_run_id: run.recoveredFromRunId }), team_id: run.teamId, status: run.status, execution_status: run.status,
     delivery_status: teamDeliveryStatus(run), delivery_authority: 'node_agent', content_verified_by_host: false,
@@ -35,11 +35,30 @@ export function teamRunResult(run: TeamRun, outputNodeIds?: string[]) {
     createdAt: run.createdAt, updatedAt: run.updatedAt, result_node_ids: teamResultNodeIds(run),
     error: outputNodeIds ? run.error : briefText(run.error),
     ...(outputNodeIds ? { output_node_ids: outputNodeIds } : {}),
-    nodes: run.nodes.map(({ output, error, attempts, delivery, ...node }) => ({ ...node,
-      delivery: !delivery ? { status: 'legacy_unconfirmed' } : selected.has(node.id) ? delivery : { status: delivery.status },
-      previous_attempt_count: attempts?.length ?? 0, has_output: Boolean(output),
-      error: outputNodeIds ? error : briefText(error), ...(selected.has(node.id) ? { output } : {}) })),
+    ...(detail === 'summary' && { detail }),
+    nodes: run.nodes.map(({ output, error, attempts, delivery, ...node }) => {
+      const included = selected.has(node.id);
+      const state = { previous_attempt_count: attempts?.length ?? 0, has_output: Boolean(output),
+        error: outputNodeIds ? error : briefText(error) };
+      // Only a completed, explicitly submitted node has a canonical handoff.
+      // Failures, blocks and older runs may have no other usable explanation.
+      if (detail === 'summary' && node.status === 'completed' && delivery?.status === 'submitted' && delivery.submission) {
+        const { diagnostics, sessionId, attemptId, ...identity } = node;
+        const { checks, ...submission } = delivery.submission;
+        return { ...identity, ...state, delivery: { status: delivery.status,
+          ...(included && { submission, check_counts: checkCounts(checks) }) } };
+      }
+      return { ...node,
+        delivery: !delivery ? { status: 'legacy_unconfirmed' } : included ? delivery : { status: delivery.status },
+        ...state, ...(included ? { output } : {}) };
+    }),
   };
+}
+
+function checkCounts(checks: TeamSubmission['checks']) {
+  const counts = { passed: 0, failed: 0, not_checked: 0 };
+  for (const check of checks) counts[check.result]++;
+  return counts;
 }
 
 /** Async completion carries the final deliverable without a second model/tool round. */

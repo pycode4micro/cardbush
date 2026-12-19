@@ -2,6 +2,12 @@
 
 Assistant 持续使用同一个主会话，负责和用户对话、派发及管理任务。主会话处理事件、审批和计划。需要文件、终端、浏览器或其他执行能力时，子 Agent 使用自己的执行会话和宿主工具。
 
+## 联网搜索与桥接
+
+公开网页搜索由支持该能力的模型服务提供。`web_search` 是服务端工具，没有可通过 `get_tool_schema` 加载的本地定义。微信等桥接渠道的文字请求在当前来源唯一、绑定有效、连接在线且权限允许时可以使用这项能力。断线或撤权后，历史消息里的连接信息不再有效。
+
+桥接 Assistant 不直接检索本机插件。`list_subagent_options` 的 `section=tools` 会分别列出 `assistant_available` 和 `child_available`。例如，浏览器操作可能只对获授权的子代理开放。具体调用仍受角色、参数和审批规则限制。
+
 ## 内置 CardBush Agent
 
 - 在本机 Assistant 和启用了子 Agent 的桌面普通会话中，用 `subagent({"agent_id":"builtin.cardbush","prompt":"…"})` 管理桌面外观、本机资产库、已安装的主页组件、插件、MCP、托管解释器及 Worker 连接。Agent 列表和使用 MCP 工具发现时，`builtin_agents` 提供当前可调用的内置角色和准确 ID。角色随 Runtime 提供，派发时以 `clean` 启动。

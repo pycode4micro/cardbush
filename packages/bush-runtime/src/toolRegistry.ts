@@ -99,6 +99,8 @@ export interface ToolRegistration<TInput = unknown> {
     forSession?: (definition: ToolDefinition, sessionId: string, request?: ModelRequest) => ToolDefinition;
     /** Compact only the recalled receipt, never the frozen provider declaration or decoder. */
     projectReceipt?: (definition: ToolDefinition) => ToolDefinition;
+    /** Reproduce an older journal encoding from the same current scoped definition. */
+    previousReceipt?: (definition: ToolDefinition) => ToolDefinition;
     /** Omit to keep the full schema for unqualified and batch requests. */
     defaultAction?: string;
     project: Record<string, (definition: ToolDefinition) => ToolDefinition>;

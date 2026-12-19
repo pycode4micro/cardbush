@@ -142,41 +142,48 @@ function actionDefinition(definition: ToolDefinition, action: Action): ToolDefin
 
 // Repeated routing and timing fields share a single definition in the
 // recalled JSON schema. Scope and action projection must happen first.
-function eventSchemaReceipt(definition: ToolDefinition): ToolDefinition {
+function eventSchemaReceipt(definition: ToolDefinition, shareTimestamps = true): ToolDefinition {
   const inputSchema = structuredClone(definition.inputSchema);
   if (inputSchema.$defs) return definition;
   type Fields = Record<string, unknown>;
-  const occurrences = new Map<string, { name: string; owners: Fields[] }>();
-  function visit(value: unknown) {
-    if (!value || typeof value !== 'object') return;
-    const schema = value as Fields;
-    if (schema.properties && typeof schema.properties === 'object') {
-      const fields = schema.properties as Fields;
-      for (const [name, child] of Object.entries(fields)) {
-        const serialized = JSON.stringify(child);
-        if (serialized.length >= 96) {
-          // Even identical schemas for differently named fields (e.g. two
-          // UUIDs) must not suggest that the values are interchangeable.
-          const key = name + ':' + serialized;
-          const found = occurrences.get(key);
-          if (found) {
-            found.owners.push(fields);
-            continue;
-          }
-          occurrences.set(key, { name, owners: [fields] });
-        }
-        visit(child);
+  type Replace = (ref: Fields) => void;
+  const occurrences = new Map<string, { name: string; original: unknown; replace: Replace[] }>();
+  function collect(field: string, child: unknown, replace: Replace) {
+    if (!child || typeof child !== 'object') return;
+    const schema = child as Fields;
+    // Only a bare format can be shared between differently named arguments.
+    // In particular, IDs with identical syntax are still different roles.
+    const timestamp = shareTimestamps && schema.type === 'string' && schema.format === 'date-time' &&
+      Object.keys(schema).every(key => ['type', 'format', 'pattern'].includes(key));
+    const name = timestamp ? 'dateTime' : field;
+    if (name) {
+      const serialized = JSON.stringify(child);
+      if (serialized.length >= 96) {
+        const key = name + ':' + serialized;
+        const found = occurrences.get(key);
+        if (found) { found.replace.push(replace); return; }
+        occurrences.set(key, { name, original: child, replace: [replace] });
       }
     }
-    for (const key of ['oneOf', 'anyOf', 'allOf']) if (Array.isArray(schema[key])) schema[key].forEach(visit);
-    visit(schema.items);
+    visit(schema);
+  }
+  function visit(schema: Fields) {
+    if (schema.properties && typeof schema.properties === 'object') {
+      const fields = schema.properties as Fields;
+      for (const [name, child] of Object.entries(fields)) collect(name, child, ref => { fields[name] = ref; });
+    }
+    for (const key of ['oneOf', 'anyOf', 'allOf']) {
+      const options = schema[key];
+      if (Array.isArray(options)) options.forEach((child, i) => collect('', child, ref => { options[i] = ref; }));
+    }
+    collect('', schema.items, ref => { schema.items = ref; });
   }
   visit(inputSchema);
   const shared: Fields = {};
-  for (const { name, owners } of occurrences.values()) {
-    if (owners.length < 2 || Object.hasOwn(shared, name)) continue;
-    shared[name] = owners[0]![name];
-    for (const owner of owners) owner[name] = { $ref: '#/$defs/' + name };
+  for (const { name, original, replace } of occurrences.values()) {
+    if (replace.length < 2 || Object.hasOwn(shared, name)) continue;
+    shared[name] = original;
+    for (const set of replace) set({ $ref: '#/$defs/' + name });
   }
   if (!Object.keys(shared).length) return definition;
   inputSchema.$defs = shared;
@@ -185,6 +192,7 @@ function eventSchemaReceipt(definition: ToolDefinition): ToolDefinition {
 
 export const assistantEventDisclosure = {
   projectReceipt: eventSchemaReceipt,
+  previousReceipt: (definition: ToolDefinition) => eventSchemaReceipt(definition, false),
   forSession,
   project: Object.fromEntries(actions.map(action => [action, (definition: ToolDefinition) => actionDefinition(definition, action)])),
 };
