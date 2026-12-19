@@ -57,6 +57,10 @@ export function compactionHeadroom(trigger: number) {
   return Math.min(16_000, Math.ceil(trigger * 0.2));
 }
 
+export function recentContextBudget(pressure: ContextPressure, target = contextCompactionTarget(pressure)) {
+  return Math.min(16_000, Math.floor(target * 0.2), Math.floor(pressure.estimatedPromptTokens * 0.2));
+}
+
 /** After bounded refinement, keep at least half the desired trigger headroom.
  * The preferred target is not a hard input limit: a materially smaller request
  * a few tokens above it must not fail an otherwise usable conversation. */
@@ -108,8 +112,7 @@ export function selectContextCompactionScope(input: {
   savedSummaryGroupTurnIds?: string[];
 }): ContextCompactionScope {
   const targetInputTokens = input.targetInputTokens ?? contextCompactionTarget(input.pressure);
-  const recentTokenBudget = Math.min(16_000, Math.floor(targetInputTokens * 0.2),
-    Math.floor(input.pressure.estimatedPromptTokens * 0.2));
+  const recentTokenBudget = recentContextBudget(input.pressure, targetInputTokens);
   // Calibrate selection to the complete measured request. Final admission still
   // counts the actual rebuilt request, including fixed tools and provider framing.
   const scale = Math.max(1, input.pressure.estimatedPromptTokens / Math.max(1, estimate(input.messages)));
@@ -122,6 +125,7 @@ export function selectContextCompactionScope(input: {
   });
   const active = input.sources.find(source => source.turnId === input.activeTurnId);
   const activeInputEnd = (active?.startMessage ?? input.messages.length) + input.activeInputCount;
+  const activeIds = input.messageIds.get(input.activeTurnId) ?? [];
   let cut = input.messages.length;
   let retainedInputTokens = 0;
   for (let index = units.length - 1; index >= 0; index--) {
@@ -147,7 +151,11 @@ export function selectContextCompactionScope(input: {
   // serialized input volume, aligned to complete source boundaries.
   let groupIds = input.savedSummaryGroupTurnIds ?? [];
   const activeWorkTokens = active ? Math.ceil(estimate(input.messages.slice(activeInputEnd, active.endMessageExclusive)) * scale) : 0;
-  if (!input.savedRanges && activeWorkTokens <= recentTokenBudget && history.length > 1 && history.every(source => source.summaryOnly)) {
+  // A later semantic checkpoint can retain only canonical facts. A synthetic
+  // active exchange must therefore be included in the source it replaces.
+  const syntheticActive = active && activeIds.slice(input.activeInputCount).some(id => !id);
+  if (syntheticActive) cut = active.endMessageExclusive;
+  if (!input.savedRanges && !syntheticActive && activeWorkTokens <= recentTokenBudget && history.length > 1 && history.every(source => source.summaryOnly)) {
     const lengths = history.map(source => estimate(input.messages.slice(source.startMessage, source.endMessageExclusive)));
     const threshold = lengths.reduce((a, b) => a + b, 0) * 2 / 3;
     let count = 0, size = 0;
@@ -186,7 +194,6 @@ export function selectContextCompactionScope(input: {
     previousEnd = range.endMessageExclusive;
   }
   const activeRange = ranges.find(range => range.turnId === input.activeTurnId);
-  const activeIds = input.messageIds.get(input.activeTurnId) ?? [];
   const boundaryId = activeRange && activeIds[activeRange.endMessageExclusive - activeRange.startMessage - 1];
   if (activeRange && !boundaryId) throw new Error('The active compaction boundary has no canonical message identity.');
   const state: ContextCompactionState = { revision: input.state.revision, totalTurns: input.state.totalTurns,

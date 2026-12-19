@@ -5,6 +5,7 @@ import { summarizeSession, type SessionSummary, type SessionHistoryRequest } fro
 import { turnContextSummaryUpdateSchema, type TurnContextSummaryUpdate } from '@cardbush/bush-protocol';
 import type { StoredHistoryPage } from './sessionReadIndex.js';
 import { preparedToolHandoffReceipt } from './preparedToolHandoff.js';
+import { projectActiveToolHandoff } from './activeToolHandoff.js';
 import { validateToolHandoff, isRecordedToolHandoff, findRecordedToolHandoff } from './recordedToolHandoff.js';
 
 import {
@@ -235,6 +236,7 @@ export class SessionStore {
         delete turn.cacheChainState;
         delete turn.usage.lastRequestInputBasis;
         if (turn.contextSummary) turn.contextSummary = rebase(turn.contextSummary);
+        if (turn.contextCheckpoint?.projectionVersion === 'local_tools_v1') turn.contextCheckpoint.sessionId = sessionId;
         if (turn.contextCheckpoint && 'summary' in turn.contextCheckpoint) turn.contextCheckpoint.summary = rebase(turn.contextCheckpoint.summary);
         for (const item of turn.messages) {
           if (item.message.role === 'tool') item.message.content = rebase(item.message.content);
@@ -323,7 +325,7 @@ export class SessionStore {
         `Turn ${turn.turnId} sequence ${turn.turnSequence} does not follow ${expectedSequence - 1}.`,
       );
     }
-    validateCommittedTurn(turn);
+    validateCommittedTurn(turn, normalized);
     validateCheckpointCoverage(turn, new Set(before.turns.map(item => item.turnId)),
       turn.contextCheckpoint?.projectionVersion === 'exchange_v1' && turn.contextCheckpoint.coveredMessageIds?.length
         ? before.turns.flatMap(item => item.messages) : []);
@@ -502,7 +504,7 @@ export function projectSession(
     }
     if (event.kind === "turn_committed") {
       const turn = event.payload;
-      validateCommittedTurn(turn);
+      validateCommittedTurn(turn, sessionId);
       validateCheckpointCoverage(turn, turnIds, turn.contextCheckpoint?.projectionVersion === 'exchange_v1' &&
         turn.contextCheckpoint.coveredMessageIds?.length ? turns.flatMap(item => item.messages) : []);
       if (turn.supersession) {
@@ -591,7 +593,7 @@ export function addSupersededMessages(known: Set<string>, superseded: Set<string
   }
 }
 
-export function validateCommittedTurn(turn: CommittedTurn): void {
+export function validateCommittedTurn(turn: CommittedTurn, sessionId?: string): void {
   if (turn.contextToolHandoff) validateToolHandoff(turn, turn.contextToolHandoff);
   const messageIds = new Set<string>();
   for (const [index, message] of turn.messages.entries()) {
@@ -612,6 +614,12 @@ export function validateCommittedTurn(turn: CommittedTurn): void {
     );
     if (boundaryIndex < turn.contextCheckpoint.inputMessageCount) {
       throw new Error("Turn context checkpoint boundary must be a generated Turn message.");
+    }
+    if (turn.contextCheckpoint.projectionVersion === 'local_tools_v1') {
+      if (sessionId && turn.contextCheckpoint.sessionId !== sessionId) throw new Error('Active Tool handoff session mismatch.');
+      if (turn.contextToolHandoff) throw new Error('Cannot overlay Tool handoffs.');
+      validateConversation(projectActiveToolHandoff(turn.turnId,
+        turn.messages.slice(turn.contextCheckpoint.inputMessageCount), turn.contextCheckpoint));
     }
     if (turn.contextCheckpoint.projectionVersion === "exchange_v1") {
       const [assistantId, receiptId] = turn.contextCheckpoint.exchangeMessageIds;

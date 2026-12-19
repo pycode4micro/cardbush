@@ -1,0 +1,1 @@
+Runtime records of earlier calls in this turn. Reason is intent, receipt is observation. An exit code alone does not establish business success. For omitted output, use read_archived_tool_result with the supplied locator before relying on missing details or repeating effects.

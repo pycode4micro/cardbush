@@ -170,12 +170,12 @@ import {
   registerContextCompactionTool,
   requiresContextCompactionBeforeRound,
   resolveContextOutputTokens,
-  type ContextCheckpointInput,
   type ContextCheckpointFormat,
   type ContextCompactionState,
   type ContextPressure,
 } from "./contextCompaction.js";
 import { ContextCompactionTransaction, isContextLengthFailure, type RestoredCompactionFailure } from './contextCompactionTransaction.js';
+import { activeToolHandoffPlans } from './activeToolHandoff.js';
 import { referenceSingleCheckpointSummary } from './checkpointReceipt.js';
 import { contextCompactionInputDigest, contextCompactionTarget, contextCompactionMinimumTarget, contextToolHandoffAdmissionPressure, selectContextCompactionScope, type ContextCompactionScope } from './contextCompactionScope.js';
 import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
@@ -2687,6 +2687,12 @@ export class InMemoryRuntimeHost {
       return this.#measureContextPressure(request, projected, projected === history ? state : freshResponseChain(),
         input.signal, measuredUsage, input.internalTask?.localInputTokenEstimate);
     };
+    const measureLocalHandoff = async (source: ContextPressure, candidate: ModelMessage[]) => {
+      const measured = contextToolHandoffAdmissionPressure(source, await measureMemoryContext(candidate, freshResponseChain()));
+      if (measured && fitsContextRequest(measured) && measured.estimatedPromptTokens < source.estimatedPromptTokens &&
+          measured.estimatedPromptTokens <= contextCompactionTarget(source) &&
+          (!measured.requestBody || measured.requestBody.bytes < measured.requestBody.maxBytes * 0.875)) return measured;
+    };
     let checkpointMemoryScope = 0;
     const committedToolCallIds = modelToolCallIds(priorSession?.turns.flatMap(turn => turn.messages.map(fact => fact.message)) ?? []);
     for (const fact of [...priorSession?.turns.flatMap(turn => turn.messages) ?? [], ...generatedMessages]) {
@@ -2768,7 +2774,7 @@ export class InMemoryRuntimeHost {
       state: ContextCompactionState,
       pressure: ContextPressure,
       preparedTurnIds?: string[],
-      method: 'checkpoint' | 'prepared_tool_handoff' | 'recorded_tool_handoff' = 'checkpoint',
+      method: 'checkpoint' | 'prepared_tool_handoff' | 'recorded_tool_handoff' | 'active_tool_handoff' = 'checkpoint',
     ) => {
       if (activeContextCompaction) return;
       const hooks = await runHook('PreCompact', { signal: input.signal, trigger: 'auto' });
@@ -2864,9 +2870,9 @@ export class InMemoryRuntimeHost {
       return mayRetry;
     };
     const completeContextCompaction = (
-      checkpoint: { summaries: Array<{ turnId: string }>; activeTurn?: ContextCheckpointInput['activeTurn'] },
+      checkpoint: { summaries: Array<{ turnId: string }>; activeTurn?: ContextCompactionState['activeTurn'] },
       pressure?: ContextPressure,
-      method: 'checkpoint' | 'prepared_tool_handoff' | 'recorded_tool_handoff' = 'checkpoint',
+      method: 'checkpoint' | 'prepared_tool_handoff' | 'recorded_tool_handoff' | 'active_tool_handoff' = 'checkpoint',
       admissionTargetInputTokens?: number,
     ) => {
       if (!activeContextCompaction) return;
@@ -3188,7 +3194,8 @@ export class InMemoryRuntimeHost {
         if (!preparedProjectionChecked && input.sessionCommit && !compactionTransaction) {
           const started = priorContextCompactionEvents.find(event => event.kind === 'context_compaction_started' &&
             event.payload.compactionId === activeContextCompaction?.compactionId &&
-            (event.payload.method === 'prepared_tool_handoff' || event.payload.method === 'recorded_tool_handoff'));
+            (event.payload.method === 'prepared_tool_handoff' || event.payload.method === 'recorded_tool_handoff' ||
+              event.payload.method === 'active_tool_handoff'));
           if (!activeContextCompaction || started?.kind === 'context_compaction_started') {
             preparedProjectionChecked = true;
             const session = this.#sessions.snapshot(request.sessionId)!;
@@ -3199,10 +3206,12 @@ export class InMemoryRuntimeHost {
             }
             if (started?.kind === 'context_compaction_started') {
               const ids = started.payload.preparedTurnIds ?? [];
-              if (ids.length && ids.every(id => session.turns.find(turn => turn.turnId === id)?.contextToolHandoff)) {
+              const local = started.payload.method === 'active_tool_handoff' && activeContextCheckpoint?.projectionVersion === 'local_tools_v1'
+                ? { turnId: request.turnId, throughMessageId: activeContextCheckpoint.throughMessageId } : undefined;
+              if (local || ids.length && ids.every(id => session.turns.find(turn => turn.turnId === id)?.contextToolHandoff)) {
                 compactionInputTokensBefore = started.payload.estimatedInputTokens;
                 const measured = await measureMemoryContext(messages, providerState);
-                completeContextCompaction({ summaries: ids.map(turnId => ({ turnId })) }, measured, started.payload.method);
+                completeContextCompaction({ summaries: ids.map(turnId => ({ turnId })), activeTurn: local }, measured, started.payload.method);
                 forceContextCompaction = false;
                 const stopped = await resumeAfterCompaction();
                 if (stopped !== undefined) return await finalize({ status: 'stopped', reason: 'plugin_hook_stopped', details: { message: stopped } });
@@ -3267,11 +3276,8 @@ export class InMemoryRuntimeHost {
                 coveredMessageIds: activeContextCheckpoint?.projectionVersion === 'exchange_v1' ? activeContextCheckpoint.coveredMessageIds : undefined,
               }, modelMemoryHistory);
               if (prepared) {
-                const measured = contextToolHandoffAdmissionPressure(pressure,
-                  await measureMemoryContext(prepared.context.messages, freshResponseChain()));
-                if (measured && fitsContextRequest(measured) && measured.estimatedPromptTokens < pressure.estimatedPromptTokens &&
-                  measured.estimatedPromptTokens <= contextCompactionTarget(pressure) &&
-                  (!measured.requestBody || measured.requestBody.bytes < measured.requestBody.maxBytes * 0.875)) {
+                const measured = await measureLocalHandoff(pressure, prepared.context.messages);
+                if (measured) {
                   const ids = prepared.summaries.map(item => item.turnId);
                   const stopped = await beginContextCompaction({ ...state, unsummarizedTurnIds: ids, activeTurn: undefined }, pressure, ids, method);
                   if (stopped !== undefined) return await finalize({ status: 'stopped', reason: 'plugin_hook_stopped', details: { message: stopped } });
@@ -3291,6 +3297,37 @@ export class InMemoryRuntimeHost {
                   continue;
                 }
               }
+            }
+            // Freeze once per active Turn. Do not slide a window across the new prefix,
+            // nest checkpoints or replace a pending repair with a fresh plan.
+            if (this.#preferRecordedToolHandoffs && !activeContextCompaction && !activeContextCheckpoint &&
+                state.activeTurn && !forceContextCompaction && !pressure.countFailure) {
+              const plans = activeToolHandoffPlans({
+                sessionId: request.sessionId, turnId: request.turnId, facts: sourceGenerated,
+                inputMessageCount: input.sessionCommit.inputMessages.length, pressure,
+                lookup: id => this.#toolExecutions.get(request.sessionId, request.turnId, id),
+                archiveAvailable: this.#modelToolDefinitions(request).some(tool => tool.name === 'read_archived_tool_result'),
+              });
+              for (const plan of plans) {
+                const candidate = this.#rebuildCompactedMessages(request.sessionId, request.turnId, input.sessionCommit,
+                  sourceGenerated, plan);
+                const measured = await measureLocalHandoff(pressure, candidate);
+                if (!measured) continue;
+                const activeTurn = { turnId: request.turnId, throughMessageId: plan.throughMessageId };
+                const stopped = await beginContextCompaction({ ...state, unsummarizedTurnIds: [], activeTurn }, pressure, undefined, 'active_tool_handoff');
+                if (stopped !== undefined) return await finalize({ status: 'stopped', reason: 'plugin_hook_stopped', details: { message: stopped } });
+                input.signal?.throwIfAborted();
+                compactionInputTokensBefore = pressure.estimatedPromptTokens;
+                activeContextCheckpoint = plan;
+                messages = candidate;
+                this.#recovery.save({ request, messages, nextRound: round,
+                  cacheChainState: cacheChain.snapshot(), sessionCommit: sessionCommitCheckpoint() });
+                completeContextCompaction({ summaries: [], activeTurn }, measured, 'active_tool_handoff');
+                const hookStop = await resumeAfterCompaction();
+                if (hookStop !== undefined) return await finalize({ status: 'stopped', reason: 'plugin_hook_stopped', details: { message: hookStop } });
+                break;
+              }
+              if (activeContextCheckpoint) continue;
             }
             const turns = this.#sessions.contextSourceTurns(request.sessionId,
               activeContextCheckpoint?.projectionVersion === 'exchange_v1' ? activeContextCheckpoint.coveredTurnIds : undefined,

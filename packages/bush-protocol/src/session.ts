@@ -5,7 +5,7 @@ import { cacheChainStateSchema, providerInputProjectionSchema } from "./cacheCha
 import { modelMessageSchema, modelRequestSchema } from "./model.js";
 import { workspaceSetupSchema } from "./workspace.js";
 import { taskPlanWaitingSchema } from './turn.js';
-import { toolDefinitionSchema } from './tool.js';
+import { toolDefinitionSchema, toolExecutionFactsSchema } from './tool.js';
 import { childExecutionReceiptSchema } from './childExecutionReceipt.js';
 
 export const BUSH_SESSION_EVENT_PROTOCOL = "bush.session_event.v1" as const;
@@ -96,6 +96,22 @@ const legacyTurnContextCheckpointSchema = z.object({
 
 export const turnContextCheckpointSchema = z.union([
   legacyTurnContextCheckpointSchema,
+  // Frozen host selections. Arguments, receipts and read evidence remain in
+  // the canonical journal, including the original provider replay.
+  z.object({
+    projectionVersion: z.literal('local_tools_v1'),
+    sessionId: z.string().min(1),
+    throughMessageId: z.string().min(1),
+    inputMessageCount: z.number().int().positive(),
+    exchanges: z.array(z.object({
+      assistantId: z.string().min(1),
+      calls: z.array(z.object({
+        callId: z.string().min(1),
+        execution: toolExecutionFactsSchema,
+        archiveStdout: z.literal(true).optional(),
+      })).min(1),
+    })).min(1),
+  }),
   z.object({
     projectionVersion: z.literal("exchange_v1"),
     throughMessageId: z.string().min(1),

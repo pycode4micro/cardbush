@@ -166,7 +166,7 @@ export class RuntimeSessionCoordinator {
     const omitted = new Set([...session.supersededMessageIds, ...(input.coveredMessageIds ?? [])]);
     const summaries = session.turns.flatMap(turn => {
       const original = visible.get(turn.turnId);
-      if (!original || turn.contextSummary || turn.contextToolHandoff ||
+      if (!original || turn.contextSummary || turn.contextToolHandoff || turn.contextCheckpoint?.projectionVersion === 'local_tools_v1' ||
         turn.messages.some(item => omitted.has(item.messageId))) return [];
       const toolHandoff = input.method === 'prepared_tool_handoff' ? findPreparedToolHandoff(turn) : findRecordedToolHandoff(turn);
       if (!toolHandoff) return [];

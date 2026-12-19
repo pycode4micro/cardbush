@@ -12,6 +12,7 @@ import { validateConversation } from "./sessionStore.js";
 import { isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
 import { preparedToolHandoffText, preparedToolHandoffEvidence } from './preparedToolHandoff.js';
 import { isRecordedToolHandoff, recordedToolHandoffMessages } from './recordedToolHandoff.js';
+import { projectActiveToolHandoff } from './activeToolHandoff.js';
 import { conversationHistoryLocator, type ContextHistoryReference } from './conversationHistory.js';
 import { hasReportDeliveryPolicy, withoutReportDeliveryPolicy } from './deliveryGuidance.js';
 
@@ -59,6 +60,9 @@ export function projectActiveTurnContext(input: {
   if (input.checkpoint.inputMessageCount !== input.inputMessages.length) {
     throw new Error("Active Turn checkpoint input boundary does not match the Turn inputs.");
   }
+  if (input.checkpoint.projectionVersion === 'local_tools_v1') {
+    return [...inputs, ...projectActiveToolHandoff(input.turnId, input.generatedMessages, input.checkpoint)];
+  }
   const boundaryIndex = input.generatedMessages.findIndex((item) =>
     item.messageId === input.checkpoint!.throughMessageId
   );
@@ -104,7 +108,7 @@ export function projectActiveTurnContext(input: {
 
 export function activeTurnCheckpointMessage(
   turnId: string,
-  checkpoint: Exclude<TurnContextCheckpoint, { projectionVersion: "exchange_v1" }>,
+  checkpoint: Extract<TurnContextCheckpoint, { summary: string }>,
 ): ModelMessage {
   return {
     // Legacy journals contain summary text without the original model output.

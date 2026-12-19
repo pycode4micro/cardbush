@@ -20,7 +20,7 @@ export function extractSessionSource(session: SessionSnapshot, keys?: string[]):
     if (turn.messages.some(item => superseded.has(item.messageId))) continue;
     if (turn.contextSummary) { summaries.set(turn.turnId, turn.contextSummary); completeSummaries.add(turn.turnId); }
     const checkpoint = turn.contextCheckpoint;
-    if (!checkpoint) continue;
+    if (!checkpoint || checkpoint.projectionVersion === 'local_tools_v1') continue;
     activeBoundaries.set(turn.turnId, checkpoint.throughMessageId);
     if (checkpoint.projectionVersion !== 'exchange_v1') {
       if (!turn.contextSummary) summaries.set(turn.turnId, checkpoint.summary);
