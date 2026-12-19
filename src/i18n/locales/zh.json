@@ -687,7 +687,7 @@
     "queue.actions": "更多引导操作",
     "queue.lockedActions": "更多引导操作 · 已锁定",
     "queue.lockHint": "暂停自动发送，仍可手动发送",
-    "queue.lock": "锁定引导队列",
+    "queue.lock": "lock",
     "workspace.currentProject": "当前项目",
     "workspace.location": "工作位置",
     "workspace.selectProject": "选择本地或远程项目",

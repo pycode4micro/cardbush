@@ -688,7 +688,7 @@
     "queue.actions": "More guidance actions",
     "queue.lockedActions": "More guidance actions · Locked",
     "queue.lockHint": "Pause automatic sending; manual sending stays available",
-    "queue.lock": "Lock guidance queue",
+    "queue.lock": "lock",
     "workspace.currentProject": "Current project",
     "workspace.location": "Work location",
     "workspace.selectProject": "Select local or remote project",

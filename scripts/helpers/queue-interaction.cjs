@@ -65,6 +65,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
       const label = row => row.querySelector('.queue-menu-label');
       return {
         actions: rows.map(row => row.dataset.queueAction),
+        primaryLabels: rows.filter(row => ['edit', 'lock'].includes(row.dataset.queueAction)).map(row => row.textContent),
+        focused: document.activeElement?.dataset.queueAction,
         compact: bounds.width <= 164 && bounds.height <= 18 + 29 * rows.length,
         aligned: Math.abs(anchor.right - bounds.right) <= 1 && (bounds.top >= anchor.bottom || bounds.bottom <= anchor.top),
         icons: rows.every(row => row.firstElementChild.matches('svg[aria-hidden=true]') && row.firstElementChild.clientWidth > 0),
@@ -73,7 +75,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
         checked: !!menu.querySelector('[data-queue-action=lock] .queue-menu-check')
       };
     })()`);
-    assert.deepEqual(layout, { actions, compact: true, aligned: true, icons: true, labels: true, checked: locked });
+    const primaryLabels = actions.includes('edit') ? ['编辑', 'lock'] : ['lock'];
+    assert.deepEqual(layout, { actions, primaryLabels, focused: actions[0], compact: true, aligned: true, icons: true, labels: true, checked: locked });
   };
   const deleteItem = id => clickMenuTrigger('[data-queue-item-id="' + id + '"] .runtime-queue-actions button:nth-child(2)');
   const undoKey = (modifiers = {}) => run(`!document.querySelector('[data-composer-input]').dispatchEvent(
@@ -92,7 +95,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.deepEqual(await run('queueFixture.map(item => item.id)'), ['q1', 'q2', 'q3']);
   assert.equal(await undoKey(), false, 'no deletion pending leaves native undo untouched');
   await openMenu('.runtime-queue-actions .queue-actions-trigger');
-  await checkMenu(['lock', 'edit', 'up', 'down'], false);
+  await checkMenu(['edit', 'lock', 'up', 'down'], false);
   assert.equal(await run("document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock]').getAttribute('aria-checked')"), 'false');
   await clickMenuTrigger('.runtime-queue-actions .queue-actions-trigger');
   await until("!document.querySelector('.queue-actions-popover:popover-open')", 'clicking more again closes the menu');
@@ -106,7 +109,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await run("[...document.querySelectorAll('.runtime-queue-actions')].every(node => node.querySelectorAll(':scope > button').length === 3)"), true, 'expanded rows only expose send, delete and more');
   await openMenu('[data-queue-item-id=q1] .queue-actions-trigger');
   assert.equal(await run("document.querySelector('.queue-actions-popover:popover-open [data-queue-action=lock]').getAttribute('aria-checked')"), 'true', 'every overflow reflects the shared queue lock');
-  await checkMenu(['lock', 'edit', 'up', 'down'], true);
+  await checkMenu(['edit', 'lock', 'up', 'down'], true);
   await pause(200);
   fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
   fs.writeFileSync(path.join(root, 'tmp', 'composer-queue-locked.png'), (await window.webContents.capturePage()).toPNG());
@@ -274,13 +277,14 @@ module.exports = async ({ run, until, pause, window, root }) => {
     setQueueFixture([{ id: 'locked-idle', text: '锁定后保留的原文', createdAt: '2026-09-29T00:00:00Z' }]);`);
   await until("!!document.querySelector('[data-composer-input]') && !!document.querySelector('.composer-runtime-rail[data-queue-locked=true] .queue-actions-trigger')", 'idle locked queue');
   await openMenu('[data-queue-item-id=locked-idle] .queue-actions-trigger');
-  await checkMenu(['lock', 'edit'], true);
+  await checkMenu(['edit', 'lock'], true);
   await run(`document.querySelector('.queue-actions-popover:popover-open').style.setProperty('--ui-font-scale', '1.75');
     updateChat({ language: 'en' });`);
   await until(`(() => {
     const menu = document.querySelector('.queue-actions-popover:popover-open');
     const anchor = document.querySelector('.queue-actions-trigger[aria-expanded=true]');
-    if (!menu || !anchor || menu.querySelector('[data-queue-action=edit]').textContent !== 'Edit') return false;
+    if (!menu || !anchor || menu.querySelector('[data-queue-action=edit]').textContent !== 'Edit'
+      || menu.querySelector('[data-queue-action=lock]').textContent !== 'lock') return false;
     const rect = menu.getBoundingClientRect();
     return Math.abs(rect.right - anchor.getBoundingClientRect().right) <= 1 && rect.bottom <= innerHeight
       && menu.scrollWidth <= menu.clientWidth && [...menu.querySelectorAll('button')].every(row => row.scrollHeight <= row.clientHeight);

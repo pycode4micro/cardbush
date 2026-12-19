@@ -92,6 +92,10 @@ export function QueueActionsMenu({ language, locked, lockPending = false, onTogg
         items[next]?.focus();
       }}>
       {open && <>
+        {onEdit && <button type="button" role="menuitem" data-queue-action="edit" disabled={busy} onClick={() => choose(onEdit)}>
+          <Pencil aria-hidden="true" />
+          <span className="queue-menu-label">{t('common.edit')}</span>
+        </button>}
         {onToggleLock && <button type="button" role="menuitemcheckbox" aria-checked={locked}
           data-queue-action="lock" disabled={lockPending} aria-busy={lockPending}
           aria-keyshortcuts={shortcuts.aria('toggleQueueLock')}
@@ -100,10 +104,6 @@ export function QueueActionsMenu({ language, locked, lockPending = false, onTogg
           <LockKeyhole aria-hidden="true" />
           <span className="queue-menu-label">{t('queue.lock')}</span>
           {locked && <Check className="queue-menu-check" aria-hidden="true" />}
-        </button>}
-        {onEdit && <button type="button" role="menuitem" data-queue-action="edit" disabled={busy} onClick={() => choose(onEdit)}>
-          <Pencil aria-hidden="true" />
-          <span className="queue-menu-label">{t('common.edit')}</span>
         </button>}
         {(onMoveUp || onMoveDown) && <>
           <div className="queue-menu-divider" role="separator" />
