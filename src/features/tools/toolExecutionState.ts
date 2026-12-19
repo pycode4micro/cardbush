@@ -2,7 +2,7 @@ import type { MessageKey } from '../../i18n';
 import { localizedContent } from '../../i18n';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ChatToolExecution } from '../../types';
-import { normalizeToolDisplay, selectToolActivity, terminalToolOutcome, terminalCommandOutcomeSchema, toolActionSchema, TOOL_DISPLAY_TITLE } from '@cardbush/bush-protocol';
+import { normalizeToolDisplay, selectToolActivity, terminalToolOutcome, terminalCommandOutcomeSchema, toolActionSchema, TOOL_DISPLAY_TITLE, LEGACY_TOOL_DISPLAY_TITLE } from '@cardbush/bush-protocol';
 import { asRecord } from './toolPayload';
 
 export function decodeToolExecutionState(value: unknown): ChatToolExecution['state'] {
@@ -36,7 +36,7 @@ export function runningToolLabel(
 
 // Also recognize historical receipts without checking the text of the error.
 export function isDisplayTitleCallFailure(execution: ChatToolExecution) {
-  if (execution.name !== TOOL_DISPLAY_TITLE || execution.state !== 'failed') return false;
+  if ((execution.name !== TOOL_DISPLAY_TITLE && execution.name !== LEGACY_TOOL_DISPLAY_TITLE) || execution.state !== 'failed') return false;
   const code = asRecord(execution.metadata.error).code;
   return code === 'tool_not_exposed' || code === 'tool_not_registered' || code === 'tool_unavailable' || code === 'tool_not_found';
 }
@@ -45,7 +45,7 @@ export function isDisplayTitleCallFailure(execution: ChatToolExecution) {
 // Never use raw arguments, shell commands or error payloads as a fallback title.
 export function toolActionTitle(execution: ChatToolExecution, language: AppLanguage, kind: 'direct' | 'step' = 'direct'): string {
   if (isDisplayTitleCallFailure(execution)) return uiText(language)('toolExecutionState.invalidToolCall');
-  if (execution.name === TOOL_DISPLAY_TITLE && isToolRunning(execution)) return uiText(language)('toolExecutionState.call_tool');
+  if ((execution.name === TOOL_DISPLAY_TITLE || execution.name === LEGACY_TOOL_DISPLAY_TITLE) && isToolRunning(execution)) return uiText(language)('toolExecutionState.call_tool');
   if (kind === 'step') return actionLabel(execution, language);
   const display = normalizeToolDisplay(execution.metadata.displayTitles) ?? normalizeToolDisplay(execution.metadata.displayTitle);
   const localized = localizedContent(display?.titles, language);

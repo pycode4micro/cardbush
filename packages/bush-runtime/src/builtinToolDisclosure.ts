@@ -102,12 +102,17 @@ function matchesNativeDeclaration(declared: ToolDefinition, native: ToolDefiniti
   const current = withToolDisplayTitle(native);
   if (revision(declared) === revision(current)) return true;
   if (current === native) return false;
+  const schema = native.inputSchema;
+  const field = (current.inputSchema.properties as Record<string, { description: string }>)[TOOL_DISPLAY_TITLE]!;
+  const legacy = { ...field, description: field.description.replace('display_title', '_display_title') };
+  if (revision(declared) === revision({ ...native, inputSchema: { ...schema,
+    properties: { _display_title: legacy, ...(schema.properties as object) },
+    required: ['_display_title', ...(Array.isArray(schema.required) ? schema.required : [])] } })) return true;
   const title = { type: 'string',
     description: 'Brief UI action purpose in the user’s current language. No status, reasoning, counters, secrets or success claims. Reuse for repeated checks; batches: outer call only, never third-party arguments.' };
-  const schema = native.inputSchema;
   return revision(declared) === revision({ ...native, inputSchema: { ...schema,
-    properties: { ...(schema.properties as object), [TOOL_DISPLAY_TITLE]: title },
-    required: [...(Array.isArray(schema.required) ? schema.required : []), TOOL_DISPLAY_TITLE] } });
+    properties: { ...(schema.properties as object), _display_title: title },
+    required: [...(Array.isArray(schema.required) ? schema.required : []), '_display_title'] } });
 }
 
 /** A live extension can change while its provider declaration remains frozen. */

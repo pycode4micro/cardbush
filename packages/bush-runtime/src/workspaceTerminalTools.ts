@@ -120,7 +120,7 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
       const execute = routed.execute;
       routed.execute = async context => decorateReceipt(context, await execute(context) as Record<string, unknown>);
     }
-    registry.register({ ...routed, displayTitleAliases: ['display_title'] });
+    registry.register({ ...routed, displayTitleAliases: ['_display_title'] });
   }
 
   const localShells = commandShells(process.platform);

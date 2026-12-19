@@ -78,6 +78,25 @@ test('handoff admission compares compatible estimates, without carrying the old 
   assert.deepEqual({ source, candidate }, before);
 });
 
+test('a lone historical answer stays with its request, except on a frozen cut or an active turn', () => {
+  const messages = [user('Past request. '.repeat(10000)), assistant('One pending review.'), user('Next.')];
+  const input = { messages, sources: [
+    { turnId: 'past', target: 'source 0', startMessage: 0, endMessageExclusive: 2 },
+    { turnId: 'current', target: 'not_requested', startMessage: 2, endMessageExclusive: 3 }],
+    state: { revision: 1, totalTurns: 1, unsummarizedTurnIds: ['past'] }, format: 'incremental',
+    pressure: { estimatedPromptTokens: 80000, usableInputTokens: 100000, reservedOutputTokens: 20000,
+      measurement: 'provider', fallbackPromptTokens: 80000, fallbackScale: 1, ratio: 0.8 },
+    activeTurnId: 'current', activeInputCount: 1, messageIds: new Map([['past', ['q', 'a']], ['current', ['now']]]) };
+  const scope = selectContextCompactionScope(input);
+  assert.deepEqual(scope.coveredTurnIds, ['past']);
+  assert.deepEqual(scope.coveredMessageIds, []);
+  const frozen = [{ turnId: 'past', startMessage: 0, endMessageExclusive: 1 }];
+  assert.deepEqual(selectContextCompactionScope({ ...input, savedRanges: frozen }).sourceRanges, frozen);
+  const active = selectContextCompactionScope({ ...input, messages: messages.slice(0, 2),
+    sources: [input.sources[0]], activeTurnId: 'past', activeInputCount: 1 });
+  assert.deepEqual(active.retainedMessageIds, ['a']);
+});
+
 test('range selection keeps parallel receipts, image bytes and native replay intact', () => {
   const messages = [user('Goal.'), assistant('Old evidence. '.repeat(12000)),
     { role: 'assistant', content: '', reasoningContent: 'Inspect both results.', providerReplay: { format: 'fixture', data: { opaque: 'keep-original' } },

@@ -5,12 +5,16 @@ const routeErrors = new Set(['tool_route_mismatch', 'tool_requires_direct_call']
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
-    .filter(([key]) => key !== '_display_title').sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]));
+    .sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]));
   return value;
 }
 function fingerprint(call: Pick<ToolCall, 'name' | 'argumentsText'>, code: string) {
   try {
     let name = call.name, args = JSON.parse(call.argumentsText);
+    if (args && typeof args === 'object') {
+      delete args.display_title;
+      delete args._display_title;
+    }
     for (let depth = 0; depth < 8 && name === 'call_tool' && typeof args?.name === 'string' && args.arguments; depth++) {
       name = args.name; args = args.arguments;
     }

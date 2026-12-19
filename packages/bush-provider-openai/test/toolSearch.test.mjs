@@ -15,11 +15,11 @@ const scope = 'arbitrary-service', model = 'arbitrary-model-714';
 const capability = { scope, model, capability: 'client_tool_search' };
 const compatibility = { scope, model, capability: 'responses_generation_compatibility' };
 function assertDisplayProjection(parameters, native) {
-  const { _display_title, ...properties } = parameters.properties;
-  assert.equal(_display_title.type, 'string');
-  assert.equal(_display_title.properties, undefined);
-  assert.ok(parameters.required?.includes('_display_title'));
-  const restored = { ...parameters, properties, required: parameters.required.filter(key => key !== '_display_title') };
+  const { display_title, ...properties } = parameters.properties;
+  assert.equal(display_title.type, 'string');
+  assert.equal(display_title.properties, undefined);
+  assert.ok(parameters.required?.includes('display_title'));
+  const restored = { ...parameters, properties, required: parameters.required.filter(key => key !== 'display_title') };
   if (!native.required) delete restored.required;
   assert.deepEqual(restored, native);
 }
@@ -509,7 +509,7 @@ for (const mode of ['native', 'function']) test(`progressive search then load th
       if (mode === 'native') {
         const loaded = body.input.find(item => item.type === 'additional_tools').tools[0];
         assertDisplayProjection(loaded.parameters, inputSchema); assert.equal(loaded.description, description);
-        return { output: [{ ...functionItem('use', loaded.name), arguments: JSON.stringify({ _display_title: '查阅项目文档' }) }] };
+        return { output: [{ ...functionItem('use', loaded.name), arguments: JSON.stringify({ display_title: '查阅项目文档' }) }] };
       }
       const loaded = JSON.parse(body.input.find(item => item.type === 'function_call_output' && item.call_id === 'load').output);
       assert.deepEqual(loaded.matches[0].inputSchema, inputSchema); assert.equal(loaded.matches[0].description, description);

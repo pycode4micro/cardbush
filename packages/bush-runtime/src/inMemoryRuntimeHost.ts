@@ -201,7 +201,7 @@ import { buildChildTurnRequest, resolveChildTurn } from './childTurn.js';
 import { pluginAgentTools, resolvePluginForkRole, PLUGIN_AGENT_DEFAULT_MAX_TURNS, PLUGIN_INVOCATION_MAX_DEPTH } from './pluginExtensions.js';
 import { registerMcpDiscovery, modelToolDefinitions, clearMcpDiscovery, synchronizeMcpDiscovery, synchronizeMcpCatalog, mcpEntryPoints, builtinEntryPoints, schemaSnapshot, schemaReloadDelta } from './mcpToolDiscovery.js';
 import { configurePluginSearch } from './pluginSearch.js';
-import { createToolNameScope, type ToolNameScope } from './toolReferenceNames.js';
+import { createToolNameScope, executionToolCall, type ToolNameScope } from './toolReferenceNames.js';
 import { registerBuiltinToolDisclosure } from './builtinToolDisclosure.js';
 import { toolDefinitionUsage } from './toolDefinitionUsage.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
@@ -3442,6 +3442,7 @@ export class InMemoryRuntimeHost {
               sources: compactionScope.sources, state, pressure, inputFormat: checkpointFormat,
               isolateSources: isolateCheckpointSources, historyBatchLimit,
               originalSourceRanges: allSources,
+              factSources: [...turns, { turnId: request.turnId, source: sourceGenerated, messageIds: sourceIds.get(request.turnId) }],
               currentInputMessages: modelMemoryHistory(input.sessionCommit.inputMessages.map(item => item.message)),
               handoffEvidence: new Map(turns.flatMap(turn => turn.handoffEvidence ? [[turn.turnId, turn.handoffEvidence] as const] : [])),
               outputTokens: contextBudgetForPressure(pressure).compactionOutputTokens,
@@ -3638,7 +3639,7 @@ export class InMemoryRuntimeHost {
             maxOutputTokens: dispatchOutputTokens,
             providerState: dispatchProviderState,
           });
-          const roundToolNameScope = createToolNameScope(roundRequest);
+          const roundToolNameScope = createToolNameScope(roundRequest, name => !!this.#toolRegistry.resolve(name));
           if (
             contextCompactionRequired &&
             (!roundRequest.tools.some((tool) => tool.name === CHECKPOINT_CONTEXT_TOOL) ||
@@ -4552,7 +4553,8 @@ export class InMemoryRuntimeHost {
         messages = appliedGuidance.messages;
         if (toolRound.successfulTools.some(name => name !== 'send_message' && name !== 'await'))
           this.#conversations.mailbox.progress(request.sessionId, request.turnId);
-        if (!appliedGuidance.count && completedRound.toolCalls.length === 1 && completedRound.toolCalls[0]?.name === 'run_tools') {
+        if (!appliedGuidance.count && completedRound.toolCalls.length === 1 &&
+            executionToolCall(completedRound.toolCalls[0]!, completedToolNameScope?.corrections).name === 'run_tools') {
           scriptBeforeNextRequest = completedRound.toolCalls[0].id;
         }
         // A watched child can still be waiting for this approval. Its future

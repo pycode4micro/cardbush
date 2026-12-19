@@ -10,6 +10,7 @@ import { synchronizeMcpDiscovery } from './mcpToolDiscovery.js';
 import { modelPluginSearchResult } from './pluginSearch.js';
 import { projectBuiltinDefinitions } from './builtinToolDisclosure.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
+import { createToolNameScope } from './toolReferenceNames.js';
 import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 
 const allowed = new Set<string>(ASSISTANT_MANAGEMENT_TOOLS);
@@ -55,6 +56,7 @@ export class AssistantManagement {
     if (executionId) this.options.onPermissionState?.(identity.sessionId, executionId,
       [...this.pending.values()].some(item => this.executions.get(item.toolCallId) === executionId));
   }
+  hasRegistration(name: string) { return !!this.options.registry.resolve(name); }
   definitions(parent: RuntimeSessionTurnRequest) {
     if (parent.sessionId !== PERSONAL_ASSISTANT_SESSION || parent.metadata.agentRole === 'child' || parent.metadata.toolExecutionPolicy === 'none') return [];
     const request: ModelRequest = { ...parent, protocol: 'bush.model_request.v1', messages: [] };
@@ -131,7 +133,8 @@ export class AssistantManagement {
     const registration = this.options.registry.resolve(call.name)!;
     const input = registration.decodeInput(stripToolDisplayTitle(JSON.parse(call.argumentsText), registration.definition));
     const target = registration.forwardToolCall!({ input, sessionId: request.sessionId,
-      turn: { request: scoped, contextMessages: request.messages } });
+      turn: { request: scoped, contextMessages: request.messages,
+        toolNameScope: createToolNameScope(request, name => this.hasRegistration(name)) } });
     return { ...call, name: target.name, argumentsText: JSON.stringify(target.input) };
   }
   snapshot(planScope?: string): AssistantManagementSnapshot {
@@ -158,7 +161,8 @@ export class AssistantManagement {
     try {
       const coordinator = new ToolExecutionCoordinator({ registry: this.options.registry, permissions: this.permissions, capabilities: this.options.capabilities,
         hooks: this.options.hooks?.(executionRequest), observer: { completed: (call, identity, result) => this.options.executions.record(call, identity, result) } });
-      const outcome = await coordinator.execute(call, identity, signal, { request: executionRequest, contextMessages: request.messages, signal });
+      const outcome = await coordinator.execute(call, identity, signal, { request: executionRequest, contextMessages: request.messages, signal,
+        ...(disclosure && { toolNameScope: createToolNameScope(request, name => this.hasRegistration(name)) }) });
       this.options.executions.record(call, identity, outcome);
       signal.throwIfAborted();
       onOutcome?.(outcome);

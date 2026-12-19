@@ -47,7 +47,7 @@ const model = createServer(async (request, response) => {
     const item = dispatch
       ? { id: `function-${calls}`, call_id: `call-${calls}`, type: 'function_call', name: 'subagent', status: 'completed',
         arguments: JSON.stringify({ agent_id: 'npm-smoke-worker', prompt: 'Return NPM_AGENT_CLI_SMOKE_OK from the installed worker.',
-          _display_title: { en: 'Verify worker installation', zh: '验证工作节点安装' } }) }
+          display_title: { en: 'Verify worker installation', zh: '验证工作节点安装' } }) }
       : { id: `message-${calls}`, type: 'message', role: 'assistant', status: 'completed',
         content: [{ type: 'output_text', text: answer, annotations: [] }] };
     const result = { id: `response-${calls}`, object: 'response', model: body.model, status: 'in_progress', store: false, output: [] };

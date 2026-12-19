@@ -29,7 +29,9 @@ import type { PluginHookResult } from './pluginExtensions.js';
 import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 import { childAgentToolDenial, isChildDelegationApproval } from './childAgentPolicy.js';
 import { presetAllows } from './registeredAgentPresets.js';
-import { displayTitleCallHint, stripToolDisplayTitle } from './toolDisplay.js';
+import { displayTitleCallHint, extensionTitleField, stripToolDisplayTitle } from './toolDisplay.js';
+import { boundModelTools } from './toolPresentation.js';
+import { resolveUiLanguage, uiText } from '@cardbush/platform/i18n';
 import { webToolDenial } from './webToolPolicy.js';
 import { ToolResourceScheduler, toolResourceScheduler } from './toolResourceScheduler.js';
 import { resolveExecutionFacts, toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
@@ -139,10 +141,11 @@ export class ToolExecutionCoordinator {
     turn?: ToolHandlerContext['turn'], parentLifecycle?: { toolCall: ToolCall; identity: ToolExecutionIdentity },
     dispatchStop?: () => string | undefined,
     onPermissionWait?: ToolPermissionWaitObserver,
+    nestedInput = false,
   ): Promise<ToolExecutionOutcome> {
     const trace: ExecutionTrace = { dispatched: false, nestedDispatched: false, nestedEffects: 'none', nestedUncertain: false, denied: false };
     let outcome: ToolExecutionOutcome;
-    try { outcome = await this.executeAttempt(toolCall, identity, signal, turn, parentLifecycle, trace, dispatchStop, onPermissionWait); }
+    try { outcome = await this.executeAttempt(toolCall, identity, signal, turn, parentLifecycle, trace, dispatchStop, onPermissionWait, nestedInput); }
     finally { trace.releaseAdmission?.(); }
     const error = outcome.kind === 'returned' ? outcome.resultError : outcome.error;
     const mutating = outcome.actionManifest?.mutating ?? this.#registry.resolve(toolCall.name)?.manifest.mutating ?? true;
@@ -168,6 +171,7 @@ export class ToolExecutionCoordinator {
     trace: ExecutionTrace = { dispatched: false, nestedDispatched: false, nestedEffects: 'none', nestedUncertain: false, denied: false },
     dispatchStop?: () => string | undefined,
     onPermissionWait?: ToolPermissionWaitObserver,
+    nestedInput = false,
   ): Promise<ToolExecutionOutcome> {
     if (signal?.aborted) return cancelledResult('turn_cancelled');
     const requestPermission = async (request: ToolPermissionRequest) => {
@@ -243,7 +247,10 @@ export class ToolExecutionCoordinator {
     let parsedArguments: unknown;
     try {
       const originalArguments = JSON.parse(toolCall.argumentsText);
-      parsedArguments = stripToolDisplayTitle(originalArguments, registration.definition);
+      const field = parentLifecycle || nestedInput ? null : extensionTitleField(registration,
+        turn && boundModelTools(turn.request).find(entry => entry.name === toolCall.name),
+        turn?.request.metadata.mcpToolDiscovery === true);
+      parsedArguments = stripToolDisplayTitle(originalArguments, registration.definition, field);
       if (parsedArguments !== originalArguments) toolCall = { ...toolCall, argumentsText: JSON.stringify(parsedArguments) };
     } catch (error) {
       return failedResult(
@@ -279,7 +286,7 @@ export class ToolExecutionCoordinator {
         if (hookResult.blocked) return { ...failedResult('plugin_hook_blocked', hookResult.blocked, undefined, {}, 'permission'), hookMessages: hookResult.messages, hookStopTurn: hookResult.stopTurn };
         if (hookResult.updatedInput !== undefined) {
           trace.inputRewritten = true;
-          parsedArguments = stripToolDisplayTitle(hookResult.updatedInput, registration.definition);
+          parsedArguments = hookResult.updatedInput;
           input = registration.decodeInput(parsedArguments);
           toolCall = { ...toolCall, argumentsText: JSON.stringify(parsedArguments) };
         }
@@ -313,7 +320,15 @@ export class ToolExecutionCoordinator {
     } finally { position?.skip(); }
     if (pluginCommandDeniesTool(turn?.request, toolCall.name)) return failedResult('plugin_command_tool_disallowed', `Tool ${toolCall.name} is disabled by the active plugin Command.`, actionManifest, {}, 'permission');
     let capabilityIds: string[] = [];
+    // Human-opened Shadows have no approval surface. Keep all ordinary
+    // gates and grants, but never enqueue an unanswerable broker request.
+    const shadow = turn?.request.metadata.shadowMode;
+    const noApprovalSurface = shadow === 'readonly' || shadow === 'fork';
+    const unavailable = () => failedResult('shadow_permission_unavailable',
+      uiText(resolveUiLanguage(turn?.request.metadata.uiLanguage))('shadowRuntime.additionalPermissionUnavailable'),
+      actionManifest, {}, 'permission');
     if (hookResult.ask) {
+      if (noApprovalSurface) return unavailable();
       try {
         const answer = await requestPermission({ reason: hookResult.ask,
           actions: ['plugin_hook.confirm_tool'], targets: [], capabilityIds: [] });
@@ -398,6 +413,7 @@ export class ToolExecutionCoordinator {
             if (hookPermission) hookResult.messages.push(...hookPermission.messages);
             if (hookPermission?.permissionDecision === 'deny') return failedResult('plugin_hook_permission_rejected', hookPermission.blocked ?? 'Permission denied by a trusted hook.', actionManifest, {}, 'permission');
             approvedByHook = !parentRequired && !humanRequired && hookPermission?.permissionDecision === 'allow';
+            if (!approvedByHook && noApprovalSurface) return unavailable();
             answer = approvedByHook
               ? { decision: 'allow_once', grantedCapabilityIds: [...admission.request.capabilityIds] }
               : await requestPermission(permission);
@@ -537,7 +553,7 @@ export class ToolExecutionCoordinator {
               }
               const nested = queuedFailure ?? await this.execute(nestedCall, nestedIdentity, nestedSignal, turn,
                 nestedOptions?.record ? undefined : lifecycle, () => nestedHookStopTurn ?? dispatchStop?.(),
-                nestedOptions?.onPermissionWait ?? onPermissionWait);
+                nestedOptions?.onPermissionWait ?? onPermissionWait, true);
               trace.nestedDispatched ||= nested.execution?.dispatch !== 'not_started';
               if (nested.kind === 'returned') {
                 const delivery = resultDelivery(nested.result);

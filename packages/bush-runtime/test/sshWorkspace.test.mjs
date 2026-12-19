@@ -78,7 +78,7 @@ for (const [platform, next] of [
   for (const request of modelRequests) {
     assert.deepEqual(request.tools.map(tool=>tool.name).sort(), ['terminal_exec','terminal_list','terminal_poll','terminal_stop','terminal_write']);
     assert.ok(request.tools.every(tool=>!Object.hasOwn(tool.inputSchema.properties,'environment')));
-    assert.ok(request.tools.every(tool=>Object.hasOwn(tool.inputSchema.properties,'_display_title')), 'terminal actions retain localized UI titles');
+    assert.ok(request.tools.every(tool=>Object.hasOwn(tool.inputSchema.properties,'display_title')), 'terminal actions retain localized UI titles');
   }
   const binding = modelRequests[0].messages.find(message => message.name === 'ssh_workspace_binding')?.content;
   assert.ok(binding?.includes(parseSshWorkspace(next).path));

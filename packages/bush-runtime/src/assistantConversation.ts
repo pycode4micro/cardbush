@@ -25,6 +25,7 @@ import { assistantConversationRequestSchema, conversationEntrySchema, isAssistan
 import { executeBufferedModelRound, type BufferedModelRetryStatus } from './bufferedModelRetry.js';
 import { ConversationJournal } from './conversationJournal.js';
 import { displayTitleCallHint, stripToolDisplayTitle } from './toolDisplay.js';
+import { executionToolCall, toolNameCorrections } from './toolReferenceNames.js';
 import { toolExecutionPhases } from './toolScheduling.js';
 import { toolHookMessages, type ToolExecutionOutcome } from './toolExecutionCoordinator.js';
 import type { AssistantManagement } from './assistantManagement.js';
@@ -988,8 +989,10 @@ export class AssistantConversation {
       }
       if (!result.toolCalls.length && outputLimited) throw new RuntimeUiError('assistantRuntime.outputLimit');
       if (!result.toolCalls.length && !result.text.trim() && !published) throw new RuntimeUiError('assistantRuntime.emptyReply');
-      const { toolCalls } = result;
-      append([{ role: 'assistant', content: result.text, toolCalls,
+      const corrections = result.toolCalls.some(call => call.name.startsWith('_'))
+        ? toolNameCorrections(request.tools, name => !!this.deps.management?.hasRegistration(name)) : undefined;
+      const toolCalls = result.toolCalls.map(call => executionToolCall(call, corrections));
+      append([{ role: 'assistant', content: result.text, toolCalls: result.toolCalls,
         ...(result.reasoning ? { reasoningContent: result.reasoning } : {}), ...(result.providerReplay ? { providerReplay: result.providerReplay } : {}) }]);
       if (!toolCalls.length) {
         const text = result.text.trim() || (spoken && published ? uiText(resolveUiLanguage(parent.metadata.uiLanguage))('assistantRuntime.published') : '');
@@ -1027,7 +1030,8 @@ export class AssistantConversation {
           if (!definition) throw Object.assign(Error('Tool is not available.'), { code: 'tool_unavailable' });
           // Providers add presentation metadata to every function schema. Use the
           // same boundary as the normal tool coordinator before business validation.
-          const args = stripToolDisplayTitle(JSON.parse(call.argumentsText), definition);
+          const forwarded = toolCalls[ordinal]!.name !== call.name;
+          const args = stripToolDisplayTitle(JSON.parse(call.argumentsText), definition, forwarded ? null : undefined);
           const run = async <T>(callback: () => Promise<T> | T) => {
             signal.throwIfAborted();
             directTools.start(call.id, call.name);

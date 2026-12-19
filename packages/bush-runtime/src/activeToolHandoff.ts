@@ -59,7 +59,7 @@ function select({ facts, lookup, archiveAvailable, sessionId, turnId }: PlannerI
         execution?.dispatch !== 'returned' || execution.result !== 'known' || execution.recovery !== 'none') return;
     const { input, reason } = recordedToolInvocation(call);
     if (!reason?.trim() || !input) return;
-    const { _display_title, ...args } = input;
+    const { display_title, _display_title, ...args } = input;
     if (!isDeepStrictEqual(args, object(record.toolCall.argumentsText))) return;
     let archiveStdout = false;
     if (call.name === 'terminal_exec') {
@@ -89,7 +89,7 @@ function render(facts: Fact[], index: number, selection: Selection, sessionId: s
         receipt.message.toolCallId !== call.id || receipt.message.images?.length || !input || !reason ||
         saved.execution.dispatch !== 'returned' || saved.execution.result !== 'known' || saved.execution.recovery !== 'none')
       throw new Error('Invalid active Tool handoff reference.');
-    const { _display_title, ...args } = input;
+    const { display_title, _display_title, ...args } = input;
     const raw = receipt.message.content;
     const output = saved.archiveStdout && call.name === 'terminal_exec' ? terminalOutput(raw) : undefined;
     const locator = output && archiveLocator(sessionId, turnId, call.id);

@@ -93,12 +93,26 @@ async function fixture(t, { child, remoteAgents, root: existingRoot, hooks, comm
   };
 }
 
+test('Assistant dispatches the exposed name while replaying the original misspelling and preserving business values', async t => {
+  const f = await fixture(t);
+  const seen = await f.run([[call('lookup', '_list_subagent_options', { display_title: 'Inspect roles', query: '_literal' }),
+    call('schema', '_get_tool_schema', { name: '_list_subagent_options' })]]);
+  assert.equal(seen.length, 2);
+  assert.ok(f.results.get('lookup').builtin_agents);
+  assert.equal(f.results.get('schema').matches[0].name, 'list_subagent_options');
+  const original = seen[1].messages.find(m => m.role === 'assistant' && m.toolCalls?.some(c => c.id === 'lookup'));
+  assert.equal(original.toolCalls[0].name, '_list_subagent_options');
+  assert.equal(JSON.parse(original.toolCalls[0].argumentsText).query, '_literal');
+  assert.deepEqual(seen[1].messages.slice(0, seen[0].messages.length), seen[0].messages);
+  assert.deepEqual(seen[1].tools, seen[0].tools);
+});
+
 test('Assistant corrects a title mistaken for a tool in the original receipt and keeps the frozen prefix', async t => {
   const f = await fixture(t);
   const seen = await f.run([[call('bad-name', '_display_title'), call('other', 'unrelated_unknown')]]);
   assert.equal(seen.length, 2);
   assert.equal(f.results.get('bad-name').code, 'tool_unavailable');
-  assert.match(f.results.get('bad-name').error, /_display_title is an argument.*Do not repeat/);
+  assert.match(f.results.get('bad-name').error, /display_title is an argument.*Do not repeat/);
   assert.equal(f.results.get('other').error, 'Tool is not available.');
   assert.deepEqual(seen[1].messages.slice(0, seen[0].messages.length), seen[0].messages);
   assert.deepEqual(seen[1].tools, seen[0].tools);

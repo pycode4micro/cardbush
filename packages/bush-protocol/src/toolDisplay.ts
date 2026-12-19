@@ -1,7 +1,9 @@
 import type { ToolDisplay } from './tool.js';
 
 /** Host presentation metadata on a tool call's outer arguments. */
-export const TOOL_DISPLAY_TITLE = '_display_title';
+export const TOOL_DISPLAY_TITLE = 'display_title';
+/** For frozen declarations, replay and historical execution rows only. */
+export const LEGACY_TOOL_DISPLAY_TITLE = '_display_title';
 
 export function normalizeToolDisplayTitle(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;

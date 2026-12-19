@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export function legacyPlanDefinition(definition) {
   const tool = structuredClone(definition);
+  delete tool.inputSchema.properties.display_title;
   delete tool.inputSchema.properties._display_title;
   tool.inputSchema.properties.action = { enum: ['get', 'replace', 'patch'], default: 'replace' };
   tool.inputSchema.anyOf = [

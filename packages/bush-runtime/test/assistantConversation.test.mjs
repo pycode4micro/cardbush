@@ -234,8 +234,8 @@ test('assistant accepts provider display metadata on all four tools, including a
       assert.equal(assistant.command({ action: 'activity', sessionId: id }).activity, 'thinking');
       const index = round++;
       receipts.push(...request.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content)));
-      for (const definition of request.tools) assert.ok(withToolDisplayTitle(definition).inputSchema.properties._display_title);
-      yield* response(request, { calls: (batches[index] ?? []).map((call, i) => ({ ...call, id: `${index}-${i}`, args: { ...call.args, _display_title: title } })) });
+      for (const definition of request.tools) assert.ok(withToolDisplayTitle(definition).inputSchema.properties.display_title);
+      yield* response(request, { calls: (batches[index] ?? []).map((call, i) => ({ ...call, id: `${index}-${i}`, args: { ...call.args, display_title: title } })) });
     } } });
   try {
     assistant.command({ action: 'turn', sessionId: id, entry: entry('decorated', 'Inspect', 'user', 'voice'), parent: parent(undefined, true), profile: assistantProfileSchema.parse({}) });
@@ -243,7 +243,7 @@ test('assistant accepts provider display metadata on all four tools, including a
     assert.equal(assistant.command({ action: 'read', sessionId: id }).error, '');
     assert.deepEqual(receipts.filter(receipt => receipt.status === 'failed'), []);
     assert.deepEqual(delegated.map(input => input.action), ['subagent', 'subagent', 'read_subagent_conversation']);
-    assert.ok(delegated.every(input => !('_display_title' in input)));
+    assert.ok(delegated.every(input => !('display_title' in input)));
     assert.ok(receipts.some(receipt => receipt.status === 'watching' && receipt.tasks[0].taskId === 'child'));
     assert.equal(journal.read(id).filter(item => item.source === 'page').length, 1);
   } finally { assistant.close(); }

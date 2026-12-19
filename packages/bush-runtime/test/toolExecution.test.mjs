@@ -69,7 +69,7 @@ test("executes a registered tool and continues the same Turn to a final model re
 });
 
 test('a corrected title only affects execution metadata, preserving provider replay and the entire cache prefix', async () => {
-  const raw = '{ "value": "fixture", "display_title": "Check fixture" }';
+  const raw = '{ "value": "fixture", "_display_title": "Check fixture" }';
   const first = toolRound({ argumentsText: raw });
   const replay = { format: 'opaque', model: 'fixture-model', data: { signedArguments: raw },
     messageHash: modelReplayMessageHash({ content: '', toolCalls: [{ id: 'call_fixture', name: 'fixture_tool', argumentsText: raw }] }) };
@@ -80,7 +80,7 @@ test('a corrected title only affects execution metadata, preserving provider rep
   const provider = providerWithRounds([first, second, answerRound('done')]);
   const inputs = [];
   const registry = new ToolRegistry().register({
-    definition: toolDefinition, manifest, displayTitleAliases: ['display_title'], decodeInput: input => input,
+    definition: toolDefinition, manifest, displayTitleAliases: ['_display_title'], decodeInput: input => input,
     execute: ({ input }) => { inputs.push(input); return { value: 'fixture-result' }; },
   });
   const host = createHost(provider, registry);
@@ -107,6 +107,36 @@ test('a corrected title only affects execution metadata, preserving provider rep
     assert.equal(e.payload.frozenPrefixBreak, false);
     assert.equal(e.payload.parametersChanged, false);
   }
+});
+
+test('one leading underscore is repaired only for dispatch, preserving raw replay and cache prefix', async () => {
+  const raw = '{ "display_title": "Check file", "value": "_fixture_tool" }';
+  const first = toolRound({ argumentsText: raw });
+  first[1].nameDelta = '_fixture_tool';
+  const original = { id: 'call_fixture', name: '_fixture_tool', argumentsText: raw };
+  const replay = { format: 'opaque', model: 'fixture-model', data: { signedArguments: raw },
+    messageHash: modelReplayMessageHash({ content: '', toolCalls: [original] }) };
+  first[2].providerReplay = structuredClone(replay);
+  const provider = providerWithRounds([first, answerRound('done')]);
+  const seen = [];
+  const registry = new ToolRegistry().register({
+    definition: toolDefinition, manifest, decodeInput: input => input,
+    execute: ({ input, toolCall }) => { seen.push([toolCall.name, input]); return { ok: true }; },
+  });
+  const host = createHost(provider, registry);
+  assert.equal((await host.runModelTurn(request())).payload.status, 'completed');
+  assert.deepEqual(seen, [['fixture_tool', { value: '_fixture_tool' }]]);
+  assert.equal(provider.requests.length, 2);
+  const [before, after] = provider.requests;
+  assert.deepEqual(after.tools, before.tools);
+  assert.deepEqual(after.messages.slice(0, before.messages.length), before.messages);
+  assert.equal(after.messages[1].toolCalls[0].name, original.name);
+  assert.equal(after.messages[1].toolCalls[0].argumentsText, raw);
+  assert.deepEqual(after.messages[1].providerReplay, replay);
+  assert.equal(after.messages[2].toolCallId, original.id);
+  const events = host.events('session_tools', 'turn_tools');
+  assert.equal(events.find(e => e.kind === 'tool_returned').payload.display.title, 'Check file');
+  assert.equal(events.filter(e => e.kind === 'cache_chain_observed' && e.payload.frozenPrefixBreak).length, 0);
 });
 
 test("cancels one active Tool without stopping the Turn", async () => {

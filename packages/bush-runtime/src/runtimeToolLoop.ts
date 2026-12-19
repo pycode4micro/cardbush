@@ -5,12 +5,12 @@ import { projectArchivedToolResult } from './archivedToolResultProjection.js';
 import { withFileSourceLocator } from './fileSourceReceipt.js';
 import { archivedResultBudget, DEFAULT_TOOL_RESULT_MAX_CHARS } from './toolResultBudget.js';
 import { diagnosticExcerpt, DIAGNOSTIC_CHARS, failurePreview, projectFailure } from './toolResultProjection.js';
-import { displayTitleGuidance, TOOL_DISPLAY_GUIDANCE, TOOL_DISPLAY_TITLE, toolCallPresentation } from './toolDisplay.js';
+import { displayTitleGuidance, extensionTitleField, TOOL_DISPLAY_GUIDANCE, TOOL_DISPLAY_TITLE, toolCallPresentation } from './toolDisplay.js';
 import { boundModelTools } from './toolPresentation.js';
 import { silentChildApproval } from './childApproval.js';
 import { isChildDelegationApproval } from './childAgentPolicy.js';
 import { modelMcpAppReference } from './mcpAppReference.js';
-import type { ToolNameScope } from './toolReferenceNames.js';
+import { executionToolCall, toolNameCorrections, type ToolNameScope } from './toolReferenceNames.js';
 import { scheduledToolName as resolveScheduledToolName, toolExecutionPhases } from './toolScheduling.js';
 import {
   terminalToolOutcome,
@@ -279,16 +279,24 @@ export class RuntimeToolLoop {
   ): Promise<RuntimeToolRoundResult> {
     const pendingDeliveries = new Set<ResultDelivery>();
     try {
+    const scope = input.toolNameScope;
+    const corrections = scope
+      ? scope.sessionId === input.request?.sessionId && scope.turnId === input.request.turnId ? scope.corrections : undefined
+      : input.request && toolNameCorrections(boundModelTools(input.request), name => !!this.#registry.resolve(name));
+    toolCalls = toolCalls.map(call => call.name.startsWith('_') && !this.#registry.resolve(call.name)
+      ? executionToolCall(call, corrections) : call);
     const schedulingTurn = input.request ? { request: input.request, contextMessages: input.contextMessages ?? [], toolNameScope: input.toolNameScope } : undefined;
     const targetFor = (call: ToolCall) => scheduledToolName(call, schedulingTurn);
     const reminders = new Map<string, ModelMessage>();
     const executedCalls: ToolCall[] = [...toolCalls];
     const executionIdentities = toolCalls.map((toolCall, ordinal) => {
       const tool = this.#registry.resolve(toolCall.name);
-      const { display, missing, executionCall } = toolCallPresentation(toolCall, tool?.definition, tool?.displayTitleAliases);
+      const bound = input.request && boundModelTools(input.request).find(entry => entry.name === toolCall.name);
+      const { display, missing, executionCall } = toolCallPresentation(toolCall, tool?.definition, tool?.displayTitleAliases,
+        extensionTitleField(tool, bound, input.request?.metadata.mcpToolDiscovery === true));
       if (executionCall) executedCalls[ordinal] = executionCall;
       if (missing && tool?.displayTitleAliases?.length && input.request) {
-        const schema = boundModelTools(input.request).find(entry => entry.name === toolCall.name)?.inputSchema;
+        const schema = bound?.inputSchema;
         if (Array.isArray(schema?.required) && schema.required.includes(TOOL_DISPLAY_TITLE)) {
           const guidance = displayTitleGuidance(toolCall.name);
           if (!this.#displayReminders.has(guidance.content)) reminders.set(guidance.content, guidance);
@@ -331,8 +339,8 @@ export class RuntimeToolLoop {
           executedCalls[ordinal]!,
           executionIdentity,
           controller.signal,
-          input.request && input.contextMessages
-            ? { request: input.request, contextMessages: input.contextMessages, memoryUserInput: input.memoryUserInput,
+          input.request
+            ? { request: input.request, contextMessages: input.contextMessages ?? [], memoryUserInput: input.memoryUserInput,
               signal: input.signal, toolNameScope: input.toolNameScope }
             : undefined,
           undefined,

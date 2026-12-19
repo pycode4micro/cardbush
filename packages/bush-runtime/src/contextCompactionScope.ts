@@ -155,6 +155,15 @@ export function selectContextCompactionScope(input: {
   // active exchange must therefore be included in the source it replaces.
   const syntheticActive = active && activeIds.slice(input.activeInputCount).some(id => !id);
   if (syntheticActive) cut = active.endMessageExclusive;
+  // Do not turn the final reply into a separate, contextless source on
+  // the next checkpoint. Only advance over a single historical text unit.
+  if (input.format === 'incremental' && !input.savedRanges && !syntheticActive) {
+    const tail = units.find(unit => unit.start === cut);
+    const reply = tail?.messages[0];
+    if (tail && tail.source.turnId !== input.activeTurnId && tail.start > tail.source.startMessage &&
+      tail.end === tail.source.endMessageExclusive && tail.messages.length === 1 &&
+      reply?.role === 'assistant' && !reply.toolCalls.length) cut = tail.end;
+  }
   if (!input.savedRanges && !syntheticActive && activeWorkTokens <= recentTokenBudget && history.length > 1 && history.every(source => source.summaryOnly)) {
     const lengths = history.map(source => estimate(input.messages.slice(source.startMessage, source.endMessageExclusive)));
     const threshold = lengths.reduce((a, b) => a + b, 0) * 2 / 3;

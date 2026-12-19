@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { toolDefinitionSchema, type ModelRequest } from '@cardbush/bush-protocol';
+import { toolDefinitionSchema, type ModelRequest, type ToolCall, type ToolDefinition } from '@cardbush/bush-protocol';
 import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import { displayTitleCallHint } from './toolDisplay.js';
@@ -36,17 +36,39 @@ export interface ToolNameScope {
   sessionId: string;
   turnId: string;
   aliases: ReadonlyMap<string, string>;
+  corrections?: ReadonlyMap<string, string>;
 }
 
-export function createToolNameScope(request: ModelRequest): ToolNameScope {
-  return { sessionId: request.sessionId, turnId: request.turnId, aliases: visibleToolAliases(request) };
+/** Only an extra leading underscore on a public, currently advertised name.
+ * Never repair opaque provider aliases, discover deferred tools or shadow a real registration. */
+export function toolNameCorrections(tools: readonly ToolDefinition[], registered?: (name: string) => boolean) {
+  const names = new Set(tools.map(tool => tool.name));
+  const corrections = new Map<string, string>();
+  for (const name of names) {
+    if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(name) || name.startsWith('cb_mcp_') ||
+        name === 'checkpoint_context' || name === 'display_title') continue;
+    const spelling = '_' + name;
+    if (!names.has(spelling) && !registered?.(spelling)) corrections.set(spelling, name);
+  }
+  return corrections;
+}
+
+export function executionToolCall(call: ToolCall, corrections: ReadonlyMap<string, string> | undefined): ToolCall {
+  const name = corrections?.get(call.name);
+  return name ? { ...call, name } : call;
+}
+
+export function createToolNameScope(request: ModelRequest, registered?: (name: string) => boolean): ToolNameScope {
+  const aliases = visibleToolAliases(request);
+  const corrections = toolNameCorrections(request.tools, name => aliases.has(name) || !!registered?.(name));
+  return { sessionId: request.sessionId, turnId: request.turnId, aliases, corrections };
 }
 
 /** Resolve an explicit tool reference at dispatch, never strings inside user data or code. */
 export function resolveToolReferenceName(name: string, turn?: { request: ModelRequest; toolNameScope?: ToolNameScope }): string {
   const scope = turn?.toolNameScope;
   return turn && scope && scope.sessionId === turn.request.sessionId && scope.turnId === turn.request.turnId
-    ? scope.aliases.get(name) ?? name : name;
+    ? scope.aliases.get(name) ?? scope.corrections?.get(name) ?? name : name;
 }
 
 export function unknownToolReferenceError(name: string, request?: ModelRequest) {

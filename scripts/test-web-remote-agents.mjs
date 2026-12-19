@@ -125,15 +125,16 @@ test('native runtime discovers only remote targets and preserves async await/fol
     models: { list: () => assert.fail('Never assemble local model settings') },
     loadPluginAgents: () => assert.fail('Never load local plugin agent roles'),
     remoteAgents: { list: async () => [{ id: 'remote-test', name: 'Remote', agentId: 'instance-a' }], run: (input, _signal, onAccepted) => { onAccepted(); return new Promise(resolve => pending.push({ input, resolve })); } },
-    onAsyncResult: item => results.set(item.taskId, item.result),
+    onAsyncResult: item => { results.set(item.taskId, item.result); return true; },
   });
   const coordinator = new ToolExecutionCoordinator({ registry, permissions: { request: () => assert.fail('Unexpected permission') } });
   const request = { protocol: 'bush.model_request.v1', requestId: 'req', sessionId: 'parent', turnId: 'turn', model: 'private-model', permissionMode: 'ask_for_approval', messages: [], tools: registry.definitions(), metadata: { toolExecutionPolicy: 'web_restricted', uiLanguage: 'zh' } };
   let calls = 0;
   const invoke = (name, input, parent = request) => coordinator.execute({ protocol: 'bush.tool_call.v1', id: 'call' + ++calls, name, argumentsText: JSON.stringify(input) }, { requestId: 'req', sessionId: parent.sessionId, turnId: 'turn', round: 1, ordinal: 0 }, undefined, { request: parent, contextMessages: [{ role: 'system', content: 'PRIVATE HISTORY' }] });
   assert.deepEqual((await invoke('list_subagent_options', { _display_title: { zh: '查看远程目标', en: 'List remote agents' } })).result.remote_agents.map(item => item.id), ['remote-test']);
-  const result = await invoke('subagent', { prompt: 'Review', target_agent: 'remote-test', _display_title: { zh: '委派远程任务', en: 'Delegate remote task' } });
-  assert.equal(result.kind, 'returned'); assert.equal(result.result.status, 'running');
+  const result = await invoke('subagent', { prompt: 'Review', target_agent: 'remote-test', display_title: 'Delegate remote task' });
+  assert.equal(result.kind, 'returned', JSON.stringify(result.error)); assert.equal(result.result.status, 'running');
+  assert.equal(result.result.result_delivery, 'automatic');
   assert.doesNotMatch(JSON.stringify(pending[0].input), /PRIVATE HISTORY|private-model/);
   pending[0].resolve({ status: 'completed', finalResponse: 'Remote done', errorMessage: '', usage: {} });
   assert.match((await results.get(result.result.taskId)).content, /Remote done/);

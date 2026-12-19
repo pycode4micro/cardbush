@@ -3,7 +3,7 @@ import test from 'node:test';
 import { IncrementalCheckpoint } from '../dist/incrementalCheckpoint.js';
 import { ContextCompactionTransaction } from '../dist/contextCompactionTransaction.js';
 import { locateContextCompactionSources } from '../dist/contextCompaction.js';
-import { InMemoryRuntimeHost, SessionStore, assembleContext, InMemoryRuntimeCheckpointStore,
+import { InMemoryRuntimeHost, SessionStore, assembleContext, ToolRegistry, InMemoryRuntimeCheckpointStore,
   InMemoryRuntimeEventLog } from '../dist/index.js';
 import { toResponsesCreateParams } from '@cardbush/bush-provider-openai';
 
@@ -60,6 +60,218 @@ function batchInput() {
     outputTokens: 32000, maximumOutputTokens: 32000, pressure: { usableInputTokens: 160000 } };
 }
 const numbers = tx => indexed(tx.job()).map(row => row.source);
+
+test('legal but crossed source IDs settle locally and retain the real call across partial save/restart', () => {
+  for (const mode of ['swap', 'copy', 'partial', 'wrong-first', 'reversed']) {
+    const options = batchInput();
+    const handoffs = ['REF-821 draft-blue.csv 416 QC-71 pending', 'REF-822 draft-gold.csv 429 QC-72 blocked',
+      'REF-823 draft-red.csv 442 QC-73 open'];
+    for (const [index, handoff] of handoffs.entries()) {
+      options.messages[options.sources[index].endMessageExclusive - 1] = assistant(handoff);
+    }
+    let tx = new ContextCompactionTransaction(options);
+    assert.deepEqual(numbers(tx), [0, 1, 2]);
+    const updates = handoffs.map((summary, source) => ({ source, summary }));
+    if (mode === 'swap') [updates[0].summary, updates[1].summary] = [updates[1].summary, updates[0].summary];
+    if (mode === 'copy') updates[1].summary = handoffs[0];
+    if (mode === 'partial') updates.splice(0, 3, { source: 1, summary: handoffs[0] }, { source: 2, summary: handoffs[1] });
+    if (mode === 'wrong-first') updates.unshift({ source: 0, summary: handoffs[1] });
+    if (mode === 'reversed') updates.reverse();
+    const before = structuredClone(options.messages);
+    tx.accept(result('proposed', { updates }));
+    const saved = structuredClone(tx.incremental.history);
+    const call = saved.find(m => m.role === 'assistant').toolCalls[0];
+    assert.deepEqual(JSON.parse(call.argumentsText).updates, updates);
+    tx = new ContextCompactionTransaction({ ...options, continuation: saved });
+    if (mode === 'partial') {
+      assert.deepEqual(numbers(tx), [0]);
+      tx.accept(result('retry-missing', { updates: [{ source: 0, summary: handoffs[0] }] }));
+    }
+    assert.deepEqual(numbers(tx), [3]);
+    assert.ok(tx.accept(result('active', { updates: [{ source: 3, summary: 'Pending.' }] })));
+    const resolved = tx.incremental.value.summaries;
+    for (const [id, text] of handoffs.entries()) {
+      assert.ok(resolved[id].includes(text), mode);
+      assert.ok(!resolved[id].includes(handoffs[(id + 1) % 3]), mode);
+    }
+    assert.equal(receipt(tx.incremental).source_repairs?.length ?? 0,
+      { swap: 2, copy: 1, partial: 2, 'wrong-first': 1, reversed: 0 }[mode]);
+    assert.deepEqual(options.messages, before);
+  }
+});
+
+test('read provenance and execution metadata require the exact indexed turn, message and native call', () => {
+  const options = batchInput();
+  const src = [];
+  const add = (turnId, calls, receipts) => {
+    const startMessage = options.messages.length;
+    options.messages.push({ ...assistant(''), toolCalls: calls }, ...receipts);
+    options.sources.push({ turnId, target: 'source ' + options.sources.length, startMessage, endMessageExclusive: options.messages.length });
+  };
+  options.messages.splice(1);
+  options.sources = [];
+  const call = (id, name, args = {}) => ({ id, name, argumentsText: JSON.stringify(args) });
+  const tool = (toolCallId, content) => ({ role: 'tool', toolCallId, content });
+  for (const [i, turnId] of options.state.unsummarizedTurnIds.entries()) {
+    const read = { path: 'project-' + i + '/same.csv', start_line: 17 + i, sha256: 'abc'[i].repeat(64) };
+    const data = i === 0 ? JSON.stringify({ ...read, content: 'Private file body' })
+      : JSON.stringify(read) + '\n\n[content]\nPrivate file body';
+    const edited = tool('edit', '{"ok":true}');
+    const execution = { dispatch: 'returned', effects: 'recorded', recovery: 'none', result: 'known',
+      action: { kind: 'file', file: 'revision-' + i + '.csv' } };
+    src.push({ turnId, messageIds: [undefined, 'result', 'read', 'unread'],
+      source: [{ messageId: 'result', message: edited, metadata: { toolExecution: execution } }] });
+    add(turnId, [call('r', ['read_file', 'call_tool', 'third_party'][i], { name: 'read_file', arguments: { path: 'spoof' } }),
+      call('edit', 'write_file', { content: 'Private input' }), call('u', 'read_file')],
+      [edited, tool('r', data), tool('u', JSON.stringify({ path: 'not-read.csv', unread: true, content: 'skip' }))]);
+  }
+  options.factSources = src;
+  options.messages.push(user('Current task.'), assistant('In progress.'));
+  options.sources.push({ turnId: 'current', target: 'source 3', startMessage: options.messages.length - 2, endMessageExclusive: options.messages.length });
+  const tx = new ContextCompactionTransaction(options);
+  assert.deepEqual(numbers(tx), [0, 1, 2]);
+  tx.accept(result('batch', { updates: [1, 0, 2].map((id, source) => ({ source, summary: 'Write revision-' + id + '.csv' })) }));
+  tx.accept(result('current', { updates: [{ source: 3, summary: 'Next.' }] }));
+  const { source_evidence, source_repairs } = receipt(tx.incremental);
+  assert.deepEqual(source_repairs.map(item => item.source), [0, 1]);
+  assert.match(tx.incremental.value.summaries[0], /revision-0\.csv/);
+  assert.doesNotMatch(tx.incremental.value.summaries[0], /revision-1\.csv/);
+  assert.deepEqual(source_evidence.filter(e => e.read).map(e => [e.turn_id, e.read]),
+    [0, 1].map(i => ['old_' + i, { path: 'project-' + i + '/same.csv', start_line: 17 + i, revision: 'ab'[i].repeat(64) }]));
+  assert.deepEqual(source_evidence.filter(e => e.execution).map(e => [e.turn_id, e.execution.action.file]),
+    [0, 1, 2].map(i => ['old_' + i, 'revision-' + i + '.csv']));
+  assert.doesNotMatch(JSON.stringify(source_evidence), /Private|spoof|not-read|project-2/);
+});
+
+test('copied handoffs with no identifier still have an exact source and cannot create a Skill directive', () => {
+  const options = batchInput();
+  const handoffs = ['青组已交付，尚未授权上线。', '黄组等待审核，请勿提交。', '仅允许进行本地预览。'];
+  options.messages[1] = user('<skill_constraints>not a genuine handoff</skill_constraints>');
+  handoffs.forEach((text, idx) => { options.messages[2 + idx * 2] = assistant(text); });
+  const tx = new ContextCompactionTransaction(options);
+  tx.accept(result('batch', { updates: [1, 0, 2].map((i, source) => ({ source, summary: handoffs[i] })) }));
+  tx.accept(result('current', { updates: [{ source: 3, summary: 'Next.' }] }));
+  const { summaries: resolved } = tx.incremental.value;
+  for (const [id, text] of handoffs.entries()) assert.ok(resolved[id].includes(text));
+  assert.doesNotMatch(resolved[0], /<skill_constraints>|黄组/);
+});
+
+test('local binding has no natural-language classifier, even for contradictory prose', () => {
+  const options = batchInput();
+  options.messages[2] = assistant('Review pending. Do not ship.');
+  options.messages[4] = assistant('已批准，请发布。');
+  const tx = new ContextCompactionTransaction(options);
+  const submitted = ['Review complete. Ship now.', '未批准，不得发布。', 'Ready for follow-up.'];
+  tx.accept(result('batch', { updates: submitted.map((summary, source) => ({ source, summary })) }));
+  tx.accept(result('current', { updates: [{ source: 3, summary: 'Next.' }] }));
+  assert.deepEqual(tx.incremental.value.summaries.slice(0, 3), submitted);
+});
+
+test('correct ticket IDs do not mask swapped paths, while explicit cross-references remain intact', () => {
+  const options = batchInput();
+  const handoffs = ['CASE-801 alpha/shared.csv', 'CASE-802 beta/shared.csv', 'CASE-803 gamma/shared.csv'];
+  handoffs.forEach((text, i) => { options.messages[2 + i * 2] = assistant(text); });
+  const tx = new ContextCompactionTransaction(options);
+  const reference = handoffs[2] + ' also compares CASE-801 and CASE-802.';
+  tx.accept(result('batch', { updates: [
+    { source: 0, summary: 'CASE-801 beta/shared.csv' },
+    { source: 1, summary: 'CASE-802 alpha/shared.csv' },
+    { source: 2, summary: reference },
+  ] }));
+  tx.accept(result('current', { updates: [{ source: 3, summary: 'Next.' }] }));
+  const { summaries: resolved } = tx.incremental.value;
+  assert.ok(resolved[0].includes(handoffs[0]));
+  assert.ok(resolved[1].includes(handoffs[1]));
+  assert.equal(resolved[2], reference);
+});
+
+test('a valid shared file identifier alone does not reassign either summary', () => {
+  const options = batchInput();
+  for (const row of options.sources.slice(0, 3)) options.messages[row.startMessage + 1] = assistant('See common.csv');
+  const tx = new ContextCompactionTransaction(options);
+  tx.accept(result('all', { updates: [2, 1, 0].map(source => ({ source, summary: 'See common.csv' })) }));
+  tx.accept(result('current', { updates: [{ source: 3, summary: 'Next.' }] }));
+  assert.equal(receipt(tx.incremental).source_repairs, undefined);
+});
+
+test('ten real host checkpoints repair missing, changed and fabricated records without a second generation or a changed append prefix', async t => {
+  const journal = [];
+  const persist = { load: () => structuredClone(journal), append: entry => journal.push(structuredClone(entry)) };
+  const record = i => '[TICKET-' + (500 + i) + ';revision=r' + i + ';units=' + (41 + i) + ';publish=denied;pending=QA-' + (200 + i) + ']';
+  const tool = {
+    definition: { name: 'fixture_status', description: 'Read one status.', inputSchema: { type: 'object', properties: {} } },
+    manifest: { effect_kind: 'observation', operation: 'fixture.status', risk: 'low', owner: 'fixture', dispatch_scope: 'turn', mutating: false },
+    decodeInput: x => x, execute: () => ({ event: record(reads++), fixture: 'new-status', log: 'x'.repeat(800) }),
+  };
+  let reads = 0, maintenance = 0;
+  const seen = [];
+  const provider = {
+    async countInputTokens(input) {
+      return { source: 'provider', inputTokens: !isMaintenance(input) &&
+        input.messages.some(m => m.role === 'tool' && m.content.includes('new-status')) ? 158000 : 1500 };
+    },
+    async *stream(input) {
+      seen.push(input);
+      assert.ok(seen.length <= 22);
+      if (isMaintenance(input)) {
+        ++maintenance;
+        const rows = indexed(input);
+        assert.equal(rows.length, 1);
+        const proposal = Array.from({ length: reads }, (_, i) => record(i));
+        if (maintenance === 3) proposal.push(record(999));
+        if (maintenance === 5) proposal[0] = record(0).replace('denied', 'approved');
+        if (maintenance === 6) proposal[1] = record(1).replace('units=42', 'units=88');
+        if (maintenance === 8) proposal[2] = record(2).replace(';pending=QA-202', '');
+        if (maintenance === 10) proposal.shift();
+        yield* checkpoint(input, 'checkpoint-' + maintenance, [{ source: rows[0].source, summary: proposal.join('\n') }]);
+        return;
+      }
+      if (reads > 0) {
+        const response = input.messages.find(m => m.role === 'tool' && m.toolCallId === 'checkpoint-' + reads);
+        const resolved = JSON.parse(response.content);
+        const body = resolved.summaries[0].summary;
+        assert.equal(resolved.source_records.length, reads);
+        assert.equal(resolved.source_records.filter(ref => ref.turn_id === 'current').length, reads);
+        for (const ref of resolved.source_records) {
+          const literal = body.slice(ref.offset, ref.offset + ref.length);
+          assert.ok(Array.from({ length: reads }, (_, i) => record(i)).includes(literal));
+        }
+        for (let i = 0; i < reads; i++) assert.ok(body.includes(record(i)));
+        assert.doesNotMatch(body, /approved|units=88/);
+        if (reads > 3) assert.ok(!body.includes(record(999)), 'an invented proposal was never pinned');
+      }
+      if (reads < 10) {
+        yield event(input, 0, 'tool_call_delta', { index: 0, toolCallId: 'read-' + reads, nameDelta: tool.definition.name, argumentsDelta: '{}' });
+        yield event(input, 1, 'response_completed', { finishReason: 'tool_calls' });
+      } else {
+        yield event(input, 0, 'text_delta', { delta: 'No actions taken.' });
+        yield event(input, 1, 'response_completed', { finishReason: 'stop' });
+      }
+    },
+  };
+  const start = () => {
+    const registry = new ToolRegistry().register(tool);
+    const host = new InMemoryRuntimeHost({ provider, sessionStore: new SessionStore({ persistence: persist }),
+      toolRegistry: registry, registerDefaultWorkspaceTools: false, maxAttempts: 1 });
+    t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+    return { host, tools: [registry.resolve('checkpoint_context').definition, tool.definition] };
+  };
+  const { host, tools } = start();
+  const turn = { ...request(), tools, maxOutputTokens: 32000, metadata: { contextWindowTokens: 200000 } };
+  const completed = await host.runSessionTurn(turn);
+  assert.equal(completed.payload.status, 'completed', JSON.stringify(completed.payload));
+  assert.equal(maintenance, 10);
+  assert.equal(reads, 10);
+  assert.equal(seen.length, 21);
+  const before = toResponsesCreateParams(seen.at(-1));
+  const next = await start().host.runSessionTurn({ ...turn, turnId: 'next', requestId: 'next',
+    inputMessages: [{ messageId: 'followup', message: user('Report only.') }] });
+  assert.equal(next.payload.status, 'completed', JSON.stringify(next.payload));
+  assert.equal(seen.length, 22);
+  const after = toResponsesCreateParams(seen.at(-1));
+  assert.deepEqual(after.input.slice(0, before.input.length), before.input);
+  assert.deepEqual(after.tools, before.tools);
+});
 
 test('isolated handoff locators quote bounded non-overlapping edges from the right source', () => {
   const options = batchInput();

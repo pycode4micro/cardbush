@@ -23,7 +23,7 @@ export function presentTool(definition: ToolDefinition, options: {
 }): ToolDefinition {
   const schema = definition.inputSchema;
   const properties = Object.fromEntries(Object.entries(schema.properties as Record<string, unknown> ?? {})
-    .filter(([name]) => !options.fields || options.fields.includes(name) || name === '_display_title'));
+    .filter(([name]) => !options.fields || options.fields.includes(name) || name === 'display_title' || name === '_display_title'));
   Object.assign(properties, options.properties);
   if (options.actions && properties.action) properties.action = { ...(properties.action as object), enum: [...options.actions] };
   return { ...definition, ...(options.description ? { description: options.description } : {}), inputSchema: {

@@ -29,7 +29,7 @@ test('await advertises asynchronous waits; retired tasks(wait) and stale fields 
   assert.equal(f.registry.resolve('await').directInvocation, true);
   assert.equal(f.registry.resolve('await').nestedCallable, false);
   const definition = f.registry.resolve('await').definition;
-  assert.equal(withToolDisplayTitle(definition).inputSchema.properties._display_title, undefined, 'passive waiting needs no model-generated bilingual action prose');
+  assert.equal(withToolDisplayTitle(definition).inputSchema.properties.display_title, undefined, 'passive waiting needs no model-generated bilingual action prose');
   const input = stripToolDisplayTitle({ task_ids: ['team-run'], _display_title: 'stale title' }, definition);
   assert.deepEqual(input, { task_ids: ['team-run'] });
   assert.throws(() => f.registry.resolve('await').decodeInput(stripToolDisplayTitle({ ...input, unexpected: true }, definition)), /unexpected/);

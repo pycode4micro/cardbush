@@ -5,7 +5,6 @@ import {
   GitFork,
   Lock,
   Minus,
-  Octagon,
   Square,
   X,
 } from 'lucide-react';
@@ -570,11 +569,11 @@ export function ShadowWindow({
           <span>{context?.modelConfig.modelName ?? ''}</span>
           {busy ? (
             <button type="button" className="shadow-window-send send-button stop" onClick={stop} aria-label={uiText(language)('shadowWindow.stop')}>
-              <Octagon size={15} fill="currentColor" />
+              <Square fill="currentColor" />
             </button>
           ) : (
             <button type="button" className="shadow-window-send send-button" disabled={!draft.trim() || !conversation || initializing || modeSwitching} onClick={() => void send()} aria-label={uiText(language)('shadowWindow.send')}>
-              <ArrowUp size={17} />
+              <ArrowUp />
             </button>
           )}
         </div>

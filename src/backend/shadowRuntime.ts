@@ -353,14 +353,20 @@ export async function streamRuntimeShadowConversationMessage(
         else if (event.kind === 'assistant_segment_delta') {
           assistantMessageId = event.payload.messageId;
           request.onDelta?.(event.payload.delta);
-        } else if (event.kind === 'turn_terminal') terminal = event;
+        } else if (event.kind === 'turn_terminal') {
+          terminal = event;
+          break;
+        }
       }
     })();
-    const command = runtime.client.runSessionTurn(turnRequest, controller.signal);
-    const [streamResult, commandResult] = await Promise.allSettled([consume, command]);
-    if (streamResult.status === 'rejected') throw streamResult.reason;
-    if (commandResult.status === 'rejected' && !terminal) throw commandResult.reason;
-    terminal ??= commandResult.status === 'fulfilled' ? commandResult.value : undefined;
+    // A rejected dispatch may never produce a terminal event. Stop the
+    // subscription in that case, and cancel the command if its stream fails.
+    const command = Promise.resolve().then(() => runtime.client.runSessionTurn(turnRequest, controller.signal)).catch(error => {
+      if (terminal) return terminal;
+      throw error;
+    });
+    const [, result] = await Promise.all([consume, command]);
+    terminal ??= result;
     if (!terminal) throw new Error(uiText()('shadowRuntime.shadow_turn_ended_without_a_terminal_fact'));
     const snapshot = await runtime.client.getSession(state.runtimeSessionId, controller.signal);
     const finalId = terminal.payload.finalMessageId || assistantMessageId;
@@ -371,6 +377,7 @@ export async function streamRuntimeShadowConversationMessage(
     state.updatedAt = terminal.createdAt;
     request.onDone?.({ id: finalId, content, createdAt: terminal.createdAt });
   } finally {
+    controller.abort();
     if (streamLease && activeStreams.get(request.conversationId) === streamLease) {
       activeStreams.delete(request.conversationId);
       streamLease.resolveSettled();

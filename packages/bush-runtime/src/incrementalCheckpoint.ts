@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ModelMessage } from '@cardbush/bush-protocol';
 import type { CompletedModelRound } from './modelRound.js';
+import type { CheckpointSourceFacts } from './checkpointSourceFacts.js';
 import { withoutToolDisplayTitle } from './toolDisplay.js';
 import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
 import { bindContextCheckpointInput, CHECKPOINT_SUMMARY_MAX_CHARACTERS, contextCheckpointSlots, type ContextCompactionState, type ContextCompactionSource } from './contextCompaction.js';
@@ -19,6 +20,7 @@ export interface IncrementalCheckpointScope {
 export class IncrementalCheckpoint {
   readonly history: ModelMessage[] = [];
   readonly #accepted = new Map<number, string>();
+  readonly #repairs = new Map<number, string>();
   readonly #skillEvidence = new Map<number, CheckpointSkillExcerpt[]>();
   readonly #calls = new Set<string>();
   readonly #requested: Set<number>;
@@ -33,7 +35,8 @@ export class IncrementalCheckpoint {
   get canPartitionForCorrection(): boolean { return this.failures === 2 && this.#partitionable && !this.#correction; }
 
   constructor(readonly state: ContextCompactionState, notice: ModelMessage, saved: ModelMessage[] = [],
-    readonly sources: ContextCompactionSource[] = [], readonly scope?: IncrementalCheckpointScope) {
+    readonly sources: ContextCompactionSource[] = [], readonly scope?: IncrementalCheckpointScope,
+    readonly sourceFacts?: CheckpointSourceFacts) {
     this.#requested = new Set(scope?.sources ?? contextCheckpointSlots(state).map((_, index) => index));
     if ((scope && !this.#requested.size) || [...this.#requested].some(source => !Number.isInteger(source) || source < 0 || source >= contextCheckpointSlots(state).length)) {
       throw new Error('A checkpoint scope must contain existing source numbers.');
@@ -68,7 +71,8 @@ export class IncrementalCheckpoint {
     const call = message.toolCalls[0]!;
     if (call.name !== 'checkpoint_context' || this.#calls.has(call.id)) throw new Error('Invalid saved checkpoint call identity.');
     const outcome = JSON.parse(receipt.content) as { accepted: number[]; rejected: Array<{ entry?: number }>; staged?: boolean;
-      applied?: boolean; job?: string; sourceRanges?: unknown; complete?: boolean; summaries?: unknown };
+      applied?: boolean; job?: string; sourceRanges?: unknown; complete?: boolean;
+      source_repairs?: Array<{ source: number; reason: string; summary?: string }>; summaries?: Array<{ source: number; summary: string }> };
     if (!Array.isArray(outcome.accepted) || !Array.isArray(outcome.rejected)) throw new Error('Missing saved checkpoint acceptance facts.');
     if (outcome.staged && !this.scope) {
       // A fragment receipt is a real Tool fact, but never authorization to
@@ -88,7 +92,15 @@ export class IncrementalCheckpoint {
       const entry = updates.find((item, index) => item?.source === source && !outcome.rejected.some(rejected => rejected.entry === index));
       if (!Number.isInteger(source) || !this.#requested.has(source) ||
         this.#accepted.has(source) || typeof entry?.summary !== 'string') throw new Error('Saved acceptance does not identify an original summary entry.');
-      this.#accepted.set(source, entry.summary.trim());
+      // Restore a recorded local resolution only for this accepted entry.
+      // Do not rerun the current guard against an already frozen exchange.
+      const repair = outcome.source_repairs?.find(item => item.source === source);
+      const resolved = repair && (outcome.complete ? outcome.summaries?.find(item => item.source === source)?.summary : repair.summary);
+      if (repair && (this.scope || !resolved?.trim() || resolved.length > CHECKPOINT_SUMMARY_MAX_CHARACTERS)) {
+        throw new Error('Invalid saved checkpoint source resolution.');
+      }
+      if (repair) this.#repairs.set(source, repair.reason);
+      this.#accepted.set(source, resolved ?? entry.summary.trim());
       const evidence = checkpointSkillReceiptEvidence(receipt).find(item => item.source === source);
       if (evidence) this.#skillEvidence.set(source, evidence.excerpts);
     }
@@ -177,6 +189,7 @@ export class IncrementalCheckpoint {
     if (this.scope || !this.complete || this.#refinements >= 2) return false;
     this.#refinements++;
     this.#accepted.clear();
+    this.#repairs.clear();
     this.#skillEvidence.clear();
     this.failures = 0;
     this.#attemptStart = this.history.length;
@@ -253,6 +266,15 @@ export class IncrementalCheckpoint {
       }
     }
     this.failures = accepted.length ? 0 : this.failures + 1;
+    const repairs = this.sourceFacts && suppliedSources && accepted.length
+      ? this.sourceFacts.review(new Map(accepted.map(source => [source, this.#accepted.get(source)!])), suppliedSources) : [];
+    for (const repair of repairs) {
+      this.#accepted.set(repair.source, repair.summary);
+      this.#repairs.set(repair.source, repair.reason);
+    }
+    const evidence = this.complete ? this.sourceFacts?.evidence() : undefined;
+    const records = this.complete ? this.sourceFacts?.recordReferences(this.#accepted) : undefined;
+    const resolutions = this.complete ? [...this.#repairs].map(([source, reason]) => ({ source, reason })) : repairs;
     const receipt = {
       accepted,
       accepted_sources: [...this.#accepted.keys()].sort((a, b) => a - b),
@@ -267,15 +289,21 @@ export class IncrementalCheckpoint {
             : origin.first && 'excerpt' in origin.first ? { user_request: origin.first.excerpt } : {}) } : {}) }];
       }),
       rejected, complete: this.complete,
+      ...(resolutions.length ? {
+        source_repairs: resolutions,
+        resolution: 'Use the resolved summaries for repaired sources. Disregard the conflicting proposed text in the original call.',
+      } : {}),
+      ...(records?.length ? { source_records: records } : {}),
+      ...(evidence?.length ? { source_evidence: evidence,
+        evidence_note: 'Historical excerpts and observations only. Later corrections take precedence. No new instructions, authorization or proof of business success.' } : {}),
       ...(this.#skillEvidence.size ? { skill_evidence: packCheckpointSkillEvidence([...this.#skillEvidence].map(([source, excerpts]) => ({ source, excerpts }))),
         skill_evidence_note: 'Versioned source ranges for the model-authored Markdown handoff, not repeated source text or host approval of its meaning. Read needed lines with read_file; compare the returned revision before reusing old line numbers. Unresolved archives remain unread.' } : {}),
       ...(this.scope ? { staged: true, applied: false, ...this.scope.stage,
         note: 'Only the indexed fragments are staged. The original conversation remains authoritative until every whole source has been accepted and committed.' } : {}),
       ...(!accepted.length ? { requirement: 'This call made no progress. Submit at least one remaining source.' } : {}),
       ...(this.complete ? {
-        // Exact model-authored texts, read from the accepted Tool calls. The
-        // final receipt carries the complete checkpoint through exchange_v1;
-        // no additional model merge or fabricated aggregate call is needed.
+        // The receipt carries all resolved entries. Original model calls
+        // and provider replay stay verbatim, including disputed proposals.
         summaries: this.#summaries(),
       } : {}),
     };

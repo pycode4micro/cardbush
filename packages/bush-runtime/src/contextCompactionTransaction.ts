@@ -5,6 +5,7 @@ import { validateConversation } from './sessionStore.js';
 import { completeContextUnits } from './contextCompactionScope.js';
 export { completeContextUnits } from './contextCompactionScope.js';
 import { IncrementalCheckpoint } from './incrementalCheckpoint.js';
+import { CheckpointSourceFacts, type CheckpointFactSource } from './checkpointSourceFacts.js';
 import type { ContextTurnSource } from './contextAssembler.js';
 import { checkpointSkillConstraintsIssue, hasActiveCheckpointSkillConstraints,
   hasInheritedCheckpointSkillConstraints } from './checkpointSkillConstraints.js';
@@ -100,7 +101,8 @@ export class ContextCompactionTransaction {
     outputTokens: number; maximumOutputTokens: number; inputFormat: ContextCheckpointFormat;
     restoredFailures?: Map<string, RestoredCompactionFailure>; restoredAttempts?: number; continuation?: ModelMessage[];
     handoffEvidence?: Map<string, NonNullable<ContextTurnSource['handoffEvidence']>>; isolateSources?: boolean;
-    historyBatchLimit?: number; originalSourceRanges?: CompactionJob['sourceRanges']; currentInputMessages?: ModelMessage[] }) {
+    historyBatchLimit?: number; originalSourceRanges?: CompactionJob['sourceRanges']; currentInputMessages?: ModelMessage[];
+    factSources?: CheckpointFactSource[] }) {
     this.#messages = structuredClone(input.messages);
     this.#isolateSources = input.isolateSources === true;
     this.#historyBatchLimit = this.#isolateSources ? Math.min(3, input.historyBatchLimit ?? 1) : 1;
@@ -139,7 +141,8 @@ export class ContextCompactionTransaction {
     // units, not by an arbitrary number of preceding Turns (formerly 64 nodes).
     this.#maximumNodes = 2 * fragments.reduce((sum, fragment) => sum + fragment.units.length, 0) + 1;
     if (this.#format === 'incremental') this.incremental = new IncrementalCheckpoint(this.#state,
-      contextPressureNotice(this.#state, this.#pressure, this.#format, this.#sources), input.continuation, this.#sources);
+      contextPressureNotice(this.#state, this.#pressure, this.#format, this.#sources), input.continuation, this.#sources, undefined,
+      this.#historyBatchLimit > 1 ? new CheckpointSourceFacts(this.#state, this.#sources, this.#messages, input.factSources) : undefined);
     this.#root = this.#node('root', fragments);
     this.#current = this.#root;
     if (this.incremental) {

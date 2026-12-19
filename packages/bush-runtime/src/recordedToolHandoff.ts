@@ -93,8 +93,9 @@ function sourceDigest(turn: CommittedTurn, version: RecordedTurnToolHandoff['pro
 }
 function recordedReason(args?: Record<string, unknown>) {
   if (typeof args?.reason === 'string') return args.reason;
-  if (typeof args?._display_title === 'string') return args._display_title;
-  const title = record(args?._display_title);
+  const value = args?.display_title ?? args?._display_title;
+  if (typeof value === 'string') return value;
+  const title = record(value);
   const label = title?.zh ?? title?.en;
   return typeof label === 'string' ? label : undefined;
 }
@@ -160,7 +161,7 @@ export function validateToolHandoff(turn: CommittedTurn, handoff: TurnToolHandof
  * never infer completion from model arguments or strings inside a receipt. */
 function recordedArguments(name: string, args: Record<string, unknown> | undefined, raw: string, facts: unknown) {
   if (!args) return { arguments: compactValue(raw) };
-  const { _display_title: _title, ...input } = args;
+  const { display_title: _title, _display_title: _legacy, ...input } = args;
   const original = { arguments: compactValue(input) };
   if (!facts) return original;
   const execution = toolExecutionFactsSchema.safeParse(facts).data;

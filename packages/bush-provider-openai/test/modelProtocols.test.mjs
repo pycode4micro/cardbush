@@ -93,9 +93,9 @@ test('actual SDK requests keep portable object tool schemas in new and frozen se
           if (name === 'run_tools') {
             assert.equal(parameters.anyOf, undefined); assert.equal(parameters.oneOf, undefined);
             assert.equal(parameters.properties.code.type, 'string');
-            assert.deepEqual(parameters.required, ['_display_title', 'code']);
-            assert.equal(Object.keys(parameters.properties)[0], '_display_title');
-            assert.ok(parameters.properties._display_title);
+            assert.deepEqual(parameters.required, ['display_title', 'code']);
+            assert.equal(Object.keys(parameters.properties)[0], 'display_title');
+            assert.ok(parameters.properties.display_title);
             // Recursive business parameters must retain valid local references after migration.
             const checkRefs = value => {
               if (!value || typeof value !== 'object') return;

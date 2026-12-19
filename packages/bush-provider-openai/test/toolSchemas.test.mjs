@@ -56,7 +56,7 @@ test('known legacy wire projections preserve saved capabilities without modifyin
   const { anyOf, ...envelope } = before.inputSchema;
   assert.deepEqual(projected, envelope);
   assert.equal(projected.properties.nodes.items.properties.waitingKind, undefined);
-  assert.equal(projected.properties._display_title, undefined, 'no new field is inserted into the historical plan');
+  assert.equal(projected.properties.display_title, undefined, 'no new field is inserted into the historical plan');
   assert.deepEqual(saved, before); assert.deepEqual(providerToolInputSchema(saved), projected);
 });
 
@@ -73,7 +73,7 @@ test('compatibility never removes arbitrary unions or upgrades unfamiliar native
   script.inputSchema.anyOf.push({ type: 'null' });
   assert.deepEqual(providerToolInputSchema(script), script.inputSchema);
   const codeOnly = { name: 'run_tools', description: 'Code only', inputSchema: { type: 'object', required: ['code'], properties: { code: { type: 'string' } } } };
-  assert.deepEqual(Object.keys(providerToolInputSchema(codeOnly).properties).sort(), ['_display_title', 'code']);
+  assert.deepEqual(Object.keys(providerToolInputSchema(codeOnly).properties).sort(), ['code', 'display_title']);
 });
 
 test('plan action rules are enforced locally before dispatch even when the provider sees a portable envelope', async () => {

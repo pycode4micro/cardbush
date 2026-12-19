@@ -133,8 +133,18 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until(`document.querySelector('${history}')?.textContent.includes('Single source step')`, 'single frozen tool is visible without prior loop history');
   assert.equal(await run('closedShadows.length'), 1, 'replaced Shadow session is closed');
   assert.equal(await run("document.body.textContent.includes('Old in-flight question') || document.body.textContent.includes('Shadow fixture completed')"), false, 'replacement clears both prior histories');
-  await run("typeShadowDraft('New question'); document.querySelector('.shadow-window-send').click()");
+  const buttonStyle = () => run(`(() => {
+    const button = document.querySelector('.shadow-window-send');
+    const style = getComputedStyle(button);
+    return [style.width, style.height, style.borderRadius, style.backgroundColor, style.color];
+  })()`);
+  await run("typeShadowDraft('New question')");
+  await until("!!document.querySelector('.shadow-window-send:not(:disabled)')", 'enabled Shadow send button');
+  const sendStyle = await buttonStyle();
+  await run("document.querySelector('.shadow-window-send').click()");
   await until('heldShadowReplies.length===2', 'new Shadow turn starts');
+  assert.equal(await run("!!document.querySelector('.shadow-window-send.stop svg rect')"), true, 'Shadow uses the same square stop glyph as chat');
+  assert.deepEqual(await buttonStyle(), sendStyle, 'stopping retains the enabled send button palette and geometry');
   await run("heldShadowReplies[0].request.onDelta('Late old output'); heldShadowReplies[0].resolve()");
   await pause();
   assert.equal(await run("!!document.querySelector('.shadow-window-send.stop')"), true, 'old completion cannot clear the new running state');

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RuntimeToolLoop, ToolRegistry, ToolExecutionStore, InMemoryRuntimeEventLog, registerMcpDiscovery, synchronizeMcpDiscovery } from '../dist/index.js';
 import { modelToolDefinitions } from '../dist/mcpToolDiscovery.js';
+import { createToolNameScope, resolveToolReferenceName } from '../dist/toolReferenceNames.js';
 import { withToolDisplayTitle, toolCallDisplay, toolCallPresentation, stripToolDisplayTitle } from '../dist/toolDisplay.js';
 import { registerWorkspaceFileTools } from '../dist/workspaceFileTools.js';
 import { registerWorkspaceTerminalTools } from '../dist/workspaceTerminalTools.js';
@@ -132,8 +133,8 @@ test('native workspace decoding corrects only reserved top-level spellings and r
   const patch = '*** Begin Patch\n*** Add File: fixture.txt\n+display_title: ' + 'x'.repeat(70719) + '\n*** End Patch';
   const cases = [
     ['apply_patch', { patch }, { title: 'Create fixture' }, 'Create fixture'],
-    ['apply_patch', { patch }, { title: 'ignored', display_title: 'second', _display_title: 'first' }, 'first'],
-    ['apply_patch', { patch }, { _display_title: '   ', display_title: 'second', title: 'last' }, 'second'],
+    ['apply_patch', { patch }, { title: 'ignored', _display_title: 'second', display_title: 'first' }, 'first'],
+    ['apply_patch', { patch }, { display_title: '   ', _display_title: 'second', title: 'last' }, 'second'],
     ['write_file', { path: 'fixture.json', content: '{"title":"kept","display_title":"also kept"}' }, { display_title: 'Save data' }, 'Save data'],
     ['terminal_exec', { command: 'echo title', yield_time_ms: 10 }, { display_title: 'Check output' }, 'Check output'],
     ['read_file', { path: 'fixture.txt' }, { _display_title: '\u0000' }, undefined],
@@ -155,7 +156,7 @@ test('native workspace decoding corrects only reserved top-level spellings and r
 
 test('a misspelled purpose is visible throughout execution but never granted to hooks, authorization or tools', async () => {
   const registry = new ToolRegistry(), eventLog = new InMemoryRuntimeEventLog(), seen = [];
-  registry.register({ definition, manifest, displayTitleAliases: ['display_title'],
+  registry.register({ definition, manifest, displayTitleAliases: ['_display_title'],
     decodeInput: strictInput,
     authorize: ({ input }) => { seen.push(input); return { kind: 'allow' }; },
     execute: ({ input, toolCall }) => { seen.push(input, JSON.parse(toolCall.argumentsText)); return { saved: true }; },
@@ -164,7 +165,7 @@ test('a misspelled purpose is visible throughout execution but never granted to 
     before: ({ input }) => { seen.push(input); return { messages: [] }; },
     after: ({ input }) => { seen.push(input); return { messages: [] }; },
   } });
-  const raw = call('one', definition.name, { path: 'file', display_title: 'Read file' });
+  const raw = call('one', definition.name, { path: 'file', _display_title: 'Read file' });
   const copy = structuredClone(raw);
   const result = await loop.execute([raw], { round: 1, assistantMessageId: 'a' });
   assert.deepEqual(raw, copy);
@@ -188,7 +189,7 @@ test('a title used as a tool name is corrected in its failed receipt without dis
     assert.deepEqual(messages.map(m => [m.role, m.toolCallId]), [['tool', id]]);
     const { runtimeError } = JSON.parse(messages[0].content);
     assert.equal(runtimeError.code, 'tool_not_exposed');
-    assert.match(runtimeError.message, /_display_title is an argument.*outer arguments.*Do not repeat/);
+    assert.match(runtimeError.message, /display_title is an argument.*outer arguments.*Do not repeat/);
     assert.deepEqual(store.get('s', 't', id).execution, {
       dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'correct_input',
     });
@@ -200,7 +201,7 @@ test('a title used as a tool name is corrected in its failed receipt without dis
     call('unknown', 'display_title', {})], { request, round: 12, assistantMessageId: 'a12', contextMessages: [] });
   assert.deepEqual(ran, ['asked']);
   assert.equal(store.get('s', 't', 'good').display.title, 'Read file');
-  assert.equal(JSON.parse(messages[1].content).runtimeError.message, 'Tool display_title is not exposed to this Turn.');
+  assert.match(JSON.parse(messages[1].content).runtimeError.message, /display_title is an argument/);
 });
 
 test('title correction is scoped to missing references and leaves a real same-named extension callable', async () => {
@@ -209,7 +210,7 @@ test('title correction is scoped to missing references and leaves a real same-na
   const request = { ...identity, tools: registry.definitions(), metadata: {} };
   const lookup = registry.resolve('get_tool_schema');
   const turn = { request, contextMessages: [] };
-  const invalid = { code: 'tool_not_found', message: /_display_title is an argument/ };
+  const invalid = { code: 'tool_not_found', message: /display_title is an argument/ };
   assert.throws(() => lookup.execute({ sessionId: 's', input: { name: '_display_title' }, turn }), invalid);
   assert.throws(() => registry.resolve('call_tool').forwardToolCall({
     sessionId: 's', input: { name: '_display_title', arguments: {} }, turn,
@@ -227,14 +228,14 @@ test('title correction is scoped to missing references and leaves a real same-na
 test('parallel omissions get one internal reminder per tool per turn, including after recovery', async () => {
   const registry = new ToolRegistry();
   for (const name of ['a', 'b']) registry.register({ definition: { ...definition, name }, manifest,
-    parallelSafe: true, displayTitleAliases: ['display_title'], decodeInput: strictInput, execute: () => ({ ok: true }) });
+    parallelSafe: true, displayTitleAliases: ['_display_title'], decodeInput: strictInput, execute: () => ({ ok: true }) });
   const request = { ...identity, tools: registry.definitions(), metadata: {} };
   modelToolDefinitions(registry, request);
   const makeLoop = resumedMessages => new RuntimeToolLoop({ registry, eventLog: new InMemoryRuntimeEventLog(), identity, resumedMessages });
   const run = (loop, round, calls) => loop.execute(calls, { request, round, assistantMessageId: 'a' + round, contextMessages: [] });
   const loop = makeLoop();
   const calls = [call('1', 'a', { path: 'file' }), call('2', 'a', { path: 'file', _display_title: ' ' }),
-    call('3', 'b', { path: 'file', display_title: 'Load file' })];
+    call('3', 'b', { path: 'file', _display_title: 'Load file' })];
   const first = await run(loop, 1, calls);
   assert.deepEqual(first.messages.map(m => m.role), ['tool', 'tool', 'tool', 'developer', 'developer']);
   assert.deepEqual(first.messages.slice(0, 3).map(m => [m.toolCallId, JSON.parse(m.content)]), calls.map(c => [c.id, { ok: true }]));
@@ -242,7 +243,7 @@ test('parallel omissions get one internal reminder per tool per turn, including 
     assert.equal(message.name, 'tool_display_guidance');
     assert.equal(message.fallbackRole, 'user');
     assert.ok(isInternalSessionMessage({ message }));
-    assert.match(message.content, /_display_title.*must begin with "_display_title".*Do not repeat/);
+    assert.match(message.content, /display_title.*must begin with "display_title".*Do not repeat/);
   }
   assert.equal((await run(loop, 2, [call('4', 'a', { path: 'file' })])).messages.length, 1);
   assert.equal((await run(makeLoop(first.messages), 3, [call('5', 'b', { path: 'file' })])).messages.length, 1);
@@ -259,12 +260,12 @@ test('aliases do not consume business fields on MCP, extension, open, composite 
     { schema: { additionalProperties: true } },
     { schema: { anyOf: [{ required: ['title'] }] } },
     { schema: { properties: { title: { type: 'string' }, display_title: { type: 'string' } } } },
-    { displayTitleAliases: undefined },
+    { displayTitleAliases: undefined, schema: { properties: { display_title: { type: 'string' } } } },
   ]) {
     const { schema, ...overrides } = variant;
     const registry = new ToolRegistry(), inputs = [];
     registry.register({ definition: { ...definition, name: 'apply_patch', inputSchema: { ...definition.inputSchema, ...schema } },
-      manifest, displayTitleAliases: ['display_title', 'title'], ...overrides,
+      manifest, displayTitleAliases: ['_display_title', 'title'], ...overrides,
       decodeInput: input => input, execute: ({ input }) => { inputs.push(input); return {}; } });
     const eventLog = new InMemoryRuntimeEventLog();
     const loop = new RuntimeToolLoop({ registry, identity, eventLog });
@@ -278,7 +279,7 @@ test('aliases do not consume business fields on MCP, extension, open, composite 
 test('a gateway preserves nested business arguments even when the direct target opts into corrections', async () => {
   const registry = new ToolRegistry(), eventLog = new InMemoryRuntimeEventLog(), received = [];
   const args = { path: 'notes', title: 'document', display_title: 'nested', data: { _display_title: 'raw' } };
-  registry.register({ definition, manifest, displayTitleAliases: ['display_title', 'title'],
+  registry.register({ definition, manifest, displayTitleAliases: ['_display_title', 'title'],
     decodeInput: input => input, execute: ({ input }) => { received.push(input); return { ok: true }; } });
   registry.register({ definition: { ...definition, name: 'gateway', inputSchema: { type: 'object',
     properties: { arguments: { type: 'object' } }, additionalProperties: false } }, manifest,
@@ -294,16 +295,64 @@ test('a gateway preserves nested business arguments even when the direct target 
   assert.equal(eventLog.replay('s', 't').at(-1).payload.display.title, 'Open the note');
 });
 
+test('name repair respects exact registrations, session, turn, visibility and authorization', async () => {
+  const registry = new ToolRegistry(), eventLog = new InMemoryRuntimeEventLog(), seen = [];
+  for (const name of ['read_file', 'write_file', 'other', '_other', 'hidden', 'private', '_private', 'run_tools']) {
+    registry.register({ definition: { ...definition, name }, manifest,
+      decodeInput: input => input, authorize: () => name === 'write_file'
+        ? { kind: 'deny', code: 'fixture_denied', message: 'Denied' } : { kind: 'allow' },
+      execute: ({ input }) => { seen.push([name, input]); return { ok: true }; } });
+  }
+  const request = { ...identity, tools: registry.definitions().filter(t => !['hidden','_private'].includes(t.name)),
+    messages: [], metadata: {} };
+  const scope = createToolNameScope(request, name => !!registry.resolve(name));
+  const turn = { request, toolNameScope: scope };
+  assert.equal(resolveToolReferenceName('_run_tools', turn), 'run_tools');
+  for (const name of ['__read_file', '_private', '_hidden', '_other', '_display_title', '_cb_mcp_abc']) {
+    assert.equal(resolveToolReferenceName(name, turn), name);
+  }
+  for (const patch of [{ sessionId: 'elsewhere' }, { turnId: 'next' }]) {
+    assert.equal(resolveToolReferenceName('_read_file', { ...turn, request: { ...request, ...patch } }), '_read_file');
+  }
+  const calls = ['_read_file', '__read_file', '_write_file', '_hidden', '_other', '_private'].map((name, i) =>
+    call(String(i), name, { path: '_keep', display_title: 'Check' }));
+  const raw = structuredClone(calls);
+  const result = await new RuntimeToolLoop({ registry, eventLog, identity }).execute(calls, {
+    ...turn, round: 1, assistantMessageId: 'a', contextMessages: [],
+  });
+  assert.deepEqual(calls, raw);
+  assert.deepEqual(seen, [['read_file', { path: '_keep' }], ['_other', { path: '_keep' }]]);
+  assert.deepEqual(result.messages.map(m => JSON.parse(m.content).runtimeError?.code),
+    [undefined, 'tool_not_exposed', 'fixture_denied', 'tool_not_exposed', undefined, 'tool_not_exposed']);
+});
+
+test('direct extensions reserve only their bound host field and preserve native title collisions', async () => {
+  for (const field of ['display_title', '_display_title']) {
+    const registry = new ToolRegistry(), seen = [];
+    const native = { ...definition, inputSchema: { ...definition.inputSchema,
+      properties: { ...definition.inputSchema.properties, [field]: { type: 'number' } } } };
+    assert.deepEqual(withToolDisplayTitle(native), native);
+    registry.register({ definition: native, manifest, registrationOwner: 'extension:fixture',
+      decodeInput: input => input, execute: ({ input }) => { seen.push(input); return {}; } });
+    const request = { ...identity, tools: registry.definitions(), metadata: {} };
+    modelToolDefinitions(registry, request);
+    const input = { path: 'file', [field]: 99 };
+    await new RuntimeToolLoop({ registry, eventLog: new InMemoryRuntimeEventLog(), identity }).execute(
+      [call('ext', native.name, input)], { request, round: 1, assistantMessageId: 'a', contextMessages: [] });
+    assert.deepEqual(seen, [input]);
+  }
+});
+
 test('model requires one text title while native schemas stay immutable and frozen across rounds', () => {
   const registry = new ToolRegistry();
   registry.register({ definition, manifest, decodeInput: strictInput, execute: () => ({}) });
   const original = structuredClone(registry.definitions());
   const request = { ...identity, tools: registry.definitions(), metadata: {} };
   const first = modelToolDefinitions(registry, request);
-  assert.equal(first[0].inputSchema.properties._display_title.type, 'string');
-  assert.equal(first[0].inputSchema.properties._display_title.properties, undefined);
-  assert.deepEqual(first[0].inputSchema.required, ['_display_title', 'path']);
-  assert.deepEqual(Object.keys(first[0].inputSchema.properties), ['_display_title', 'path']);
+  assert.equal(first[0].inputSchema.properties.display_title.type, 'string');
+  assert.equal(first[0].inputSchema.properties.display_title.properties, undefined);
+  assert.deepEqual(first[0].inputSchema.required, ['display_title', 'path']);
+  assert.deepEqual(Object.keys(first[0].inputSchema.properties), ['display_title', 'path']);
   assert.deepEqual(registry.definitions(), original, 'native schemas must stay untouched');
   assert.deepEqual(request.tools, original);
   assert.deepEqual(first.map(withToolDisplayTitle), first);
@@ -311,6 +360,8 @@ test('model requires one text title while native schemas stay immutable and froz
   request.messages = [{ role: 'user', content: 'next' }];
   assert.deepEqual(modelToolDefinitions(registry, request), first, 'no per-round schema changes to the cache prefix');
   const frozen = structuredClone(first);
+  delete frozen[0].inputSchema.properties.display_title;
+  frozen[0].inputSchema.required[0] = '_display_title';
   frozen[0].inputSchema.properties._display_title = { type: 'object', properties: { zh: { type: 'string' }, en: { type: 'string' } }, required: ['zh', 'en'] };
   request.tools = frozen;
   request.metadata.mcpModelToolSnapshot.tools = structuredClone(frozen);
@@ -329,7 +380,7 @@ for (const title of ['核对产品资料', { zh: '核对产品资料', en: 'Chec
       authorize: context => { authorizations++; strictInput(context.input); strictInput(JSON.parse(context.toolCall.argumentsText)); return { kind: 'allow' }; },
       execute: context => { executions++; strictInput(context.input); strictInput(JSON.parse(context.toolCall.argumentsText)); return { taskId: 'job-1', state: 'queued' }; },
     });
-    const toolCall = call('one', definition.name, { path: '/fixture', ...(title === undefined ? {} : { _display_title: title }) });
+    const toolCall = call('one', definition.name, { path: '/fixture', ...(title === undefined ? {} : { display_title: title }) });
     const raw = JSON.stringify(toolCall);
     const loop = new RuntimeToolLoop({ registry, executionStore: store, eventLog, identity, hooks: {
       before: async context => { before++; strictInput(context.input); return { messages: [] }; },
@@ -368,7 +419,7 @@ test('MCP gateway title stays on its single receipt and never reaches strict nat
   messages.push({ role: 'assistant', content: '', toolCalls: [call('load', 'get_tool_schema', { name })] }, { role: 'tool', toolCallId: 'load', content: JSON.stringify(receipt) });
   synchronizeMcpDiscovery(registry, request, messages);
   const loop = new RuntimeToolLoop({ registry, executionStore: store, eventLog, identity });
-  const toolCall = call('outer', 'call_tool', { name, arguments: { path: '/fixture' }, _display_title: '检索部门资料' });
+  const toolCall = call('outer', 'call_tool', { name, arguments: { path: '/fixture' }, display_title: '检索部门资料' });
   await loop.execute([toolCall], { round: 1, assistantMessageId: 'a', request, contextMessages: messages });
   const events = eventLog.replay('s', 't').filter(e => e.kind.startsWith('tool_'));
   assert.deepEqual([...new Set(events.map(e => e.payload.toolCallId))], ['outer']);
@@ -384,7 +435,7 @@ for (const name of ['summary_for_user', 'checkpoint_context']) test(`${name} ign
   registry.register({ definition: summary, manifest, decodeInput: strictInput, execute: () => { executions++; return { saved: true }; } });
   const loop = new RuntimeToolLoop({ registry, executionStore: new ToolExecutionStore(), eventLog: new InMemoryRuntimeEventLog(), identity });
   const title = { zh: '记录后续需求', en: 'Record next steps' };
-  const valid = await loop.execute([call('valid', summary.name, { path: '/fixture', _display_title: title })], { round: 1, assistantMessageId: 'a' });
+  const valid = await loop.execute([call('valid', summary.name, { path: '/fixture', display_title: title })], { round: 1, assistantMessageId: 'a' });
   assert.equal(JSON.parse(valid.messages[0].content).saved, true);
   await loop.execute([call('invalid', summary.name, { path: '/fixture', unknown: true, _display_title: title })], { round: 2, assistantMessageId: 'b' });
   assert.equal(executions, 1);

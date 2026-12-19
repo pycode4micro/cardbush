@@ -5,6 +5,7 @@ import {
   type ContextSnapshot,
   type ModelMessage,
   type SessionSnapshot,
+  type SessionMessage,
   type TurnContextCheckpoint,
 } from "@cardbush/bush-protocol";
 
@@ -30,6 +31,9 @@ export interface AssembleContextInput {
 export interface ContextTurnSource {
   turnId: string;
   messages: ModelMessage[];
+  /** Canonical facts already returned by assembleContextProjection. Only
+   * messageIds identifies the portion visible in the current projection. */
+  source?: SessionMessage[];
   messageIds?: Array<string | undefined>;
   handoffEvidence?: { content: string; excerpts: import('./checkpointSkillEvidence.js').CheckpointSkillExcerpt[] };
   summaryOnly?: boolean;

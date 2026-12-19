@@ -49,7 +49,7 @@ export * from './conversationalSubagentTools.js';
 export * from './realtimeContext.js';
 export * from './realtimeTaskSummary.js';
 export * from './assistantConversation.js';
-export { TOOL_DISPLAY_TITLE, normalizeToolDisplay, normalizeToolDisplayTitle } from './toolDisplay.js';
+export { TOOL_DISPLAY_TITLE, LEGACY_TOOL_DISPLAY_TITLE, normalizeToolDisplay, normalizeToolDisplayTitle } from './toolDisplay.js';
 export * from './webApplications.js';
 export * from './agentWorkflow.js';
 export * from './promptReference.js';

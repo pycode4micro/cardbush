@@ -169,7 +169,10 @@ try {
   await run('task', task);
   const turn = sessions.snapshot(sessionId).turns[0];
   const actions = turn.messages.flatMap(item => item.message.toolCalls ?? []);
-  const titles = actions.filter(c => normalizeToolDisplay(JSON.parse(c.argumentsText)._display_title)).length;
+  const titles = actions.filter(c => {
+    const args = JSON.parse(c.argumentsText);
+    return normalizeToolDisplay(args.display_title) ?? normalizeToolDisplay(args._display_title);
+  }).length;
   assert.deepEqual((await readdir(work)).sort(), [...files.keys()].sort());
   for (const [name, expected] of files) assert.deepEqual(JSON.parse(await readFile(join(work, name), 'utf8')), expected, name);
   log('verified', files.size, 'files', titles, '/', actions.length, 'titles');

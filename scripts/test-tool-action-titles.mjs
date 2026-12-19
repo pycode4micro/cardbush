@@ -76,7 +76,8 @@ test('a rejected display parameter renders as a localized error across live, arc
       assert.equal(row.metadata.error.message, error.message);
     }
     assert.equal(api.toolActionTitle({ ...history, name: 'read_file' }, language), t('toolExecutionState.read_file'));
-    assert.equal(api.toolActionTitle({ ...history, name: 'display_title' }, language), 'display_title');
+    assert.equal(api.toolActionTitle({ ...history, name: 'display_title' }, language), t('toolExecutionState.invalidToolCall'));
+    assert.equal(api.toolActionTitle({ ...history, name: 'unknown_action' }, language), 'unknown_action');
     assert.equal(api.toolActionTitle({ ...history, state: 'completed', metadata: { displayTitle: 'Native action' } }, language), 'Native action');
   }
 });

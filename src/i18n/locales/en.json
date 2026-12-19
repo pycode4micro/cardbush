@@ -4267,6 +4267,7 @@
     "runtimeChat.product_subagent_configuration_payload_must_be_an": "Product Subagent configuration payload must be an object.",
     "shadowRuntime.the_source_conversation_does_not_exist": "The source conversation does not exist.",
     "shadowRuntime.the_shadow_conversation_is_closed_or_unavailable": "The Shadow conversation is closed or unavailable.",
+    "shadowRuntime.additionalPermissionUnavailable": "Shadow cannot request additional approval. This operation did not run. Continue within the authorized scope or report the limitation.",
     "shadowRuntime.shadow_mode_cannot_change_while_a_turn": "Shadow mode cannot change while a Turn is running.",
     "shadowRuntime.shadow_mode_is_already_changing": "Shadow mode is already changing.",
     "shadowRuntime.the_shadow_runtime_session_is_unavailable": "The Shadow runtime session is unavailable.",

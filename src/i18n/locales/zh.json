@@ -4224,6 +4224,7 @@
     "runtimeChat.product_subagent_configuration_payload_must_be_an": "子 Agent 配置数据必须是对象。",
     "shadowRuntime.the_source_conversation_does_not_exist": "来源会话不存在。",
     "shadowRuntime.the_shadow_conversation_is_closed_or_unavailable": "Shadow 会话已关闭或不可用。",
+    "shadowRuntime.additionalPermissionUnavailable": "Shadow 无法申请额外权限，本次操作未执行。请在已授权范围内继续，或说明受限原因。",
     "shadowRuntime.shadow_mode_cannot_change_while_a_turn": "本轮运行期间无法切换 Shadow 模式。",
     "shadowRuntime.shadow_mode_is_already_changing": "Shadow 模式正在切换。",
     "shadowRuntime.the_shadow_runtime_session_is_unavailable": "Shadow 运行会话不可用。",

@@ -255,6 +255,19 @@
   justify-content: flex-end;
 }
 
+.shadow-window-send {
+  --send-icon-size: 15px;
+}
+
+.shadow-window-send.stop {
+  --send-icon-size: 10px;
+}
+
+.shadow-window-send > svg {
+  width: var(--send-icon-size);
+  height: var(--send-icon-size);
+}
+
 .shadow-window-composer-footer > span {
   min-width: 0;
   max-width: 190px;
@@ -264,11 +277,6 @@
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.shadow-window-send.stop {
-  color: var(--text);
-  background: color-mix(in srgb, var(--danger) 18%, var(--surface));
 }
 
 @media (max-width: 540px) {

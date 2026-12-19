@@ -45,7 +45,7 @@ export async function webToolDenial(request: ModelRequest | undefined, name: str
   if (!webToolAllowed(name)) return 'This tool is not available in this deployment.';
   // The provider adds this host-owned presentation field to every tool call.
   // Check business arguments at both gates, before hooks and after rewriting.
-  const { _display_title: _displayTitle, ...input } = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const { display_title: _displayTitle, _display_title: _legacy, ...input } = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   if (name === 'list_subagent_options' && Object.keys(input).length) return 'Only the authorized remote Agent list is available.';
   if (name === 'subagent') {
     const replying = input.response !== undefined;

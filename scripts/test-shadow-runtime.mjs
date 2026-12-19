@@ -36,6 +36,9 @@ function fixture({ legacyRuntime = false } = {}) {
     ...extras,
   });
   register('read_file', false);
+  register('search_file_content', false, { authorize: () => ({ kind: 'ask', request: {
+    reason: 'Outside the granted workspace', actions: ['read'], targets: [], capabilityIds: ['other:read'],
+  } }) });
   register('write_file', true);
   register('subagent', false);
   register('root_only', false, { visibleToChild: false });
@@ -186,6 +189,39 @@ test('selecting a historical Turn excludes a newer live Turn', async () => {
   assert.equal(conversation.raw.sourceActiveTurn, undefined);
   assert.equal((await f.send(conversation)).prefixMessages.at(-1).content, 'Original result');
   await f.shadow.closeRuntimeShadowConversation(conversation.id);
+});
+
+test('Shadow follow-ups never wait for invisible approvals or expand access', { timeout: 3000 }, async () => {
+  const f = fixture();
+  const conversation = await f.shadow.createRuntimeShadowConversation({ sessionId: 'source', sourceTurnId: 'source-turn',
+    clientConversationId: randomUUID(), mode: 'readonly' });
+  assert.equal((await f.call(await f.send(conversation), 'read_file')).kind, 'returned');
+  for (const mode of ['readonly', 'fork']) {
+    if (mode === 'fork') await f.shadow.updateRuntimeShadowConversationMode(conversation.id, mode);
+    const turn = await f.send(conversation);
+    assert.equal(turn.metadata.shadowMode, mode);
+    const denied = await f.call(turn, 'search_file_content');
+    assert.equal(denied.error.code, 'shadow_permission_unavailable');
+    assert.equal(denied.execution.dispatch, 'not_started');
+    assert.equal((await f.call(turn, 'read_file')).kind, 'returned');
+  }
+  assert.deepEqual(f.executed, ['read_file','read_file','read_file']);
+});
+
+test('Shadow releases the stream after a rejected command without a terminal event', { timeout: 3000 }, async () => {
+  const f = fixture();
+  const conversation = await f.shadow.createRuntimeShadowConversation({ sessionId: 'source', sourceTurnId: 'source-turn',
+    clientConversationId: randomUUID(), mode: 'readonly' });
+  const { events, runSessionTurn } = f.client;
+  let cancelled = false;
+  f.client.events = async function* ({ signal }) {
+    await new Promise(resolve => signal.addEventListener('abort', () => { cancelled = true; resolve(); }, { once: true }));
+  };
+  f.client.runSessionTurn = async () => { throw Error('dispatch rejected'); };
+  await assert.rejects(f.send(conversation), /dispatch rejected/);
+  assert.equal(cancelled, true);
+  Object.assign(f.client, { events, runSessionTurn });
+  assert.equal((await f.send(conversation)).metadata.shadowMode, 'readonly');
 });
 
 test('Shadow mode switches preserve declarations and enforce child state at execution', async () => {

@@ -317,7 +317,7 @@ test('definition diagnostics measure the sent projection and retain only names a
   assert.equal(usage.builtinCount, definitions.length - 1);
   assert.equal(usage.descriptionChars, definitions.reduce((sum, tool) => sum + tool.description.length, 0));
   assert.equal(usage.schemaChars, definitions.reduce((sum, tool) => sum + JSON.stringify(tool.inputSchema).length, 0));
-  assert.doesNotMatch(JSON.stringify(usage), /Inspect |inputSchema|_display_title/);
+  assert.doesNotMatch(JSON.stringify(usage), /Inspect |inputSchema|display_title/);
   assert.equal(toolDefinitionUsage(f.registry, []).estimatedTokens, 0);
 });
 
