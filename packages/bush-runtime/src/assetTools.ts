@@ -1,8 +1,16 @@
-import { basename, dirname, isAbsolute, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { realpath, stat } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { PERSONAL_ASSISTANT_SESSION, assetCategoryBrowseSchema, assetQuerySchema, assetRefSchema, assetSubmissionSchema, type ModelRequest } from '@cardbush/bush-protocol';
+import {
+  ASSET_PREVIEW_PREFIX, PERSONAL_ASSISTANT_SESSION, assetCategoryBrowseSchema, assetOutputIntentSchema, assetOutputIntentsSchema,
+  assetQuerySchema, assetRefSchema, assetSubmissionSchema, type AssetOutputIntent, type ModelRequest,
+} from '@cardbush/bush-protocol';
 import { AssetLibrary, assetFailure, assetProjectScope, type AssetActor } from './assetLibrary.js';
+import { childAgentToolDenial } from './childAgentPolicy.js';
+import { pluginCommandDeniesTool } from './pluginCommandTools.js';
 import type { ToolAdmissionContext, ToolRegistry } from './toolRegistry.js';
 import type { ToolExecutionStore } from './toolExecutionStore.js';
 import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
@@ -59,6 +67,7 @@ function source(context: AssetContext, library: AssetLibrary) {
 function fileSource(context: AssetContext, library: AssetLibrary) {
   const { actor, directory } = source(context, library);
   if (!directory) throw assetFailure('asset_workspace_required');
+  if (isWithin(library.root,directory)) throw assetFailure('asset_unavailable');
   return { actor, directory };
 }
 
@@ -119,8 +128,27 @@ function needsAssetDecision(request: ModelRequest, executions: ToolExecutionStor
   return changed.size > 0;
 }
 
+function storageRoots(path: string): string[] {
+  const lexical = resolve(path);
+  try { return [...new Set([lexical,realpathSync.native(lexical)])]; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(lexical) === lexical) throw error;
+    return storageRoots(dirname(lexical)).map(root => join(root,basename(lexical)));
+  }
+}
+
 export function registerAssetTools(registry: ToolRegistry, library: AssetLibrary, executions?: ToolExecutionStore) {
   libraries.set(registry,library);
+  let roots: string[] | undefined, temps: string[] | undefined;
+  registry.protectStorage((path,recursive) => {
+    roots ??= storageRoots(library.root);
+    temps ??= storageRoots(tmpdir());
+    const key = normalizeIdentity(path);
+    if (roots.some(root => isWithin(root,path) || recursive && isWithin(path,root)) ||
+        temps.some(temp => key.startsWith(normalizeIdentity(join(temp,ASSET_PREVIEW_PREFIX))) || recursive && isWithin(path,temp))) {
+      throw assetFailure('asset_storage_private');
+    }
+  });
   const search = workspaceUsage('When existing work could fit the task, search the local library before creating a replacement.');
   const submit = workspaceUsage('Handoff step for verified reusable files you create or revise (icons, illustrations, templates, models). Save one local version before team_submit or final delivery and pass on asset_id and version. Use shared=false for Team handoff. Skip drafts, sensitive or prohibited files and outputs already captured in asset_library.assets.');
   const checkout = workspaceUsage('To use an existing asset or a version passed by another agent, check out that version into the workspace.');
@@ -187,7 +215,49 @@ export function registerAssetTools(registry: ToolRegistry, library: AssetLibrary
   });
 }
 
-const outputs = z.array(z.object({ path:z.string(), sha256:z.string().regex(/^[a-f0-9]{64}$/) })).min(1).max(128);
+const outputs = z.array(z.object({
+  path:z.string().min(1), sha256:z.string().regex(/^[a-f0-9]{64}$/),
+  purpose:z.string().optional(), base:assetRefSchema.optional(),
+}).strict()).min(1).max(128);
+
+function admittedOutputs(receipt: unknown, input: unknown, directory: string) {
+  const files = outputs.parse(receipt);
+  const args = input as { output?:string; outputs?:string[]; asset_outputs?:unknown };
+  const paths = Array.isArray(args.outputs) ? args.outputs : [args.output];
+  const decisions = assetOutputIntentsSchema.optional().parse(args.asset_outputs);
+  if (decisions && (decisions.length !== paths.length || files.length !== paths.length))
+    throw assetFailure('asset_output_mismatch');
+  const seen = new Set<string>(), revisions = new Set<string>();
+  return files.map(({path,sha256,...fields},index) => {
+    if (!paths.includes(path) || !isAbsolute(path) || !isWithin(directory,path))
+      throw assetFailure('asset_output_outside_workspace');
+    const key = normalizeIdentity(path);
+    if (seen.has(key)) throw assetFailure('asset_output_mismatch');
+    seen.add(key);
+    // Old producers declared new deliveries with just path and digest. Only the
+    // admitted call can grant a producer a particular version to update.
+    const intent: AssetOutputIntent = Object.keys(fields).length ? assetOutputIntentSchema.parse(fields) : {purpose:'delivery'};
+    if (decisions && (path !== paths[index] || !isDeepStrictEqual(intent,decisions[index])))
+      throw assetFailure('asset_output_mismatch');
+    if (intent.purpose === 'revision') {
+      if (!decisions || revisions.has(intent.base.asset_id)) throw assetFailure('asset_output_mismatch');
+      revisions.add(intent.base.asset_id);
+    }
+    return {path,sha256,...intent};
+  });
+}
+
+// Discovery may route manual submission through a different agent. Enforce
+// explicit write restrictions independently of the visible model catalog.
+function requireCaptureAccess(registry: ToolRegistry, request?: ModelRequest) {
+  const submit = registry.resolve('asset_submit');
+  const meta = request?.metadata;
+  if (!submit || childAgentToolDenial(request,submit) || pluginCommandDeniesTool(request,submit.definition.name) ||
+      (Array.isArray(meta?.disabledTools) && meta.disabledTools.includes(submit.definition.name)) ||
+      meta?.teamEventTurn || meta?.agentThreadServiceTurn || meta?.toolExecutionPolicy === 'none')
+    throw assetFailure('asset_unavailable');
+}
+
 /** Opt-in producer contract. Only admitted output arguments inside the execution workspace can become assets. */
 export async function collectAssetOutputs(registry: ToolRegistry, ctx: AssetContext, result: unknown, input: unknown, receiptId: string, signal?: AbortSignal) {
   const library = libraries.get(registry);
@@ -196,17 +266,16 @@ export async function collectAssetOutputs(registry: ToolRegistry, ctx: AssetCont
   if (!meta || !Object.hasOwn(meta,'cardbush/asset_outputs')) return;
   const saved = [];
   try {
-    const files = outputs.parse(meta['cardbush/asset_outputs']);
-    const args = input as { output?:string; outputs?:string[] };
-    const declared = new Set(Array.isArray(args.outputs) ? args.outputs : [args.output]);
     const { actor,directory } = fileSource(ctx, library);
+    const files = admittedOutputs(meta['cardbush/asset_outputs'],input,directory);
+    if (files.some(file => file.purpose !== 'temporary')) requireCaptureAccess(registry,ctx.turn?.request);
     for (const [i,file] of files.entries()) {
-      if (!declared.has(file.path) || !isAbsolute(file.path) || !isWithin(directory,file.path)) throw assetFailure('asset_output_outside_workspace');
-      const entry = basename(file.path);
-      saved.push(await library.submit({name:entry,entry,files:[entry]},actor,dirname(file.path),receiptId+':'+i,signal,new Map([[entry,file.sha256]])));
+      if (file.purpose === 'temporary') continue;
+      saved.push(await library.captureOutput(basename(file.path),file.sha256,file.purpose === 'revision' ? file.base : undefined,
+        actor,dirname(file.path),receiptId+':'+i,signal));
     }
     return { assets:saved };
   } catch (error) {
-    return { assets:saved, error: error instanceof Error ? error.message : 'asset_capture_failed' };
+    return { assets:saved, error: error instanceof z.ZodError ? 'asset_output_invalid' : error instanceof Error ? error.message : 'asset_capture_failed' };
   }
 }

@@ -5,6 +5,9 @@
 .inspector-tile-frame { flex: none; min-width: 0; background: var(--surface); }
 .inspector-tile-frame button { display: inline-flex; align-items: center; justify-content: center; padding: 5px; color: var(--text-soft); background: transparent; border: 0; border-radius: 6px; }
 .inspector-tile-frame button:hover { background: var(--hover); color: var(--text); }
+.inspector-region-button { --region-icon-size: 16px; }
+.inspector-tile-frame .inspector-region-button { --region-icon-size: 14px; }
+.inspector-region-button svg { width: var(--region-icon-size); height: var(--region-icon-size); }
 .inspector-tile-frame .inspector-tile-drag { flex: 0 0 24px; width: 24px; cursor: grab; touch-action: none; }
 .inspector-tile-frame .inspector-tile-drag:active { cursor: grabbing; }
 .inspector-tile-frame[data-tile-drag-source] { opacity: .4; }

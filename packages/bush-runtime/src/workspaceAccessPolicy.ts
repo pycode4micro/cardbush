@@ -117,15 +117,18 @@ export async function resolveToolPath(
     );
   }
   const lexical = resolve(isAbsolute(normalized) ? normalized : resolve(root!, normalized));
+  context.checkWorkspacePath?.(lexical,false);
+  let path: string;
   try {
-    return await realpath(lexical);
+    path = await realpath(lexical);
   } catch (error) {
     if (!allowMissing) throw error;
     let ancestor = dirname(lexical);
     while (true) {
       try {
         const canonicalAncestor = await realpath(ancestor);
-        return resolve(canonicalAncestor, relative(ancestor, lexical));
+        path = resolve(canonicalAncestor, relative(ancestor, lexical));
+        break;
       } catch {
         const parent = dirname(ancestor);
         if (parent === ancestor) throw error;
@@ -133,6 +136,8 @@ export async function resolveToolPath(
       }
     }
   }
+  context.checkWorkspacePath?.(path,false);
+  return path;
 }
 
 export function workspaceRoot(context: ToolAdmissionContext<unknown>): string | undefined {

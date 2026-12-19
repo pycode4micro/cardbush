@@ -1,10 +1,17 @@
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
+import type { AssetRef } from './assetLibrary.js';
 /** Generated context travels with a request, but is not part of the user's authored text. */
-export type PromptContext = { kind: 'preview-selection' | 'editing-location' | 'plugin-diagnostics'; content: string; requestId?: string };
+export type PromptContext = { kind: 'preview-selection' | 'editing-location' | 'plugin-diagnostics'; content: string; requestId?: string; asset?: AssetRef };
 export type UserPrompt = { text: string; context?: PromptContext[] };
 export type UserPromptInput = string | UserPrompt;
 
 export const PREVIEW_SELECTION_INSTRUCTIONS = renderPromptTemplate('preview-selection-instructions');
+export const ASSET_SELECTION_INSTRUCTIONS = renderPromptTemplate('asset-selection-instructions');
+
+/** A reference can request tighter isolation. It is never an access grant. */
+export function hasAssetSelection(context: unknown): boolean {
+  return Array.isArray(context) && context.some(item => item?.kind === 'preview-selection' && !!item.asset);
+}
 
 function contexts(value: unknown): PromptContext[] | undefined {
   if (!Array.isArray(value) || !value.length || !value.every(item => item &&

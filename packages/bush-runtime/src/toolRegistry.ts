@@ -57,6 +57,8 @@ export interface ToolAdmissionContext<TInput = unknown> {
   signal?: AbortSignal;
   /** Host-verified attachment of the current assignment, never inferred from model text. */
   isTurnAttachment?: (path: string) => boolean;
+  /** Host-owned storage stays outside general filesystem grants, including directory grants. */
+  checkWorkspacePath?: (canonicalPath: string, recursive: boolean) => void;
   /** The host supplies this from the parent dispatch, never from child arguments. */
   parentWorkspaceAuthority?: ParentWorkspaceAuthority;
   turn?: {
@@ -195,6 +197,13 @@ export type ToolResource = {
 
 export class ToolRegistry {
   readonly #registrations = new Map<string, AnyToolRegistration>();
+  readonly #pathGuards = new Set<NonNullable<ToolAdmissionContext['checkWorkspacePath']>>();
+  protectStorage(guard: NonNullable<ToolAdmissionContext['checkWorkspacePath']>) {
+    this.#pathGuards.add(guard);
+  }
+  readonly checkWorkspacePath = (path: string, recursive: boolean) => {
+    for (const guard of this.#pathGuards) guard(path,recursive);
+  };
   readonly #hiddenOwners = new Set<string>();
 
   /** Hide a disabled extension from new requests without deleting handlers frozen into active Turns. */

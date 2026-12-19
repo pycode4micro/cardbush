@@ -29,6 +29,7 @@ const local = file => resolve(file).replaceAll('\\', '/');
 try {
   const source = `import React from 'react'; import {createRoot} from 'react-dom/client';
 import {WindowFrame} from '${local('src/components/WindowFrame.tsx')}';
+import {InspectorRegionButton} from '${local('src/features/inspector/InspectorRegionButton.tsx')}';
 import {applicationMenus} from '${local('src/features/windowMenu/applicationMenus.ts')}';
 import {usePreviousConversationShortcut} from '${local('src/features/shortcuts/usePreviousConversationShortcut.ts')}';
 import {saveKeyboardShortcuts} from '${local('src/features/shortcuts/useKeyboardShortcuts.ts')}';
@@ -36,9 +37,11 @@ import '${local('src/styles/theme.css')}'; import '${local('src/styles/app.css')
 const ipc=window.require('electron').ipcRenderer;
 window.calls=[];window.errors=[];window.saveKeyboardShortcuts=saveKeyboardShortcuts;
 window.cardbushDesktop={isMaximized:async()=>false, windowMenuContext:()=>ipc.invoke('window:menu-context'),
+  setPreviewShortcut:binding=>{window.previewShortcut=binding;},
   executeWindowMenuAction:(...args)=>ipc.invoke('window:menu-action',...args),openExternal:url=>window.calls.push(url),
   onWindowMenuKeyDown:fn=>{window.nativeKey=fn;return()=>{};},minimize:async()=>{},toggleMaximize:async()=>{},closeToTray:async()=>{}};
 function Fixture(){
+  const [selected,setSelected]=React.useState(false), toggleRegion=()=>setSelected(current=>!current);
   const [active,setActive]=React.useState('a'),[conversations,setConversations]=React.useState(['a','b','c'].map(id=>({id}))),
     [theme,setTheme]=React.useState('dark'),[language,setLanguage]=React.useState('zh'),[sidebar,setSidebar]=React.useState(true),[locked,setLocked]=React.useState(false),
     [preview,setPreview]=React.useState(false),[modal,setModal]=React.useState(false);
@@ -52,6 +55,7 @@ function Fixture(){
     openPlugins:action('plugins'),openAutomations:action('automations'),
     toggleSidebar,toggleSidebarLock:()=>setLocked(value=>!value),toggleInspector:()=>setPreview(value=>!value),search:action('search'),openBrowser:action('browser'),
     focusBrowserAddress:preview?action('address'):undefined,reloadBrowser:preview?action('reload'):undefined,
+    selectRegion:preview?toggleRegion:undefined,
     openReview:action('review'),openHistory:action('history'),previousConversation:nav.canGoPrevious?nav.previous:undefined,
     forward:nav.canGoForward?nav.goForward:undefined},
     {sidebarVisible:sidebar,sidebarLocked:locked,inspectorVisible:preview,native:true,externalLinks:true});
@@ -59,6 +63,7 @@ function Fixture(){
     menus={menus} onBack={nav.canGoBack?nav.goBack:undefined} onForward={nav.canGoForward?nav.goForward:undefined}
     onError={error=>window.errors.push(String(error))}/>
     <main style={{padding:40}}><h2>CardBush</h2><div id="active">{active}</div><div id="sidebar">{String(sidebar)}</div>
+    {preview&&<InspectorRegionButton language={language} selected={selected} onToggle={toggleRegion}/>}
     {conversations.map(chat=><button key={chat.id} data-chat={chat.id} onClick={()=>setActive(chat.id)}>{chat.id}</button>)}
     <textarea id="editor" defaultValue="keep selected text"/><div id="rich-editor" contentEditable suppressContentEditableWarning>alpha beta gamma</div>
     {modal&&<div role="dialog" aria-modal="true"><input id="modal-input"/></div>}</main></div>;

@@ -1,5 +1,6 @@
 import { uiText } from '../../i18n';
-import { GripHorizontal, RefreshCw, ScanLine } from 'lucide-react';
+import { GripHorizontal, RefreshCw } from 'lucide-react';
+import { InspectorRegionButton } from './InspectorRegionButton';
 import { useEffect, useState } from 'react';
 import type { AppLanguage } from '../../types';
 import type { InspectorNavigationState, InspectorWebviewHandle } from './InspectorWebview';
@@ -40,7 +41,8 @@ export function InspectorTileFrame({ tab, language, navigation, handle, onStep, 
         <BrowserBookmarkButton address={address} title={title} language={language}/>
       </form> : <span className="inspector-tile-path" title={address}>{title}</span>}
       <DocumentReadingSelect target={resource.target} language={language}/>
-      {onSelectRegion && <button type="button" aria-label={uiText(language)('app.selectARegionForAi')} aria-pressed={!!regionSelected} onClick={onSelectRegion}><ScanLine size={14}/></button>}
+      {onSelectRegion && !/^about:blank(?:[?#]|$)/i.test(address) &&
+        <InspectorRegionButton language={language} selected={!!regionSelected} onToggle={onSelectRegion}/>}
       </>}
     </div>
   </div>;

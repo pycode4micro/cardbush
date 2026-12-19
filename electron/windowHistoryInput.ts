@@ -1,9 +1,14 @@
 import { webContents, type BrowserWindow, type WebContents } from 'electron';
-import { matchHistoryInput, type HistoryBinding, type HistoryDirection, type HistoryInput } from './shortcutBinding';
+import { bindingFromEvent, matchHistoryInput, sameBinding, type HistoryBinding, type HistoryDirection, type HistoryInput, type ShortcutBinding } from './shortcutBinding';
 
 export function installWindowHistoryInput(window: BrowserWindow) {
   const owner = window.webContents;
   let bindings: HistoryBinding[] = [];
+  let previewShortcut: ShortcutBinding | null = null;
+  owner.ipc.on('window:preview-shortcut', (event, binding: ShortcutBinding | null) => {
+    if (event.senderFrame !== owner.mainFrame) return;
+    previewShortcut = typeof binding?.key === 'string' ? binding : null;
+  });
   owner.ipc.on('window:history-bindings', (event, entries: HistoryBinding[]) => {
     if (event.senderFrame !== owner.mainFrame || !Array.isArray(entries) || entries.length > 4) return;
     bindings = entries.filter(entry => (entry?.direction === 'back' || entry?.direction === 'forward')
@@ -43,8 +48,17 @@ export function installWindowHistoryInput(window: BrowserWindow) {
     contents.on('before-input-event', (event, input) => {
       // Host DOM key events are handled in the renderer, including shortcut recording.
       if (contents === owner && (!owner.focusedFrame || owner.focusedFrame === owner.mainFrame)) return;
-      const direction = matchHistoryInput(bindings, { key: input.key, code: input.code, ctrlKey: input.control,
-        metaKey: input.meta, shiftKey: input.shift, altKey: input.alt, isComposing: input.isComposing });
+      const gesture = { key: input.key, code: input.code, ctrlKey: input.control,
+        metaKey: input.meta, shiftKey: input.shift, altKey: input.alt, isComposing: input.isComposing };
+      // Embedded pages have their own keyboard focus. Forward only the enabled
+      // preview command; its normal renderer handler still checks modal state.
+      if (previewShortcut && sameBinding(previewShortcut, bindingFromEvent(gesture))) {
+        if (event.defaultPrevented || owner.isDestroyed() || (contents !== owner && contents.hostWebContents !== owner)) return;
+        event.preventDefault();
+        if (input.type === 'keyDown' && !input.isAutoRepeat) owner.send('window:menu-keydown', gesture);
+        return;
+      }
+      const direction = matchHistoryInput(bindings, gesture);
       if (!direction) return;
       event.preventDefault();
       if (input.type === 'keyDown' && !input.isAutoRepeat) send(direction, contents);

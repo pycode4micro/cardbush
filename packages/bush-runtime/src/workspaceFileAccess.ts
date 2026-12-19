@@ -24,6 +24,7 @@ async function inspect(path: string) { try { return await lstat(path, { bigint: 
 async function capture(context: ToolAdmissionContext, candidate: string, writing: boolean): Promise<Target> {
   const path = await resolveToolPath(context, candidate, writing);
   const info = await inspect(path);
+  if (info?.isDirectory()) context.checkWorkspacePath?.(path,true);
   if (info?.isSymbolicLink() || info?.isFile() && info.nlink !== 1n || info && !info.isFile() && !info.isDirectory()) throw pathChanged();
   let ancestor = info?.isDirectory() ? path : dirname(path);
   let parent = await inspect(ancestor);

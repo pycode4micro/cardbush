@@ -43,7 +43,10 @@ export function decodeAdditionalCommandPermissions(value: unknown): AdditionalCo
 export async function commandSandboxPlan(configuration: CommandSandboxConfiguration,
   context: ToolAdmissionContext<CommandInput>, cwd: string, writeScope?: { root: string; files: readonly string[] },
 ): Promise<{ admission: ToolAdmissionDecision; policy?: ExecutionSandboxPolicy; requiredGrant?: string }> {
-  const base = commandSandboxPolicy(writeScope ? { ...configuration, mode: 'required' } : configuration, context);
+  // A selected asset identifies a version, not a filesystem grant. Even full
+  // access cannot run an unrestricted interpreter for this scoped operation.
+  const isolated = context.turn?.request.metadata.requireWorkspaceIsolation === true;
+  const base = commandSandboxPolicy(writeScope || isolated ? { ...configuration, mode: 'required' } : configuration, context);
   const assistantApproval = usesAssistantWorkspaceApproval(context);
   // The selected host interpreter must be readable, including user-installed
   // PowerShell. No model-supplied executable or PATH entry is trusted here.
@@ -55,12 +58,13 @@ export async function commandSandboxPlan(configuration: CommandSandboxConfigurat
       dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'correct_input',
     });
   }
-  if (!base) {
+  const approval = () => {
     const mode = permissionBoundaryMode(context);
-    return { admission: commandPermission({ ...context.input, cwd, scope: { mode, roots: allowedRoots(context, mode) },
-      outsideParentScope: assistantApproval && context.parentWorkspaceAuthority?.permissionMode !== 'all_free' }) };
-  }
-  const interpreterRoots = configuration.mode === 'auto' || writeScope ? windowsInterpreterRoots(executable) : [];
+    return commandPermission({ ...context.input, cwd, scope: { mode, roots: allowedRoots(context, mode) },
+      isolated, outsideParentScope: assistantApproval && context.parentWorkspaceAuthority?.permissionMode !== 'all_free' });
+  };
+  if (!base) return { admission: approval() };
+  const interpreterRoots = configuration.mode === 'auto' || writeScope || isolated && configuration.mode === 'off' ? windowsInterpreterRoots(executable) : [];
   const [baseWritableRoots, readableRoots, configuredWriteRoots, cwdRoots] = await Promise.all([
     canonicalSandboxRoots(base.writableRoots), canonicalSandboxRoots([...(base.readableRoots ?? []), ...interpreterRoots]),
     canonicalSandboxRoots(configuration.writableRoots), canonicalSandboxRoots([cwd]),
@@ -94,6 +98,8 @@ export async function commandSandboxPlan(configuration: CommandSandboxConfigurat
   if (!writeScope && !covered(cwd, [...writableRoots, ...readableRoots, ...read, ...write])) extraWrite.push(cwd);
   const extraRead = read.filter(path => !covered(path, [...writableRoots, ...readableRoots, ...extraWrite]));
   const [readFiles, writeFiles] = await Promise.all([canonicalSandboxFiles(requested?.readFiles ?? []), canonicalSandboxFiles(requested?.writeFiles ?? [])]);
+  for (const root of [...writableRoots,...readableRoots,...read,...write,cwd]) context.checkWorkspacePath?.(root,true);
+  for (const file of [...readFiles,...writeFiles,...(writeScope?.files ?? [])]) context.checkWorkspacePath?.(file,false);
   // AppContainer directory grants rely on Windows ACL inheritance. A file can
   // block that inheritance even when its path is inside an admitted directory.
   // Preserve explicit file grants and bind them to this invocation and inode.
@@ -103,7 +109,7 @@ export async function commandSandboxPlan(configuration: CommandSandboxConfigurat
     (!inheritsDirectoryGrant || !covered(path, [...writableRoots, ...readableRoots, ...extraRead, ...extraWrite])));
   const network = requested?.network === true && base.network !== 'enabled';
   const expanded = extraRead.length > 0 || extraWrite.length > 0 || extraReadFiles.length > 0 || extraWriteFiles.length > 0 || network;
-  if (expanded && configuration.mode === 'required') return { admission: { kind: 'deny', code: 'sandbox_host_limit',
+  if (expanded && (configuration.mode === 'required' || isolated)) return { admission: { kind: 'deny', code: 'sandbox_host_limit',
     message: 'The requested file, directory or network access exceeds the host-enforced sandbox. A user approval cannot override this deployment policy.' } };
   const writableFiles = [...new Set([...extraWriteFiles, ...(writeScope?.files ?? [])])].sort();
   const expectedIdentities = Object.fromEntries(await Promise.all([...new Set([...writableRoots, ...readableRoots, ...extraRead, ...extraWrite, ...extraReadFiles, ...writableFiles])].sort().map(async path => {
@@ -118,7 +124,8 @@ export async function commandSandboxPlan(configuration: CommandSandboxConfigurat
   if ([...policy.writableRoots, ...policy.readableRoots!].some(root => isWithin(root, privateArea))) {
     throw sandboxError('sandbox_policy_invalid', 'The selected workspace or access roots contain the sandbox supervisor directory. Use a dedicated workspace subdirectory as cwd (not the home or TEMP directory); the implicit workspace grant will be narrowed to that directory. Broad host-configured or additional roots must also be narrowed. No command was started.');
   }
-  if (!expanded) return { admission: { kind: 'allow' }, policy };
+  // Tightening execution must not skip an existing command approval.
+  if (!expanded) return { admission: isolated && configuration.mode === 'off' ? approval() : { kind: 'allow' }, policy };
   const invocation = JSON.stringify([context.input.shell, cwd, context.input.command, policy]);
   const requiredGrant = `command.sandbox:${createHash('sha256').update(invocation).digest('hex')}`;
   const targets: RuntimePermissionTarget[] = [

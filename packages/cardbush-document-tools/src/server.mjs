@@ -6,12 +6,16 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assetOutputIntentsSchema } from '@cardbush/bush-protocol';
 import { runResourceManagedCommand } from '@cardbush/bush-runtime/processes';
 import { formats } from './files.mjs';
 import { toolReference } from './toolReference.mjs';
 
 const filePath = z.string().min(1).max(4096);
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+const assetOutputs = count => assetOutputIntentsSchema.max(count).optional().describe(
+  'One decision per output in order. Use temporary for drafts, analysis exports or files to exclude, delivery for new final files, or revision with base {asset_id, version} from the edited private single-file asset. For shared assets or bundles use temporary, then asset_submit with the complete manifest and required approvals. Omit only for all-new deliveries.');
+const publishing = ' Set asset_outputs before writing. Skip automatic filing for scratch files. For edits, reuse the exact base from asset_library.assets or asset_search even if the filename changes. Do not resubmit captured versions.';
 export async function runDocumentJob(kind, action, request, signal) {
   if (!formats[kind]) throw new Error('Unsupported document plugin.');
   const root = await mkdtemp(join(tmpdir(), 'cardbush-document-job-'));
@@ -38,14 +42,22 @@ export function createDocumentServer(kind) {
       annotations: { readOnlyHint: readOnly, idempotentHint: readOnly, destructiveHint: action === 'author', openWorldHint: action === 'author' },
       _meta: { 'cardbush/plugin_id': kind } }, async (input, context) => {
       try {
+        const publish = action === 'author' || action === 'convert';
+        if (publish && input.asset_outputs) {
+          const decisions = input.asset_outputs;
+          if (decisions.length !== (input.outputs?.length ?? 1)) throw new Error('Supply one asset_outputs decision per output.');
+          const revisions = decisions.filter(item => item.purpose === 'revision').map(item => item.base.asset_id);
+          if (new Set(revisions).size !== revisions.length) throw new Error('Revise each asset at most once per call.');
+        }
         const result = await runDocumentJob(kind, action, input, context.mcpReq.signal);
         const content = [{ type: 'text', text: JSON.stringify(result) }];
         if (action === 'render' || action === 'presentation-render') {
           const image = await readFile(result.outputs[0].path);
           if (image.length <= 8 * 1024 * 1024) content.push({ type: 'image', data: image.toString('base64'), mimeType: 'image/png' });
         }
-        if (action === 'author' || action === 'convert') {
-          return { content, _meta: { 'cardbush/asset_outputs': result.outputs.map(({path, sha256}) => ({path, sha256})) } };
+        if (publish) {
+          return { content, _meta: { 'cardbush/asset_outputs': result.outputs.map(({path, sha256}, index) =>
+            ({ path, sha256, ...(input.asset_outputs?.[index] ?? { purpose: 'delivery' }) })) } };
         }
         return { content };
       } catch (error) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message, code: error.code ?? 'document_operation_failed', validation: error.validation }) }] }; }
@@ -57,12 +69,13 @@ export function createDocumentServer(kind) {
     expected_sha256: sha256.optional(), offset: z.number().int().min(0).default(0),
     limit: z.number().int().min(1).max(50).default(kind === 'pptx' || kind === 'pdf' ? 1 : 20),
     ...(kind === 'xlsx' ? { sheet: z.string().max(256).optional(), start_column: z.number().int().min(1).max(16384).default(1).describe('One-based column. Up to 40 columns per row.') } : {}) }), 'inspect', true);
-  register('author_document', reference.author + ' Runs JavaScript in a resource-managed host process, not a security sandbox. Optional examples via document_environment.', z.object({
+  register('author_document', reference.author + ' Runs JavaScript in a resource-managed host process, not a security sandbox. Optional examples via document_environment.' + publishing, z.object({
     code: z.string().min(1).max(65536).describe('Async JS body with tools.fs (promises), tools.JSZip, tools.DOMParser, tools.XMLSerializer, inputs and outputs (staged path arrays). Await every write.'),
     inputs: z.array(z.object({ path: filePath, sha256: sha256.optional() })).max(12).default([]).describe('Absolute source paths in order. Use sha256 from inspection for revision-checked copies.'),
-    outputs: z.array(filePath).min(1).max(12).describe(`New absolute .${kind} paths. All staged files must pass structural and source revision checks before publication.`) }), 'author', false);
-  if (kind !== 'pdf') register('convert_document', reference.convert + ' Requires installed LibreOffice. Refuses existing outputs, macros, embedded objects, external data and signatures in OOXML.',
-    z.object({ path: filePath, output: filePath, expected_sha256: sha256.optional() }), 'convert', false);
+    outputs: z.array(filePath).min(1).max(12).describe(`New absolute .${kind} paths. All staged files must pass structural and source revision checks before publication.`),
+    asset_outputs: assetOutputs(12) }), 'author', false);
+  if (kind !== 'pdf') register('convert_document', reference.convert + ' Requires installed LibreOffice. Refuses existing outputs, macros, embedded objects, external data and signatures in OOXML.' + publishing,
+    z.object({ path: filePath, output: filePath, expected_sha256: sha256.optional(), asset_outputs: assetOutputs(1) }), 'convert', false);
   else register('render_pdf_page', 'Render one PDF page to a new PNG for visual inspection; attaches the image when small enough. Use successive page numbers as needed.',
     z.object({ path: filePath, output: filePath, expected_sha256: sha256.optional(), page: z.number().int().min(1).default(1), scale: z.number().min(0.25).max(3).default(1.5) }), 'render', false);
   if (kind === 'pptx') register('render_presentation', 'Render actual PPTX slides to a new PNG using the same Chromium renderer as CardBush desktop preview. Single page by default; pages makes a contact sheet in the supplied order. Does not edit the source. Requires the CardBush desktop host; no HTML approximation or embedded thumbnail fallback.',

@@ -190,7 +190,8 @@ test('Assistant guidance preserves quotes, attached images, prompt context and d
   f.send('first', 'Original task', {}, { requestCapabilities: { vision: true, interactiveRequests: false } });
   await until(() => f.requests.length === 1);
   f.send('second', 'Use this selection', { replyTo: { messageId: 'quoted', excerpt: 'advice' },
-    promptContext: [{ kind: 'preview-selection', content: 'Selected reference' }],
+    promptContext: [{ kind: 'preview-selection', content: 'Selected reference',
+      asset: { asset_id: 'abca0e47-8496-429b-bb94-4b72f3561488', version: 1 } }],
     attachments: [{ id: 'image', name: 'image.png', path: 'C:/fixture/image.png', type: 'image' }],
   });
   await until(() => !f.read().busy);
@@ -202,6 +203,7 @@ test('Assistant guidance preserves quotes, attached images, prompt context and d
   assert.equal(delegated.length, 1);
   assert.deepEqual(delegated[0].parent.inputMessages.map(m => m.messageId), ['first', 'second']);
   assert.deepEqual(delegated[0].parent.inputMessages[1].message, message, 'delegation retains the complete guided input, including quotes and attachments');
+  assert.equal(delegated[0].parent.metadata.requireWorkspaceIsolation, true, 'an asset selection added mid-turn also isolates the delegated operation');
   assert.deepEqual(delegated[0].parent.metadata.assistantEventEvidence.map(e => e.id), ['first', 'second']);
   assert.deepEqual(f.replies().at(-1).responseTo, ['first', 'second']);
 });

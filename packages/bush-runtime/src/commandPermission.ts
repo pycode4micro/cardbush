@@ -4,11 +4,13 @@ import type { ToolAdmissionDecision } from './toolRegistry.js';
 
 /** A cwd grant is not authorization to run arbitrary commands in that directory. */
 export function commandPermission(input: {
-  command: string; cwd: string; shell: string; scope?: RuntimePermissionScope; outsideParentScope?: boolean;
+  command: string; cwd: string; shell: string; scope?: RuntimePermissionScope; outsideParentScope?: boolean; isolated?: boolean;
 }): ToolAdmissionDecision {
   const invocation = JSON.stringify([input.shell, input.cwd, input.command]);
   return { kind: 'ask', request: {
-    reason: 'This command requires approval outside an enforced command sandbox. Approval covers only this command, shell and working directory.',
+    reason: input.isolated
+      ? 'Workspace isolation remains enforced. Approval covers only this command, shell and working directory.'
+      : 'This command requires approval outside an enforced command sandbox. Approval covers only this command, shell and working directory.',
     actions: ['execute'],
     targets: [
       { kind: 'filesystem_path', value: input.cwd },

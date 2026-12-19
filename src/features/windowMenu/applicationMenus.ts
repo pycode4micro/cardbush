@@ -8,6 +8,7 @@ export type WindowMenuItem = {
   id: string; label: string; shortcut?: ShortcutId; keyLabel?: string;
   /** Search and recent-chat navigation also work without a title bar. */
   shortcutHandledElsewhere?: boolean;
+  forwardFromPreview?: boolean;
   disabled?: boolean; checked?: boolean; nativeAction?: WindowMenuAction;
   onSelect?: () => void | Promise<unknown>; children?: WindowMenuEntry[];
 };
@@ -18,7 +19,7 @@ type Actions = {
   openPlugins?: () => void; openAutomations?: () => void;
   toggleSidebar: () => void; toggleSidebarLock?: () => void;
   toggleInspector: () => void; search: () => void;
-  openBrowser: () => void; focusBrowserAddress?: () => void; reloadBrowser?: () => void;
+  openBrowser: () => void; focusBrowserAddress?: () => void; reloadBrowser?: () => void; selectRegion?: () => void;
   openReview?: () => void; openHistory?: () => void; openShadow?: () => void;
   previousConversation?: () => void; forward?: () => void;
 };
@@ -62,6 +63,7 @@ export function applicationMenus(language: AppLanguage, actions: Actions, state:
       ...(actions.toggleSidebarLock ? [item('toggleSidebarLock', 'applicationMenus.lockSidebar', actions.toggleSidebarLock,
         undefined, { checked: !!state.sidebarLocked })] : []),
       item('toggleInspector', 'keyboardShortcuts.toggleRightSidebar', actions.toggleInspector, 'toggleInspector', { checked: state.inspectorVisible }),
+      ...(actions.selectRegion ? [item('selectRegion', 'app.selectARegionForAi', actions.selectRegion, 'selectRegion', { forwardFromPreview: true })] : []),
       item('openReview', 'keyboardShortcuts.openReview', actions.openReview, 'openReview'),
       item('openHistory', 'applicationMenus.view_conversation_history', actions.openHistory),
       item('openShadow', 'keyboardShortcuts.openShadowChat', actions.openShadow, 'openShadow'), separator,

@@ -3,6 +3,7 @@ import { ArrowLeft, MoreHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AppLanguage } from '../types';
 import { useKeyboardShortcuts } from '../features/shortcuts/useKeyboardShortcuts';
+import { shortcutBinding } from '../features/shortcuts/keyboardShortcuts';
 import { windowMenuItems, type WindowMenuItem } from '../features/windowMenu/applicationMenus';
 import { WindowMenuList, type MenuPosition } from '../features/windowMenu/WindowMenuList';
 import { captureMenuFocus } from '../features/windowMenu/menuFocus';
@@ -26,6 +27,11 @@ export function WindowFrame(props: Props) {
   const nativeControls = window.cardbushDesktop?.platform === 'win32';
   const shortcuts = useKeyboardShortcuts();
   useWindowHistoryInput({ ...props, onBack }, shortcuts.overrides);
+  const previewShortcut = windowMenuItems(menus).find(item => item.forwardFromPreview && !item.disabled)?.shortcut;
+  useEffect(() => {
+    window.cardbushDesktop?.setPreviewShortcut?.(previewShortcut ? shortcutBinding(previewShortcut, shortcuts.overrides) : null);
+    return () => window.cardbushDesktop?.setPreviewShortcut?.(null);
+  }, [previewShortcut, shortcuts.overrides]);
   const [maximized, setMaximized] = useState(false);
   const [open, setOpen] = useState<MenuPosition | null>(null);
   const [menuInput, setMenuInput] = useState<'pointer' | 'keyboard'>('pointer');

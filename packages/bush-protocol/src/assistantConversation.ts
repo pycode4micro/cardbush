@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { eventReceiptSchema } from './eventTiming.js';
+import { assetRefSchema } from './assetLibrary.js';
 import { runtimeSessionTurnRequestSchema } from './session.js';
 import type { PlanState } from './coordination.js';
 import type { RuntimePermissionRequest } from './runtimeHost.js';
@@ -55,7 +56,7 @@ export const conversationEntrySchema = z.object({
   botSourceRef: z.string().min(1).max(100).optional(),
   botRecipientKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   promptContext: z.array(z.object({ kind: z.enum(['preview-selection', 'editing-location', 'plugin-diagnostics']),
-    content: z.string().max(256000), requestId: z.string().optional() }).strict()).max(16).optional(),
+    content: z.string().max(256000), requestId: z.string().optional(), asset: assetRefSchema.optional() }).strict()).max(16).optional(),
   attachments: z.array(z.object({
     id: z.string(), name: z.string(), path: z.string().optional(), size: z.number().nonnegative().optional(),
     type: z.enum(['image', 'video', 'audio', 'document', 'folder']),

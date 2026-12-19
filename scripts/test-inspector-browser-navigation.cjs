@@ -331,8 +331,21 @@ app.whenReady().then(async () => {
       for (const type of ['keyDown','keyUp']) original.sendInputEvent({type,keyCode,modifiers});
     };
     await read('window.historyInputs=[]; window.stopRecordingHistory=cardbushDesktop.onHistoryInput(input=>historyInputs.push(input)); void 0');
+    const setPreviewShortcut = async binding => {
+      const received = new Promise(resolve => window.webContents.ipc.once('window:preview-shortcut', resolve));
+      await read(`cardbushDesktop.setPreviewShortcut(${JSON.stringify(binding)})`);
+      await received;
+    };
+    await read('window.previewKeys=[]; window.stopPreviewKeys=cardbushDesktop.onWindowMenuKeyDown(input=>previewKeys.push(input)); void 0');
+    await setPreviewShortcut({key:'s',ctrl:true,shift:true});
+    guestKey('S',['control','shift']);
+    await waitFor('previewKeys.length===1');
+    await setPreviewShortcut(null);
+    guestKey('S',['control','shift']);
     guestKey('Left',['alt']);
     await waitFor(`document.querySelector('#address').textContent===${JSON.stringify(searchUrl)}`); await activeReady();
+    assert.equal(await read('previewKeys.length'),1,'a disabled shortcut stays inside the guest');
+    await read('stopPreviewKeys(); void 0');
     assert.equal(await read('document.querySelector("#forward").disabled'), false);
     // Wait for the main process to receive the user's new shortcut before pressing it in a guest.
     const updated = new Promise(resolve => window.webContents.ipc.once('window:history-bindings',resolve));

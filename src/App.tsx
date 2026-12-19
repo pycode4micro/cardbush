@@ -25,6 +25,7 @@ import { recentReviewTurns } from './features/sidebar/reviewModel';
 import { InspectorViewButton, InspectorTabStrip } from './features/inspector/InspectorTabStrip';
 import { InspectorTabLock } from './features/inspector/InspectorTabLock';
 import type { RegionConversation } from './features/inspector/InspectorRegionSelection';
+import { InspectorRegionButton } from './features/inspector/InspectorRegionButton';
 import { RegionConversationContext } from './features/inspector/RegionConversationContext';
 import { submissionReceipt } from './shared/submissionReceipt';
 import { BrowserTabAudioButton } from './features/browser/BrowserTabAudioButton';
@@ -59,7 +60,6 @@ import {
   PanelRightClose,
   RefreshCw,
   Save,
-  ScanLine,
   X,
 } from 'lucide-react';
 import {
@@ -2049,6 +2049,8 @@ function CardbushApp() {
   }, [addProject]);
 
   const toggleSidebar = () => setSidebarCollapsed(collapsed => !collapsed);
+  const toggleRegion = (tabId: string) => setRegionSelectionId(id => id === tabId ? '' : tabId);
+  const canSelectRegion = !workspacePage && !settingsOpen && inspectorOpen && displayedInspectorTarget && !activeStartTabId;
   const windowMenus = applicationMenus(language, {
     openPlugins: () => { setSettingsOpen(false); setSection('plugins'); },
     openAutomations: showEvents,
@@ -2066,6 +2068,7 @@ function CardbushApp() {
       else toggleInspector();
     },
     search: conversationSearch.show,
+    selectRegion: canSelectRegion ? () => toggleRegion(activeInspectorTabIdentity) : undefined,
     openBrowser: () => { setSettingsOpen(false); openNewBrowserInspectorTab(); },
     focusBrowserAddress: !settingsOpen && inspectorOpen && displayedInspectorTarget &&
       isInspectorBrowserTarget(displayedInspectorTarget.target, displayedInspectorTarget.mediaType)
@@ -2635,8 +2638,8 @@ function CardbushApp() {
                     </div>
                   )}
                   <DocumentReadingSelect target={displayedInspectorTarget.target} language={language}/>
-                  {!workspacePage && <button type="button" aria-label={uiText(language)('app.selectARegionForAi')} title={uiText(language)('app.clickABlockOrDragToSelect')} aria-pressed={regionSelectionId === activeInspectorTabIdentity}
-                    onClick={() => setRegionSelectionId(id => id === activeInspectorTabIdentity ? '' : activeInspectorTabIdentity)}><ScanLine size={16}/></button>}
+                  {canSelectRegion && <InspectorRegionButton language={language} selected={regionSelectionId === activeInspectorTabIdentity}
+                    onToggle={() => toggleRegion(activeInspectorTabIdentity)}/>}
                   </>}
                 </div>
               )}
@@ -2655,7 +2658,7 @@ function CardbushApp() {
                     renderFrame={tab => <InspectorTileFrame tab={tab} language={language} navigation={inspectorNavigationByTarget[tab.id]}
                       onStep={stepStartHistory}
                       handle={inspectorWebviewRefs.current.get(tab.id)}
-                      regionSelected={regionSelectionId === tab.id} onSelectRegion={workspacePage ? undefined : () => setRegionSelectionId(id => id === tab.id ? '' : tab.id)}
+                      regionSelected={regionSelectionId === tab.id} onSelectRegion={workspacePage ? undefined : () => toggleRegion(tab.id)}
                       onSwap={(from, x, y) => {
                         const bounds = document.querySelector('.right-inspector-tab-pages')?.getBoundingClientRect();
                         if (!bounds || !inspectorLayout) return;

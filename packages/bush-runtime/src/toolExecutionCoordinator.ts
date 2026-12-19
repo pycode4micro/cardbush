@@ -289,7 +289,7 @@ export class ToolExecutionCoordinator {
         // Only siblings wait for an approval here. The shared workspace lease
         // is still acquired after approval and its identity check stays in force.
         try {
-          const resources = await registration.resources({ ...identity, toolCall, input, actionManifest, signal, turn });
+          const resources = await registration.resources({ ...identity, toolCall, input, actionManifest, signal, turn, checkWorkspacePath: this.#registry.checkWorkspacePath });
           trace.releaseAdmission = await position.acquire(resources.map(resource => ({
             ...resource, key: JSON.stringify([identity.sessionId, identity.turnId, resource.key]),
           })), signal);
@@ -344,6 +344,7 @@ export class ToolExecutionCoordinator {
             actionManifest,
             signal,
             turn: admissionTurn,
+            checkWorkspacePath: this.#registry.checkWorkspacePath,
             isTurnAttachment: this.#isTurnAttachment,
             parentWorkspaceAuthority: this.#parentWorkspaceAuthority,
           })),
@@ -462,7 +463,7 @@ export class ToolExecutionCoordinator {
     try {
       let nestedOrdinal = 0;
       const resources = [...mcpSchedulingResources(registration),
-        ...(await registration.resources?.({ ...identity, toolCall, input, actionManifest, signal, turn }) ?? [])];
+        ...(await registration.resources?.({ ...identity, toolCall, input, actionManifest, signal, turn, checkWorkspacePath: this.#registry.checkWorkspacePath }) ?? [])];
       if (resources.length) {
         releaseResources = await toolResourceScheduler(this.#registry).acquire(resources, signal);
       }
@@ -495,6 +496,7 @@ export class ToolExecutionCoordinator {
           capabilityIds,
           signal,
           turn,
+          checkWorkspacePath: this.#registry.checkWorkspacePath,
           isTurnAttachment: this.#isTurnAttachment,
           parentWorkspaceAuthority: this.#parentWorkspaceAuthority,
           invokeTool: async (name, input, nestedOptions) => {
@@ -663,7 +665,8 @@ export class ToolExecutionCoordinator {
         if (activity) outcome.activity = activity;
       } catch { /* No verified evidence, no extra credit. */ }
     }
-    if (registration.mcpHook && !resultError && !outcome.rejectToolResult && !signal?.aborted) {
+    if (registration.mcpHook && !registration.mcpHook.readOnly && registration.manifest.mutating !== false &&
+        !resultError && !outcome.rejectToolResult && !signal?.aborted) {
       const assets = await collectAssetOutputs(this.#registry,{turn,sessionId:identity.sessionId},stableResult,parsedArguments,identity.turnId+':'+toolCall.id,signal);
       if (assets && stableResult && typeof stableResult === 'object') Object.assign(stableResult,{ asset_library:assets });
     }

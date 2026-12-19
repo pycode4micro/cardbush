@@ -4,6 +4,8 @@
 
 ## 在 Agent 任务中使用
 
+从资产库预览框选时，消息会带上打开时的 `asset_id`、`version`、包内文件路径和 SHA-256 摘要。优先根据选区回答。需要原件时，用这组引用调用 `asset_checkout`，按当前项目、会话和共享权限领取。框选不会自动授权。若无法领取，请用户提供文件或授权，勿改用同名文件、最新版本或内部存储路径。
+
 执行 Agent 在本地工作区会看到与当前权限匹配的工具使用提示。已有成果可能适用时，Agent 可以先搜索，再领取指定版本。交付已验证、可复用的成品或修订时，Agent 可以主动保存版本，并把版本引用交给下游。草稿、敏感文件和明确要求不入库的文件应跳过。工具回执的 `asset_library.assets` 已包含该产物时，直接沿用回执中的版本。跨项目共享需要明确请求。
 
 Team 内交接使用 `shared: false` 即可。跨项目共享需要人工授权。节点提交前如果还有文件需要判断，`team_submit` 会返回待处理的检查项。可以完成入库后重新提交，也可以在 `checks` 中用 `criterion: "asset_submit"`、`result: "not_checked"` 和简短的 `evidence` 说明跳过理由。只有正式提交后才会放行依赖节点。
@@ -32,4 +34,12 @@ Agent 可以先用 `asset_search({"action":"categories"})` 枚举项目根分类
 
 ## 工具自动提交
 
-内置文档工具成功创作、转换文件后，通过 MCP 回执的 `_meta["cardbush/asset_outputs"]` 声明交付物。每项包含绝对路径 `path` 和内容摘要 `sha256`。Runtime 将路径与本次获准的 `output` 或 `outputs` 以及当前工作区核对，验证内容后返回 `asset_library.assets`。部分失败时，`asset_library.error` 和已提交的版本会随原工具回执一同返回。预览截图和普通文件写入不会触发这条路径。
+调用内置文档工具 `author_document` 或 `convert_document` 时，Agent 按 `outputs` 的顺序在 `asset_outputs` 中为每个文件声明用途。单个 `output` 对应一项。
+
+- `{"purpose":"temporary"}` 用于分析导出、草稿或不应入库的文件。文件留在工作区。
+- `{"purpose":"delivery"}` 用于新的正式交付物，自动创建本地资产。只有全部输出都是新交付物时才省略 `asset_outputs`。
+- `{"purpose":"revision","base":{"asset_id":"<id>","version":1}}` 用于修改已有的私有单文件资产。从上次回执或 `asset_search` 取实际编辑的版本，即使换了文件名也沿用原资产 ID。版本冲突时先核对新旧内容，避免另建重复资产。
+
+共享资产和多文件包先用 `temporary` 生成工作文件，再通过 `asset_submit` 提交完整清单并按需申请共享权限。同一次调用最多修订同一资产一次。
+
+工具通过 MCP 回执 `_meta["cardbush/asset_outputs"]` 返回用途、基准版本（如有）、绝对路径 `path` 和摘要 `sha256`。Runtime 核对获准的参数和工作区，校验入库文件的内容。`asset_library.assets` 按输出顺序返回已保存的版本，跳过临时文件，勿重复提交。部分失败时同时返回 `asset_library.error`。预览截图和普通文件写入不会触发这条路径。

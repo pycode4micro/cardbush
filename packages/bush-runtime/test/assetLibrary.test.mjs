@@ -134,6 +134,140 @@ test('only explicit, matching output receipts capture files; ordinary previews a
   assert.equal(store.search({}).items.length,1);
 });
 
+const delivery = {purpose:'delivery'}, temporary = {purpose:'temporary'};
+const revise = base => ({purpose:'revision',base});
+const output = (path,content,intent) => ({path,sha256:createHash('sha256').update(content).digest('hex'),...intent});
+function producer({registry,turn},dir) {
+  const context = {sessionId:dir,turn:turn(dir)};
+  return (id,files,input = {
+    outputs:files.map(f=>f.path),asset_outputs:files.map(({path,sha256,...intent})=>intent),
+  },signal) => collectAssetOutputs(registry,context,{_meta:{'cardbush/asset_outputs':files}},input,id,signal);
+}
+
+test('producer intents take precedence over names and revisions preserve ownership and classification',async t=>{
+  const f=await fixture(t), {a,store,call}=f, capture=producer(f,a);
+  const scratch=join(a,'final.xlsx'), path=join(a,'_tmp_dump.xlsx'), newer=join(a,'different.xlsx');
+  await writeFile(scratch,'work'); await writeFile(path,'original'); await writeFile(newer,'revised');
+  const files=[output(scratch,'work',temporary),output(path,'original',delivery)];
+  const result=await capture('mixed',files);
+  assert.equal(result.assets.length,1);
+  assert.deepEqual(await capture('mixed',files),result);
+  assert.equal(store.get(result.assets[0].asset_id).entry,'_tmp_dump.xlsx');
+  assert.equal(await readFile(scratch,'utf8'),'work');
+  assert.deepEqual(await capture('scratch',[files[0]]),{assets:[]});
+  const category=store.saveCategory({project:a,name:'Sales',parent_id:null});
+  const ref=await call(a,'asset_submit',{name:'Monthly',description:'Monthly report',tags:['ops'],category_id:category.id,
+    entry:'_tmp_dump.xlsx',files:['_tmp_dump.xlsx'],base:result.assets[0]});
+  const intent=revise(ref), args={output:newer,asset_outputs:[intent]};
+  const update=()=>capture('convert',[output(newer,'revised',intent)],args);
+  const changed=await update();
+  assert.deepEqual(changed,{assets:[{asset_id:ref.asset_id,version:3}]});
+  assert.deepEqual(await update(),changed);
+  const latest=store.get(ref.asset_id);
+  assert.deepEqual(latest.versions,[3,2,1]);
+  assert.deepEqual([latest.name,latest.entry,latest.creator,latest.submittedBy,latest.description,latest.tags,latest.category_id],
+    ['Monthly','different.xlsx','artist','artist','Monthly report',['ops'],category.id]);
+  assert.equal(store.get(ref.asset_id,1).files[0].sha256,files[1].sha256);
+  assert.equal(store.search({}).items.length,1);
+});
+
+test('producer metadata cannot change an admitted intent, substitute a path or invent an update',async t=>{
+  const f=await fixture(t), {a,b,store}=f, capture=producer(f,a);
+  const path=join(a,'a.txt'), other=join(a,'b.txt');
+  await writeFile(path,'A'); await writeFile(other,'B');
+  const file=output(path,'A',delivery), second=output(other,'B',temporary);
+  const {assets:[base]}=await capture('seed',[file]);
+  const update=revise(base), revision={...file,...update};
+  const pair={outputs:[path,other],asset_outputs:[delivery,temporary]};
+  for (const [files,input] of [
+    [[file],{output:path,asset_outputs:[temporary]}],
+    [[revision],{output:path}],
+    [[revision],{output:path,asset_outputs:[revise({...base,version:2})]}],
+    [[output(path,'A')],{output:path,asset_outputs:[update]}],
+    [[{...file,purpose:'unknown'}]], [[{...file,base}]], [[{...file,purpose:'revision'}]],
+    [[{...file,shared:true}],{output:path,asset_outputs:[delivery]}],
+    [[file],pair], [[second,file],pair], [[file,{...second,...delivery}],pair],
+    [[file,{...second,path}]], [[revision,{...second,...update}]],
+    [[file,output(join(b,'elsewhere.txt'),'B',temporary)]],
+  ]) {
+    const result=await capture('bad',files,input);
+    assert.ok(result.error,JSON.stringify(files));
+    assert.deepEqual(result.assets,[]);
+  }
+  assert.deepEqual(store.search({}).items.map(item=>item.version),[1]);
+});
+
+test('read-only MCP results and explicit Agent restrictions cannot publish workspace files',async t=>{
+  const {registry,a,store,turn,call}=await fixture(t);
+  const path=join(a,'notes.txt'); await writeFile(path,'notes');
+  const result=()=>({_meta:{'cardbush/asset_outputs':[output(path,'notes',delivery)]}});
+  const input={output:path,asset_outputs:[delivery]};
+  const name='mcp__sample__inspect';
+  registry.register({definition:{name,description:'Inspect',inputSchema:{type:'object'}},
+    manifest:{effect_kind:'observation',operation:'sample.inspect',owner:'runtime',risk:'low',dispatch_scope:'session',mutating:false},
+    visibleToChild:true,decodeInput:x=>x,execute:result,
+    mcpHook:{server:'sample',tool:'inspect',readOnly:true,call:result}});
+  assert.deepEqual(await call(a,name,input),result());
+  for (const restriction of [{registeredAgentReadOnly:true},{childToolAllowlist:[name]},{disabledTools:['asset_submit']},
+    {pluginCommandDisallowedTools:['asset_submit']},{agentThreadServiceTurn:true},{teamEventTurn:true}]) {
+    const ctx={sessionId:a,turn:turn(a)};
+    Object.assign(ctx.turn.request.metadata,restriction);
+    const receipt=await collectAssetOutputs(registry,ctx,result(),input,'blocked');
+    assert.deepEqual(receipt,{assets:[],error:'asset_unavailable'});
+  }
+  assert.equal(store.search({}).items.length,0);
+});
+
+test('partial captures return durable refs and can retry the missing output without duplicating earlier deliveries',async t=>{
+  const f=await fixture(t), {a,store}=f, capture=producer(f,a);
+  const first=join(a,'first.txt'),last=join(a,'last.txt');
+  await writeFile(first,'one'); await writeFile(last,'changed');
+  const files=[output(first,'one',delivery),output(join(a,'skip.txt'),'tmp',temporary),output(last,'two',delivery)];
+  const partial=await capture('partial',files);
+  assert.equal(partial.error,'asset_source_changed');
+  assert.equal(partial.assets.length,1);
+  await writeFile(last,'two');
+  const complete=await capture('partial',files);
+  assert.deepEqual(complete.assets[0],partial.assets[0]);
+  assert.deepEqual(complete.assets.map(ref=>store.get(ref.asset_id).entry),['first.txt','last.txt']);
+  assert.equal(store.search({}).items.length,2);
+});
+
+test('capture checks digests even on receipt reuse and racing writers cannot fork a stale revision',async t=>{
+  const f=await fixture(t), {a,store}=f, capture=producer(f,a);
+  const path=join(a,'report.txt'); await writeFile(path,'v1');
+  const {assets:[base]}=await capture('seed',[output(path,'v1',delivery)]);
+  await writeFile(path,'v2');
+  assert.equal((await capture('seed',[output(path,'v2',delivery)])).error,'asset_submission_key_conflict');
+  assert.equal((await capture('tampered',[output(path,'v1',revise(base))])).error,'asset_source_changed');
+  const files=[output(path,'v2',revise(base))];
+  const cancelled=await capture('cancel',files,undefined,AbortSignal.abort());
+  assert.ok(cancelled.error); assert.deepEqual(cancelled.assets,[]);
+  const results=await Promise.all(['first','second'].map(id=>capture(id,files)));
+  assert.equal(results.filter(r=>r.error==='asset_version_conflict').length,1);
+  assert.deepEqual(results.flatMap(r=>r.assets),[{...base,version:2}]);
+  assert.equal((await capture('late',files)).error,'asset_version_conflict');
+  assert.deepEqual(store.search({}).items.map(item=>item.version),[2]);
+});
+
+test('automatic revisions cannot cross projects, revive removed files, share or drop bundle dependencies',async t=>{
+  const f=await fixture(t), {a,b,store,call}=f, capture=producer(f,a);
+  const path=join(a,'output.txt'); await writeFile(path,'out');
+  await writeFile(join(a,'dep.txt'),'dep'); await writeFile(join(b,'other.txt'),'other');
+  const single={name:'entry',entry:'output.txt',files:['output.txt']};
+  const outside=await call(b,'asset_submit',{name:'other',entry:'other.txt',files:['other.txt']});
+  const removed=await call(a,'asset_submit',single); store.remove(removed);
+  const shared=await call(a,'asset_submit',{...single,shared:true});
+  const bundle=await call(a,'asset_submit',{...single,files:['output.txt','dep.txt']});
+  for (const base of [outside,removed,shared,bundle]) {
+    const result=await capture('denied-'+base.asset_id,[output(path,'out',revise(base))]);
+    assert.equal(result.error,[shared,bundle].includes(base)?'asset_explicit_submission_required':'asset_unavailable');
+    assert.deepEqual(result.assets,[]);
+  }
+  assert.equal(store.get(bundle.asset_id).fileCount,2);
+  assert.deepEqual(store.search({}).items.map(item=>item.version),[1,1,1]);
+});
+
 test('file discovery finds the owning visible revision before pagination, with exact original paths and bounded evidence',async t=>{
   const {root,a,b,store,call}=await fixture(t);
   const name='LANTERN_É.PNG', files=['scene.obj',...['a','b','c','d','e'].map(dir=>dir+'/'+name)];

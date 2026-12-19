@@ -130,7 +130,25 @@ app.whenReady().then(async () => {
     assert.equal(await run(`document.querySelector('[data-menu-item="reloadBrowser"]').disabled`),true);
     await key('Escape'); await until(`document.querySelectorAll('[role="menu"]').length===2`);
     assert.equal(await run(`document.activeElement.dataset.menuItem`),'browser');
-    await key('Escape'); await key('Escape'); await run(`fixture.setPreview(true)`); await pause();
+    await key('Escape'); await key('Escape');
+    assert.equal(await run('window.previewShortcut'),null);
+    await key('S',{ctrlKey:true,shiftKey:true});
+    await run(`fixture.setPreview(true)`); await pause();
+    const region = `document.querySelector('.inspector-region-button')`;
+    await until(`window.previewShortcut?.key==='s' && ${region}.ariaPressed==='false'`);
+    assert.equal(await run(`${region}.getAttribute('aria-keyshortcuts')`),'Control+Shift+S');
+    await key('S',{ctrlKey:true,shiftKey:true});
+    await until(`${region}.ariaPressed==='true'`);
+    await key('S',{ctrlKey:true,shiftKey:true,repeat:true});
+    assert.equal(await run(`${region}.ariaPressed`),'true');
+    await run(`saveKeyboardShortcuts({selectRegion:{key:'k',ctrl:true,shift:true}})`);
+    await until(`window.previewShortcut?.key==='k' && ${region}.getAttribute('aria-keyshortcuts')==='Control+Shift+K'`);
+    await key('S',{ctrlKey:true,shiftKey:true});
+    assert.equal(await run(`${region}.ariaPressed`),'true');
+    await run(`nativeKey({key:'K',code:'KeyK',ctrlKey:true,shiftKey:true})`);
+    await until(`${region}.ariaPressed==='false'`);
+    await run('saveKeyboardShortcuts({selectRegion:null})');
+    await until(`window.previewShortcut===null && !${region}.hasAttribute('aria-keyshortcuts')`);
     await run(`nativeKey({key:'r',code:'KeyR',ctrlKey:true,metaKey:false,altKey:false,shiftKey:false})`);
     await until(`calls.includes('reload')`);
 

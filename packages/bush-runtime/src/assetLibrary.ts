@@ -201,13 +201,22 @@ export class AssetLibrary {
       db.exec('COMMIT');
     });
   }
+  private replacement(ref: AssetRef, files: string[], entry: string, actor?: AssetActor) {
+    const prior = this.get(ref.asset_id,ref.version,actor);
+    // One producer output cannot authorize sharing or describe a complete bundle.
+    if (actor && (prior.shared || prior.fileCount !== 1)) throw assetFailure('asset_explicit_submission_required');
+    return {base:ref, files, entry, name:prior.name, description:prior.description, tags:prior.tags,
+      kind:extname(prior.entry) === extname(entry) ? prior.kind : undefined, engine:prior.engine,
+      preview:prior.preview && files.includes(prior.preview) ? prior.preview : undefined};
+  }
   replace(ref: AssetRef, files: string[], entry: string, directory: string, operationId: string) {
     const {scope,project} = this.db(db => this.row(db,ref.asset_id));
-    const prior = this.get(ref.asset_id,ref.version);
-    return this.submit({base:ref, files, entry, name:prior.name, description:prior.description, tags:prior.tags,
-      kind:extname(prior.entry) === extname(entry) ? prior.kind : undefined, engine:prior.engine,
-      preview:prior.preview && files.includes(prior.preview) ? prior.preview : undefined},
+    return this.submit(this.replacement(ref,files,entry),
       {scope,project,creator:'user',session:'desktop'},directory,operationId);
+  }
+  captureOutput(entry: string, sha256: string, base: AssetRef | undefined, actor: AssetActor, directory: string, operationId: string, signal?: AbortSignal) {
+    const input = base ? this.replacement(base,[entry],entry,actor) : {name:entry,entry,files:[entry]};
+    return this.submit(input,actor,directory,operationId,signal,new Map([[entry,sha256]]));
   }
   edit(ref: AssetRef, description: string, tags: string[], shared: boolean, name?: string) {
     return this.db(db => {
@@ -235,7 +244,10 @@ export class AssetLibrary {
       const saved = db.prepare('SELECT * FROM receipts WHERE key=?').get(key);
       if (!saved) return;
       if (saved.fingerprint !== fingerprint) throw assetFailure('asset_submission_key_conflict');
-      return { asset_id: String(saved.id), version: Number(saved.version) };
+      const ref = { asset_id: String(saved.id), version: Number(saved.version) };
+      if (expected && this.revision(db,ref).files.some(file => expected.get(file.path) !== file.sha256))
+        throw assetFailure('asset_submission_key_conflict');
+      return ref;
     };
     const replay = this.db(previous);
     if (replay) return replay;
@@ -333,16 +345,31 @@ export class AssetLibrary {
     await this.materialize(detail,target,signal);
     return join(target,file);
   }
+  /** The desktop supplies the original open receipt, never a version inferred from a file name. */
+  async previewReference(ref: AssetRef, directory: string, target: string, signal?: AbortSignal) {
+    const file = this.db(db => {
+      this.row(db,ref.asset_id);
+      return this.revision(db,ref).files.find(item =>
+        normalizeIdentity(join(directory,ref.asset_id,'v'+ref.version,portablePath(item.path))) === normalizeIdentity(target));
+    });
+    if (!file) throw denied();
+    await withWorkspaceFileAccess([target],false,() => this.verifyCopy(target,file,signal),{signal});
+    this.db(db => this.row(db,ref.asset_id));
+    return {asset:{asset_id:ref.asset_id,version:ref.version},path:file.path,sha256:file.sha256};
+  }
+  private async verifyCopy(path: string, file: AssetFile, signal?: AbortSignal) {
+    const handle = await openWorkspaceFile(path), hash = createHash('sha256');
+    try { for await (const bytes of handle.createReadStream({ autoClose:false, signal })) hash.update(bytes); }
+    finally { await handle.close(); }
+    if (hash.digest('hex') !== file.sha256) throw assetFailure('asset_checkout_modified');
+  }
   private async materialize(detail: AssetDetail, target: string, signal?: AbortSignal) {
     const paths = detail.files.map(file => join(target,portablePath(file.path)));
     await withWorkspaceFileAccess(paths,true,async () => {
       for (const [i,path] of paths.entries()) {
         signal?.throwIfAborted();
         if (await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; })) {
-          const handle = await openWorkspaceFile(path), hash = createHash('sha256');
-          try { for await (const bytes of handle.createReadStream({ autoClose:false, signal })) hash.update(bytes); }
-          finally { await handle.close(); }
-          if (hash.digest('hex') !== detail.files[i].sha256) throw assetFailure('asset_checkout_modified');
+          await this.verifyCopy(path,detail.files[i],signal);
         } else {
           const hash = createHash('sha256'), file = detail.files[i], source = join(this.root,'blobs',file.sha256);
           async function* checked() {

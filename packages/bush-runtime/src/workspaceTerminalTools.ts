@@ -303,6 +303,9 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
     authorize: (context: ToolAdmissionContext<TerminalWriteInput>) => {
       desktopControl.assertLocalCommandAllowed(context);
       const terminal = terminals.describe(context.sessionId, context.input.sessionId);
+      if (context.input.chars && context.turn?.request.metadata.requireWorkspaceIsolation === true && !terminal.sandbox) {
+        return { kind:'deny' as const, code:'sandbox_host_limit', message:'This operation requires an isolated terminal.' };
+      }
       return terminal.sandbox ? { kind: 'allow' as const }
         : terminalInputPermission({ ...context.input, environment: 'local',
           outsideParentScope: usesAssistantWorkspaceApproval(context) && context.parentWorkspaceAuthority?.permissionMode !== 'all_free' });

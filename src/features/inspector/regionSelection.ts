@@ -1,4 +1,4 @@
-import { PREVIEW_SELECTION_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import { ASSET_SELECTION_INSTRUCTIONS, PREVIEW_SELECTION_INSTRUCTIONS, type AssetPreviewReference } from '@cardbush/bush-protocol';
 export type RegionRect = { x: number; y: number; width: number; height: number };
 export type RegionPoint = { x: number; y: number };
 export type PreviewRegion = {
@@ -65,7 +65,10 @@ export function queryPreviewRegion(input: RegionQuery, root: Document | HTMLElem
   if (rect.width < 2 || rect.height < 2) return null;
   const pageSelector = '[data-region-page],[data-slide-index],section.docx,.slide,.flyfish-pptx-slide,.ppt-binary-page';
   const pageElements = elements(pageSelector);
-  const numberOf = (el: HTMLElement) => el.dataset.regionPage || (el.dataset.slideIndex !== undefined ? String(Number(el.dataset.slideIndex) + 1) : String(pageElements.indexOf(el) + 1));
+  // Virtualized PPTX slides keep their one-based number on the slot even when earlier slides unmount.
+  const numberOf = (el: HTMLElement) => el.dataset.regionPage
+    || el.closest<HTMLElement>('.flyfish-pptx-slide-slot')?.dataset.slideNumber
+    || (el.dataset.slideIndex !== undefined ? String(Number(el.dataset.slideIndex) + 1) : String(pageElements.indexOf(el) + 1));
   const pages = customBox ? pageElements.filter(el => intersects(el.getBoundingClientRect(), rect)).map(el => {
     const at = el.getBoundingClientRect(), x = Math.max(at.x, rect.x), y = Math.max(at.y, rect.y);
     return { page: numberOf(el), rect: { x: (x - at.x) / at.width, y: (y - at.y) / at.height,
@@ -104,10 +107,14 @@ export function queryPreviewRegion(input: RegionQuery, root: Document | HTMLElem
     documentRect: { x: rect.x + win.scrollX, y: rect.y + win.scrollY, width: rect.width, height: rect.height }, url: doc.URL, custom: !!input.box };
 }
 
-export function regionPrompt(instruction: string, target: string, region: PreviewRegion, imagePath?: string, requestId?: string): import('@cardbush/bush-protocol').UserPrompt {
-  const context = { requestId, file: target, page: region.page, pages: region.pages, sheet: region.sheet, cells: region.cells, locator: region.locator, pageRect: region.pageRect,
+export function regionPrompt(instruction: string, target: string, region: PreviewRegion, imagePath?: string, requestId?: string,
+  preview?: AssetPreviewReference | null): import('@cardbush/bush-protocol').UserPrompt {
+  const source = preview ? { file: preview.path, asset: preview.asset, sha256: preview.sha256 } : { file: target };
+  const instructions = preview ? ASSET_SELECTION_INSTRUCTIONS : PREVIEW_SELECTION_INSTRUCTIONS;
+  const context = { requestId, ...source, page: region.page, pages: region.pages, sheet: region.sheet, cells: region.cells, locator: region.locator, pageRect: region.pageRect,
     ...(region.page || region.pages?.length ? { pageCoordinateSystem: 'normalized 0..1, origin at the top left of each page' } : {}),
     documentRect: region.documentRect, viewport: region.viewport, selection: region.custom ? 'rectangle' : 'content', textScope: region.custom ? 'context from intersecting blocks' : 'selected block', text: region.text };
   return { text: [imagePath ? `@${imagePath}` : '', instruction.trim()].filter(Boolean).join('\n'),
-    context: [{ kind: 'preview-selection', requestId, content: `${PREVIEW_SELECTION_INSTRUCTIONS}\n\n<preview-selection>\n${JSON.stringify(context, null, 2)}\n</preview-selection>` }] };
+    context: [{ kind: 'preview-selection', requestId, ...(preview && { asset:preview.asset }),
+      content: `${instructions}\n\n<preview-selection>\n${JSON.stringify(context, null, 2)}\n</preview-selection>` }] };
 }

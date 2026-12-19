@@ -50,6 +50,14 @@ assert.equal(matchesShortcut('sendMessage', key('Enter', { ctrlKey: true }), {})
 assert.equal(matchesShortcut('guideNow', key('Enter', { ctrlKey: true }), {}), true);
 assert.equal(matchesShortcut('guideNow', key('Enter', { metaKey: true }), {}), true);
 assert.equal(matchesShortcut('toggleQueueLock', key('L', { ctrlKey: true, shiftKey: true }), {}), true);
+const select = key('S', { ctrlKey: true, shiftKey: true });
+assert.equal(matchesShortcut('selectRegion', select, {}), true);
+assert.equal(matchesShortcut('selectRegion', key('s', { metaKey: true, shiftKey: true }), {}), true);
+assert.equal(conflictingShortcut('selectRegion', shortcutBinding('selectRegion', {}), {}), undefined);
+for (const flags of [{ repeat: true }, { isComposing: true }, { altKey: true }, { shiftKey: false }]) {
+  assert.equal(matchesShortcut('selectRegion', { ...select, ...flags }, {}), false);
+}
+assert.equal(matchesShortcut('selectRegion', select, { selectRegion: null }), false);
 assert.equal(matchesShortcut('toggleQueueLock', key('l', { ctrlKey: true }), {}), false);
 assert.equal(matchesShortcut('toggleQueueLock', key('L', { ctrlKey: true, shiftKey: true, isComposing: true }), {}), false);
 assert.equal(conflictingShortcut('toggleQueueLock', { key: 'l', ctrl: true, shift: true }, {}), undefined);

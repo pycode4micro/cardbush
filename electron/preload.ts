@@ -283,6 +283,7 @@ const desktopApi = {
   },
   windowMenuContext: () => ipcRenderer.invoke('window:menu-context') as Promise<{ editTargetId: number }>,
   setHistoryBindings: (bindings: import('./shortcutBinding').HistoryBinding[]) => ipcRenderer.send('window:history-bindings', bindings),
+  setPreviewShortcut: (binding: import('./shortcutBinding').ShortcutBinding | null) => ipcRenderer.send('window:preview-shortcut', binding),
   onHistoryInput: (callback: (input: import('./shortcutBinding').HistoryInput) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, input: Parameters<typeof callback>[0]) => callback(input);
     ipcRenderer.on('window:history-input', listener);

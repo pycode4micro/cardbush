@@ -17,6 +17,13 @@ app.whenReady().then(async()=>{
  const guestIds=new Set();win.webContents.on('did-attach-webview',(_,guest)=>{guestIds.add(guest.id);log(guest,'guest');});
  ipcMain.handle('region:capture',(event,input)=>captureInspectorRegion(event.sender,input,id=>{assert.ok(guestIds.has(id),'captures only owned preview guests');return webContents.fromId(id);}));
  ipcMain.handle('region:text',async(_,path)=>({content:await readFile(path,'utf8'),truncated:false,encoding:'utf-8'}));
+ const {DesktopAssetLibrary}=await import('../dist-electron/assetLibrary.mjs');
+ const {AssetLibrary}=await import('@cardbush/bush-runtime');
+ const library=new AssetLibrary(join(directory,'library')), desktop=new DesktopAssetLibrary(library);
+ ipcMain.handle('region:asset',async(_,input)=>{
+   assert.equal(input.action,'previewReference');
+   return desktop.command(input);
+ });
  protocol.handle('cardbush-file',async request=>{
   const url=new URL(request.url),path=url.searchParams.get('path');
   if(url.hostname==='office-preview') {
@@ -132,16 +139,74 @@ app.whenReady().then(async()=>{
   await open('pptx');await untilGuest('!!document.querySelector("[data-slide-index],.slide")',40000);
   const slide=await queryGuest('(()=>{const r=document.querySelector("[data-slide-index],.slide").getBoundingClientRect();return {point:{x:r.x+120,y:r.y+100},box:{x:r.x,y:r.y,width:r.width,height:r.height}}})()');assert.equal(slide.page,'1');assert.match(slide.text,/Quarterly presentation/);
   const shape=await queryGuest('(()=>{const e=[...document.querySelectorAll(".block,p")].find(el=>el.textContent.includes("Quarterly presentation"));const r=e.getBoundingClientRect();return {point:{x:r.x+r.width/2,y:r.y+r.height/2}}})()');assert.equal(shape.page,'1');assert.match(shape.text,/Quarterly presentation/);
+  // Only a subset of slide bodies survives a jump, but the slots keep their actual page numbers.
+  const seventh = 'document.querySelector(\'.flyfish-pptx-slide-slot[data-slide-number="7"]\')';
+  await guest(seventh + '.scrollIntoView({block:"center",behavior:"instant"})');
+  await untilGuest(seventh + '?.querySelector(".slide")?.textContent.includes("Virtual slide 7")');
+  // Force eviction if the renderer kept earlier slides cached at the fixture's viewport size.
+  await guest(`document.querySelector('.flyfish-pptx-slide-slot[data-slide-number="4"] .slide')?.remove()`);
+  assert.ok(await guest(`[...document.querySelectorAll('.slide')].indexOf(${seventh}.querySelector('.slide')) < 6`));
+  const slideBox = await guest(`(() => {
+    const r = ${seventh}.querySelector('.slide').getBoundingClientRect();
+    return {x:r.x+r.width*.1,y:r.y+r.height*.15,width:r.width*.5,height:r.height*.2};
+  })()`);
+  const selection = await queryGuest(JSON.stringify({point:slideBox,box:slideBox}));
+  assert.equal(selection.page,'7');
+  assert.deepEqual(selection.pages.map(item=>item.page),['7']);
+  assert.match(selection.text,/Virtual slide 7/);
+  const seventhShape = await queryGuest(`(() => {
+    const r = ${seventh}.querySelector('.block,p').getBoundingClientRect();
+    return {point:{x:r.x+r.width/2,y:r.y+r.height/2}};
+  })()`);
+  assert.equal(seventhShape.page,'7');
+  const entry='presentation.pptx';
+  await writeFile(join(directory,entry),await readFile(process.env.CARDBUSH_TEST_PREVIEW_PPTX || join(directory,'sample.pptx')));
+  const ref=await library.submit({name:'Presentation',entry,files:[entry]},
+    {scope:'session:other',creator:'other',project:'',session:'other'},directory,'fixture');
+  const pinned=await desktop.command({action:'open',...ref});
+  await read(`window.openPreview(${JSON.stringify(pinned)})`);await frame();
+  await untilGuest(seventh+' !== null');
+  await guest(seventh+'.scrollIntoView({block:"center",behavior:"instant"})');
+  await untilGuest(seventh+'?.querySelector(".slide")?.getBoundingClientRect().height>0');
+  await frame();
+  const area=await guest(`(() => {
+    const r=${seventh}.querySelector('.slide').getBoundingClientRect();
+    return {x:r.x+r.width*.015,y:r.y+r.height*.56,x2:r.x+r.width*.33,y2:r.y+r.height*.88};
+  })()`);
+  const offset=await read('document.querySelector("webview").getBoundingClientRect().toJSON()');
+  const end={x:offset.x+area.x2,y:offset.y+area.y2};
+  pointer('mouseDown',{x:offset.x+area.x,y:offset.y+area.y});pointer('mouseMove',end);pointer('mouseUp',end);
+  await until('document.querySelector(".inspector-region-conversation header")?.textContent.includes("第7页")');
+  await type('Check this layout');
+  await until('!document.querySelector("[aria-label=发送选区要求]").disabled');
+  await read('document.querySelector(".inspector-region-conversation").requestSubmit()');
+  await until('prompts.length===3');
+  const selectedAsset=await read('prompts[2]');
+  const data=JSON.parse(selectedAsset.content.split('<preview-selection>')[1].split('</preview-selection>')[0]);
+  assert.deepEqual(data.asset,ref);
+  assert.deepEqual(selectedAsset.metadata.promptContext[0].asset,ref);
+  assert.equal(data.file,entry);assert.equal(data.page,'7');assert.equal(data.pages[0].page,'7');
+  assert.equal(data.sha256,library.get(ref.asset_id,ref.version).files[0].sha256);
+  assert.doesNotMatch(selectedAsset.content,/cardbush-asset-preview-/);
+  assert.deepEqual(library.get(ref.asset_id).usedBy,[]);
+  console.log('Asset selection: page',data.page,'version',ref.version,'sha256',data.sha256);
   await open('pdf');await until(`document.querySelector('[data-region-page="1"]:not([data-region-loading]) .pdf-region-text span')?.textContent.includes('Quarterly PDF')`,20000);
   await click(await point('.pdf-region-text span',false));await until('document.querySelector(".inspector-region-conversation header")?.textContent.includes("第1页")');
-  await type('Update this PDF heading');await until('!document.querySelector("[aria-label=发送选区要求]").disabled');await read('document.querySelector(".inspector-region-conversation").requestSubmit()');await until('prompts.length===3');assert.match(await read('prompts[2].content'),/Quarterly PDF/);
+  await type('Update this PDF heading');await until('!document.querySelector("[aria-label=发送选区要求]").disabled');await read('document.querySelector(".inspector-region-conversation").requestSubmit()');await until('prompts.length===4');assert.match(await read('prompts[3].content'),/Quarterly PDF/);
   assert.equal(await read('projectedUser.content'),'Update this PDF heading');
   await writeFile(resolve('tmp/inspector-region-pdf.png'),(await win.webContents.capturePage()).toPNG());
   await read(`document.querySelector('[aria-label="放大 PDF"]').click()`);await until('!document.querySelector(".inspector-region-conversation")');
   await close();await read('document.querySelector(".inspector-pdf-preview").scrollTop=10000');await until(`document.querySelector('[data-region-page="2"]:not([data-region-loading]) .pdf-region-text span')?.textContent.includes('Second landscape')`);
   await read(`document.querySelector('[data-region-page="2"] .pdf-region-text span').scrollIntoView({block:'center'})`);await frame();
   await click(await point('[data-region-page="2"] .pdf-region-text span',false));await until('document.querySelector(".inspector-region-conversation header")?.textContent.includes("第2页")');
-  await close();await read('document.querySelector(".inspector-pdf-preview").scrollTop=0');win.setSize(300,420);await delay(250);await click(await point('.pdf-region-text span',false));await until('!!document.querySelector(".inspector-region-conversation")');
+  await close();win.setSize(300,420);
+  // Wait for the deferred resize and the 125% page repaint before measuring the click target.
+  await until(`innerWidth<=300 && document.querySelector('.deferred-resize-preview:not([data-resizing]) .inspector-pdf-page:not([data-region-loading])')?.clientWidth <= innerWidth*1.25`);
+  const firstHeading = '[data-region-page="1"]:not([data-region-loading]) .pdf-region-text span';
+  await read('document.querySelector(".inspector-pdf-preview").scrollTop=0');
+  await until(`document.querySelector('${firstHeading}')?.textContent.includes('Quarterly PDF')`);
+  await read(`document.querySelector('${firstHeading}').scrollIntoView({block:'center',inline:'center'})`);await frame();
+  await click(await point(firstHeading,false));await until('!!document.querySelector(".inspector-region-conversation")');
   const fits=await read('(()=>{const r=document.querySelector(".inspector-region-conversation").getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1})()');assert.ok(fits,'popover fits narrow preview');
   await until('!document.querySelector(".inspector-region-conversation footer").textContent.includes("准备")');assert.equal(await read('document.querySelector(".inspector-region-conversation [role=alert]")?.textContent||""'),'');
   const fake={capturePage:async()=>({isEmpty:()=>false,getSize:()=>({width:1000,height:800}),crop:r=>({resize(){return this},toDataURL:()=>JSON.stringify(r)})})};
@@ -149,5 +214,5 @@ app.whenReady().then(async()=>{
   await assert.rejects(()=>captureInspectorRegion(fake,{rect:{x:-1,y:0,width:.2,height:.2}},()=>fake),/Invalid/);
   await assert.rejects(()=>captureInspectorRegion(fake,{guestId:99,rect:{x:0,y:0,width:.2,height:.2}},()=>{throw Error('Foreign guest')}),/Foreign/);
   console.log('PASS: hover, native click interception, drag, scoped send/reply, rejected send, screenshot crop, Markdown, DOCX, XLSX cells/scroll/sheets, PPTX, PDF text/page, narrow popover, capture ownership');
- } catch(error) {console.error('Preview diagnostic:',await read('document.querySelector("webview")?.executeJavaScript("document.body.innerText.slice(0,1600)")').catch(()=>''));throw error;} finally {win.destroy();}
+ } catch(error) {console.error('Preview diagnostic:',await read('document.querySelector("webview")?.executeJavaScript("document.body.innerText.slice(0,1600)")').catch(()=>''));throw error;} finally {win.destroy();await desktop.dispose();}
 }).then(()=>app.exit(0)).catch(error=>{console.error(error);app.exit(1);});

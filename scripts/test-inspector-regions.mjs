@@ -38,7 +38,7 @@ function Fixture(){const [path,setPath]=React.useState('');window.openPreview=se
 try {
   await writeFile(join(directory,'entry.tsx'),source);
   await writeFile(join(directory,'index.html'),'<html><head><meta charset="utf-8"></head><body style="margin:0"><div id="root"></div><script type="module" src="./entry.tsx"></script></body></html>');
-  await writeFile(join(directory,'preload.cjs'),`const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('testBridge',{captureInspectorRegion:input=>ipcRenderer.invoke('region:capture',input),readTextPreview:path=>ipcRenderer.invoke('region:text',path)});`);
+  await writeFile(join(directory,'preload.cjs'),`const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('testBridge',{captureInspectorRegion:input=>ipcRenderer.invoke('region:capture',input),readTextPreview:path=>ipcRenderer.invoke('region:text',path),assetLibrary:input=>ipcRenderer.invoke('region:asset',input)});`);
   const docs = require('docx');
   await writeFile(join(directory,'sample.docx'), await docs.Packer.toBuffer(new docs.Document({ sections: [{children:[new docs.Paragraph('Quarterly revenue review'),new docs.Paragraph('Change only this paragraph.')]}] })));
   const workbook = require('styled-exceljs').utils.book_new();
@@ -50,6 +50,7 @@ try {
   const ppt = new (require('pptxgenjs'))();
   ppt.addSlide().addText('Quarterly presentation',{x:1,y:1,w:6,h:1});
   ppt.addSlide().addText('Second slide',{x:1,y:1,w:6,h:1});
+  for (let page = 3; page <= 11; page++) ppt.addSlide().addText('Virtual slide ' + page,{x:1,y:1,w:6,h:1});
   await ppt.writeFile({fileName:join(directory,'sample.pptx')});
   const {PDFDocument,StandardFonts}=require('pdf-lib');
   const pdf=await PDFDocument.create(),font=await pdf.embedFont(StandardFonts.Helvetica);

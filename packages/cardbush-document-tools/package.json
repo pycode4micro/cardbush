@@ -10,6 +10,7 @@
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "dependencies": {
+    "@cardbush/bush-protocol": "0.1.0",
     "@cardbush/bush-runtime": "0.1.0",
     "@modelcontextprotocol/server": "^2.3.1",
     "@napi-rs/canvas": "0.1.80",

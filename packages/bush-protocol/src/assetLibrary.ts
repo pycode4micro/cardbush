@@ -2,6 +2,17 @@ import { z } from 'zod';
 
 export const assetRefSchema = z.object({ asset_id: z.string().uuid(), version: z.number().int().positive() }).strict();
 export type AssetRef = z.infer<typeof assetRefSchema>;
+export type AssetPreviewReference = { asset: AssetRef; path: string; sha256: string };
+export const ASSET_PREVIEW_PREFIX = 'cardbush-asset-preview-';
+
+// Parallel to the producer's output paths. A revision always pins the exact
+// version the agent edited; a path or file name never identifies an asset.
+export const assetOutputIntentSchema = z.union([
+  z.object({ purpose: z.enum(['temporary', 'delivery']) }).strict(),
+  z.object({ purpose: z.literal('revision'), base: assetRefSchema }).strict(),
+]);
+export const assetOutputIntentsSchema = z.array(assetOutputIntentSchema).min(1).max(128);
+export type AssetOutputIntent = z.infer<typeof assetOutputIntentSchema>;
 const categoryId = z.string().uuid();
 const categoryProject = z.string().min(1).max(4096);
 const paging = {
@@ -65,6 +76,7 @@ export type DesktopAssetRequest =
   | { action:'select'; selection?:string }
   | { action:'import'; selection:string; entry:string; name:string; description:string; originalAuthor?:string; project:string; shared:boolean; category_id?:string|null }
   | ({ action:'open'; path?:string } & AssetRef)
+  | { action:'previewReference'; target:string }
   | ({ action:'remove' } & AssetRef)
   | ({ action:'replace'; selection:string; entry:string } & AssetRef)
   | { action:'edit'; asset_id:string; version:number; name?:string; description:string; tags:string[]; shared:boolean }
@@ -72,5 +84,5 @@ export type DesktopAssetRequest =
 export type AssetSelection = { selection:string; files:string[] };
 export type DesktopAssetResponse = {search:AssetPage; inspect:AssetDetail; preview:string|null; select:AssetSelection|null;
   categories:AssetCategory[]; saveCategory:AssetCategory; categorize:void;
-  open:string; remove:void; replace:AssetRef; import:AssetRef; edit:AssetRef; checkout:{entry:string}|null};
+  open:string; previewReference:AssetPreviewReference|null; remove:void; replace:AssetRef; import:AssetRef; edit:AssetRef; checkout:{entry:string}|null};
 export type DesktopAssetApi = <T extends DesktopAssetRequest>(request:T) => Promise<DesktopAssetResponse[T['action']]>;

@@ -6,7 +6,7 @@ import type { RuntimeGuidanceRequest } from '@cardbush/bush-protocol';
 import { remoteAgentFacts, registerSandboxEnvironment, registerTerminalEnvironment } from './environmentResources.js';
 import { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import { ASSISTANT_CONVERSATION_COMMAND, assistantConversationRequestSchema } from '@cardbush/bush-protocol';
-import { readUserPrompt, promptContextMetadata, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import { hasAssetSelection, readUserPrompt, promptContextMetadata, REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import { AGENT_REGISTRY_COMMAND, TEAM_WORKFLOW_COMMAND, pluginAgentId, type RegisteredAgent, type DefinitionReceipt } from '@cardbush/bush-protocol';
 import { activePluginAgent, agentDirectory, pluginAgentSummary, readAgentDefinition, type AgentSources } from './agentCatalog.js';
 import { RegisteredAgentStore, activeRegistration, registeredAgentProfile, validateRegisteredHooks } from './registeredAgents.js';
@@ -2276,6 +2276,9 @@ export class InMemoryRuntimeHost {
         `The user selected an SSH workspace. Saved connection ID: ${remote.connectionId}. Remote project directory: ${remote.path}. Only terminal_exec, terminal_poll, terminal_write, terminal_stop and terminal_list are available for work. All terminal operations run on this SSH host, including file inspection and editing through shell commands. Local files, skills, plugins and other hosts are unavailable. Only the user can switch the conversation workspace to change hosts. Omit shell for the detected remote default, or explicitly use powershell/cmd on Windows and posix on Linux. Windows paths accept C:\\Users\\name or /C:/Users/name; / is only its SFTP browsing root. Match command syntax to the returned platform and shell. Terminal handles and terminal_list are restricted to this host. Connection failures never fall back to local execution. Read the remote project's AGENTS.md through the terminal before editing.` });
     }
     if (isSshExecution(candidate.metadata)) candidate.tools = sshExecutionTools(candidate.tools);
+    if (candidate.inputMessages.some(entry => entry.message.role === 'user' && hasAssetSelection(entry.metadata?.promptContext))) {
+      candidate.metadata = { ...candidate.metadata, requireWorkspaceIsolation: true };
+    }
     await this.#attachments.prepare(candidate, this.#modelImages, options.signal);
     const automationContext = this.#automation ? structuredClone(candidate) : undefined;
     if (!candidate.metadata.pluginHookEvaluation &&
@@ -5016,6 +5019,7 @@ export class InMemoryRuntimeHost {
     if (queued.some(guidance => guidance.webhook)) this.#conversations.mailbox.end(input.request.sessionId, input.request.turnId);
     else this.#conversations.mailbox.progress(input.request.sessionId, input.request.turnId);
     const guidanceMessages = queued.flatMap((guidance) => {
+      if (hasAssetSelection(guidance.metadata?.promptContext)) input.request.metadata.requireWorkspaceIsolation = true;
       // The product supplies a snapshot of this new user input. Append it once
       // beside the guidance, without rewriting earlier clocks or visible text.
       if (guidance.webhook) {

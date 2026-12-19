@@ -29,6 +29,8 @@ export const shortcutDefinitions = [
     title: 'keyboardShortcuts.toggleSidebar', description: 'keyboardShortcuts.showOrHideTheLeftSidebar' },
   { id: 'toggleInspector', group: 'inspector', contexts: appContexts, defaultBinding: { key: 'b', ctrl: true, alt: true },
     title: 'keyboardShortcuts.toggleRightSidebar', description: 'keyboardShortcuts.showOrHideTheFileAndBrowser' },
+  { id: 'selectRegion', group: 'inspector', contexts: appContexts, defaultBinding: { key: 's', ctrl: true, shift: true },
+    title: 'app.selectARegionForAi', description: 'app.clickABlockOrDragToSelect' },
   { id: 'navigateBack', group: 'application', contexts: appContexts, defaultBinding: { key: '[', ctrl: true },
     title: 'windowFrame.back', description: 'keyboardShortcuts.goBackThroughVisitedPagesAndConversations' },
   { id: 'navigateForward', group: 'application', contexts: appContexts, defaultBinding: { key: ']', ctrl: true },

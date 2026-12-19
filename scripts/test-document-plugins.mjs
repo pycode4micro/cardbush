@@ -81,6 +81,15 @@ for (const kind of ids) test(`${kind} launches from the product configuration an
     const { tools } = await client.listTools();
     assert.equal(tools.length, kind === 'pptx' ? 5 : 4);
     assert.ok(tools.find(tool => tool.name === 'author_document').inputSchema.required.includes('code'));
+    for (const tool of tools) {
+      const plan = tool.inputSchema.properties.asset_outputs;
+      if (!['author_document','convert_document'].includes(tool.name)) {
+        assert.equal(plan,undefined);
+        continue;
+      }
+      assert.equal(plan.maxItems,tool.name === 'author_document' ? 12 : 1);
+      assert.match(plan.description,/temporary.*delivery.*revision.*base/);
+    }
     const call = async (name, args) => {
       const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 60000 });
       assert.equal(result.isError, undefined, JSON.stringify(result));
@@ -91,6 +100,17 @@ for (const kind of ids) test(`${kind} launches from the product configuration an
     assert.equal(environment.ready, true);
     assert.equal(environment.example, undefined, 'ordinary capability checks stay small');
     const file = join(f.root, `通过 MCP 生成.${kind}`);
+    if (kind === 'xlsx') {
+      const base = {asset_id:'923f85b2-a321-411f-a4a7-819b0b5784b9',version:1};
+      const second = join(f.root,'copy.xlsx');
+      for (const asset_outputs of [[{purpose:'delivery'}],Array(2).fill({purpose:'revision',base})]) {
+        const invalid = await client.callTool({name:'author_document',arguments:{outputs:[file,second],asset_outputs,
+          code:scripts.xlsx + ' await tools.fs.copyFile(outputs[0],outputs[1]);'}});
+        assert.equal(invalid.isError,true);
+        await assert.rejects(access(file),{code:'ENOENT'});
+        await assert.rejects(access(second),{code:'ENOENT'});
+      }
+    }
     const result = await call('author_document', { outputs: [file], code: scripts[kind] });
     assert.equal(result.status, 'created');
     const attached = await realpath(file), requests = [];
@@ -204,6 +224,69 @@ test('an admitted PDF authoring call publishes its verified output in the runtim
   assert.equal(record.files[0].sha256,document.outputs[0].sha256);
   assert.equal(record.project,f.root);
   assert.equal(library.search({}).items.length,1);
+});
+
+test('XLSX tools return only deliveries, then revise a renamed workbook through the same frozen loop', { timeout: 90000 }, async t => {
+  const registry = new ToolRegistry();
+  const manager = new McpClientManager({ registry });
+  t.after(() => manager.close());
+  const f = await fixture(t);
+  const server = (await f.servers()).find(item => item.pluginId === 'xlsx');
+  const dataRoot = join(f.root,'runtime'), library = new AssetLibrary(join(dataRoot,'asset-library'));
+  const scratch = join(f.root,'analysis.xlsx'), first = join(f.root,'report.xlsx'), revised = join(f.root,'report2.xlsx');
+  const name = 'mcp__plugin_xlsx_documents__author_document';
+  const requests = [];
+  const host = new InMemoryRuntimeHost({ dataRoot, toolRegistry:registry,
+    loadPluginExtensions: async () => ({ skills: [], agents: [], hooks: [] }), provider:{ async *stream(request) {
+    const round = requests.push(structuredClone(request));
+    const envelope = {protocol:'bush.model_event.v1',requestId:request.requestId,createdAt:new Date().toISOString()};
+    let operation;
+    if (round === 1) operation = ['get_tool_schema',{name}];
+    if (round === 2) operation = ['call_tool',{name,arguments:{
+      outputs:[scratch,first], asset_outputs:[{purpose:'temporary'},{purpose:'delivery'}],
+      code:scripts.xlsx + ' await tools.fs.copyFile(outputs[0],outputs[1]);',
+    }}];
+    if (round === 3) {
+      const receipt = JSON.parse(request.messages.findLast(m => m.role === 'tool').content);
+      const [delivery] = receipt.asset_library.assets;
+      operation = ['call_tool',{name,arguments:{
+        inputs:[{path:first}],outputs:[revised],asset_outputs:[{purpose:'revision',base:delivery}],
+        code:`const book = new tools.ExcelJS.Workbook(); await book.xlsx.readFile(inputs[0]);
+          book.worksheets[0].getCell('B1').value = 99; await book.xlsx.writeFile(outputs[0]);`,
+      }}];
+    }
+    yield { ...envelope,sequence:0,kind:'response_started' };
+    if (operation) yield { ...envelope,sequence:1,kind:'tool_call_delta',index:0,toolCallId:'doc-'+round,
+      nameDelta:operation[0],argumentsDelta:JSON.stringify(operation[1]) };
+    else yield { ...envelope,sequence:1,kind:'text_delta',delta:'Done' };
+    yield { ...envelope,sequence:2,kind:'response_completed',finishReason:operation?'tool_calls':'stop' };
+  }}});
+  t.after(() => host.sendCommand({kind:'runtime.shutdown',payload:{}}));
+  await manager.apply({protocol:'bush.mcp_snapshot.v2',snapshotId:'publish',revision:1,servers:[server]});
+  const terminal = await host.runModelTurn({protocol:'bush.model_request.v1',requestId:'req',sessionId:'ops',turnId:'deliver',
+    model:'fixture',messages:[{role:'user',content:'Prepare the report and correct the value.'}],tools:registry.definitions(),
+    permissionMode:'all_free',metadata:{projectDir:f.root,workspaceDir:f.root}});
+  assert.equal(terminal.payload.status,'completed',JSON.stringify(terminal));
+  assert.equal(requests.length,4,JSON.stringify(requests.at(-1).messages.at(-1)));
+  assert.match(JSON.stringify(requests[1].messages),/asset_outputs/);
+  await access(scratch);
+  const {items} = library.search({});
+  assert.equal(items.length,1);
+  const current = library.get(items[0].asset_id), original = library.get(items[0].asset_id,1);
+  assert.deepEqual(current.versions,[2,1]);
+  assert.equal(current.entry,'report2.xlsx');
+  assert.equal(original.entry,'report.xlsx');
+  assert.notEqual(current.files[0].sha256,original.files[0].sha256);
+  for (const [i,version] of [1,2].entries()) {
+    const receipt = JSON.parse(requests[i+2].messages.findLast(m => m.role === 'tool').content);
+    assert.deepEqual(receipt.asset_library,{assets:[{asset_id:current.asset_id,version}]});
+  }
+  const traces = host.events('ops','deliver').filter(e => e.kind === 'cache_chain_observed');
+  assert.equal(traces.length,requests.length);
+  for (const trace of traces.slice(1)) {
+    assert.equal(trace.payload.frozenPrefixBreak,false);
+    assert.equal(trace.payload.parametersChanged,false);
+  }
 });
 
 for (const assistant of [true, false]) test(`${assistant ? 'Assistant' : 'ordinary chat'} replays 30 Excel inspections with one attachment approval`, { timeout: 60000 }, async t => {

@@ -15,7 +15,7 @@ import { assistantPublishedReportContent } from './assistantModelHistory.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import type { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import type { PredicateObservation } from './eventPredicate.js';
-import { applyWebhookTurnPolicy, capPermissionMode, botContextMessage, createTurnTimeContext, promptModelContent, withWebCitations, type BotContext } from '@cardbush/bush-protocol';
+import { applyWebhookTurnPolicy, capPermissionMode, botContextMessage, createTurnTimeContext, hasAssetSelection, promptModelContent, withWebCitations, type BotContext } from '@cardbush/bush-protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { assistantConversationRequestSchema, conversationEntrySchema, isAssistantPageMessage, assistantPageInputSchema, assistantPageTool, PERSONAL_ASSISTANT_SESSION,
@@ -677,6 +677,7 @@ export class AssistantConversation {
       this.activeTurn = undefined;
     }
     parent.metadata.assistantEventEvidence = evidence.map(item => ({ id: item.id, sourceRef: item.botSourceRef }));
+    if (evidence.some(item => hasAssetSelection(item.promptContext))) parent.metadata.requireWorkspaceIsolation = true;
     parent.metadata.assistantUserRequest = Boolean(authored);
     parent.metadata.assistantAssignmentScope = assistantAssignmentScope(evidence[0] ?? completion, entries);
     delete parent.metadata.botSourceRef;
@@ -864,6 +865,7 @@ export class AssistantConversation {
         inputMessages: [...parent.inputMessages, ...prepared.map(({ entry, messages }) => ({ messageId: entry.id,
           message: messages.find(message => message.role === 'user' && !message.name)! }))],
         metadata: { ...parent.metadata, botSourceRefs: ref ? [ref] : [], assistantUserRequest: true,
+          ...(additions.some(entry => hasAssetSelection(entry.promptContext)) ? { requireWorkspaceIsolation: true } : {}),
           assistantEventEvidence: [...evidence, ...additions].slice(-256).map(entry => ({ id: entry.id, sourceRef: entry.botSourceRef })) } };
       if (ref) updatedParent.metadata.botSourceRef = ref;
       else delete updatedParent.metadata.botSourceRef;

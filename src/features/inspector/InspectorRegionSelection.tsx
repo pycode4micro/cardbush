@@ -103,9 +103,12 @@ export function InspectorRegionSelection({ surface, guest, enabled, language, ta
     const baseline = new Set(sender.messages.map(message => message.id));
     const requestId = crypto.randomUUID();
     try {
+      const preview = await window.cardbushDesktop?.assetLibrary?.({action:'previewReference',target})
+        .catch(() => { throw Error(uiText(language)('assets.expired')); });
+      if (currentScope.current !== sender.scope || token !== request.current) return;
       const path = sender.saveImage ? await sender.saveImage(screenshot) : (await window.cardbushDesktop!.saveImageDataUrl(screenshot, uiText(language)('inspectorRegionSelection.selection_png'), { copyToClipboard: false })).path;
       if (currentScope.current !== sender.scope || token !== request.current) return;
-      const accepted = await sender.send(regionPrompt(text, target, selected, path, requestId));
+      const accepted = await sender.send(regionPrompt(text, target, selected, path, requestId, preview));
       if (currentScope.current !== sender.scope || token !== request.current) return;
       if (accepted) { setDraft(''); setSent({ baseline, requestId }); } else setError(uiText(language)('inspectorRegionSelection.notSentCheckTheConversationOrModel'));
     } catch (cause) { if (token === request.current) setError(String((cause as Error).message)); }

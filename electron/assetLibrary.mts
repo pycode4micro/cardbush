@@ -2,21 +2,27 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
-import { assetRefSchema, type DesktopAssetRequest } from '@cardbush/bush-protocol';
+import { ASSET_PREVIEW_PREFIX, assetRefSchema, type AssetRef, type DesktopAssetRequest } from '@cardbush/bush-protocol';
 import { AssetLibrary, assetProjectScope } from '@cardbush/bush-runtime';
 
 /** Selections are issued by the native picker. Renderer-supplied paths never authorize a read. */
 export class DesktopAssetLibrary {
   private selection?: { token:string; paths:string[]; root:string; names:string[] };
   private previewRoot?: string;
-  private readonly previews = new Set<Promise<string>>();
+  private readonly previews = new Set<Promise<unknown>>();
+  private readonly opened = new Map<string, AssetRef>();
+  private previewKey(target:string) {
+    const path = resolve(target);
+    return process.platform === 'win32' ? path.toLowerCase() : path;
+  }
   private readonly shutdown = new AbortController();
   constructor(private library: AssetLibrary) {}
   async dispose() {
     this.shutdown.abort();
     await Promise.allSettled(this.previews);
+    this.opened.clear();
     if (!this.previewRoot) return;
     await rm(this.previewRoot,{recursive:true,force:true,maxRetries:4});
     this.previewRoot = undefined;
@@ -35,10 +41,26 @@ export class DesktopAssetLibrary {
       case 'open': {
         this.shutdown.signal.throwIfAborted();
         const ref = assetRefSchema.parse({asset_id:input.asset_id,version:input.version});
-        this.previewRoot ??= mkdtempSync(join(tmpdir(),'cardbush-asset-preview-'));
+        this.previewRoot ??= mkdtempSync(join(tmpdir(),ASSET_PREVIEW_PREFIX));
         const preview = this.library.openFile(ref,this.previewRoot,input.path,this.shutdown.signal);
         this.previews.add(preview);
-        try { return await preview; } finally { this.previews.delete(preview); }
+        try {
+          const target = await preview;
+          this.opened.set(this.previewKey(target),ref);
+          return target;
+        } finally { this.previews.delete(preview); }
+      }
+      case 'previewReference': {
+        this.shutdown.signal.throwIfAborted();
+        if (!isAbsolute(input.target)) return null;
+        const key = this.previewKey(input.target), ref = this.opened.get(key);
+        if (!ref || !this.previewRoot) {
+          if (key.startsWith(this.previewKey(join(tmpdir(),ASSET_PREVIEW_PREFIX)))) throw Error('asset_selection_expired');
+          return null;
+        }
+        const pending = this.library.previewReference(ref,this.previewRoot,input.target,this.shutdown.signal);
+        this.previews.add(pending);
+        try { return await pending; } finally { this.previews.delete(pending); }
       }
       case 'remove': return this.library.remove(assetRefSchema.parse({asset_id:input.asset_id,version:input.version}));
       case 'select': {
