@@ -1,0 +1,17 @@
+.event-outcome {
+  margin-block:16px; padding:16px; border:1px solid var(--border); border-radius:12px;
+  background:var(--surface-raised); overflow-wrap:anywhere; min-width:0;
+}
+.event-outcome > header { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+.event-outcome > header:not(:last-child) { margin-bottom:12px; }
+.friends-event-details .event-outcome > header h3:first-child { margin:0; font-size:14px; }
+.event-outcome time { color:var(--text-mid); font-size:12px; font-variant-numeric:tabular-nums; }
+.event-outcome header time { margin-inline-start:auto; }
+.event-outcome-status { color:var(--accent); font-size:12px; font-weight:550; }
+[data-outcome]:is([data-outcome="completed"], [data-outcome="delivered"]) .event-outcome-status { color:var(--success); }
+[data-outcome]:is([data-outcome="failed"], [data-outcome="interrupted"]) .event-outcome-status,
+.event-outcome .your-friends-error { color:var(--danger); }
+[data-outcome]:is([data-outcome="expired"], [data-outcome="awaiting_user_action"]) .event-outcome-status { color:var(--warning); }
+.event-outcome :is(.markdown-content, .friends-result) { max-width:100%; min-width:0; }
+.event-history-preview { margin-inline-start:10px; color:var(--text-mid); overflow-wrap:anywhere; }
+.event-result-disclosure[open] .event-history-preview { display:none; }

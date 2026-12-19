@@ -153,6 +153,139 @@ test('native/forwarded reads, partial text archives and reference reads in rever
   assert.deepEqual(collectCheckpointSkillExcerpts(ranged).map(e => [e.start, e.end]), [[180, 181]]);
 });
 
+const root = { name: 'root', source: { path: 'C:/plugin/skills/operator/SKILL.md', sha256: 'a'.repeat(64), content: 'Check scope before reporting.' } };
+const guide = { name: 'guide', source: { path: 'C:/plugin/docs/routing.md', sha256: 'b'.repeat(64), content: 'Heading\r\nInternal draft.\r\nReview queue.\r\n' } };
+const guideRange = { path: guide.source.path, revision: guide.source.sha256, start: 2, end: 3 };
+const rootRule = '- Check scope. ' + checkpointSkillSourceLink({ path: root.source.path, revision: root.source.sha256, start: 1, end: 1 });
+const withGuide = (range = guideRange) => block(rootRule + '\n- Check routing. ' + checkpointSkillSourceLink(range));
+
+test('an independent native read can substantiate a handoff without expanding the prompt or frozen history', () => {
+  const extra = { name: 'extra', source: { ...guide.source, path: 'C:/other/notes.md', content: 'Unrelated file.' } };
+  const docs = [...read(guide, 'doc', 'text'), ...read(extra)];
+  const input = { ...setup([[user('Draft a report.'), ...docs, ...read(root)]]), isolateSources: true };
+  const original = structuredClone(input.messages);
+  let tx = new ContextCompactionTransaction(input);
+  const request = tx.job().messages;
+  assert.deepEqual(request.slice(0, original.length), original);
+  assert.deepEqual(collectCheckpointSkillExcerpts(input.messages).map(e => e.path), [root.source.path]);
+  assert.doesNotMatch(request.at(-1).content, /routing\.md|notes\.md/);
+  assert.equal(tx.accept(result('long', [{ source: 0, summary: 'x'.repeat(6001) }])), false);
+  assert.match(receipt(tx).rejected[0].reason, /6000/);
+  assert.equal(tx.accept(result('missing', [{ source: 0, summary: block(rootRule + '\n- Uncited route.') }])), false);
+  assert.match(receipt(tx).rejected[0].reason, /paragraph\(s\) 2/);
+  const retry = tx.job().messages;
+  tx = new ContextCompactionTransaction({ ...input, continuation: structuredClone(tx.incremental.history) });
+  assert.deepEqual(tx.job().messages, retry);
+  assert.equal(tx.accept(result('verified', [{ source: 0, summary: withGuide() }])), true);
+  assert.deepEqual(entries(tx).map(e => [e.read, e.start, e.end, e.text]), [['read-root', 1, 1, ''], ['doc', 2, 3, '']]);
+  assert.doesNotMatch(JSON.stringify(receipt(tx).skill_evidence), /Internal draft|notes\.md/);
+  assert.deepEqual(tx.canonicalMessages.slice(0, original.length), original);
+  assert.deepEqual(input.messages, original);
+  const next = new ContextCompactionTransaction(setup([tx.incremental.history.slice(-2)]));
+  assert.equal(next.accept(result('broader', [{ source: 0, summary: withGuide({ ...guideRange, start: 1 }) }])), false);
+  assert.match(receipt(next).rejected[0].reason, /not delivered/);
+  assert.equal(next.accept(result('again', [{ source: 0, summary: withGuide() }])), true);
+  assert.deepEqual(entries(next), entries(tx));
+  const ordinary = new ContextCompactionTransaction(setup([docs]));
+  assert.equal(ordinary.accept(result('ordinary', [{ source: 0, summary: 'No Skill was invoked.' }])), true);
+  assert.equal(receipt(ordinary).skill_evidence, undefined);
+});
+
+test('an isolated checkpoint distinguishes invalid source numbers from misplaced Skill fields', () => {
+  const input = { ...setup([[...read(root), ...read(guide)]]), isolateSources: true };
+  const tx = new ContextCompactionTransaction(input);
+  assert.equal(tx.accept(result('string', [{ source: '0', summary: withGuide() }])), false);
+  assert.match(tx.job().messages.at(-1).content, /integer source number/);
+  assert.equal(tx.accept(result('extra', [{ source: 0, summary: 'Drafted.', skill_constraints: withGuide() }])), false);
+  assert.match(tx.job().messages.at(-1).content, /Remove extra fields.*inside the summary string/);
+  assert.equal(tx.accept(result('nested', [{ source: 0, summary: 'Drafted.\n' + withGuide() }])), true);
+  assert.deepEqual(entries(tx).map(e => e.read), ['read-root', 'read-guide']);
+});
+
+test('repair names the exact broken Markdown link without reflecting its URL or relaxing range checks', () => {
+  const input = { ...setup([[...read(root), ...read(guide)]]), isolateSources: true };
+  const tx = new ContextCompactionTransaction(input);
+  const notice = tx.job().messages.at(-1).content;
+  assert.match(notice, /one contiguous range per link/);
+  assert.match(notice, /read receipt/);
+  const broken = withGuide().replace('</skill_constraints>', ' [other](<C:/private/never-repeat.md#L2-L3,L5>)\n</skill_constraints>');
+  assert.equal(tx.accept(result('broken', [{ source: 0, summary: broken }])), false);
+  const repair = tx.job().messages.at(-1).content;
+  assert.match(repair, /paragraph 2, link 2: .*separate links/);
+  assert.doesNotMatch(repair, /never-repeat/);
+  assert.equal(tx.accept(result('overflow', [{ source: 0, summary: withGuide({ ...guideRange, end: 5 }) }])), false);
+  assert.match(receipt(tx).rejected[0].reason, /paragraph 2, link 1: .*First missing line: 4/);
+  assert.equal(tx.accept(result('repaired', [{ source: 0, summary: withGuide() }])), true);
+  assert.deepEqual(tx.canonicalMessages.slice(0, input.messages.length), input.messages);
+});
+
+test('supplementary reads cannot replace the Skill, borrow another source, or combine revisions and gaps', () => {
+  const segment = (id, start_line, sha256 = guide.source.sha256) => {
+    const pair = read(guide, id);
+    pair[1].content = JSON.stringify({ ...guide.source, content: 'One delivered line.\n', start_line, sha256 });
+    return pair;
+  };
+  const tx = new ContextCompactionTransaction(setup([[...read(root), ...segment('two', 2), ...segment('four', 4),
+    ...segment('changed', 3, 'c'.repeat(64))], read(guide, 'other-turn')]));
+  for (const [id, summary, expected] of [
+    ['gap', withGuide({ ...guideRange, end: 4 }), /not delivered/],
+    ['ambiguous', withGuide({ ...guideRange, revision: undefined }), /Ambiguous/],
+    ['wrong-version', withGuide({ ...guideRange, revision: 'd'.repeat(64) }), /Unknown/],
+    ['other-path', withGuide({ ...guideRange, path: 'D:/plugin/docs/routing.md' }), /Unknown/],
+    ['unanchored', block('- See ' + checkpointSkillSourceLink({ ...guideRange, end: 2 })), /Skill index/],
+  ]) {
+    assert.equal(tx.accept(result(id, [{ source: 0, summary }])), false);
+    assert.match(receipt(tx).rejected[0].reason, expected);
+  }
+  assert.equal(tx.accept(result('exact', [{ source: 0, summary: withGuide({ ...guideRange, end: 2 }) },
+    { source: 1, summary: 'Other turn.' }])), true);
+  assert.deepEqual(entries(tx).map(e => e.read), ['read-root', 'two']);
+});
+
+test('an unread revision requires disambiguation without granting coverage or blocking the earlier read', () => {
+  const changed = read(guide, 'unread');
+  const revision = 'c'.repeat(64);
+  changed[1].content = JSON.stringify({ path: guide.source.path, sha256: revision, start_line: 2, unread: true,
+    source_locator: 'tool-result://s/t/unread' });
+  const tx = new ContextCompactionTransaction(setup([[...read(root), ...read(guide), ...changed]]));
+  const submit = (id, range) => tx.accept(result(id, [{ source: 0, summary: withGuide(range) }]));
+  assert.equal(submit('no-version', { ...guideRange, revision: undefined }), false);
+  assert.match(receipt(tx).rejected[0].reason, /Ambiguous/);
+  assert.equal(submit('unread-version', { ...guideRange, revision, end: 2 }), false);
+  assert.match(receipt(tx).rejected[0].reason, /not delivered/);
+  assert.equal(submit('observed-version', guideRange), true);
+  assert.deepEqual(entries(tx).map(e => e.read), ['read-root', 'read-guide']);
+});
+
+test('ordered and forwarded reads trust only delivered lines, never a cut tail or an unread placeholder', () => {
+  const pair = read(guide, 'forwarded', 'forwarded');
+  pair[1].content = JSON.stringify({ archived: true, format: 'text', locator: 'tool-result://s/t/doc' }) + '\n\n' +
+    pair[1].content.slice(0, -5);
+  const tx = new ContextCompactionTransaction(setup([[...read(root), ...pair]], 'ordered'));
+  assert.throws(() => tx.accept(result('tail', [{ summary: withGuide() }], 'ordered')), /not delivered/);
+  assert.equal(tx.accept(result('complete', [{ summary: withGuide({ ...guideRange, end: 2 }) }], 'ordered')), true);
+  const archived = read(root, 'archive');
+  archived[1].content = JSON.stringify({ archived: true, locator: 'tool-result://s/t/skill', preview:
+    JSON.stringify({ path: root.source.path, sha256: root.source.sha256, unread: true }) });
+  const unread = new ContextCompactionTransaction(setup([archived]));
+  assert.equal(unread.accept(result('guess', [{ source: 0, summary: block(rootRule) }])), false);
+  assert.match(receipt(unread).rejected[0].reason, /not delivered/);
+});
+
+test('file-shaped tool output, arguments, failed reads and replacements are not supporting evidence', () => {
+  for (const [name, fields] of [
+    ['plugin_read_file', {}], ['read_file', { ok: false }], ['read_file', { source_replaced: true }], ['read_file', { runtimeError: {} }],
+    ['read_file', { unread: true }], ['read_file', { path: undefined }], ['read_file', { sha256: undefined }],
+  ]) {
+    const pair = read(guide);
+    pair[0].toolCalls[0].name = name;
+    pair[1].content = JSON.stringify({ ...guide.source, ...fields });
+    const tx = new ContextCompactionTransaction(setup([[...read(root), ...pair]]));
+    assert.equal(tx.accept(result('fake', [{ source: 0, summary: withGuide() }])), false);
+    assert.match(receipt(tx).rejected[0].reason, /Unknown/);
+  }
+});
+
 test('saved compact references reject tampered ranges, versions and text', () => {
   const item = recorded.cases[0], tx = new ContextCompactionTransaction(setup([[user(item.request), ...read(item)]]));
   assert.equal(tx.accept(result('good', [{ source: 0, summary: all(item) }])), true);

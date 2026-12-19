@@ -7,6 +7,7 @@ import { recentVisibleConversations } from '../sidebar/recentConversations';
 import { useComponents } from '../components/componentStore';
 import { useAssistantProfile } from '../assistant/assistantProfile';
 import { useEventExecution } from '../assistant/events/useEventExecution';
+import { EventEditor } from '../assistant/events/AssistantEventsDialog';
 import { eventBackend } from '../assistant/events/eventBackend';
 import { confirmEventDeletion, eventActionLabels, type EventAction } from '../assistant/events/eventManagement';
 import { useSidebarContextMenu, type SidebarMenuEvent, type SidebarContextMenuItem } from '../sidebar/SidebarContextMenu';
@@ -27,10 +28,16 @@ export function DesktopCollection({section, ...props}: Props & {section: AppSect
   const active = section === 'home' && props.visible;
   const home = useSoftPanelPresence(active, 0, {keepMounted:true});
   const needsEvents = props.page.kind === 'events' || props.page.kind === 'event';
-  const execution = useEventExecution(active && props.ready && needsEvents, props.page.kind === 'event' ? 1500 : 15000);
-  return home.mounted ? <DesktopHome {...props} visible={active} execution={execution} reading={reading}/> : null;
+  const [editing, setEditing] = useState(false);
+  useEffect(() => setEditing(false), [active, props.page]);
+  const execution = useEventExecution(active && needsEvents && (props.ready || editing), editing || props.page.kind === 'event' ? 1500 : 15000);
+  return home.mounted ? <>
+    <DesktopHome {...props} visible={active} execution={execution} reading={reading} onEditEvent={() => setEditing(true)}/>
+    {active && needsEvents && editing && <EventEditor language={props.language} execution={execution}
+      initialEventId={props.page.kind === 'event' ? props.page.id : undefined} close={() => setEditing(false)}/>}
+  </> : null;
 }
-function DesktopHome(props: Props & {execution: ReturnType<typeof useEventExecution>; reading: LibraryReadingState}) {
+function DesktopHome(props: Props & {execution: ReturnType<typeof useEventExecution>; reading: LibraryReadingState; onEditEvent(): void}) {
   const { snapshot, error, refresh, refreshAfterChange } = props.execution;
   const { menu, openContextMenu, closeMenus } = useSidebarContextMenu();
   useEffect(closeMenus, [props.page, props.visible, closeMenus]);

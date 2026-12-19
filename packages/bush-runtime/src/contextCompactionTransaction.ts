@@ -8,7 +8,7 @@ import { IncrementalCheckpoint } from './incrementalCheckpoint.js';
 import type { ContextTurnSource } from './contextAssembler.js';
 import { checkpointSkillConstraintsIssue, hasActiveCheckpointSkillConstraints,
   hasInheritedCheckpointSkillConstraints } from './checkpointSkillConstraints.js';
-import { checkpointSkillContractNotice, checkpointSkillReceiptEvidence, collectCheckpointSkillExcerpts,
+import { checkpointSkillContractNotice, checkpointSkillReceiptEvidence, collectCheckpointSkillContract,
   mergeCheckpointSkillExcerpts, packCheckpointSkillEvidence, validateCheckpointSkillEvidence, type CheckpointSkillContract,
   type CheckpointSkillEvidence } from './checkpointSkillEvidence.js';
 import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
@@ -191,11 +191,11 @@ export class ContextCompactionTransaction {
         const evidence = this.#handoffEvidence.get(id);
         return evidence && fragment.units.flat().some(message => message.role === 'assistant' && message.content === evidence.content) ? [evidence.excerpts] : [];
       });
-      const excerpts = children?.length
-        ? mergeCheckpointSkillExcerpts(children.map(child => checkpointSkillReceiptEvidence(child.result![1])
-          .filter(item => item.source === source).flatMap(item => item.excerpts)))
-        : mergeCheckpointSkillExcerpts([collectCheckpointSkillExcerpts(fragment.units.flat()), ...handoffs]);
-      this.#skillContracts.set(source, { excerpts });
+      const contract = children?.length
+        ? { excerpts: mergeCheckpointSkillExcerpts(children.map(child => checkpointSkillReceiptEvidence(child.result![1])
+          .filter(item => item.source === source).flatMap(item => item.excerpts))) }
+        : collectCheckpointSkillContract(fragment.units.flat(), handoffs);
+      this.#skillContracts.set(source, contract);
     }
     const notice = checkpointSkillContractNotice(this.#skillContracts);
     if (!notice) return job;

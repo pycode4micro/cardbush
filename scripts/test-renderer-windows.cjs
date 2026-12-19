@@ -75,8 +75,9 @@ async function run() {
         assert.equal(migrated.proactive.recognition.context, 'Migrated routine'); assert.equal(migrated.proactive.report, 'always');
         assert.equal(await read('!!document.querySelector("[data-nav-section=your-friends]")'), false);
         await read('document.querySelector("[data-nav-section=assistant]").click();void 0');
-        await until('document.querySelector("[data-profile-action=events]")');
-        await read(`window.eventActions=[];window.testEvents=['first','second'].map(id=>({id,title:'Reminder '+id,status:'watching',subscription:id==='first',inputs:[]}));
+        await until('document.querySelector("[data-nav-section=events]")');
+        assert.equal(await read('!!document.querySelector("[data-profile-action=events]")'), false);
+        await read(`window.eventActions=[];window.testEvents=['first','second'].map(id=>({id,title:'Reminder '+id,status:'watching',subscription:id==='first',inputs:[],updatedAt:'2026-11-02T01:14:00Z'}));
           testEvents[0].recurrence={unit:'week',interval:1,startLocal:'2026-11-09T09:00',timeZone:'Asia/Shanghai'};
           testEvents[0].receipts=[{turnId:'missed',scheduledAt:'2026-11-02T01:00:00Z',triggeredAt:'2026-11-02T01:14:00Z',
             expiresAt:'2026-11-02T01:10:00Z',expiredAt:'2026-11-02T01:14:00Z'}];
@@ -87,7 +88,9 @@ async function run() {
             return {protocol:request.protocol,operationId:request.operationId,type:'command_response',ok:true,
               result:{configured:true,events:testEvents,detections:testEvents.filter(e=>e.recurrence).map(e=>({id:'timer',eventId:e.id,at:'2026-11-09T01:00:00Z'})),permissions:[],solutions:[]}};
           }}};
-          document.querySelector('.profile-trigger').click();document.querySelector('[data-profile-action=events]').click();void 0`);
+          document.querySelector('[data-nav-section=events]').click();void 0`);
+        await until('document.querySelector("[data-desktop-page=events] .desktop-event-edit")');
+        await read('document.querySelector(".desktop-event-edit").click();void 0');
         await until('document.querySelector(".assistant-events-dialog[open]")');
         assert.ok(await read('!!document.querySelector(".assistant-events-dialog textarea")'));
         assert.ok(await read('document.querySelector(".assistant-events-dialog details").textContent.includes("Original evidence")'));
@@ -114,7 +117,9 @@ async function run() {
         assert.deepEqual(await read('testEvents.map(event=>event.id)'), ['second']);
         await read('document.querySelector(".assistant-events-dialog .settings-dialog-header button").click();void 0');
         await until('!document.querySelector(".assistant-events-dialog")');
-        assert.ok(await read('!!document.querySelector("[data-profile-action=events]")'));
+        assert.ok(await read('!!document.querySelector("[data-nav-section=events][aria-current=page]")'));
+        await until('document.querySelector(".desktop-list")?.textContent.includes("Reminder second")');
+        assert.equal(await read('document.querySelector(".desktop-list").textContent.includes("Reminder first")'), false);
       }
       assert.deepEqual(failures, [], `${mode} must evaluate its split chunks without runtime errors`);
     } finally {

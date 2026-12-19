@@ -210,9 +210,12 @@ export class IncrementalCheckpoint {
       } else {
         for (const [entry, value] of candidate.updates.entries()) {
           const item = value as Record<string, unknown> | null;
-          if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !['source', 'summary'].includes(key)) ||
+          if (!item || typeof item !== 'object' || Array.isArray(item) ||
             !Number.isInteger(item.source) || Number(item.source) < 0 || Number(item.source) >= slots.length) {
-            rejected.push({ entry, reason: 'Use an existing integer source number and only the source/summary fields.' }); continue;
+            rejected.push({ entry, reason: 'Use the indexed integer source number, not a string, Turn ID or message position.' }); continue;
+          }
+          if (Object.keys(item).some(key => !['source', 'summary'].includes(key))) {
+            rejected.push({ entry, reason: 'Remove extra fields. Each update takes only source and summary. Put any <skill_constraints> block inside the summary string.' }); continue;
           }
           const source = Number(item.source);
           if (!this.#requested.has(source) || (suppliedSources && !suppliedSources.has(source))) {

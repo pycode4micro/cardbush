@@ -37,7 +37,7 @@ export function AssistantEventsDialogView({ language, snapshot, event, draft, hi
   return <SettingsFormDialog className="assistant-events-dialog" title={t('assistant.events.title')} language={language} onCancel={onClose}
     busy={pending} onSubmit={onSubmit} footer={footer}>
     {event && <section className="event-overview">
-      <FriendsEventDetails event={event} snapshot={snapshot} language={language}/>
+      <FriendsEventDetails key={event.id} event={event} snapshot={snapshot} language={language}/>
       <div className="event-actions">{eventActions.map(action =>
         <button type="button" key={action} data-action={action} disabled={pending || (action === 'resume' && event.status === 'running')} onClick={() => onManage(action)}>{t(eventActionLabels[action])}</button>)}</div>
     </section>}

@@ -1,9 +1,10 @@
 import { Suspense, type KeyboardEvent, type ReactNode } from 'react';
-import { Blocks, ChevronRight, MessageSquare, Plus, Waves } from 'lucide-react';
+import { Blocks, CalendarClock, ChevronRight, MessageSquare, Plus, Settings2, Waves } from 'lucide-react';
 import type { EventPresentation, FriendsSnapshot, FriendsWorkEvent } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ConversationSummary, ProjectItem } from '../../types';
 import { FriendsEventDetails, FriendsExecutionRequests } from '../assistant/events/EventDetails';
+import { eventFailureText, latestEventOutcome, outcomeLabel } from '../assistant/events/eventOutcome';
 import { DeferredModuleNotice, recoverableLazy } from '../../shared/recoverableLazy';
 import { useDisclosureState } from '../navigation/useDisclosureState';
 import { HtmlComponentSurface } from '../components/HtmlComponentSurface';
@@ -36,9 +37,27 @@ function menuTriggerProps(openMenu?: MenuHandler) {
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openMenu(event);
   }};
 }
-function Row({title, detail, icon, open, openMenu}: {title: string; detail?: string; icon: ReactNode; open(): void; openMenu?: MenuHandler}) {
+function Row({title, detail, icon, trailing, open, openMenu}: {title: string; detail?: ReactNode; icon: ReactNode; trailing?: ReactNode; open(): void; openMenu?: MenuHandler}) {
   return <button className="desktop-row" type="button" onClick={open} {...menuTriggerProps(openMenu)}><span className="desktop-row-icon">{icon}</span>
-    <span><strong>{title}</strong>{detail && <small>{detail}</small>}</span><ChevronRight className="desktop-row-arrow"/></button>;
+    <span><strong>{title}</strong>{detail && <small>{detail}</small>}</span>{trailing}<ChevronRight className="desktop-row-arrow"/></button>;
+}
+function EventRow({event, language, open, openMenu}: {event: FriendsWorkEvent; language: string; open(): void; openMenu: MenuHandler}) {
+  const t = uiText(language);
+  const outcome = latestEventOutcome(event);
+  const status = t(`yourFriends.status.${event.status}`);
+  const text = outcome?.text?.trim();
+  const preview = text && outcome?.status === 'failed' ? eventFailureText(text, language) : text;
+  const label = outcome && outcomeLabel(outcome.status, language);
+  return <Row title={event.title} icon={<CalendarClock/>} open={open} openMenu={openMenu}
+    trailing={event.status !== outcome?.status && <small className="event-schedule-status">{status}</small>}
+    detail={<span className="event-row-detail" data-outcome={outcome?.status}>
+      {outcome ? <>
+        <span className="event-outcome-status">{label}</span>
+        {outcome.at && <time dateTime={outcome.at}>{new Date(outcome.at).toLocaleString(language,
+          {dateStyle:'short', timeStyle:'short', timeZone:event.recurrence?.timeZone})}</time>}
+        {preview && <span className="event-preview">{preview.slice(0, 240)}</span>}
+      </> : <span>{t('assistant.events.notRun')}</span>}
+    </span>}/>;
 }
 type HomeProps = {
   visible: boolean;
@@ -47,6 +66,7 @@ type HomeProps = {
   language: AppLanguage; page: HomePage; projects: ProjectItem[]; conversations: ConversationSummary[]; assistantName: string;
   events: FriendsWorkEvent[]; snapshot?: FriendsSnapshot; components: HtmlComponent[]; error: boolean; retry(): Promise<void>;
   onEventMenu(trigger: SidebarMenuEvent, event: FriendsWorkEvent): void;
+  onEditEvent(): void;
   onPage(page: HomePage): void; onProject(project: ProjectItem): void; onConversation(id: string): void;
   onAssistant(): void;
 };
@@ -73,25 +93,29 @@ export function DesktopHomeView(p: HomeProps) {
   const scroll = usePageScroll(detail ? p.reading.detailOffsets : p.reading.offsets, pageKey);
   const recentRows = (items: ConversationSummary[]) => items.map(item => <Row key={item.id} title={item.title} detail={item.preview}
     icon={<MessageSquare/>} open={() => p.onConversation(item.id)}/>);
-  const eventRows = (items: FriendsWorkEvent[]) => items.map(item => <Row key={item.id} title={item.title} detail={t(`yourFriends.status.${item.status}`)}
-    icon={<Waves/>} open={() => onPage({kind:'event', id:item.id})} openMenu={trigger => p.onEventMenu(trigger, item)}/>);
   return <section key={pageKey} className="desktop-library" aria-label={heading} data-desktop-page={page.kind}
     data-page-visible={p.visible} aria-hidden={!p.visible || undefined} inert={!p.visible} ref={scroll}>
-    <nav className="desktop-crumbs" aria-label={t('desktop.breadcrumb')}>
-      <button onClick={p.onAssistant}>{p.assistantName}</button>
-      {page.kind === 'event' && <><ChevronRight/><button onClick={() => onPage({kind:'events'})}>{eventLabel}</button></>}
+    {page.kind !== 'events' && <nav className="desktop-crumbs" aria-label={t('desktop.breadcrumb')}>
+      {page.kind === 'event' ? <button onClick={() => onPage({kind:'events'})}>{eventLabel}</button>
+        : <button onClick={p.onAssistant}>{p.assistantName}</button>}
       {subpage && selected && <><ChevronRight/><button onClick={() => onPage({kind:'event',id:selected.id})}>{selected.title}</button></>}
       {selected && parents.map(parent => <span className="desktop-crumb-part" key={parent.id}><ChevronRight/><button onClick={() => onPage({kind:'event',id:selected.id,page:parent.id})}>{parent.title}</button></span>)}
       {project && <><ChevronRight/><button onClick={() => onPage({kind:'projects'})}>{projectLabel}</button></>}
-    </nav>
-    {page.kind === 'event' && selected && !subpage ? <header className="desktop-detail-heading">
-      <div aria-hidden="true" className="desktop-detail-art" data-cover={selected.presentation?.cover ?? 'tide'}/>
+    </nav>}
+    {page.kind === 'events' ? <header className="desktop-event-heading">
+      <h1>{heading}</h1>
+      <button type="button" className="desktop-event-edit" onClick={p.onEditEvent}><Plus/>{t('assistant.events.create')}</button>
+    </header> : selected && !subpage ? <header className="desktop-detail-heading">
+      {selected.presentation?.cover && <div aria-hidden="true" className="desktop-detail-art" data-cover={selected.presentation.cover}/>}
       <div><small>{t(`yourFriends.status.${selected.status}`)}</small><h1>{heading}</h1>
-        {!selected.conversationExecution && <p>{selected.presentation?.summary ?? selected.intent}</p>}</div>
+        {!selected.conversationExecution && (selected.presentation?.summary || selected.intent !== selected.title) && <p>{selected.presentation?.summary ?? selected.intent}</p>}</div>
+      <button type="button" className="desktop-event-edit" onClick={p.onEditEvent}><Settings2/>{t('assistant.events.manage')}</button>
     </header> : <h1>{heading}</h1>}
-    {page.kind === 'events' && <div className="desktop-list">{eventRows(events)}{!events.length && <p role="status">{t(p.error ? 'desktop.eventsUnavailable' : !p.snapshot ? 'desktop.loadingEvents' : 'yourFriends.noEvents')}</p>}
+    {page.kind === 'events' && <div className="desktop-list">
+      {events.map(item => <EventRow key={item.id} event={item} language={language}
+        open={() => onPage({kind:'event', id:item.id})} openMenu={trigger => p.onEventMenu(trigger, item)}/>)}
+      {!events.length && <p role="status">{t(p.error ? 'desktop.eventsUnavailable' : !p.snapshot ? 'desktop.loadingEvents' : 'yourFriends.noEvents')}</p>}
       {p.error && <Row title={t('desktop.retryEvents')} icon={<Waves/>} open={p.retry}/>}
-      <Row title={p.assistantName} detail={t('desktop.openAssistant')} icon={<Waves/>} open={p.onAssistant}/>
       <EventCalendar language={language} reading={p.reading} snapshot={p.snapshot}/></div>}
     {page.kind === 'projects' && <div className="desktop-list" ref={p.projectsRef}/>}
     {project && <><p className="desktop-path">{project.rootPath}</p><section className="desktop-shelf"><h2>{recent}</h2><div className="desktop-list">

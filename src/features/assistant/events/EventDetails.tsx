@@ -7,7 +7,9 @@ import { solutionInteractionAnswer } from '../../interactions/solutionSelectionM
 import { createRuntimeInteractions } from '../../../runtime-client/RuntimeInteractionBridge';
 import { eventBackend } from './eventBackend';
 import { EventTiming } from './EventTiming';
-import { EventResultDisclosure } from '../../automations/EventResultDisclosure';
+import { EventResultDisclosure, SavedEventResult } from '../../automations/EventResultDisclosure';
+import { latestEventOutcome, outcomeLabel } from './eventOutcome';
+import './eventOutcome.css';
 import { useDisclosureState } from '../../navigation/useDisclosureState';
 
 export function FriendsEventDetails({ event, snapshot, language, showHeading = true, expanded }: {
@@ -20,7 +22,10 @@ export function FriendsEventDetails({ event, snapshot, language, showHeading = t
   const due = snapshot?.detections.find(timer => timer.eventId === event.id);
   const zone = event.recurrence?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const execution = event.conversationExecution;
-  const date = new Intl.DateTimeFormat(language, { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' });
+  const latest = execution?.runs.at(-1);
+  const outcome = latestEventOutcome(event);
+  const previousReceipts = event.receipts?.filter(receipt => receipt !== outcome?.receipt).reverse();
+  const date = new Intl.DateTimeFormat(language, { timeZone: zone, dateStyle: 'medium', timeStyle: 'medium' });
   return <div className="friends-event-details">
     {showHeading && <><h3>{event.title}</h3><p className="friends-aside">{event.subscription ? t('assistant.events.subscriptionStatus', { status }) : status}</p></>}
     {execution?.sourceTitle && <p className="friends-aside">{t('assistant.events.sourceConversation', { title: execution.sourceTitle })}</p>}
@@ -29,26 +34,44 @@ export function FriendsEventDetails({ event, snapshot, language, showHeading = t
         time: date.format(new Date(due.at)), zone,
       })}
     </p>}
-    {!!event.receipts?.length && <>
-      <EventTiming receipt={event.receipts[event.receipts.length - 1]!} details language={language} timeZone={zone}/>
-      {event.receipts.length > 1 && <details className="event-history" {...history}>
-        <summary>{t('assistant.events.runHistory')}</summary>
-        {event.receipts.slice(0, -1).reverse().map(receipt =>
-          <EventTiming key={receipt.turnId} receipt={receipt} details language={language} timeZone={zone}/>)}
-      </details>}
-    </>}
-    {execution && execution.runs.length > 0 && <details className="event-history" {...history}>
-      <summary>{t('assistant.events.runHistory')}</summary><ul>{[...execution.runs].reverse().map(run => {
-        const label = <><time dateTime={run.at}>{date.format(new Date(run.at))}</time> · {t(run.status === 'awaiting_user_action' ? 'automationPanel.needsAttention' : `automationPanel.${run.status}`)}</>;
+    <section className="event-outcome" data-outcome={outcome?.status}>
+      <header>
+        <h3>{t('yourFriends.latestResult')}</h3>
+        {outcome && <span className="event-outcome-status">{outcomeLabel(outcome.status, language)}</span>}
+        {outcome?.at && !outcome.receipt && <time dateTime={outcome.at}>{date.format(new Date(outcome.at))}</time>}
+      </header>
+      {!outcome && <p className="friends-aside">{t('assistant.events.notRun')}</p>}
+      {outcome?.receipt && <EventTiming receipt={outcome.receipt} details language={language} timeZone={zone}/>}
+      {execution && latest && latest.status !== 'running' && latest.status !== 'queued' &&
+        <SavedEventResult key={JSON.stringify([execution.jobId, latest.id])} jobId={execution.jobId} runId={latest.id}
+          summary={latest.summary} language={language} ResultContent={MarkdownContent}/>}
+      {event.error && <p className="your-friends-error" role="alert">{t(event.interruptedTurnId ? 'yourFriends.executionInterrupted' : 'yourFriends.executionFailed')} <code>{event.error}</code></p>}
+      {outcome?.result && <AssistantResult text={outcome.result.text} language={language} workspaceRoot={snapshot?.workspaceDir}/>}
+    </section>
+    {!!previousReceipts?.length && <details className="event-history" {...history}>
+      <summary>{t('assistant.events.runHistory')}</summary>
+      {previousReceipts.map(receipt =>
+        <EventTiming key={receipt.turnId} receipt={receipt} details language={language} timeZone={zone}/>)}
+    </details>}
+    {execution && execution.runs.length > 1 && <details className="event-history" {...history}>
+      <summary>{t('assistant.events.runHistory')}</summary><ul>{execution.runs.slice(0, -1).reverse().map(run => {
+        const label = <><time dateTime={run.at}>{date.format(new Date(run.at))}</time> · {outcomeLabel(run.status, language)}
+          {run.summary && <span className="event-history-preview">{run.summary}</span>}</>;
         return <li key={run.id}>{run.status === 'queued' || run.status === 'running' ? label :
           <EventResultDisclosure jobId={execution.jobId} runId={run.id} summary={run.summary} language={language} ResultContent={MarkdownContent} expanded={expanded}>{label}</EventResultDisclosure>}</li>;
       })}</ul></details>}
-    {event.error && <p className="your-friends-error" role="alert">{t(event.interruptedTurnId ? 'yourFriends.executionInterrupted' : 'yourFriends.executionFailed')} <code>{event.error}</code></p>}
-    {event.result && <><h3>{t('yourFriends.latestResult')}</h3><div className="friends-result">{execution ? <p>{event.result.text}</p> : <MessageFileReferenceScope workspaceRoot={snapshot?.workspaceDir}>
-      <MarkdownContent content={event.result.text} language={language}/>
-    </MessageFileReferenceScope>}</div></>}
+    {!execution && event.result && !outcome?.result && <details className="event-history">
+      <summary>{t('assistant.events.previousResult', { time: date.format(new Date(event.result.createdAt)) })}</summary>
+      <AssistantResult text={event.result.text} language={language} workspaceRoot={snapshot?.workspaceDir}/>
+    </details>}
     {event.inputs.length > 0 && <><h3>{t(event.inputs.some(input => input.authoredBy === 'assistant') ? 'assistant.events.evidence' : 'yourFriends.originalInputs')}</h3>{event.inputs.map(input => <p className="friends-original-input" key={input.id}>{input.text}</p>)}</>}
   </div>;
+}
+
+function AssistantResult({ text, language, workspaceRoot }: { text: string; language: string; workspaceRoot?: string }) {
+  return <div className="friends-result"><MessageFileReferenceScope workspaceRoot={workspaceRoot}>
+    <MarkdownContent content={text} language={language}/>
+  </MessageFileReferenceScope></div>;
 }
 
 export function FriendsExecutionRequests({ snapshot, language, refresh }: {

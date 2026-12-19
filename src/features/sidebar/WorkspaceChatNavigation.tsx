@@ -1,12 +1,12 @@
-import { Folder, SquarePen } from 'lucide-react';
+import { CalendarClock, Folder, SquarePen } from 'lucide-react';
 import type { AppLanguage } from '../../types';
 import { uiText } from '../../i18n';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import { useSidebarContextMenu } from './SidebarContextMenu';
 import { SidebarNavRow } from './SidebarNavRow';
 
-export function WorkspaceChatNavigation({ language, projectsActive, onProjects, onNewChat }: {
-  language: AppLanguage; projectsActive: boolean; onProjects(): void; onNewChat(): void;
+export function WorkspaceChatNavigation({ language, projectsActive, eventsActive, onProjects, onEvents, onNewChat }: {
+  language: AppLanguage; projectsActive: boolean; eventsActive: boolean; onProjects(): void; onEvents(): void; onNewChat(): void;
 }) {
   const t = uiText(language);
   const { menu, openContextMenu } = useSidebarContextMenu();
@@ -20,6 +20,9 @@ export function WorkspaceChatNavigation({ language, projectsActive, onProjects, 
       ])}/>
     <SidebarNavRow navSection="projects" label={t('archivedItemsPanel.projects')} icon={<Folder/>}
       active={projectsActive} onClick={onProjects}/>
+    <SidebarNavRow navSection="events" label={t('desktop.events')} icon={<CalendarClock/>}
+      shortcut="openAutomations" ariaKeyShortcuts={shortcuts.aria('openAutomations')}
+      active={eventsActive} onClick={onEvents}/>
     {menu}
   </>;
 }

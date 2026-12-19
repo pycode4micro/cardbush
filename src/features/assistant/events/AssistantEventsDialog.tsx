@@ -5,8 +5,15 @@ import { confirmEventDeletion } from './eventManagement';
 import { previousEventHistory } from './eventPreferences';
 import { useEventExecution } from './useEventExecution';
 
-export function AssistantEventsDialog({ language, initialEventId, close }: { language: string; initialEventId?: string; close(): void }) {
-  const { snapshot, refresh, refreshAfterChange, error } = useEventExecution(true);
+type DialogProps = { language: string; initialEventId?: string; close(): void };
+
+export function AssistantEventsDialog(props: DialogProps) {
+  const execution = useEventExecution(true);
+  return <EventEditor {...props} execution={execution}/>;
+}
+
+export function EventEditor({ language, initialEventId, close, execution }: DialogProps & { execution: ReturnType<typeof useEventExecution> }) {
+  const { snapshot, refresh, refreshAfterChange, error } = execution;
   const [selected, select] = useState(initialEventId ?? ''), [draft, edit] = useState(''), [pending, setPending] = useState(false), [failed, setFailed] = useState(false);
   const retry = useRef<Parameters<typeof eventBackend.submit>[0] | undefined>(undefined);
   const event = snapshot?.events.find(item => item.id === selected);

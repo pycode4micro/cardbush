@@ -29,6 +29,8 @@
 .automation-reminder summary { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .automation-reminder p { font-size: 11px; margin: 8px 0; }
 .event-result-disclosure > summary { cursor: pointer; overflow-wrap: anywhere; }
+.event-run-error { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; color:var(--danger); overflow-wrap:anywhere; }
+.event-run-error code { font-size:12px; color:var(--text-mid); }
 .event-result-disclosure > p { margin-block: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .automation-reminder .event-result-disclosure { margin-block: 6px; }
 .automation-reminder .event-result-disclosure time { color: var(--text-mid); font-size: 11px; }

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { summaryForUserInputSchema, type CommittedTurn, type PreparedTurnToolHandoff as TurnToolHandoff, type ModelMessage } from '@cardbush/bush-protocol';
-import { collectCheckpointSkillExcerpts, validateCheckpointSkillEvidence, checkpointSkillReceiptEvidence,
-  mergeCheckpointSkillExcerpts, packCheckpointSkillEvidence, checkpointSkillContractNotice } from './checkpointSkillEvidence.js';
+import { collectCheckpointSkillContract, validateCheckpointSkillEvidence, checkpointSkillReceiptEvidence,
+  packCheckpointSkillEvidence, checkpointSkillContractNotice, type CheckpointSkillExcerpt } from './checkpointSkillEvidence.js';
 import { checkpointSkillConstraintsIssue } from './checkpointSkillConstraints.js';
 
 const digest = (summary: string) => createHash('sha256').update(summary).digest('hex');
@@ -11,14 +11,14 @@ const digest = (summary: string) => createHash('sha256').update(summary).digest(
  * assert semantic correctness, completion of business work or user approval. */
 export function preparedToolHandoffReceipt(summary?: string, messages: ModelMessage[] = []) {
   if (!summary) return {};
-  const excerpts = collectCheckpointSkillExcerpts(messages);
-  const validated = validateCheckpointSkillEvidence(summary, { excerpts });
-  const issue = checkpointSkillConstraintsIssue(summary, excerpts.length > 0) ?? validated.issue;
+  const contract = collectCheckpointSkillContract(messages);
+  const validated = validateCheckpointSkillEvidence(summary, contract);
+  const issue = checkpointSkillConstraintsIssue(summary, contract.excerpts.length > 0) ?? validated.issue;
   if (issue) return { context_handoff: { version: 1, status: 'not_reusable', reason: issue,
-    source_index: checkpointSkillContractNotice(new Map([[0, { excerpts }]])),
+    source_index: checkpointSkillContractNotice(new Map([[0, contract]])),
     next: 'You may correct the summary once, or finish normally; unavailable preparation falls back to on-demand compaction.' } };
   return { context_handoff: { version: 1, status: 'prepared', summary_sha256: digest(summary) },
-    ...(excerpts.length ? { skill_evidence: packCheckpointSkillEvidence([{ source: 0, excerpts: validated.excerpts }]) } : {}) };
+    ...(contract.excerpts.length ? { skill_evidence: packCheckpointSkillEvidence([{ source: 0, excerpts: validated.excerpts }]) } : {}) };
 }
 
 /** Only a successful, standalone final-display call followed by final prose is
@@ -49,20 +49,20 @@ export function findPreparedToolHandoff(turn: CommittedTurn): TurnToolHandoff | 
     if (!facts.slice(0, index).some(item => item.message.role === 'tool')) continue;
     // A prior checkpoint is preserved separately in the projected context.
     // Validate source references only for the additional raw exchanges removed.
-    const excerpts = mergeCheckpointSkillExcerpts([handoffSources(turn, index), savedEvidence.flatMap(item => item.excerpts)]);
-    if (checkpointSkillConstraintsIssue(summary, excerpts.length > 0) ||
-      validateCheckpointSkillEvidence(summary, { excerpts }).issue) continue;
+    const contract = handoffContract(turn, index, savedEvidence.flatMap(item => item.excerpts));
+    if (checkpointSkillConstraintsIssue(summary, contract.excerpts.length > 0) ||
+      validateCheckpointSkillEvidence(summary, contract).issue) continue;
     return { summaryMessageId: facts[index]!.messageId, receiptMessageId: receipt.messageId,
       finalMessageIds: finals.map(item => item.messageId) };
   }
 }
 
-function handoffSources(turn: CommittedTurn, index: number) {
+function handoffContract(turn: CommittedTurn, index: number, saved: CheckpointSkillExcerpt[]) {
   const checkpoint = turn.contextCheckpoint;
   const boundary = checkpoint ? turn.messages.findIndex(item => item.messageId === checkpoint.throughMessageId) : -1;
   const retained = new Set(checkpoint?.projectionVersion === 'exchange_v1' ? checkpoint.retainedMessageIds : []);
-  return collectCheckpointSkillExcerpts(turn.messages.slice(0, index)
-    .filter((item, position) => position > boundary || retained.has(item.messageId)).map(item => item.message));
+  return collectCheckpointSkillContract(turn.messages.slice(0, index)
+    .filter((item, position) => position > boundary || retained.has(item.messageId)).map(item => item.message), [saved]);
 }
 
 /** Re-derive verified references from canonical receipts, never from prose alone.
@@ -75,7 +75,7 @@ export function preparedToolHandoffEvidence(turn: CommittedTurn, handoff: TurnTo
   if (message.role !== 'assistant') return [];
   const summary = summaryForUserInputSchema.parse(JSON.parse(message.toolCalls[0]!.argumentsText)).tool_summary!;
   const saved = checkpointSkillReceiptEvidence(turn.messages[index + 1]!.message).flatMap(item => item.excerpts);
-  return validateCheckpointSkillEvidence(summary, { excerpts: mergeCheckpointSkillExcerpts([handoffSources(turn, index), saved]) }).excerpts;
+  return validateCheckpointSkillEvidence(summary, handoffContract(turn, index, saved)).excerpts;
 }
 
 export function validatePreparedToolHandoff(turn: CommittedTurn, handoff: TurnToolHandoff): void {

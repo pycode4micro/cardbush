@@ -2018,13 +2018,15 @@ function CardbushApp() {
     const visibleId = section === 'assistant' ? PERSONAL_ASSISTANT_SESSION : section === 'chat' ? chat.activeConversationId : undefined;
     if (requestedTurn && (settingsOpen || visibleId !== requestedTurn.sessionId)) clearRequestedTurn();
   }, [section, settingsOpen, chat.activeConversationId, requestedTurn, clearRequestedTurn]);
-  const showProjectPage = (project?: ProjectItem) => {
+  const showHomePage = (page: HomePage) => {
     revealConversation();
     setSettingsOpen(false);
     setSection('home');
-    setHomePage(project ? {kind:'project', id:project.id} : {kind:'projects'});
+    setHomePage(page);
     if (drawerLayout) collapseSidebar();
   };
+  const showProjectPage = (project?: ProjectItem) => showHomePage(project ? {kind:'project', id:project.id} : {kind:'projects'});
+  const showEvents = () => showHomePage({kind:'events'});
   const handleSearchCreateConversation = useCallback(() => {
     setSettingsOpen(false);
     createConversation();
@@ -2033,6 +2035,7 @@ function CardbushApp() {
   const conversationInbox = <RecentConversationBar key={JSON.stringify([currentPage, inspectorOpen && inspectorCover])}
     actions={chatActionsSlot} language={language} notices={chat.workspaceNotices} openNotice={openWorkspaceNotice}/>;
   const workspaceNavigation = <WorkspaceChatNavigation language={language} projectsActive={projectsActive}
+    eventsActive={currentPage.section === 'home' && !homeShowsProjects} onEvents={showEvents}
     onProjects={() => showProjectPage()} onNewChat={handleSidebarCreateConversation}/>;
   const handleSearchOpenFiles = useCallback(() => {
 
@@ -2048,7 +2051,7 @@ function CardbushApp() {
   const toggleSidebar = () => setSidebarCollapsed(collapsed => !collapsed);
   const windowMenus = applicationMenus(language, {
     openPlugins: () => { setSettingsOpen(false); setSection('plugins'); },
-    openAutomations: () => { setSettingsOpen(false); setSection('home'); setHomePage({ kind: 'events' }); },
+    openAutomations: showEvents,
     newConversation: () => { handleSearchCreateConversation(); setConversationPromptFocus(value => value + 1); },
     openProject: window.cardbushDesktop?.pickProjectDirectory ? handleSearchAddProject : undefined,
     openFiles: window.cardbushDesktop?.pickAttachments ? handleSearchOpenFiles : undefined,

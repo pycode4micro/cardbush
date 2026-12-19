@@ -47,7 +47,10 @@ module.exports = async ({win,BrowserWindow,openHome,openAssistant,wait,root,proj
   await action('edit'); await visible('.profile-photo-preview img'); await click('.profile-photo-remove'); await click('.profile-editor [type=submit]');
   await wait(()=>read("!document.querySelector('.profile-editor,.profile-symbol img,.profile-avatar img')"),'saving removal restores both default avatars');
   await action('webhook');await visible('.webhook-quick-dialog');await click('.webhook-quick-dialog .settings-dialog-header button');
-  await action('events');await visible('.assistant-events-dialog');await click('.assistant-events-dialog .settings-dialog-header button');
+  assert.equal(await read("!!document.querySelector('[data-profile-action=events]')"),false,'event management moved to the sidebar');
+  await click('[data-nav-section=events]');await click('[data-desktop-page=events] .desktop-event-edit');
+  await visible('.assistant-events-dialog');await click('.assistant-events-dialog .settings-dialog-header button');
+  await click('[data-nav-section=assistant]');
   await menu();
   await wait(()=>read("!document.querySelector('[data-profile-action=startup]').disabled"),'native startup preference');
   await click('[data-profile-action=startup]');

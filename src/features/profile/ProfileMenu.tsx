@@ -1,9 +1,9 @@
 import { createContext, useContext, useId, useRef } from 'react';
-import { CalendarClock, ChevronUp, Monitor, PanelTop, Settings, Settings2, UserRound, Webhook } from 'lucide-react';
+import { ChevronUp, Monitor, PanelTop, Settings, Settings2, UserRound, Webhook } from 'lucide-react';
 import { uiText } from '../../i18n';
 import './profileMenu.css';
 
-export type ProfileAction = 'edit' | 'webhook' | 'events' | 'assistant' | 'settings' | 'float' | 'startup';
+export type ProfileAction = 'edit' | 'webhook' | 'assistant' | 'settings' | 'float' | 'startup';
 export const ProfileMenuContext = createContext<{
   name: string; avatar?: string; startup?: boolean; floating?: boolean; webhookAvailable: boolean;
   open(): void; select(action: ProfileAction): void;
@@ -29,7 +29,6 @@ export function ProfileMenu({ language, compact = false }: { language: string; c
       </button><button type="button" className="profile-settings" aria-label={t('common.settings')} title={t('common.settings')} data-profile-action="settings" onClick={() => select('settings')}><Settings/></button></header>
       <div className="profile-menu-group">
         <button type="button" data-profile-action="webhook" onClick={() => select('webhook')} disabled={!model?.webhookAvailable} title={!model?.webhookAvailable ? t('webhook.unavailable') : undefined}><Webhook/>{t('profile.webhook')}</button>
-        <button type="button" data-profile-action="events" onClick={() => select('events')}><CalendarClock/>{t('assistant.events.title')}</button>
         <button type="button" data-profile-action="assistant" onClick={() => select('assistant')}><Settings2/>{t('assistantSettingsDialog.assistantSettings')}</button>
       </div>
       <div className="profile-menu-group">

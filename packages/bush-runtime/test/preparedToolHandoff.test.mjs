@@ -388,6 +388,27 @@ test('final tool reports reference errors immediately and packs only verified re
   assert.deepEqual(preparedToolHandoffReceipt(), {});
 });
 
+test('prepared and recovered handoffs share the same independent file receipt checks', () => {
+  const path = 'C:/fixture/SKILL.md', doc = 'C:/docs/route.md', revision = 'b'.repeat(64);
+  const reads = [call('skill', 'read_file', { path }),
+    receipt('skill', JSON.stringify({ path, sha256: 'a'.repeat(64), content: 'Verify the scope.' })),
+    call('doc', 'read_file', { path: doc, start_line: 5, line_count: 2 }),
+    receipt('doc', JSON.stringify({ path: doc, sha256: revision, start_line: 5, end_line: 6, content: 'Review.\nThen submit.' }))];
+  const text = `<skill_constraints>\n- Check scope [Scope](<${path}#L1>).\n- Verify routing [Routing](<${doc}?revision=${revision}#L5>).\n</skill_constraints>`;
+  const invalid = text.replace('#L5', '#L4');
+  const failed = preparedToolHandoffReceipt(invalid, reads);
+  assert.equal(failed.context_handoff.status, 'not_reusable');
+  assert.match(failed.context_handoff.reason, /not delivered/);
+  assert.doesNotMatch(failed.context_handoff.source_index, /route\.md/);
+  const preparedReceipt = preparedToolHandoffReceipt(text, reads);
+  assert.equal(preparedReceipt.context_handoff.status, 'prepared');
+  const response = receipt('summary', JSON.stringify({ status: 'ok', final_response: true, ...preparedReceipt }));
+  assert.deepEqual(checkpointSkillReceiptEvidence(response)[0].excerpts.map(e => [e.read, e.start, e.end, e.text]),
+    [['skill', 1, 1, ''], ['doc', 5, 5, '']]);
+  assert.ok(findPreparedToolHandoff(turn('restored', [...reads, ...prepared('summary', text)])));
+  assert.equal(findPreparedToolHandoff(turn('bad', [...reads, ...prepared('summary', invalid)])), undefined);
+});
+
 test('bounded history index accepts known partial checkpoint IDs after a prepared turn', async t => {
   const root = temp(t), store = new SessionStore({ persistence: new FileSessionEventPersistence({ root }) });
   const old = seed(store); apply(store, old);

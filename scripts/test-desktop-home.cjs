@@ -23,10 +23,13 @@ async function verify() {
   const event = {id:'release',logicalKey:'release',origin:'agent',title:'版本发布周报',intent:'整理本周的发布进展',status:'completed',
     archived:false,revision:1,createdAt:at,updatedAt:at,inputs:[],result:{text:'发布准备完成。',turnId:'report',createdAt:at},
     presentation:{summary:'本周完成了桌面端回归验证。',cover:'tide',pages:[{id:'checks',title:'验证结果',layout:'facts',items:[{label:'桌面',text:'已通过'}]},{id:'renderer',parentId:'checks',componentId:'local-check',title:'渲染进程',layout:'article',items:[{label:'回归',text:'完成'}]}]}};
-  const watch = {...event, id:'watch', logicalKey:'watch', title:'待回查的事件', status:'watching', updatedAt:'2024-02-01T00:00:00Z'};
+  const watch = {...event, id:'watch', logicalKey:'watch', title:'待回查的事件', status:'watching', updatedAt:'2024-02-01T00:00:00Z',result:undefined};
+  const missed = {...event, id:'missed',logicalKey:'missed',title:'过期提醒',status:'expired',updatedAt:'2024-03-11T12:00:00Z',
+    result:{text:'上次成功的内容',turnId:'old',createdAt:'2024-03-10T12:00:00Z'},
+    receipts:[{turnId:'expired',scheduledAt:'2024-03-11T11:00:00Z',triggeredAt:'2024-03-11T12:00:00Z',expiredAt:'2024-03-11T12:00:00Z'}]};
   const olderEvents = Array.from({length: 30}, (_, index) => ({...event, id: 'older-' + index, logicalKey: 'older-' + index,
     title: '历史事件 ' + index, updatedAt: '2020-01-01T00:00:00Z'}));
-  fs.writeFileSync(path.join(friends,'events.json'),JSON.stringify({version:1,events:[event,watch,...olderEvents,{...event,id:'archived',archived:true,title:'Archived fixture'}],
+  fs.writeFileSync(path.join(friends,'events.json'),JSON.stringify({version:1,events:[event,watch,missed,...olderEvents,{...event,id:'archived',archived:true,title:'Archived fixture'}],
     signals:[],detections:[{id:'watch-timer',eventId:'watch',at:'2099-02-01T00:00:00Z'}]}));
   const scheduler = path.join(root, 'runtime-state', 'scheduler');
   fs.mkdirSync(scheduler, {recursive:true});
@@ -34,7 +37,12 @@ async function verify() {
   fs.writeFileSync(path.join(scheduler, 'automations.json'), JSON.stringify({version:1,
     contexts:{original:{title:'原项目',model:'fixture',prefixMessages:[],tools:[],permissionMode:'ask_for_approval',metadata:{},requestCapabilities:{interactiveRequests:true,vision:false}}},
     jobs:[{id:'legacy',name:'已保存的项目检查',prompt:'检查项目',sessionId:'original',trigger:{kind:'once',at:previous},timeZone:'UTC',revision:2,state:'completed',createdAt:previous,lastEventIds:[],
-      runs:[{id:'legacy-run',turnId:'legacy-turn',queuedAt:previous,finishedAt:previous,status:'completed',reason:'schedule',summary:'原执行摘要',result:'原始执行结果'}]}]}));
+      runs:[{id:'legacy-run',turnId:'legacy-turn',queuedAt:previous,finishedAt:previous,status:'completed',reason:'schedule',summary:'原执行摘要',result:'原始执行结果'},
+        {id:'new-run',turnId:'new-turn',queuedAt:at,finishedAt:at,status:'completed',reason:'schedule',summary:'本次摘要',result:'**最新执行全文**'}]},
+      {id:'daily',name:'每日运营日报',prompt:'不应显示的任务指令',sessionId:'original',trigger:{kind:'interval',at:previous,seconds:86400},
+        timeZone:'Asia/Shanghai',revision:2,state:'paused',createdAt:previous,lastEventIds:[],
+        runs:[{id:'daily-run',turnId:'daily-turn',queuedAt:previous,finishedAt:previous,status:'failed',reason:'schedule',
+          summary:'context_compaction_failed',error:'context_compaction_failed'}]}]}));
   require(path.join(project,'dist-electron','bootstrap.js'));
   const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
   async function until(fn,label) { const end=Date.now()+20000; while(Date.now()<end){ const value=await fn(); if(value)return value; await sleep(100); } throw Error('Timed out: '+label); }
@@ -88,6 +96,26 @@ async function verify() {
   };
   await wait(`!!document.querySelector('${drawer}.sidebar-is-collapsed')`);
   await clickDrawerNavigation('projects'); await active('projects');
+  await clickDrawerNavigation('events'); await active('events');
+  await wait(`!!document.querySelector('${drawer}.sidebar-is-collapsed [data-nav-section=events][aria-current=page]')`);
+  const dailyRow = eventButton('.desktop-row', '每日运营日报');
+  await wait(`${dailyRow}?.innerText.includes('上下文压缩失败')`);
+  assert.ok(await js(`${dailyRow}.innerText.includes('已暂停') && !!${dailyRow}.querySelector('[data-outcome=failed] time')`));
+  assert.ok(await js(`${eventButton('.desktop-row',watch.title)}.innerText.includes('暂无执行记录')`));
+  assert.equal(await js(`${eventButton('.desktop-row',missed.title)}.innerText.includes('上次成功的内容')`),false);
+  await js(dailyRow+'.click()'); await active('event');
+  await wait("document.querySelector('.event-outcome[data-outcome=failed] code')?.textContent === 'context_compaction_failed'");
+  assert.ok(await js("document.querySelector('.event-outcome').innerText.includes('上下文压缩失败')"));
+  assert.equal(await js("document.querySelector('.desktop-library').innerText.includes('不应显示的任务指令')"),false);
+  await click('.desktop-event-edit');
+  await wait("document.querySelector('.assistant-events-dialog .event-overview h3')?.textContent==='每日运营日报'");
+  await click('.assistant-events-dialog .settings-dialog-header button');
+  await clickDrawerNavigation('events'); await active('events');
+  await js(eventButton('.desktop-row',missed.title)+'.click()'); await active('event');
+  await wait("document.querySelector('.event-outcome[data-outcome=expired]')?.innerText.includes('已过期')");
+  assert.equal(await js("document.querySelector('.event-outcome').textContent.includes('上次成功的内容')"),false);
+  await click('.friends-event-details .event-history summary');
+  await wait("document.querySelector('.event-history[open]')?.innerText.includes('上次成功的内容')");
   await clickDrawerNavigation('chat');
   await wait("!!document.querySelector('.desktop-shell[data-page=chat] .chat-panel')");
   await clickDrawerNavigation('assistant');
@@ -101,11 +129,18 @@ async function verify() {
   const atScroll = position => wait(`Math.abs(${scroller}.scrollTop-${position}) < 1`);
   await openEvents();
   await wait("document.querySelector('.desktop-list')?.innerText.includes('版本发布周报')");
+  assert.ok(await js(`${eventButton('.desktop-row',event.title)}.innerText.includes('发布准备完成。')`));
   assert.equal(await js("document.querySelector('.desktop-library').innerText.includes('Archived fixture')"),false);
   const listOffset = await scrollTo(420);
   await visitAssistant();
   await click('[data-history-action=back]'); await active('events'); await atScroll(listOffset);
   win.setSize(1340,850);
+  await js(`${scroller}.scrollTop=0`);
+  await capture('events');
+  await js(dailyRow+'.click()'); await active('event');
+  await wait("document.querySelector('.event-outcome .event-run-error code')?.textContent==='context_compaction_failed'");
+  await capture('failed-run');
+  await click('[data-nav-section=events]'); await active('events');
   await js(eventButton('.desktop-list .desktop-row',event.title)+'.click()'); await active('event');
   await click('.desktop-list .desktop-row'); await wait("document.querySelector('.desktop-authored[data-layout=facts]')?.innerText.includes('已通过')");
   await click('.desktop-list .desktop-row'); await wait("document.querySelector('.desktop-authored[data-layout=article]')?.innerText.includes('回归')");
@@ -138,8 +173,10 @@ async function verify() {
   await click('.desktop-list .calendar-month-heading button:nth-child(3)');
   const calendarDate = await js("document.querySelector('.desktop-list .calendar-day-button[data-selected=true]').dataset.date");
   await js("Array.from(document.querySelectorAll('.desktop-row')).find(b=>b.textContent.includes('已保存的项目检查')).click()");
-  await wait("document.querySelector('.friends-event-details')?.innerText.includes('原执行摘要')");
+  await wait("document.querySelector('.friends-event-details .event-outcome strong')?.textContent==='最新执行全文'");
+  assert.equal(await js("document.querySelector('.event-outcome').innerText.includes('原始执行结果')"),false);
   await click('.friends-event-details .event-history summary');
+  await wait("document.querySelector('.event-history')?.innerText.includes('原执行摘要')");
   await click('.friends-event-details .event-result-disclosure > summary');
   await wait("document.querySelector('.event-result-disclosure[open]')?.innerText.includes('原始执行结果')");
   await visitAssistant();
@@ -264,6 +301,13 @@ async function verify() {
   await wait("innerWidth < 760"); await capture('home-narrow-dark');
   await checkSidebarTips();
   assert.ok(await js("document.querySelector('.desktop-library').scrollWidth<=document.querySelector('.desktop-library').clientWidth+1"));
+  await clickDrawerNavigation('events'); await active('events');
+  await wait("document.querySelector('.theme-dark .desktop-library h1')?.textContent==='Events'");
+  await wait(`${dailyRow}?.innerText.includes('Context compaction failed')`);
+  assert.ok(await js(`${dailyRow}.querySelector('.event-schedule-status').textContent==='Paused'`));
+  assert.ok(await js(`${scroller}.scrollWidth<=${scroller}.clientWidth+1`));
+  await capture('events-narrow-dark');
+  await clickDrawerNavigation('projects'); await active('projects');
   await js("document.querySelector('.sidebar-more-apps').focus();void 0");
   const press = keyCode => {
     win.webContents.sendInputEvent({type:'keyDown',keyCode});

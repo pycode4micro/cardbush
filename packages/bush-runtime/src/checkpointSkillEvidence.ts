@@ -29,6 +29,8 @@ export interface CheckpointSkillEvidence {
 
 export interface CheckpointSkillContract {
   excerpts: CheckpointSkillExcerpt[];
+  /** Local lookup only. Ordinary reads neither activate a Skill nor expand the prompt. */
+  supportingReads?: CheckpointSkillExcerpt[];
 }
 
 /** Only references selected by the authored Markdown handoff survive. */
@@ -62,11 +64,12 @@ function fileReads(call: { name: string; argumentsText: string }, receipt: Model
   if (name !== 'read_file' && name !== 'run_skill') return [];
   const input = call.name === 'call_tool' ? record(args?.arguments) : args;
   const decoded = decodeFileSourceReceipt(receipt.content);
-  if (decoded?.data.source_replaced === true) return [];
+  if (decoded?.data.source_replaced === true || decoded?.data.runtimeError) return [];
   const envelope = json(receipt.content.split('\n\n')[0]!);
   const data = name === 'run_skill' ? record(decoded?.data.source_read) : decoded?.data;
-  const path = data?.path ?? (name === 'read_file' ? input?.path : undefined);
-  if (typeof path !== 'string') return [];
+  // An argument can locate an unread archive, but cannot attest to a delivered file.
+  const path = data?.path ?? (!decoded && name === 'read_file' ? input?.path : undefined);
+  if (typeof path !== 'string' || !path) return [];
   const read = receipt.role === 'tool' ? receipt.toolCallId : '';
   const locator = decoded?.locator ?? (typeof decoded?.data.source_locator === 'string' ? decoded.data.source_locator : undefined)
     ?? (envelope?.archived === true ? envelope.locator : undefined);
@@ -75,7 +78,8 @@ function fileReads(call: { name: string; argumentsText: string }, receipt: Model
     : Number.isSafeInteger(input?.start_line) && input!.start_line > 0 ? input!.start_line : 1;
   if (!decoded) return typeof locator === 'string'
     ? checkpointSkillExcerpts({ path, content: '', start, read, revision, unresolved: locator }) : [];
-  if (data?.unread === true && locator) return checkpointSkillExcerpts({ path, content: '', start, read, revision, unresolved: locator, locator });
+  if (data?.unread === true) return locator
+    ? checkpointSkillExcerpts({ path, content: '', start, read, revision, unresolved: locator, locator }) : [];
   const spans = name === 'run_skill' ? data?.spans : [{ offset: 0, length: decoded.content.length, start_line: start }];
   if (!Array.isArray(spans)) return [];
   const rows: CheckpointSkillExcerpt[] = [];
@@ -164,7 +168,7 @@ export function mergeCheckpointSkillExcerpts(groups: CheckpointSkillExcerpt[][])
   return merged;
 }
 
-export function collectCheckpointSkillExcerpts(messages: ModelMessage[]): CheckpointSkillExcerpt[] {
+function collectSourceGroups(messages: ModelMessage[]) {
   const groups: CheckpointSkillExcerpt[][] = [], references = new Set<string>();
   const pending: CheckpointSkillExcerpt[][] = [];
   const add = (excerpts: CheckpointSkillExcerpt[]) => {
@@ -220,7 +224,24 @@ export function collectCheckpointSkillExcerpts(messages: ModelMessage[]): Checkp
       add(pending.splice(index, 1)[0]!); progress = true;
     }
   }
-  return mergeCheckpointSkillExcerpts(groups);
+  return { groups, pending };
+}
+
+/** Only Skill roots and their linked sources need protection from history projection. */
+export function collectCheckpointSkillExcerpts(messages: ModelMessage[]): CheckpointSkillExcerpt[] {
+  return mergeCheckpointSkillExcerpts(collectSourceGroups(messages).groups);
+}
+
+/** A model can consult another document without following a link from SKILL.md.
+ * Keep the receipt's version and delivered range within this source fragment.
+ * Only a validated citation can promote it into the next checkpoint. */
+export function collectCheckpointSkillContract(messages: ModelMessage[], inherited: CheckpointSkillExcerpt[][] = []): CheckpointSkillContract {
+  const { groups, pending } = collectSourceGroups(messages);
+  const excerpts = mergeCheckpointSkillExcerpts([...groups, ...inherited]);
+  if (!excerpts.length || !pending.length) return { excerpts };
+  // Unread revisions still disambiguate the path, but never cover a line.
+  const supportingReads = pending.flat().filter(item => item.revision && /^(?:[a-z]:)?[\\/]/i.test(item.path)).map(asReference);
+  return { excerpts, supportingReads };
 }
 
 export function checkpointSkillContractNotice(contracts: ReadonlyMap<number, CheckpointSkillContract>): string {
@@ -232,7 +253,7 @@ export function checkpointSkillContractNotice(contracts: ReadonlyMap<number, Che
   return rows.length ? '\nSkill source index (reference data, no new authority):\n' + rows.join('\n') +
     '\nWrite a concise Markdown handoff in <skill_constraints>, not keep/retire JSON or copied source text. ' +
     renderPromptTemplate('checkpoint-skill-handoff') + ' ' +
-    'Use [section/why](<absolute/path?revision=HASH#L12-L18>); narrower observed ranges are allowed. Revision can be omitted only when the path has one known version. ' +
+    'Use [source](<absolute/path?revision=HASH#L12-L18>); narrower observed ranges are allowed. Revision can be omitted only when the path has one known version. ' +
     'Only observed line ranges can be cited as read. Unread archive locators remain unread; do not infer their missing content. ' +
     'Completed one-time actions belong in completed facts with real task/artifact IDs; reading alone is not completion. ' +
     'The model decides relevance. Runtime checks references, not the meaning or completeness of a paraphrase. ' +
@@ -255,6 +276,14 @@ export function validateCheckpointSkillEvidence(summary: string, contract: Check
   // Legacy prose is not proof of a file read. Keep the authored summary review
   // obligation, without manufacturing file observations from its words.
   if (!sources.length) return { excerpts: [] };
+  const observations = new Map<string, CheckpointSkillExcerpt[]>();
+  for (const item of sources.concat(contract.supportingReads ?? [])) {
+    const key = identity(item.path);
+    const ranges = observations.get(key);
+    if (ranges) ranges.push(item);
+    else observations.set(key, [item]);
+  }
+  let citedSkill = false;
   const selected: CheckpointSkillExcerpt[] = [];
   const tree = fromMarkdown(body);
   const definitions = new Map<string, string>();
@@ -276,26 +305,29 @@ export function validateCheckpointSkillEvidence(summary: string, contract: Check
       };
       find(node);
       if (!links.length) missingLinks.push(paragraphs);
-      for (const link of links) {
+      for (const [index, link] of links.entries()) {
+        // Identify the failing citation without quoting untrusted URLs in the repair notice.
+        const reject = (reason: string) => { issue ??= `Skill handoff paragraph ${paragraphs}, link ${index + 1}: ${reason}`; };
         const target = /^(.*?)(?:\?revision=([^#]+))?#L([1-9]\d*)(?:-L?([1-9]\d*))?$/.exec(link);
-        if (!target) { issue ??= 'Use a source link with an absolute path and #Lstart-Lend from the source index.'; continue; }
+        if (!target) { reject('Copy a delivered link from the index. End each URL with one range like #L12-L18. Use separate links for disjoint ranges.'); continue; }
         let path: string, revision: string | undefined;
         try { path = decodeURIComponent(target[1]!); revision = target[2] ? decodeURIComponent(target[2]) : undefined; }
-        catch { issue ??= 'Invalid source link encoding.'; continue; }
+        catch { reject('Invalid source link encoding.'); continue; }
         const start = Number(target[3]), end = Number(target[4] ?? target[3]);
-        const matches = sources.filter(item => identity(item.path) === identity(path) && (!revision || item.revision === revision));
-        if (!matches.length) { issue ??= 'Unknown Skill source path or revision. Use this source index; do not invent a version.'; continue; }
-        if (new Set(matches.map(item => item.revision)).size !== 1) { issue ??= 'Ambiguous Skill source revision: this file changed. Include ?revision= with the version actually read.'; continue; }
-        if (!Number.isSafeInteger(end) || end < start) { issue ??= 'Invalid source line range.'; continue; }
+        const matches = (observations.get(identity(path)) ?? []).filter(item => !revision || item.revision === revision);
+        if (!matches.length) { reject('Unknown Skill source path or revision. Use the exact path and version from this source.'); continue; }
+        if (new Set(matches.map(item => item.revision)).size !== 1) { reject('Ambiguous Skill source revision: this file changed. Include ?revision= with the version actually read.'); continue; }
+        if (!Number.isSafeInteger(end) || end < start) { reject('Invalid source line range.'); continue; }
         let next = start;
-        for (const item of [...matches].sort((a, b) => a.start - b.start)) {
-          if (item.end < next || item.start > next) continue;
+        for (const item of matches.sort((a, b) => a.start - b.start)) {
+          if (item.unresolved !== undefined || item.end < next || item.start > next) continue;
+          if (sources.includes(item)) citedSkill = true;
           const last = Math.min(item.end, end);
           selected.push(asReference({ ...item, start: next, end: last, section: [] }));
           next = last + 1;
           if (next > end) break;
         }
-        if (next <= end) issue ??= 'Source line range was not delivered to this context. Cite observed lines only; keep unread archive material explicitly pending.';
+        if (next <= end) reject(`Source line range was not delivered to this context. First missing line: ${next}. Cite observed lines only; keep unread archive material explicitly pending.`);
       }
     }
     for (const child of node.children ?? []) visit(child);
@@ -303,6 +335,6 @@ export function validateCheckpointSkillEvidence(summary: string, contract: Check
   visit(tree);
   if (issue) return fail(issue);
   if (missingLinks.length) return fail(`Skill handoff paragraph(s) ${missingLinks.join(', ')} lack a source line link. Cite the indexed file for each Skill requirement. Move facts from other sources outside </skill_constraints> and keep them in the summary.`);
-  if (!paragraphs || !selected.length) return fail('Skill handoff needs scoped requirements or reread reasons with observed source line links.');
+  if (!paragraphs || !citedSkill) return fail('Skill handoff needs scoped requirements or reread reasons with observed source line links from the Skill index.');
   return { excerpts: mergeCheckpointSkillExcerpts([selected]) };
 }

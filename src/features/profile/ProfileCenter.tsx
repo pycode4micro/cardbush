@@ -5,7 +5,6 @@ import { readPersonalProfile } from '../../backend/personalization';
 import { uiText } from '../../i18n';
 import { AssistantSettingsDialog } from '../assistant/AssistantSettingsDialog';
 import { useAssistantProfile } from '../assistant/assistantProfile';
-import { AssistantEventsDialog } from '../assistant/events/AssistantEventsDialog';
 import { QuickWebhookDialog } from '../webhooks/QuickWebhookDialog';
 import { SettingsFormDialog } from '../settings/SettingsFormDialog';
 import { ProfileMenuContext, type ProfileAction } from './ProfileMenu';
@@ -72,7 +71,6 @@ export function ProfileCenter({ language, ready, prepare, settings, onDialogChan
     {children}
     {dialog === 'edit' && <ProfileEditor language={language} initial={profile} suggestion={assistant.proactive?.recognition.address || previousUserName()}
       close={close} saved={value => { version.current++; setProfile(value); }}/>}
-    {dialog === 'events' && <AssistantEventsDialog language={language} close={close}/>}
     {dialog === 'assistant' && <AssistantSettingsDialog language={language} onClose={close}/>}
     {dialog === 'webhook' && <QuickWebhookDialog language={language} title={assistant.name} prepare={prepare} onClose={close}/>}
     {error && <SettingsFormDialog language={language} title={t('profile.title')} onCancel={()=>setError(undefined)} onSubmit={()=>setError(undefined)}
