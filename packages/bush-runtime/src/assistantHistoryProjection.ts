@@ -9,18 +9,19 @@ export function assistantHistoryLocator(generation: string, first: number, last 
   return conversationHistoryLocator(prefix + first, prefix + last);
 }
 
+export const omittedEnvironment = '{"omitted":"context_budget","incomplete":true}';
+
 /** Only used when the retained tail alone exhausts the budget. Keep the
  * original snapshots in the private journal for delta tracking. Internal
  * observations cannot be exposed through user-visible history locators. */
 export function projectOversizedEnvironment(records: ModelMessage[], fits: (candidate: ModelMessage[]) => boolean) {
-  const marker = '{"omitted":"context_budget","incomplete":true}';
   const snapshots = records.flatMap((record, index) => record.role === 'user' &&
-    record.visibility === 'internal' && record.name === 'runtime_environment' && record.content.length > marker.length
+    record.visibility === 'internal' && record.name === 'runtime_environment' && record.content.length > omittedEnvironment.length
     ? [{ index, size: record.content.length }] : []).sort((a, b) => b.size - a.size);
   if (!snapshots.length) return records;
   const project = (count: number) => {
     const candidate = records.slice();
-    for (const { index } of snapshots.slice(0, count)) candidate[index] = { ...records[index]!, content: marker };
+    for (const { index } of snapshots.slice(0, count)) candidate[index] = { ...records[index]!, content: omittedEnvironment };
     return candidate;
   };
   // Avoid remeasuring the entire request once per update in a long task.

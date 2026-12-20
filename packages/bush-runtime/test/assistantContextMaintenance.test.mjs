@@ -76,6 +76,49 @@ test('idle checkpoint accepts long summaries and budgets the next batch separate
   assert.ok(assistantCheckpointPlan({ ...fresh, summary: earlier, memory: earlier }, parent).messages.length > 0);
 });
 
+for (const scenario of ['archive-overhead', 'tail-too-large', 'multiple-batches', 'references', 'no-gain', 'net-saving']) {
+  test(`idle checkpoint budgets the full projection before commit: ${scenario}`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'assistant-idle-budget-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const path = join(root, 'history.jsonl'), history = new AssistantModelHistory(path);
+    const small = scenario === 'tail-too-large' || scenario === 'multiple-batches';
+    const model = { ...parent, metadata: { contextWindowTokens: small ? 40000 : 64000 } };
+    const pair = (n, size) => [{ role: 'user', content: n + ' ' + 'x'.repeat(size) },
+      { role: 'assistant', content: 'Confirmed.', toolCalls: [] }];
+    history.append(pair(0, scenario === 'archive-overhead' ? 200 : 6000));
+    if (scenario === 'multiple-batches') for (let i = 0; i < 10; i++) history.append(pair(i, 12000));
+    for (let i = 1; i <= 4; i++) history.append(pair(i, small ? 26000 : 38600));
+    const before = history.read();
+    assert.equal(assistantCheckpointPlan(before, model).moreSources, scenario === 'multiple-batches');
+    const registry = new ToolRegistry();
+    registerContextCompactionTool(registry, () => assert.fail('maintenance only'));
+    const declaration = registry.definitions().find(t => t.name === 'checkpoint_context');
+    const references = scenario === 'references' ? () => ({ role: 'user', name: 'memory_state_updates',
+      visibility: 'internal', content: 'r'.repeat(6500) }) : undefined;
+    const maintenance = new AssistantContextMaintenance();
+    let calls = 0;
+    const run = session => maintenance.compact(session, model, { async *stream(request) {
+      calls++;
+      yield* checkpoint(request, 's'.repeat(scenario === 'no-gain' ? 6100 : 1000));
+    } }, declaration, new AbortController().signal, [], references);
+    await run(history);
+    const restored = new AssistantModelHistory(path);
+    assert.deepEqual(restored.read(), history.read());
+    if (scenario === 'net-saving') {
+      assert.equal(maintenance.snapshot().phase, 'completed');
+      assert.ok(maintenance.snapshot().afterTokens < maintenance.snapshot().beforeTokens);
+      assert.equal(restored.read().through, 2);
+      assert.deepEqual(restored.read().messages, before.messages.slice(2));
+      assert.equal(calls, 1);
+    } else {
+      await run(restored);
+      assert.equal(calls, scenario === 'no-gain' ? 1 : 0);
+      assert.equal(maintenance.snapshot().checkpoints, 0);
+      assert.deepEqual(restored.read(), before);
+    }
+  });
+}
+
 test('a failed idle source is skipped after cooldown, unrelated appends and restart; a different model can compact it', async t => {
   const f = fixture(t);
   const initial = assistantCheckpointPlan(f.history.read(), parent);

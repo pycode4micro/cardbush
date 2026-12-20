@@ -54,6 +54,18 @@ for (const refine of [false, true]) test(`foreground Assistant admits an intact 
   assert.ok(fitsCompactedContext(estimateContextPressure(request, request.messages)));
 });
 
+test('an oversized protected foreground input cannot be checkpointed or sent after an impossible preflight', async t => {
+  const { round, history, reopen } = await fixture(t);
+  round.parent = { ...round.parent, maxOutputTokens: 8000, metadata: { contextWindowTokens: 24000 } };
+  history.append([{ role: 'assistant', content: 'Old exchange.', toolCalls: [] },
+    { role: 'user', content: 'Keep this input. ' + 'x'.repeat(40000) }, internal('live', 'latest')]);
+  const before = history.read();
+  await assert.rejects(assistantRoundRequest({ tasks: () => [], checkpoint: () => assert.fail('unnecessary checkpoint'),
+    provider: { stream: () => assert.fail('unnecessary generation') } }, round),
+  { code: 'context_compaction_result_limit_exceeded' });
+  assert.deepEqual(reopen().read(), before);
+});
+
 test('only active journal-owned attachment receipts can be observed, once, across checkpoints and restart', async t => {
   const { history, reopen } = await fixture(t);
   const entries = ['first', 'second'].map(id => ({ id, attachments: [{ type: 'image', path: id + '.png' }] }));

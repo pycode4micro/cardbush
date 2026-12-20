@@ -100,6 +100,43 @@ test('legal but crossed source IDs settle locally and retain the real call acros
   }
 });
 
+test('paraphrased batch copies and partial index shifts retain the original work orders across restart', () => {
+  const orders = ['WO-481 draft-551.csv 416 QC-191', 'WO-488 draft-562.csv 429 QC-210', 'WO-495 draft-573.csv 442 QC-229'];
+  const summaries = orders.map(text => '## Check results\n' + text.split(' ').join(' • '));
+  for (const mode of ['duplicate', 'partial', 'wrong-first', 'reference', 'shared']) {
+    const options = batchInput();
+    orders.forEach((order, i) => { options.messages[2 + i * 2] = assistant(order); });
+    const updates = summaries.map((summary, source) => ({ source, summary }));
+    if (mode === 'duplicate') updates[1].summary = summaries[0];
+    if (mode === 'partial') updates.splice(0, 3, { source: 1, summary: summaries[0] }, { source: 2, summary: summaries[1] });
+    if (mode === 'wrong-first') updates.unshift({ source: 0, summary: summaries[1] });
+    if (mode === 'reference') updates[1].summary = 'See WO-481 for related work.';
+    if (mode === 'shared') updates[0].summary = updates[1].summary = 'Waiting for review.';
+    let tx = new ContextCompactionTransaction(options);
+    assert.deepEqual(numbers(tx), [0, 1, 2]);
+    tx.accept(result('original', { updates }));
+    const saved = structuredClone(tx.incremental.history);
+    assert.deepEqual(JSON.parse(saved.find(m => m.role === 'assistant').toolCalls[0].argumentsText).updates, updates);
+    tx = new ContextCompactionTransaction({ ...options, continuation: saved });
+    if (mode === 'partial') {
+      assert.deepEqual(numbers(tx), [0]);
+      tx.accept(result('missing', { updates: [{ source: 0, summary: summaries[0] }] }));
+    }
+    assert.deepEqual(numbers(tx), [3]);
+    assert.ok(tx.accept(result('finish', { updates: [{ source: 3, summary: 'Continue.' }] })));
+    const expected = { duplicate: [1], partial: [1, 2], 'wrong-first': [0], reference: [], shared: [] }[mode];
+    assert.deepEqual(receipt(tx.incremental).source_repairs?.map(x => x.source) ?? [], expected, mode);
+    for (const [i, summary] of tx.incremental.value.summaries.slice(0, 3).entries()) {
+      if (expected.includes(i)) {
+        assert.ok(summary.includes(orders[i]), mode);
+        assert.equal(orders.filter(order => summary.includes(order.split(' ')[0])).length, 1);
+      } else {
+        assert.equal(summary, mode === 'reference' || mode === 'shared' ? updates[i].summary : summaries[i]);
+      }
+    }
+  }
+});
+
 test('read provenance and execution metadata require the exact indexed turn, message and native call', () => {
   const options = batchInput();
   const src = [];
@@ -141,6 +178,24 @@ test('read provenance and execution metadata require the exact indexed turn, mes
   assert.deepEqual(source_evidence.filter(e => e.execution).map(e => [e.turn_id, e.execution.action.file]),
     [0, 1, 2].map(i => ['old_' + i, 'revision-' + i + '.csv']));
   assert.doesNotMatch(JSON.stringify(source_evidence), /Private|spoof|not-read|project-2/);
+
+  // With no user text or final answer, ownership comes only from actual
+  // execution metadata or the indexed read receipt, never input arguments.
+  for (const anchor of ['revision-0.csv', 'project-0/same.csv', 'a'.repeat(64)]) {
+    const duplicate = new ContextCompactionTransaction(options);
+    assert.deepEqual(numbers(duplicate), [0, 1, 2]);
+    duplicate.accept(result('copies', { updates: [0, 1, 2].map(source => ({
+      source, summary: source === 2 ? 'Next.' : 'Handled ' + anchor,
+    })) }));
+    duplicate.accept(result('current', { updates: [{ source: 3, summary: 'Next.' }] }));
+    const batch = receipt(duplicate.incremental);
+    assert.deepEqual(batch.source_repairs?.map(item => item.source), [1], anchor);
+    assert.deepEqual(batch.source_evidence, source_evidence);
+    assert.equal(batch.summaries[0].summary, 'Handled ' + anchor);
+    assert.match(batch.summaries[1].summary, /revision-1\.csv/);
+    assert.match(batch.summaries[1].summary, /project-1\/same\.csv/);
+    assert.doesNotMatch(batch.summaries[1].summary, /Private|spoof|not-read|project-0|revision-0/);
+  }
 });
 
 test('copied handoffs with no identifier still have an exact source and cannot create a Skill directive', () => {

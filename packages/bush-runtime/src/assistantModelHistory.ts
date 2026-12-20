@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { modelFailureCategorySchema, modelMessageSchema, type IndividuationSettings, type ModelFailureCategory, type ModelMessage } from '@cardbush/bush-protocol';
 import { taskResultKey, taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
 import { modelToolCallIds } from './modelReplay.js';
-import { assistantHistoryLocator, checkpointEvidence, type AssistantHistoryEvidence, type ReceiptProjection } from './assistantHistoryProjection.js';
+import { assistantHistoryLocator, checkpointEvidence, omittedEnvironment, type AssistantHistoryEvidence, type ReceiptProjection } from './assistantHistoryProjection.js';
 import { visibleHistoryMessage, type HistoryReadInput } from './conversationHistory.js';
 import { historyMemoryScope, isMemoryHistoryCall, memoryScope, projectMemoryEvidence, projectMemoryHistory } from './memoryHistoryProjection.js';
 
@@ -22,7 +22,7 @@ const eventSchema = z.discriminatedUnion('type', [
     generation: z.string().uuid().optional(), memoryScope: z.number().int().min(0).max(3).optional(),
     evidence: z.array(z.object({ index: z.number().int().nonnegative(),
       role: z.enum(['user', 'tool']), text: z.string(), excerpt: z.literal(true).optional() })).optional() }),
-  z.object({ type: z.literal('project'), generation: z.string().uuid(), updates: z.array(z.object({
+  z.object({ type: z.literal('project'), generation: z.string().uuid(), environmentIndices: z.array(z.number().int().nonnegative()).optional(), updates: z.array(z.object({
     index: z.number().int().nonnegative(), callId: z.string(), content: z.string() })) }),
   z.object({ type: z.literal('idle_checkpoint_failed'), sourceDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
 ]);
@@ -50,6 +50,7 @@ function publishedReportHistory(messages: ModelMessage[]): ModelMessage[] {
 export class AssistantModelHistory {
   private loaded = false;
   private records: ModelMessage[] = [];
+  private omittedSnapshots = new Set<number>();
   private imageInputs = new Map<string, { index: number; observation: boolean }>();
   private consumed = new Set<string>();
   private taskResults = new Map<string, TaskResultReference>();
@@ -68,6 +69,7 @@ export class AssistantModelHistory {
   read(settings?: IndividuationSettings) {
     if (!this.loaded) {
       this.imageInputs.clear();
+      this.omittedSnapshots.clear();
       this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = '';
       this.hasArchiveLocator = false; this.evidence = []; this.reports.clear();
       this.summaryScope = 0;
@@ -101,6 +103,13 @@ export class AssistantModelHistory {
       taskResults: [...this.taskResults.values()],
       through: this.through, summary, summaryScope: summary ? this.summaryScope : 0,
       memory: this.hasArchiveLocator ? this.memoryText(summary, this.through, this.evidence, settings) : summary };
+  }
+  /** The host compares raw snapshots for deltas. Only the model sees the
+   * frozen omissions, including when rebuilding a prefix after restart. */
+  readForModel(settings: IndividuationSettings) {
+    const state = this.read(settings);
+    for (const index of this.omittedSnapshots) state.messages[index - state.through]!.content = omittedEnvironment;
+    return state;
   }
   private memoryText(summary: string, through: number, records: AssistantHistoryEvidence[], settings?: IndividuationSettings) {
     if (!through) return summary;
@@ -173,6 +182,13 @@ export class AssistantModelHistory {
     this.write({ type: 'checkpoint', through, summary, entryIds, generation: this.generation, evidence, memoryScope: scope });
   }
   project(updates: ReceiptProjection[]) { this.write({ type: 'project', generation: this.archiveGeneration(), updates }); }
+  freezeEnvironment(through: number, projected: ModelMessage[]) {
+    if (through !== this.through) throw Error('Assistant history changed during projection.');
+    const environmentIndices = projected.flatMap((message, offset) =>
+      message.role === 'user' && message.name === 'runtime_environment' && message.visibility === 'internal' &&
+      message.content === omittedEnvironment && !this.omittedSnapshots.has(through + offset) ? [through + offset] : []);
+    if (environmentIndices.length) this.write({ type: 'project', generation: this.archiveGeneration(), updates: [], environmentIndices });
+  }
   async readOriginal(sessionId: string, input: HistoryReadInput, signal?: AbortSignal, settings?: IndividuationSettings) {
     const generation = this.archiveGeneration();
     const match = /^conversation-history:\/\/turns\/assistant-([\da-f-]+)\.(\d+)\/assistant-([\da-f-]+)\.(\d+)$/.exec(input.locator);
@@ -232,6 +248,11 @@ export class AssistantModelHistory {
       const original = this.records[update.index - this.through];
       if (original?.role !== 'tool' || original.toolCallId !== update.callId) throw Error('Invalid Assistant receipt projection.');
     }
+    if (event.type === 'project') for (const index of event.environmentIndices ?? []) {
+      const original = this.records[index - this.through];
+      if (original?.role !== 'user' || original.name !== 'runtime_environment' || original.visibility !== 'internal')
+        throw Error('Invalid Assistant environment projection.');
+    }
   }
   private apply(event: HistoryEvent) {
     this.validate(event);
@@ -274,6 +295,7 @@ export class AssistantModelHistory {
       for (const reference of event.taskResults) this.taskResults.set(taskResultKey(reference), reference);
     } else if (event.type === 'project') {
       this.generation = event.generation; this.hasArchiveLocator = true;
+      for (const index of event.environmentIndices ?? []) this.omittedSnapshots.add(index);
       for (const update of event.updates) {
         const index = update.index - this.through;
         this.records[index] = { ...this.records[index]!, content: update.content };
@@ -285,6 +307,7 @@ export class AssistantModelHistory {
       this.summaryScope = event.memoryScope ?? (this.summaryScope | historyMemoryScope(this.records.slice(0, event.through - this.through)));
       this.records = this.records.slice(event.through - this.through);
       this.through = event.through; this.summary = event.summary;
+      for (const index of this.omittedSnapshots) if (index < this.through) this.omittedSnapshots.delete(index);
       for (const [id, { index }] of this.imageInputs) if (index < this.through) this.imageInputs.delete(id);
       if (event.generation) { this.generation = event.generation; this.hasArchiveLocator = true; }
       this.evidence = event.evidence ?? [];
@@ -316,6 +339,7 @@ export class AssistantModelHistory {
   }
   clear() {
     this.imageInputs.clear();
+    this.omittedSnapshots.clear();
     rmSync(this.path, { force: true });
     this.generation = randomUUID(); this.hasArchiveLocator = false; this.evidence = []; this.reports.clear();
     this.records = []; this.consumed.clear(); this.taskResults.clear(); this.callIds.clear(); this.failedIdleCheckpoints.clear(); this.activeReplyInputs = undefined; this.through = 0; this.summary = ''; this.summaryScope = 0; this.loaded = true;

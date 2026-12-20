@@ -587,6 +587,62 @@ test('foreground pressure retains exact correction and compact receipts without 
   assert.match(receipt._assistant_history.locator, /^conversation-history:/);
 });
 
+for (const protocol of ['chat', 'responses']) test(`${protocol}: a budgeted environment stays frozen across tools, appends, restart and live deltas`, async t => {
+  const environment = new RuntimeEnvironment();
+  t.after(() => environment.close());
+  environment.register('operating', () => ({ state: 'x'.repeat(18000) }));
+  let revision = 1;
+  environment.register('progress', () => ({ revision }));
+  const registry = new ToolRegistry(), requests = [];
+  registerContextCompactionTool(registry, () => assert.fail('maintenance only'));
+  const wire = request => protocol === 'chat' ? toChatCompletionsParams(request).messages : toResponsesCreateParams(request).input;
+  let maintenance = 0;
+  const f = fixture(t, { async *stream(request, options) {
+    if (request.metadata.runtimeMaintenance === 'assistant_context_compaction') {
+      yield* reply(request, { calls: [{ id: 'cp-' + ++maintenance, name: 'checkpoint_context',
+        args: { updates: [{ source: 0, summary: 'Earlier request complete.' }] } }] });
+      return;
+    }
+    requests.push(structuredClone(request));
+    options.onInputProjection({ format: protocol, transport: 'full', parameterDigests: {},
+      inputDigests: wire(request).map(item => createHash('sha256').update(JSON.stringify(item)).digest('hex')) });
+    yield* reply(request, requests.length === 1
+      ? { calls: [{ id: 'page', name: 'page_write', args: { content: 'A short result.' } }] }
+      : { text: 'Done.' });
+  } }, undefined, () => registry.definitions().find(tool => tool.name === 'checkpoint_context'), environment, new InMemoryRuntimeEventLog());
+  let app = f.create();
+  app.journal.modelHistory(id).append([{ role: 'user', content: 'Prior input.' },
+    { role: 'assistant', content: 'old '.repeat(4200), toolCalls: [] }]);
+  const send = async key => {
+    app.assistant.command({ action: 'turn', sessionId: id, entry: entry(key), profile: assistantProfileSchema.parse({}),
+      parent: { ...parent, turnId: key, maxOutputTokens: 8000, metadata: { contextWindowTokens: 24000 } } });
+    await until(() => !app.read().busy);
+    assert.equal(app.read().error, '');
+  };
+  await send('current');
+  await send('next');
+  app.assistant.close();
+  app = f.create();
+  await send('restart');
+  revision++;
+  await send('delta');
+  assert.equal(maintenance, 1);
+  assert.equal(requests.length, 5);
+  assert.deepEqual(app.journal.readCacheChain(id).recent.map(r => r.prefix), ['initial', ...Array(4).fill('preserved')]);
+  for (const [i, request] of requests.entries()) {
+    const observations = request.messages.filter(m => m.name === 'runtime_environment').map(m => JSON.parse(m.content));
+    assert.deepEqual(observations[0], { omitted: 'context_budget', incomplete: true });
+    assert.equal(observations.length, i === 4 ? 2 : 1);
+    if (i === 4) assert.deepEqual(observations[1].sections, { progress: { revision } });
+    if (!i) continue;
+    const previous = wire(requests[i - 1]);
+    assert.deepEqual(wire(request).slice(0, previous.length), previous);
+    assert.deepEqual(request.tools, requests[0].tools);
+  }
+  const original = app.journal.modelHistory(id).read().messages.find(m => m.name === 'runtime_environment');
+  assert.equal(JSON.parse(original.content).sections.operating.state.length, 18000);
+});
+
 test('foreground compaction preserves the active user input when runtime metadata keeps the request under pressure', async t => {
   const requests = [], registry = new ToolRegistry();
   registerContextCompactionTool(registry, () => assert.fail('only the maintenance transaction accepts a checkpoint'));

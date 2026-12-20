@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_MAX_CONTEXT_TOKENS, normalizeIndividuation, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type ToolDefinition } from '@cardbush/bush-protocol';
 import { historyMemoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
 import { AssistantModelHistory } from './assistantModelHistory.js';
@@ -78,7 +79,8 @@ export function assistantCheckpointPlan(history: ReturnType<AssistantModelHistor
   }
   if (!selected) throw Object.assign(Error('A complete context unit exceeds the idle checkpoint source budget; original history retained.'), { code: 'context_checkpoint_source_too_large' });
   const messages = units.slice(0, selected).flat();
-  return { before, messages, through: history.through + messages.length, moreSources: selected < cut };
+  return { before, messages, through: history.through + messages.length, moreSources: selected < cut,
+    retainedTail: units.slice(cut).flat() };
 }
 
 export type AssistantMaintenanceStatus = { phase: 'idle' | 'running' | 'completed' | 'cancelled' | 'failed';
@@ -115,12 +117,12 @@ export class AssistantContextMaintenance {
     this.timer.unref?.();
   }
   async compact(history: AssistantModelHistory, parent: RuntimeSessionTurnRequest, provider: ModelProvider,
-    checkpoint: ToolDefinition, signal: AbortSignal, tasks: unknown[], afterCheckpoint?: (before: ModelMessage[], after: ModelMessage[]) => void) {
+    checkpoint: ToolDefinition, signal: AbortSignal, tasks: unknown[], checkpointReferences?: (before: ModelMessage[], after: ModelMessage[]) => ModelMessage | undefined) {
     const settings = normalizeIndividuation(parent.metadata.individuation);
     for (;;) {
       signal.throwIfAborted();
       if (history.replyInputs()?.length) return;
-      const source = history.read(settings);
+      const source = history.readForModel(settings);
       const { high, capacity, projected: measure } = workingSet(parent, source.memory);
       const before = measure(projectMemoryHistory(source.messages, settings)).estimatedPromptTokens;
       if (before < high) return;
@@ -149,14 +151,25 @@ export class AssistantContextMaintenance {
       })).digest('hex');
       if (history.hasFailedIdleCheckpoint(sourceDigest)) return;
       const preview = history.previewCheckpoint(plan.through, evidenceBudget, settings);
-      const tail = projectMemoryHistory(source.messages.slice(plan.messages.length), settings);
+      const retained = source.messages.slice(plan.messages.length);
+      const references = checkpointReferences?.(source.messages, retained);
+      const tail = projectMemoryHistory(references ? [...retained, references] : retained, settings);
+      const projectedSummary = (text: string) => measure(tail, preview(text));
+      // Archive locators, quotes and retained references have a cost even
+      // with an empty summary. No generation can shrink this fixed part.
+      const minimum = projectedSummary('');
+      if (minimum.estimatedPromptTokens >= before) return;
+      // An intermediate batch may still have other sources to process, but
+      // the protected tail cannot be dropped even by the final batch.
+      const floor = plan.moreSources ? measure(projectMemoryHistory(plan.retainedTail, settings), '') : minimum;
+      if (!fitsCompactedContext(floor)) return;
       this.state = { phase: 'running', beforeTokens: plan.before, checkpoints: this.state.checkpoints };
       const summary = await compactRealtimeContext(provider, {
         job: { jobId: randomUUID(), sessionId: parent.sessionId, revision: source.through, through: plan.through,
           previousSummary: source.summary, pairs },
         model: parent,
         fitsSummary: summary => {
-          const candidate = measure(tail, preview(summary));
+          const candidate = projectedSummary(summary);
           return fitsCompactedContext(candidate) || (plan.moreSources && candidate.estimatedPromptTokens < before);
         },
       }, checkpoint, signal, tasks, { timeoutMs: 180_000 }).catch(error => {
@@ -165,13 +178,23 @@ export class AssistantContextMaintenance {
         throw error;
       });
       signal.throwIfAborted();
-      const latest = history.read();
-      if (latest.through !== source.through || history.replyInputs()?.length ||
-        JSON.stringify(latest.messages.slice(0, plan.messages.length)) !== JSON.stringify(plan.messages)) return;
+      const latest = history.readForModel(settings);
+      if (latest.through !== source.through || latest.memory !== source.memory || history.replyInputs()?.length ||
+        !isDeepStrictEqual(latest.messages, source.messages)) {
+        this.state = { ...this.state, phase: 'cancelled' };
+        return;
+      }
+      // A valid but unprofitable draft does not justify rewriting a cached
+      // prefix or paying for another refinement of the same idle source.
+      if (projectedSummary(summary.summary).estimatedPromptTokens >= before) {
+        history.recordFailedIdleCheckpoint(sourceDigest);
+        this.state = { ...this.state, phase: 'idle', afterTokens: before };
+        return;
+      }
       history.checkpoint(plan.through, summary.summary, [], evidenceBudget,
         source.summaryScope | historyMemoryScope(projected));
-      const after = history.read(settings);
-      afterCheckpoint?.(source.messages, after.messages);
+      if (references) history.append([references]);
+      const after = history.readForModel(settings);
       const projectedAfter = projectMemoryHistory(after.messages, settings);
       const remaining = measure(projectedAfter, after.memory);
       this.state = { phase: 'completed', checkpoints: this.state.checkpoints + 1, beforeTokens: plan.before,

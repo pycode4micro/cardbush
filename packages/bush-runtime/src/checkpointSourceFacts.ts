@@ -44,7 +44,7 @@ function identifiers(text: string) {
   for (const [token] of text.matchAll(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*/g)) {
     const id = token.replace(/\.+$/, '');
     if (id.length >= 4 && id.length <= 128 &&
-      ((/[a-zA-Z]/.test(id) && /\d/.test(id)) || /\.[a-zA-Z]{2,10}$/.test(id))) ids.add(id);
+      ((/[a-zA-Z]/.test(id) && /\d/.test(id)) || /\.[a-zA-Z]{2,10}$/.test(id) || /^[a-f0-9]{64}$/i.test(id))) ids.add(id);
     if (ids.size >= 128) break;
   }
   return ids;
@@ -67,6 +67,33 @@ function records(text: string): string[] {
 }
 
 const recordKey = (text: string) => text.replace(/^\[+/, '').split(/[|;,]/, 1)[0]!;
+
+// Compare exact ownership within this dispatch only. Repeated prose, shared
+// names and a single cross-reference are all valid. A partial index shift
+// requires every submitted entry to bind to the same nonzero offset.
+function conflictingBindings(owners: ReadonlyMap<string, number | null>, proposed: ReadonlyMap<number, Set<string>>,
+  accepted: ReadonlyMap<number, string>, supplied: ReadonlySet<number>) {
+  const conflicts = new Set<number>();
+  const distinct = new Set(owners.values());
+  const offsets: number[] = [];
+  for (const [source, ids] of proposed) {
+    if (!distinct.has(source)) continue;
+    const matches = new Set<number>();
+    for (const id of ids) {
+      const owner = owners.get(id);
+      if (owner != null) matches.add(owner);
+    }
+    if (matches.size !== 1 || matches.has(source)) continue;
+    const [owner] = matches;
+    if (accepted.get(owner) === accepted.get(source)) conflicts.add(source);
+    offsets.push(source - owner);
+  }
+  if (proposed.size > 1 && proposed.size < supplied.size &&
+      offsets.length === proposed.size && new Set(offsets).size === 1) {
+    for (const source of proposed.keys()) conflicts.add(source);
+  }
+  return conflicts;
+}
 
 function resolveText(slot: Source, proposal: string, disputed: boolean) {
   // A validated Skill handoff is outside the local text correction scope.
@@ -157,7 +184,10 @@ export class CheckpointSourceFacts {
     }
     const action = item.execution.action;
     if (action?.kind === 'file') slot.anchors.add(action.file);
-    if (action?.kind === 'patch') for (const file of action.files) slot.anchors.add(file.file);
+    if (action?.kind === 'patch') for (const file of action.files) {
+      slot.anchors.add(file.file);
+      if (file.moveTo) slot.anchors.add(file.moveTo);
+    }
   }
 
   #collect(slot: Source, turn_id: string, messages: ModelMessage[], facts?: CheckpointFactSource) {
@@ -291,6 +321,7 @@ export class CheckpointSourceFacts {
       if (!text) continue;
       proposed.set(source, identifiers(text).add('quote:' + text));
     }
+    const conflicts = conflictingBindings(owners, proposed, accepted, supplied);
     const repairs: Array<{ source: number; reason: string; summary: string }> = [];
     for (const source of supplied) {
       const text = accepted.get(source);
@@ -298,8 +329,6 @@ export class CheckpointSourceFacts {
       const slot = this.#slots[source]!;
       const ids = proposed.get(source)!;
       const foreign = [...ids].filter(id => owners.get(id) != null && owners.get(id) !== source);
-      // Repeated conclusions and one-way references are not evidence of a
-      // swap. Require a verbatim foreign handoff or a reciprocal exchange.
       const copied = foreign.includes('quote:' + text);
       // A correct ticket number can mask a swapped filename. Check both
       // directions, without penalizing a legitimate cross-reference when
@@ -308,7 +337,7 @@ export class CheckpointSourceFacts {
         const peer = proposed.get(owners.get(id)!);
         return peer && !peer.has(id) && [...peer].some(key => owners.get(key) === source && !ids.has(key));
       });
-      const crossed = copied || exchanged;
+      const crossed = copied || exchanged || conflicts.has(source);
       const summary = resolveText(slot, text, crossed);
       if (summary !== text) {
         repairs.push({ source, reason: crossed ? 'foreign_identifier' : 'record_mismatch', summary });

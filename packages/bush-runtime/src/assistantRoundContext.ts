@@ -113,11 +113,11 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
     const refs = round.sourceRefs();
     const bot = Array.isArray(services?.bots) && services.bots.length === 1 ? services.bots[0] : undefined;
     let bridge = bot?.sourceRef && refs.size === 1 && refs.has(bot.sourceRef) ? bot.context : undefined;
-    let state = history.read(memorySettings);
+    let state = history.readForModel(memorySettings);
     const changes = changedPreferences(state.messages);
     if (changes.length) {
       history.append(changes);
-      state = history.read(memorySettings);
+      state = history.readForModel(memorySettings);
     }
     // Retries and subsequent model rounds must not reuse a persisted online
     // snapshot after a bridge stops. Preserve the journal as historical evidence.
@@ -140,12 +140,16 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
       maxOutputTokens: parent.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, metadata: { ...parent.metadata, contextWindowTokens: capacity } }, input);
     const pressure = measure(messages);
     if (!pressure) return { messages, bridge };
+    const fits = (records: ModelMessage[], memory = state.memory) => fitsCompactedContext(measure(assemble(records, memory))!);
+    const fitTail = (records: ModelMessage[], memory: string) => {
+      const withinBudget = (candidate: ModelMessage[]) => fits(candidate, memory);
+      if (withinBudget(records)) return records;
+      const projected = projectOversizedEnvironment(records, withinBudget);
+      return projected !== records && withinBudget(projected) ? projected : undefined;
+    };
     const afterCheckpoint = compactableUnits !== undefined;
     if (afterCheckpoint ? fitsCompactedContext(pressure) : !requiresContextCompactionBeforeRound(pressure)) return { messages, bridge };
-    if (tryAssistantReceiptProjection(history, state, 2, candidate => {
-      const reduced = measure(assemble(candidate));
-      return !!reduced && fitsCompactedContext(reduced);
-    })) continue;
+    if (tryAssistantReceiptProjection(history, state, 2, fits)) continue;
     const units = completeContextUnits(state.messages);
     // The active user input and any records appended during maintenance stay
     // outside this pass. Refreshing runtime context must not extend its source.
@@ -159,14 +163,14 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
       }
     }
     if (!compactableUnits) {
-      if (afterCheckpoint) {
-        const projected = assemble(projectOversizedEnvironment(state.messages, records => fitsCompactedContext(measure(assemble(records))!)));
-        if (fitsCompactedContext(measure(projected)!)) return { messages: projected, bridge };
-        // Live updates can arrive after the frozen candidate was measured.
-        // Never retry by including the active user input in a new source.
-        throw Object.assign(Error('The retained Assistant input exceeds the checkpoint budget.'), { code: 'context_compaction_result_limit_exceeded' });
+      const projected = fitTail(state.messages, state.memory);
+      if (projected) {
+        history.freezeEnvironment(state.through, projected);
+        return { messages: assemble(projected), bridge };
       }
-      return { messages, bridge };
+      // Live observations can arrive after the frozen candidate was measured.
+      // Never include the active input in a new source or send an oversized tail.
+      throw Object.assign(Error('The retained Assistant input exceeds the checkpoint budget.'), { code: 'context_compaction_result_limit_exceeded' });
     }
     const source = checkpointSource(units, compactableUnits);
     const records = source.flat();
@@ -180,10 +184,11 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
     const evidenceBudget = assistantEvidenceBudget(capacity);
     const preview = history.previewCheckpoint(through, evidenceBudget, memorySettings);
     const moreSources = source.length < compactableUnits;
-    let tail = state.messages.slice(records.length);
-    const minimumMemory = preview('');
-    if (!moreSources && !fitsCompactedContext(measure(assemble(tail, minimumMemory))!)) {
-      tail = projectOversizedEnvironment(tail, records => fitsCompactedContext(measure(assemble(records, minimumMemory))!));
+    const retained = state.messages.slice(records.length);
+    const references = deps.memory?.checkpointReferences(state.messages, retained);
+    const tail = references ? [...retained, references] : retained;
+    if (!moreSources && !fitTail(tail, preview(''))) {
+      throw Object.assign(Error('The retained Assistant input exceeds the checkpoint budget.'), { code: 'context_compaction_result_limit_exceeded' });
     }
     const result = await compactRealtimeContext(deps.provider, {
       job: { jobId, sessionId: id, revision: state.through, through, previousSummary: state.summary,
@@ -194,17 +199,17 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
         }) },
       model: { model: parent.model, providerBinding: parent.providerBinding, reasoningEffort: parent.reasoningEffort, maxOutputTokens: parent.maxOutputTokens, metadata: parent.metadata },
       fitsSummary: summary => {
+        if (!moreSources) return !!fitTail(tail, preview(summary));
         const candidate = measure(assemble(tail, preview(summary)))!;
         // An intermediate chunk may still have uncompressed history ahead.
         // It may advance the cursor, but cannot dispatch a foreground request.
-        return fitsCompactedContext(candidate) || (moreSources && candidate.estimatedPromptTokens < pressure.estimatedPromptTokens);
+        return candidate.estimatedPromptTokens < pressure.estimatedPromptTokens;
       },
     }, deps.checkpoint(), signal, deps.tasks(id).map(task => ({ taskId: task.taskId, status: task.status })));
     signal.throwIfAborted();
     history.checkpoint(through, result.summary, [], evidenceBudget,
       state.summaryScope | historyMemoryScope(projectedSource));
     compactableUnits -= source.length;
-    const references = deps.memory?.checkpointReferences(state.messages, history.read().messages);
     if (references) history.append([references]);
   }
 }

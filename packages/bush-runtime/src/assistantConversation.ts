@@ -490,10 +490,8 @@ export class AssistantConversation {
       signal.throwIfAborted();
       const history = this.journal.modelHistory(PERSONAL_ASSISTANT_SESSION);
       await this.maintenance.compact(history, parent, this.deps.provider, this.deps.checkpoint(), signal,
-        this.deps.tasks(PERSONAL_ASSISTANT_SESSION).map(task => ({ taskId: task.taskId, status: task.status })), (before, after) => {
-          const references = this.deps.memory?.checkpointReferences(before, after);
-          if (references) history.append([references]);
-        });
+        this.deps.tasks(PERSONAL_ASSISTANT_SESSION).map(task => ({ taskId: task.taskId, status: task.status })),
+        this.deps.memory?.checkpointReferences);
     }, 1000, this.deps.onMaintenanceError);
   }
   private staleChildInteractions(entries: ConversationEntry[]) {
