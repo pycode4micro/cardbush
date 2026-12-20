@@ -28,6 +28,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       fetchSessionMessages: async () => { throw Error('Frozen source must not be replaced by newer parent history'); },
       updateShadowConversationMode: (id, mode) => new Promise(resolve => { window.finishShadowMode = () => resolve({ id, mode, workspaceDir: 'D:/fixture' }); }),
       streamShadowConversationMessage: request => new Promise(resolve => {
+        window.shadowSignal = request.signal;
         window.appendShadowReply = request.onDelta;
         window.finishShadowReply = () => { request.onDone({ content: 'Shadow fixture completed', createdAt: new Date().toISOString() }); resolve(); };
         request.signal.addEventListener('abort', () => resolve(), { once: true });
@@ -36,11 +37,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
     window.shadowContext = { sessionId: 'source', sourceTurnId: 'source-turn', title: 'Shadow rendering check',
       initialMode: 'readonly', theme: 'dark', language: 'zh', modelConfig: { id: 'fixture', modelName: 'Fixture model' },
       projectDir: 'D:/fixture', accentColor: '#7f9f8a' };
-    window.renderDockedShadow = context => renderView(h('div', {className:'app theme-dark','data-desktop-workspace':''},
+    window.renderDockedShadow = (context, visible = true) => renderView(h('div', {className:'app theme-dark','data-desktop-workspace':''},
       h('div',{className:'desktop-shell'},h('main',{className:'main-stage'}),
         h('aside',{className:'right-inspector'},h('div',{className:'right-inspector-viewport'},h('div',{className:'right-inspector-content'},
           h('header',{className:'right-inspector-toolbar'}),h('section',{className:'right-inspector-body'},
-            h(views.ShadowWindow,{context,embedded:true}))))))));
+            h(views.InspectorPageVisible.Provider, {value:visible}, h(views.ShadowWindow,{context,embedded:true})))))))));
     renderDockedShadow(shadowContext);
     window.shadowFits = () => {
       const pane = document.querySelector('.right-inspector'), send = pane.querySelector('.shadow-window-send');
@@ -81,6 +82,9 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await animation(), 'none', 'disabled Send must not spin');
   await run(`typeShadowDraft('Read this history')`);
   await until(`document.querySelector('${send}').disabled === false`, 'draft enables Send');
+  await run('renderDockedShadow({...shadowContext, modelConfig:{...shadowContext.modelConfig}})');
+  await pause(100);
+  assert.equal(await run('document.querySelector(".shadow-window-composer textarea").value'), 'Read this history', 'same source keeps draft');
   assert.equal(await animation(), 'none');
   await run(`document.querySelector('${send}').click()`);
   await until(`document.querySelector('${send}.stop') !== null`, 'active reply shows Stop');
@@ -92,8 +96,29 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run('window.shadowParagraph = document.querySelector(".shadow-window-message.streaming .markdown-content p"); appendShadowReply(" grows")');
   await until('shadowParagraph.textContent === "Shadow first snapshot grows"', 'Shadow delivers the next snapshot');
   assert.equal(await run('shadowParagraph.isConnected'), true, 'Shadow updates retain the visible paragraph');
+  await run('renderDockedShadow({...shadowContext}, false)');
+  await pause(120);
+  await run(`
+    window.hiddenScrollWrites = 0;
+    window.shadowScroll = document.querySelector('.shadow-window-transcript');
+    const scroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+    Object.defineProperty(shadowScroll, 'scrollTop', {configurable:true, get:scroll.get,
+      set(value){hiddenScrollWrites++; scroll.set.call(this,value);}});
+    for (let i = 0; i < 24; ++i) appendShadowReply(' part' + i);
+  `);
+  await pause(600);
+  assert.equal(await run('shadowSignal.aborted'), false, 'a hidden stream is not cancelled');
+  assert.equal(await run('hiddenScrollWrites'), 0, 'a hidden stream must not force scroll layout');
+  assert.equal(await run('shadowParagraph.textContent'), 'Shadow first snapshot grows', 'no hidden DOM updates');
+  await run('delete shadowScroll.scrollTop; renderDockedShadow({...shadowContext})');
+  await until('shadowParagraph.textContent.endsWith("part23")', 'latest stream becomes visible');
+  assert.equal(await run('shadowParagraph.textContent'), 'Shadow first snapshot grows' + Array.from({length:24}, (_,i)=>' part'+i).join(''));
+  await run('renderDockedShadow(shadowContext, false)');
+  await pause(90);
   await run('finishShadowReply()');
   await until(`document.querySelector('${send}:not(.stop)')?.disabled === true`, 'completed reply returns to idle Send');
+  await run('renderDockedShadow(shadowContext)');
+  await until('document.querySelector(".shadow-window-transcript").textContent.includes("Shadow fixture completed")', 'hidden completion visible on return');
   assert.equal(await run('document.querySelector(".shadow-window-transcript").textContent.includes("Shadow fixture completed")'), true, 'completion flushes Shadow output');
   assert.equal(await animation(), 'none');
   await run(`document.querySelectorAll('.shadow-window-mode-switch button')[1].click()`);
@@ -101,6 +126,9 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await animation(), 'none', 'switching mode does not animate the disabled arrow');
   await run('finishShadowMode()');
   await until('document.querySelector(".shadow-mode-fork") !== null && !document.querySelector(".shadow-window-mode-switch button").disabled', 'Fork ready');
+  await run('renderDockedShadow({...shadowContext,themeVariables:{}})');
+  await pause(90);
+  assert.ok(await run('!!document.querySelector(".shadow-mode-fork")'), 'updating presentation does not reset a chosen mode');
   assert.equal(await run(`document.querySelectorAll('${summaries}').length`), 1, 'changing Shadow mode keeps the source snapshot grouped');
   assert.equal(await animation(), 'none');
   await run("document.querySelector('.desktop-shell').classList.add('inspector-covered')");

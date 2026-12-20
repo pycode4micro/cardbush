@@ -1,4 +1,4 @@
-import { readUserPrompt, promptContextMetadata, withWebCitations } from '@cardbush/bush-protocol';
+import { readUserPrompt, promptContextMetadata, turnInterruptionReason, withWebCitations } from '@cardbush/bush-protocol';
 import type {
   SessionMessage as RuntimeSessionMessage,
   SessionSnapshot as RuntimeSessionSnapshot,
@@ -89,7 +89,7 @@ export function projectRuntimeTurnMessages(
     }
   });
 
-  return turn.messages.map((message, index) => {
+  const rows: ChatMessage[] = turn.messages.map((message, index) => {
     const nextGuidance = guidanceAfterAssistant.get(index);
     const previous = turn.messages[index - 1];
     const isGuidance = isRuntimeGuidanceMessage(message);
@@ -159,6 +159,15 @@ export function projectRuntimeTurnMessages(
     };
   }).filter((message) => !(message.role === 'system' &&
     ['output_limit_continuation', 'tool_call_repair'].includes(String(message.metadata?.name))));
+  if (turn.status === 'stopped' && turnInterruptionReason(turn.reason) &&
+      (lastAssistantIndex < 0 || guidanceAfterAssistant.has(lastAssistantIndex))) {
+    rows.push({
+      id: `assistant-terminal-${turn.turnId}`, role: 'assistant', content: '', status: 'stopped',
+      conversationId: sessionId, turnId: turn.turnId, turnSequence: turn.turnSequence,
+      createdAt: turn.completedAt ?? turn.createdAt, metadata: { stop_reason: turn.reason, stopped: true },
+    });
+  }
+  return rows;
 }
 
 export function projectRuntimeSessionMessage(

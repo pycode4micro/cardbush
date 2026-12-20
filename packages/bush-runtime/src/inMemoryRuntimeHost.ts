@@ -238,7 +238,7 @@ import type { RuntimeExtensionFactory } from './runtimeExtension.js';
 import { RuntimeExtensions, type RuntimeExtensionInstallOptions } from './runtimeExtensions.js';
 import { roomWorkspaceFiles } from './roomWorkspaceFiles.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
-import { RuntimeConversations } from './runtimeConversations.js';
+import { RuntimeConversations, continuesConversationWork, maxCoordinationRounds, type ConversationDelivery } from './runtimeConversations.js';
 import { RuntimeCacheMaintenance } from './runtimeCacheMaintenance.js';
 import { RuntimeEnvironment, type EnvironmentSource } from './runtimeEnvironment.js';
 import { OBSERVE_RUNTIME_AGENT_COMMAND, runtimeAgentObservationSchema, GET_RUNTIME_ENVIRONMENT_COMMAND, runtimeEnvironmentReadSchema } from '@cardbush/bush-protocol';
@@ -386,8 +386,6 @@ class ProviderInputTokenCountError extends Error {
     this.name = "ProviderInputTokenCountError";
   }
 }
-
-type SettledAgentGuidance = { taskId: string; reference?: TaskResultReference; message: ModelMessage & { role: 'user' } };
 
 export class InMemoryRuntimeHost {
   readonly #requestBackgroundPermission?: InMemoryRuntimeHostOptions['requestBackgroundPermission'];
@@ -2643,6 +2641,7 @@ export class InMemoryRuntimeHost {
     let pluginStopContinuations = input.sessionCommit?.generatedMessages.filter(message => message.messageId.startsWith(`msg_plugin_stop_${request.turnId}_`)).length ?? 0;
     let contextCompactionFailures = 0;
     let taskModelRounds = input.sessionCommit?.taskModelRounds ?? Math.max(0, input.nextRound - 1);
+    let coordinationOnly = request.metadata.peerMessageWake === true;
     let compactionTransaction: ContextCompactionTransaction | undefined;
     let compactionScope: ContextCompactionScope | undefined;
     let isolateCheckpointSources = true;
@@ -3137,6 +3136,27 @@ export class InMemoryRuntimeHost {
         // before there is a model request to interrupt. Maintenance is atomic.
         if (!compactionTransaction && !activeContextCompaction) {
           messages = this.#appendQueuedTurnGuidance({ request, turnKey, identity, round, messages, generatedMessages }).messages;
+          if (coordinationOnly && taskModelRounds >= maxCoordinationRounds) {
+            // Check the host journal once, also on checkpoint recovery. Keep
+            // the wake identity, delivery chain and independent Agent limits.
+            if (!continuesConversationWork(generatedMessages)) {
+              // A question issued on the last allowed round still owns its
+              // answer. Joining it must not advance the model round counter.
+              const questions = this.#undeliveredAgentGuidance(turnKey).filter(entry =>
+                this.#asyncJobs.isQuestion(request.sessionId, request.turnId, entry.taskId));
+              if (questions.length) {
+                const { results, wakeReason } = await this.#joinPendingAgentGuidance(turnKey, questions);
+                if (input.signal?.aborted || wakeReason === 'turn_ended') return await stop();
+                if (wakeReason === 'peer_message') results.push(...this.#takeSettledAgentGuidance(turnKey));
+                messages = this.#appendAgentGuidance(request.sessionId, request.turnId, messages, generatedMessages, results);
+                continue;
+              }
+              const answered = this.#eventLog.replay(request.sessionId, request.turnId)
+                .some(event => event.kind === 'solution_selection_answered');
+              if (!answered) return await finalize({ status: 'stopped', reason: 'peer_coordination_turn_limit', details: { rounds: taskModelRounds } });
+            }
+            coordinationOnly = false;
+          }
         }
         if (!input.internalTask && !compactionTransaction && !activeContextCompaction && request.metadata.agentRole !== 'child') {
           try {
@@ -3581,7 +3601,6 @@ export class InMemoryRuntimeHost {
         // Maintenance may need many fragments. It does not consume the bounded
         // coordination/child task budget, and exhausting that budget is not success.
         if (!compactionTransaction) {
-          if (request.metadata.peerMessageWake === true && taskModelRounds >= 8) return await finalize({ status: 'stopped', reason: 'peer_coordination_turn_limit', details: { rounds: taskModelRounds } });
           if (Number.isInteger(request.metadata.pluginAgentMaxTurns) && taskModelRounds >= Number(request.metadata.pluginAgentMaxTurns)) return await finalize({ status: 'failed', reason: 'plugin_agent_turn_limit', details: { rounds: taskModelRounds } });
           taskModelRounds++;
         }
@@ -4912,7 +4931,7 @@ export class InMemoryRuntimeHost {
     this.#pendingAgentGuidance.set(turnKey, pending);
   }
 
-  #takeSettledAgentGuidance(turnKey: string, includePassive = false, closingReply = false): SettledAgentGuidance[] {
+  #takeSettledAgentGuidance(turnKey: string, includePassive = false, closingReply = false): ConversationDelivery[] {
     const [sessionId, turnId] = JSON.parse(turnKey) as [string, string];
     const peers = this.#conversations.take(sessionId, turnId, includePassive, closingReply);
     const pending = this.#undeliveredAgentGuidance(turnKey);
@@ -4933,7 +4952,7 @@ export class InMemoryRuntimeHost {
   async #joinPendingAgentGuidance(
     turnKey: string,
     joining: PendingAgentGuidance[],
-  ): Promise<{ results: SettledAgentGuidance[]; wakeReason: TurnWakeReason }> {
+  ): Promise<{ results: ConversationDelivery[]; wakeReason: TurnWakeReason }> {
     const [sessionId, turnId] = JSON.parse(turnKey) as [string, string];
     const wakeReason = await this.#turnSignals.wait(sessionId, turnId, joining.map(entry => entry.promise), 'any',
       this.#activeTurnControllers.get(turnKey)?.signal);
@@ -4967,7 +4986,7 @@ export class InMemoryRuntimeHost {
     turnId: string,
     messages: ModelMessage[],
     generatedMessages: GeneratedMessageFact[],
-    results: SettledAgentGuidance[],
+    results: ConversationDelivery[],
   ): ModelMessage[] {
     // Child results are model context, not messages authored by the user.
     const internalResults: ModelMessage[] = [];
@@ -4982,7 +5001,7 @@ export class InMemoryRuntimeHost {
         messageId: `msg_subagent_result_${turnId}_${result.taskId}`,
         createdAt: this.#sessionNow(),
         message,
-        ...(lease ? { metadata: { taskResultReferences: [lease.reference] } } : {}),
+        ...(lease ? { metadata: { taskResultReferences: [lease.reference], ...(result.passive && { passiveTaskResult: true }) } } : {}),
       });
       lease?.commit();
       internalResults.push(message);

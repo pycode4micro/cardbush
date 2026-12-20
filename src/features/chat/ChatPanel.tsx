@@ -45,6 +45,7 @@ import {
 import { ScrollBottomButton } from './ScrollBottomButton';
 import { useScrollBottomPresence } from '../../hooks/useScrollBottomPresence';
 import { useBatchedTranscript } from '../chatMessages/useBatchedTranscript';
+import { isSendingRow, TranscriptSending } from '../chatMessages/transcriptSending';
 import { GuidanceActivity, guidanceActivityMessages } from '../chatMessages/GuidanceActivity';
 import { TurnChangeSummary } from '../chatMessages/AssistantThinkingProcessLine';
 import { isAssistantFinalResponse, isGuidanceSealedAssistantSegment, isTurnGuidanceMessage } from '../chatMessages/transcript/messageFacts';
@@ -1847,7 +1848,7 @@ export function ChatPanel({
         guidanceAvailable={guidanceAvailable}
         changeSummaryMessages={completedGuidanceTurnMessages.get(message.id)}
         language={language}
-        sending={sending}
+        sending={isSendingRow(message, sending, activeTurnId, activeAssistantForRender?.message.id)}
         activeTurnId={activeTurnId}
         approvalAuthority={message.turnId === activeTurnId ? approvalAuthority : undefined}
         canRevertWorkspace={reversibleTurnIds.has(message.turnId ?? '')}
@@ -2099,7 +2100,7 @@ export function ChatPanel({
                       : uiText(language)('chatPanel.unableToLoadTryAgain')}
                   </span>}
                 </div>}
-                {messageRows}
+                <TranscriptSending.Provider value={sending}>{messageRows}</TranscriptSending.Provider>
                 {failureNotice}
                 {connectionNotice}
                 {transcriptFooter}

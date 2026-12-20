@@ -1,6 +1,6 @@
 import { uiText } from '../../i18n';
 import { ConversationHostContext } from '../conversationHost';
-import { Suspense, useContext, useEffect, useState } from 'react';
+import { Suspense, useContext, useEffect, useEffectEvent, useState } from 'react';
 import { MarkdownContent, MessageFileReferenceScope } from '../chatMessages';
 import { shouldUsePlainTextPreview, textPreviewErrorCode, textPreviewErrorMessage } from '../../shared/textPreview';
 import { showUiError } from '../../shared/showUiError';
@@ -19,57 +19,62 @@ const SourceSyntaxLines = recoverableLazy(
   </>,
 );
 
-export function MarkdownInspectorPreview({
-  path,
-  language,
-  onLoadingChange,
-}: {
+type PreviewProps = {
   path: string;
   language: AppLanguage;
   onLoadingChange: (loading: boolean) => void;
-}) {
+};
+type PreviewData = { content: string; truncated: boolean; encoding?: string };
+
+// The file belongs to the host and path. Localize failures at render time so
+// changing the UI language preserves the mounted document and reading position.
+function useTextPreview({ path, language, onLoadingChange }: PreviewProps, kind: 'markdown' | 'source') {
   const host = useContext(ConversationHostContext);
-  const [content, setContent] = useState('');
-  const [truncated, setTruncated] = useState(false);
-  const [encoding, setEncoding] = useState('');
-  const [error, setError] = useState('');
+  const [data, setData] = useState<PreviewData | null>(null);
+  const [failure, setFailure] = useState<'unavailable' | { reason: unknown } | null>(null);
+  const loadingChanged = useEffectEvent(onLoadingChange);
+  const reportFailure = useEffectEvent((reason: unknown) => {
+    setFailure({ reason });
+    if (!textPreviewErrorCode(reason)) {
+      void showUiError(uiText(language)('textInspectorPreview.unableToReadPreview'),
+        `${path}\n\n${textPreviewErrorMessage(reason, language)}`);
+    }
+  });
 
   useEffect(() => {
     let disposed = false;
-    onLoadingChange(true);
-    setError('');
-    setContent('');
-    setTruncated(false);
-    setEncoding('');
-    const readTextPreview = host?.readFile ? async (path: string) => { const { blob } = await host.readFile!(path); return { content: await blob.slice(0, 2 * 1024 * 1024).text(), truncated: blob.size > 2 * 1024 * 1024, encoding: 'utf-8' }; } : window.cardbushDesktop?.readTextPreview;
-    if (!readTextPreview) {
-      setError(uiText(language)('textInspectorPreview.localMarkdownPreviewIsUnavailable'));
-      onLoadingChange(false);
-      return () => {
-        disposed = true;
-      };
-    }
-    void readTextPreview(path)
-      .then((result) => {
-        if (disposed) return;
-        setContent(result.content);
-        setTruncated(result.truncated);
-        setEncoding(result.encoding ?? '');
-      })
-      .catch((reason: unknown) => {
-        if (disposed) return;
-        const message = textPreviewErrorMessage(reason, language);
-        const expected = textPreviewErrorCode(reason) !== undefined;
-        setError(message);
-        if (!expected) void showUiError(uiText(language)('textInspectorPreview.unableToReadPreview'), `${path}\n\n${message}`);
-      })
-      .finally(() => {
-        if (!disposed) onLoadingChange(false);
-      });
-    return () => {
-      disposed = true;
+    loadingChanged(true);
+    setData(null);
+    setFailure(null);
+    const read = async () => {
+      if (host?.readFile) {
+        const { blob } = await host.readFile(path);
+        return { content: await blob.slice(0, 2 * 1024 * 1024).text(), truncated: blob.size > 2 * 1024 * 1024, encoding: 'utf-8' };
+      }
+      return window.cardbushDesktop?.readTextPreview?.(path);
     };
-  }, [language, onLoadingChange, path, host?.readFile]);
+    void read().then(result => {
+      if (disposed) return;
+      if (result) setData(result);
+      else setFailure('unavailable');
+    }).catch((reason: unknown) => {
+      if (!disposed) reportFailure(reason);
+    }).finally(() => {
+      if (!disposed) loadingChanged(false);
+    });
+    return () => { disposed = true; };
+  }, [host?.id, host?.readFile, path]);
+
+  const error = failure === 'unavailable'
+    ? kind === 'markdown' ? uiText(language)('textInspectorPreview.localMarkdownPreviewIsUnavailable')
+      : uiText(language)('textInspectorPreview.localSourcePreviewIsUnavailable')
+    : failure ? textPreviewErrorMessage(failure.reason, language) : '';
+  return { content: data?.content ?? '', truncated: data?.truncated, encoding: data?.encoding, error };
+}
+
+export function MarkdownInspectorPreview(props: PreviewProps) {
+  const { path, language } = props;
+  const { content, truncated, encoding, error } = useTextPreview(props, 'markdown');
 
   return (
     <article className="markdown-inspector-preview">
@@ -97,57 +102,10 @@ export function MarkdownInspectorPreview({
     </article>
   );
 }
-export function SourceInspectorPreview({
-  path,
-  language,
-  onLoadingChange,
-}: {
-  path: string;
-  language: AppLanguage;
-  onLoadingChange: (loading: boolean) => void;
-}) {
-  const host = useContext(ConversationHostContext);
-  const [content, setContent] = useState('');
-  const [truncated, setTruncated] = useState(false);
-  const [encoding, setEncoding] = useState('');
-  const [error, setError] = useState('');
 
-  useEffect(() => {
-    let disposed = false;
-    onLoadingChange(true);
-    setError('');
-    setContent('');
-    setTruncated(false);
-    setEncoding('');
-    const readTextPreview = host?.readFile ? async (path: string) => { const { blob } = await host.readFile!(path); return { content: await blob.slice(0, 2 * 1024 * 1024).text(), truncated: blob.size > 2 * 1024 * 1024, encoding: 'utf-8' }; } : window.cardbushDesktop?.readTextPreview;
-    if (!readTextPreview) {
-      setError(uiText(language)('textInspectorPreview.localSourcePreviewIsUnavailable'));
-      onLoadingChange(false);
-      return () => {
-        disposed = true;
-      };
-    }
-    void readTextPreview(path)
-      .then((result) => {
-        if (disposed) return;
-        setContent(result.content);
-        setTruncated(result.truncated);
-        setEncoding(result.encoding ?? '');
-      })
-      .catch((reason: unknown) => {
-        if (disposed) return;
-        const message = textPreviewErrorMessage(reason, language);
-        const expected = textPreviewErrorCode(reason) !== undefined;
-        setError(message);
-        if (!expected) void showUiError(uiText(language)('textInspectorPreview.unableToReadPreview'), `${path}\n\n${message}`);
-      })
-      .finally(() => {
-        if (!disposed) onLoadingChange(false);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [language, onLoadingChange, path, host?.readFile]);
+export function SourceInspectorPreview(props: PreviewProps) {
+  const { path, language } = props;
+  const { content, truncated, encoding, error } = useTextPreview(props, 'source');
 
   return (
     <article className="source-inspector-preview">

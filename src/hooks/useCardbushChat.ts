@@ -2,6 +2,7 @@ import { conversationAgentModel, modelConfigFor, selectedModelName, readInitialR
 export { modelConfigFor, selectedModelName } from '../features/settings/agentRequestPreferences';
 import { isDefaultConversationTitle } from '@cardbush/platform/i18n';
 import { uiText } from '../i18n';
+import { unexpectedTurnStop } from '../shared/turnStop';
 import { PERSONAL_ASSISTANT_SESSION, readUserPrompt, promptContextMetadata, type UserPromptInput, type PromptContext } from '@cardbush/bush-protocol';
 import { readAssistantPermissions } from '../features/assistant/assistantPermissions';
 import { splitStreamAttachmentMentions, chatAttachmentsFromOutbound, streamAttachmentsForVision, streamAttachmentsFromChatAttachments } from '../shared/chatAttachments';
@@ -1043,7 +1044,12 @@ export function useCardbushChat(
     terminal: TurnTerminalSnapshot | null | undefined,
     body: string,
   ) => {
-    if (!terminal?.turnId.trim() || terminal.stopped || terminal.status === 'stopped') return;
+    if (!terminal?.turnId.trim()) return;
+    if (terminal.stopped || terminal.status === 'stopped') {
+      const notice = unexpectedTurnStop(terminal.stopReason);
+      if (notice) markSessionAttention(sessionId, 'error', uiText(languageRef.current)(notice.title), terminal.turnId);
+      return;
+    }
     if (terminal.status === 'failed') {
       markSessionAttention(sessionId, 'error', terminal.stopReason ||
         uiText(languageRef.current)('useCardbushChat.theTaskFailed'), terminal.turnId);

@@ -13,6 +13,18 @@ app.whenReady().then(async () => {
       : new Response('', { status: 404, headers: { 'cache-control': 'no-store' } });
   });
   const win = new BrowserWindow({ show: false, width: 880, height: 720, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
+  const capture = async file => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        win.webContents.invalidate();
+        writeFileSync(resolve(file), (await win.webContents.capturePage()).toPNG());
+        return;
+      } catch (error) {
+        if (attempt === 2 || !String(error).includes('UnknownVizError')) throw error;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
+  };
   require('../dist-electron/sandboxFrameGuard.js').installSandboxFrameNavigationGuard(win.webContents);
   const read = async script => { try { return await win.webContents.executeJavaScript(script); } catch (error) { throw new Error(`Fixture script failed: ${script}`, { cause: error }); } };
   const until = async script => { const end = Date.now() + 5000; while (!await read(script)) { if (Date.now() > end) throw Error(`Timed out: ${script}; ` + await read('JSON.stringify(fixtureReports) + document.body.innerText')); await new Promise(resolve => setTimeout(resolve, 25)); } };
@@ -59,7 +71,7 @@ app.whenReady().then(async () => {
       await until('document.querySelector(".image-preview-stage")?.getAttribute("aria-busy")==="false"');
       assert.equal(await read('(()=>{const image=document.querySelector(".image-preview-canvas img"),stage=document.querySelector(".image-preview-stage");return image.getBoundingClientRect().width<=stage.clientWidth+1&&image.getBoundingClientRect().height<=stage.clientHeight+1})()'), true, `${name} opens fitted to the preview`);
       await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-      win.webContents.invalidate(); writeFileSync(resolve(`tmp/tool-output-layout-${name}.png`), (await win.webContents.capturePage()).toPNG());
+      await capture(`tmp/tool-output-layout-${name}.png`);
       await read('document.querySelector(".image-preview-close").click()');
       await until('!document.querySelector(".image-preview-dialog")');
     }
@@ -98,7 +110,7 @@ app.whenReady().then(async () => {
     await win.setContentSize(430, 720);
     await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     assert.equal(await read('document.documentElement.scrollWidth <= innerWidth'), true);
-    win.webContents.invalidate(); writeFileSync(resolve('tmp/final-answer-media-order.png'), (await win.webContents.capturePage()).toPNG());
+    await capture('tmp/final-answer-media-order.png');
     await read('clearFixture()'); await read('renderFixture(false)');
     await until('!!document.querySelector(".assistant-final-answer .markdown-content audio")');
     assert.equal(await read('document.querySelectorAll(".assistant-final-answer img").length'), 1, 'reopening a final reply keeps only its authored media');
@@ -142,10 +154,7 @@ app.whenReady().then(async () => {
       'explicit media references render once in authored order even when the files are tool artifacts');
     await win.setContentSize(880,850);
     await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-    for(let attempt=0;attempt<3;attempt++){
-      try{win.webContents.invalidate();writeFileSync(resolve('tmp/loop-media-order.png'),(await win.webContents.capturePage()).toPNG());break;}
-      catch(error){if(attempt===2||!String(error).includes('UnknownVizError'))throw error;await new Promise(resolve=>setTimeout(resolve,100));}
-    }
+    await capture('tmp/loop-media-order.png');
     for(const status of ['stopped','failed']){
       await read(`fixtureMessageOverrides={...fixtureMessageOverrides,status:${JSON.stringify(status)}};renderFixture(false)`);
       await until('!!document.querySelector(".tool-execution-summary")&&!document.querySelector(".message-row.streaming")');

@@ -23,10 +23,17 @@ export function DeferredResizePreview({ children, className = '' }: {
       }
       viewport.removeAttribute('data-resizing');
     };
-    commit(viewport.clientWidth);
+    // On tab activation clientWidth can force layout of a still-hidden subtree.
+    // Use the observer's first visible size immediately, then debounce resizing.
+    let firstSize = true;
     const observer = new ResizeObserver(([entry]) => {
       const width = entry.contentRect.width;
       window.clearTimeout(timer);
+      if (firstSize && width > 0) {
+        firstSize = false;
+        commit(width);
+        return;
+      }
       if (Math.abs(width - lastWidth.current) < 0.5 || width <= 0) {
         viewport.removeAttribute('data-resizing');
         return;

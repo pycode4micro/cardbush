@@ -15,6 +15,9 @@ import { createRoot } from 'react-dom/client';
 import { McpActivationStatus } from '${resolve('src/features/chatMessages/McpActivationStatus.tsx').replaceAll('\\', '/')}';
 import { MessageBubble } from '${resolve('src/features/chatMessages/MessageBubble.tsx').replaceAll('\\', '/')}';
 import { publishModelActivity } from '${resolve('src/runtime-client/modelActivity.ts').replaceAll('\\', '/')}';
+import { projectRuntimeTurnMessages } from '${resolve('src/backend/runtimeSessionMessageProjection.ts').replaceAll('\\', '/')}';
+import { applyTurnTerminalSnapshot } from '${resolve('src/features/chatMessages/transcript/liveMessageUpdates.ts').replaceAll('\\', '/')}';
+import { normalizeChatMessagesForDisplay } from '${resolve('src/features/chatMessages/transcript/messageProjection.ts').replaceAll('\\', '/')}';
 import '${resolve('src/styles/theme.css').replaceAll('\\', '/')}';
 import '${resolve('src/styles/app.css').replaceAll('\\', '/')}';
 import '${resolve('src/styles/appearance.css').replaceAll('\\', '/')}';
@@ -52,6 +55,22 @@ window.renderFailure = (language, { readOnlyActions = false, sending = false } =
  failureRoot.render(<div className="app theme-dark" style={{minWidth:0,width:'100%',padding:24,boxSizing:'border-box'}}>
   <MessageBubble message={{id:'failure',turnId:'retry-turn',role:'assistant',content:'',status:'failed',metadata:{stop_reason:'invalid_request_error',stop_details:{status:400,message:'400 Tool names must be unique.'}}}}
    language={language} readOnlyActions={readOnlyActions} sending={sending} activeTurnId="" activeAssistantMessageId="" onRegenerate={async message => {window.retryTurn=message.turnId}} onEditUserMessage={no} onRetryGuidance={no} onRevertChangeReport={no}/>
+ </div>);
+};
+window.renderStopped = (language, reason, history, empty = false) => {
+ const sessionId = 'stop-session', turnId = 'stop-turn', createdAt = '2026-12-20T10:14:49Z', completedAt = '2026-12-20T10:15:11Z';
+ const messages = empty ? [] : ['First step', 'Last step'].map((content, index) => ({
+   messageId: 'step-' + index, turnId, createdAt, turnSequence: 2, messageIndex: index, message: {role:'assistant',content}
+ }));
+ const projected = history
+   ? projectRuntimeTurnMessages({messages,turnId,createdAt,completedAt,turnSequence:2,status:'stopped',reason},sessionId)
+   : applyTurnTerminalSnapshot({[sessionId]:messages.map(({messageId,message}) => ({...message,id:messageId,turnId,createdAt,status:'streaming'}))},
+       sessionId,'step-1',{turnId,status:'stopped',stopped:true,stopReason:reason,completedAt})[sessionId];
+ const rows = normalizeChatMessagesForDisplay(projected);
+ const no = async () => {};
+ failureRoot.render(<div className="app theme-dark" data-fixture={reason} data-history={String(history)}>
+   {rows.map(message => <MessageBubble key={message.id} message={message} language={language} sending={false} activeTurnId=""
+    activeAssistantMessageId="" onRegenerate={no} onEditUserMessage={no} onRetryGuidance={no} onRevertChangeReport={no}/>)}
  </div>);
 };
 window.renderPlan = (reason, status = 'completed', theme = 'theme-dark') => {

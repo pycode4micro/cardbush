@@ -1,4 +1,5 @@
 // Apply live events to message collections. Callers own subscriptions and React commits.
+import { turnInterruptionReason } from '@cardbush/bush-protocol';
 import type {
   ChatMessage,
   StreamExecutionUpdate,
@@ -765,7 +766,7 @@ export function applyTurnTerminalSnapshot(
   const turnId = terminal.turnId.trim();
   const completedAt = terminal.completedAt ?? new Date().toISOString();
   const messages = current[sessionId] ?? [];
-  const terminalStatus = terminal.stopped
+  const terminalStatus = terminal.stopped || terminal.status === 'stopped'
     ? 'stopped'
     : terminal.status === 'failed'
       ? 'failed'
@@ -817,7 +818,8 @@ export function applyTurnTerminalSnapshot(
       ...(message.loopHistory ? { loopHistory: message.loopHistory.map(settleHistory) } : {}),
     };
   });
-  if (!matchedAssistant && terminalStatus === 'failed') {
+  if (!matchedAssistant && (terminalStatus === 'failed' ||
+      (terminalStatus === 'stopped' && turnInterruptionReason(terminal.stopReason)))) {
     nextMessages.push({
       id: fallbackAssistantId || `assistant-terminal-${turnId || completedAt}`,
       role: 'assistant',
@@ -825,7 +827,7 @@ export function applyTurnTerminalSnapshot(
       conversationId: sessionId,
       turnId: turnId || undefined,
       createdAt: completedAt,
-      status: 'failed',
+      status: terminalStatus,
       metadata: terminalMetadata(),
     });
   }

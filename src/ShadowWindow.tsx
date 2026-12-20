@@ -10,8 +10,11 @@ import {
 } from 'lucide-react';
 import {
   type CSSProperties,
+  memo,
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -35,6 +38,8 @@ import {
   normalizeChatMessagesForDisplay,
 } from './features/chatMessages/transcript/messageProjection';
 import { useBatchedTranscript } from './features/chatMessages/useBatchedTranscript';
+import { isSendingRow, TranscriptSending } from './features/chatMessages/transcriptSending';
+import { InspectorPageVisible } from './features/inspector/inspectorPageVisibility';
 import { ShadowCloneIcon } from './components/ShadowCloneIcon';
 import { GlobalTooltip } from './components/GlobalTooltip';
 import { useScrollBottomPresence } from './hooks/useScrollBottomPresence';
@@ -82,19 +87,32 @@ function shadowTranscriptIsAtBottom(target: HTMLElement) {
     shadowScrollBottomTolerance;
 }
 
-export function ShadowWindow({
+export const ShadowWindow = memo(function ShadowWindow({
   context: providedContext,
   embedded = false,
   onClose,
 }: ShadowWindowProps = {}) {
-  const [context, setContext] = useState<ShadowConversationContext | null>(
-    providedContext ?? null,
-  );
+  const visible = useContext(InspectorPageVisible);
+  const [windowContext, setWindowContext] = useState<ShadowConversationContext | null>(null);
+  const context = providedContext ?? windowContext;
+  const { windowId, sessionId, sourceTurnId, initialMode, projectDir } = context ?? {};
   const [mode, setMode] = useState<ShadowMode>('readonly');
   const [conversation, setConversation] = useState<ShadowConversationRecord | null>(null);
   const [sourceMessages, setSourceMessages] = useState<ChatMessage[]>([]);
   const [sourceActiveTurnId, setSourceActiveTurnId] = useState<string>();
-  const [shadowMessages, setShadowMessages] = useState<ChatMessage[]>([]);
+  const [shadowMessages, publishMessages] = useState<ChatMessage[]>([]);
+  // The stream belongs to the conversation, not the visible inspector page.
+  // Coalesce hidden updates into one snapshot without scheduling React work.
+  const latestMessages = useRef(shadowMessages);
+  const pageVisible = useRef(visible);
+  useLayoutEffect(() => {
+    pageVisible.current = visible;
+    if (visible) publishMessages(latestMessages.current);
+  }, [visible]);
+  const updateMessages = useCallback((update: (messages: ChatMessage[]) => ChatMessage[]) => {
+    latestMessages.current = update(latestMessages.current);
+    if (pageVisible.current) publishMessages(latestMessages.current);
+  }, []);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [activeAssistantMessageId, setActiveAssistantMessageId] = useState('');
@@ -134,11 +152,7 @@ export function ShadowWindow({
   }, [closeRuntimeConversation, embedded, onClose]);
 
   useEffect(() => {
-    if (providedContext) {
-      setContext(providedContext);
-      setMode(providedContext.initialMode);
-      return undefined;
-    }
+    if (providedContext) return undefined;
     const desktop = window.cardbushDesktop;
     let active = true;
     if (!desktop?.shadowWindowContext) {
@@ -148,8 +162,7 @@ export function ShadowWindow({
     }
     void desktop.shadowWindowContext().then((payload) => {
       if (!active) return;
-      setContext(payload);
-      setMode(payload.initialMode);
+      setWindowContext(payload);
       const background = themeBackgroundColor(payload.theme);
       document.documentElement.dataset.startTheme = payload.theme;
       document.documentElement.lang = payload.language;
@@ -182,7 +195,7 @@ export function ShadowWindow({
     };
   }, [providedContext, requestClose]);
 
-  const initializeConversation = useCallback(async (payload: ShadowConversationContext) => {
+  const initializeConversation = useCallback(async (payload: Pick<ShadowConversationContext, 'sessionId' | 'sourceTurnId' | 'initialMode'>) => {
     const generation = ++initializationGenerationRef.current;
     const previous = conversationRef.current;
     conversationRef.current = null;
@@ -194,7 +207,9 @@ export function ShadowWindow({
     setConversation(null);
     setSourceMessages([]);
     setSourceActiveTurnId(undefined);
-    setShadowMessages([]);
+    latestMessages.current = [];
+    publishMessages(latestMessages.current);
+    setMode(payload.initialMode);
     setDraft('');
     setBusy(false);
     setActiveAssistantMessageId('');
@@ -238,8 +253,12 @@ export function ShadowWindow({
   }, []);
 
   useEffect(() => {
-    if (context) void initializeConversation(context);
-  }, [context, initializeConversation]);
+    if (sessionId !== undefined && sourceTurnId !== undefined && initialMode !== undefined) {
+      void initializeConversation({ sessionId, sourceTurnId, initialMode });
+    }
+    // The frozen source and workspace define identity. Theme, model and other
+    // presentation updates must not close the conversation or reset its mode.
+  }, [windowId, sessionId, sourceTurnId, initialMode, projectDir, initializeConversation]);
 
   useEffect(() => () => {
     initializationGenerationRef.current += 1;
@@ -252,6 +271,7 @@ export function ShadowWindow({
   }, []);
 
   const syncTranscriptScrollState = useCallback((target: HTMLDivElement) => {
+    if (!pageVisible.current) return;
     const atBottom = shadowTranscriptIsAtBottom(target);
     autoFollowTranscriptRef.current = atBottom;
     setShowScrollBottom(
@@ -261,12 +281,12 @@ export function ShadowWindow({
 
   const scrollTranscriptToBottom = useCallback(() => {
     const target = transcriptRef.current;
-    if (!target) return;
+    if (!target || !pageVisible.current) return;
     autoFollowTranscriptRef.current = true;
     setShowScrollBottom(false);
     target.scrollTop = target.scrollHeight;
     window.requestAnimationFrame(() => {
-      if (transcriptRef.current === target) {
+      if (pageVisible.current && transcriptRef.current === target) {
         target.scrollTop = target.scrollHeight;
       }
     });
@@ -274,8 +294,9 @@ export function ShadowWindow({
 
   useEffect(() => {
     const target = transcriptRef.current;
-    if (!target) return undefined;
+    if (!visible || !target) return undefined;
     const frame = window.requestAnimationFrame(() => {
+      if (!pageVisible.current) return;
       if (autoFollowTranscriptRef.current) {
         target.scrollTop = target.scrollHeight;
       }
@@ -285,13 +306,15 @@ export function ShadowWindow({
       );
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [busy, visibleShadowMessages, sourceMessages]);
+  }, [visible, busy, visibleShadowMessages, sourceMessages]);
 
   useEffect(() => {
+    if (!visible) return;
     const target = transcriptRef.current;
     const content = target?.querySelector('.shadow-window-transcript-content');
     if (!target || !(content instanceof HTMLElement)) return undefined;
     const observer = new ResizeObserver(() => {
+      if (!pageVisible.current) return;
       if (autoFollowTranscriptRef.current) {
         target.scrollTop = target.scrollHeight;
       }
@@ -303,7 +326,7 @@ export function ShadowWindow({
     observer.observe(target);
     observer.observe(content);
     return () => observer.disconnect();
-  }, []);
+  }, [visible]);
 
   const switchMode = useCallback(async (nextMode: ShadowMode) => {
     const current = conversationRef.current;
@@ -350,7 +373,7 @@ export function ShadowWindow({
       createdAt: new Date().toISOString(),
     };
     const assistantId = crypto.randomUUID();
-    setShadowMessages((messages) => [
+    updateMessages((messages) => [
       ...messages,
       userMessage,
       {
@@ -381,7 +404,7 @@ export function ShadowWindow({
         signal: controller.signal,
         onDelta: (delta) => {
           if (conversationRef.current?.id !== current.id) return;
-          setShadowMessages((messages) => messages.map((message) =>
+          updateMessages((messages) => messages.map((message) =>
             message.id === assistantId
               ? { ...message, content: `${message.content}${delta}` }
               : message
@@ -389,7 +412,7 @@ export function ShadowWindow({
         },
         onDone: (message) => {
           if (conversationRef.current?.id !== current.id) return;
-          setShadowMessages((messages) => messages.map((entry) =>
+          updateMessages((messages) => messages.map((entry) =>
             entry.id === assistantId
               ? { ...entry, content: message.content || entry.content, createdAt: message.createdAt }
               : entry
@@ -410,7 +433,7 @@ export function ShadowWindow({
         setActiveAssistantMessageId((current) => current === assistantId ? '' : current);
       }
     }
-  }, [context, draft, initializing]);
+  }, [context, draft, initializing, updateMessages]);
 
   const stop = () => {
     abortRef.current?.abort();
@@ -430,7 +453,7 @@ export function ShadowWindow({
   );
   const scrollBottomVisible = useScrollBottomPresence({
     scrollerRef: transcriptRef, requestedVisible: showScrollBottom,
-    scope: conversation?.id ?? '', enabled: !initializing && !closing,
+    scope: conversation?.id ?? '', enabled: visible && !initializing && !closing,
   });
 
   return (
@@ -502,6 +525,7 @@ export function ShadowWindow({
           <ImageGalleryProvider sessionId={conversation?.id ?? ''} messages={allMessages}
             workspaceRoot={conversation?.workspaceDir || context?.projectDir} language={language}>
           <MessageFileReferenceScope workspaceRoot={conversation?.workspaceDir || context?.projectDir}>
+          <TranscriptSending.Provider value={busy}>
             <div className="shadow-window-transcript-content message-list-content">
               {allMessages.map((message, index) => (
                 <div
@@ -518,7 +542,7 @@ export function ShadowWindow({
                     frozenProcess={index < renderedSourceMessages.length && message.role === 'assistant' &&
                       !!sourceActiveTurnId && message.turnId === sourceActiveTurnId}
                     language={language}
-                    sending={busy}
+                    sending={isSendingRow(message, busy, '', activeAssistantMessageId)}
                     activeTurnId=""
                     activeAssistantMessageId={activeAssistantMessageId}
                     selectedModel={context?.modelConfig.modelName ?? ''}
@@ -534,6 +558,7 @@ export function ShadowWindow({
               {initializing && <div className="shadow-window-loading">{uiText(language)('shadowWindow.freezingConversationHistory')}</div>}
               {error && <div className="shadow-window-error">{error}</div>}
             </div>
+          </TranscriptSending.Provider>
           </MessageFileReferenceScope>
           </ImageGalleryProvider>
         </div>
@@ -580,4 +605,4 @@ export function ShadowWindow({
       </footer>
     </main>
   );
-}
+});

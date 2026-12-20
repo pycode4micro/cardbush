@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { PanelsTopLeft } from 'lucide-react';
 import { parseMcpAppReference } from '@cardbush/bush-protocol';
 import type { AppLanguage } from '../../types';
+import { TranscriptSending } from '../chatMessages/transcriptSending';
 import { McpAppPanel } from './McpAppPanel';
 import './mcp-app.css';
 
@@ -13,7 +14,8 @@ export const McpAppReferencesContext = createContext<{ sessionId: string; enable
 export function McpAppReferenceLink({ reference, children, language }: { reference: string; children?: ReactNode; language: AppLanguage }) {
   const scope = useContext(McpAppReferencesContext);
   const identity = parseMcpAppReference(reference);
-  const enabled = Boolean(scope?.enabled && identity?.sessionId === scope.sessionId);
+  const sending = useContext(TranscriptSending);
+  const enabled = Boolean(!sending && scope?.enabled && identity?.sessionId === scope.sessionId);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => { setOpen(false); }, [reference, scope?.sessionId, enabled]);

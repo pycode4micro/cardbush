@@ -168,7 +168,7 @@ for (const shortcut of ['openBrowser', 'openFiles', 'openShadow']) {
   assert.match(app, new RegExp(`item\\('${shortcut}'[^\\n]*actions\\.${shortcut}, '${shortcut}'`),
     'Inspector shortcuts and menu clicks must share the same application action');
 }
-assert.match(shadowWindow, /export function ShadowWindow\(\{/);
+assert.match(shadowWindow, /export const ShadowWindow = memo\(function ShadowWindow\(\{/, 'retained Shadow tabs skip unrelated parent renders');
 assert.match(shadowWindow, /shadow-inspector-shell/);
 assert.doesNotMatch(css, /\.right-inspector-add-menu\s*\{/);
 assert.doesNotMatch(css, /\.right-inspector-tab-menu\s*\{/);

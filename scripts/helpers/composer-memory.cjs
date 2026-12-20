@@ -120,7 +120,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until('views.readIndividuation().habitTokenThreshold===23456','independent habit threshold persisted');
   assert.equal(await run('views.readIndividuation().eventTokenThreshold'),12345);
   assert.equal(await run('document.querySelectorAll(".summary-memory-status progress").length'),0,'stored memory is not shown as a model-trigger quota');
-  assert.equal(await run('document.querySelector(".summary-manual-settings").textContent.includes("never trigger background requests")'),true);
+  const help = require('../../src/i18n/locales/en.json').messages['settingsSummaryPanel.automaticAndManualConsolidationHelp'];
+  assert.equal(await run('document.querySelector(".summary-manual-settings small").textContent'), help);
+  assert.match(help, /at most one automatic model request every 24 hours/i);
+  assert.match(help, /prediction consolidation runs when you request it/i);
+  assert.equal(await run('memoryCalls.some(c=>c.input.action==="summarize")'),false,'editing thresholds does not request consolidation');
   await run('window.listCallsBeforeSummary=memoryListCalls;document.querySelector(".summary-memory-actions .primary-button").click()');
   await until('document.querySelector(".summary-memory-status strong")?.textContent.startsWith("300")','manual summary result replaces status');
   await until('memoryListCalls>listCallsBeforeSummary','manual summary refreshes memory records');

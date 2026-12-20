@@ -1,7 +1,8 @@
 import { uiText } from '../../i18n';
 import { ChevronDown } from 'lucide-react';
-import { createContext, Suspense, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, Suspense, type ReactNode, useContext, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { AppLanguage } from '../../types';
+import { InspectorPageVisible } from '../inspector/inspectorPageVisibility';
 import { preserveScrollPositionForToggle } from '../preserveScrollPosition';
 
 export const UserTextBubbleContext = createContext(false);
@@ -28,8 +29,11 @@ export function UserMessageDisclosure({ children, language }: {
   const contentRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
+  const lastOverflow = useRef(false);
+  const visible = useContext(InspectorPageVisible);
 
   useLayoutEffect(() => {
+    if (!visible) return;
     const viewport = viewportRef.current;
     const content = contentRef.current;
     if (!viewport || !content) return;
@@ -40,6 +44,8 @@ export function UserMessageDisclosure({ children, language }: {
       const previewHeight = Number.parseFloat(style.lineHeight)
         * Number.parseFloat(style.getPropertyValue('--user-message-preview-lines'));
       const overflows = contentHeight > previewHeight + 1;
+      if (lastOverflow.current === overflows) return;
+      lastOverflow.current = overflows;
       setOverflowing(overflows);
       if (!overflows) setExpanded(false);
     };
@@ -50,7 +56,7 @@ export function UserMessageDisclosure({ children, language }: {
     observer.observe(content);
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, []);
+  }, [visible]);
 
   return (
     <div className="user-message-disclosure" ref={rootRef}>

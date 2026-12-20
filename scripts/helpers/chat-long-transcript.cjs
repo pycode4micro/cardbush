@@ -64,7 +64,63 @@ module.exports = async ({ run, until, pause }) => {
       longFlush(() => updateChat({ messages: finalState['long-session'], sending: false, activeTurnId: '', stopping: false }));
     `);
     assert.ok(await run('document.querySelector(".message-list").textContent.includes("Long final response")'), 'completion immediately displays the final text');
+    await exerciseStreamPressure({ run, until, pause });
   } finally {
-    await run('delete window.__transcriptRenders; longFlush(() => updateChat(longOriginalProps));');
+    await run('delete window.__transcriptRenders; delete window.__bubbleRenders; longFlush(() => updateChat(longOriginalProps));');
   }
 };
+
+async function exerciseStreamPressure({ run, until, pause }) {
+  const en = require('../../src/i18n/locales/en.json').messages;
+  await run(`
+    const R = require(${JSON.stringify(require.resolve('react'))});
+    const listeners = new Set();
+    let revision = 0;
+    const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+    const read = () => revision;
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      id:'pressure-' + i, role:i%2 ? 'assistant' : 'user', turnId:'turn-' + Math.floor(i/2),
+      conversationId:'pressure', content:'Row ' + i, createdAt:new Date(1770000000000 + i*1000).toISOString(),
+    }));
+    rows[1].content = '[Example](cardbush-app:pressure/turn-0/tool)';
+    rows[1].status = 'completed';
+    window.pressureProps = {...chatProps, language:'en', activeConversationId:'pressure', activeTurnId:'turn-5',
+      messages:rows, sending:false, loading:false, stopping:false };
+    function Stream() {
+      R.useSyncExternalStore(subscribe, read);
+      return h(views.ChatPanel, pressureProps);
+    }
+    window.dispatchFrame = patch => {
+      Object.assign(pressureProps, patch);
+      revision++;
+      listeners.forEach(listener => listener());
+    };
+    window.frameCommits = 0;
+    window.editControl = () => document.querySelector('[data-message-id="pressure-0"] [title="${en['messageBubble.editAndRerun']}"]');
+    window.retryControl = () => document.querySelector('[data-message-id="pressure-1"] [title="${en['messageBubble.retry']}"]');
+    window.appControl = () => document.querySelector('[data-message-id="pressure-1"] .message-app-reference');
+    longFlush(() => renderView(h(R.Profiler, {id:'chat', onRender:()=>frameCommits++}, h(Stream))));
+  `);
+  await until('!!editControl() && !!retryControl() && !!appControl() && !appControl().disabled', 'history controls available');
+  await pause(200);
+  await run('window.__bubbleRenders = []; dispatchFrame({sending:true})');
+  await until('editControl().disabled && retryControl().disabled && appControl().disabled', 'all history actions lock during execution');
+  assert.ok(await run('__bubbleRenders.every(id => id === "pressure-11")'), 'only the active row renders on send');
+  await pause(140);
+  const commits = await run(`(async () => {
+    frameCommits = 0;
+    for (let i = 0; i < 130; i++) {
+      const rows = pressureProps.messages;
+      dispatchFrame({messages:[...rows.slice(0,-1), {...rows.at(-1),content:'frame-' + i, status:'streaming'}]});
+      await Promise.resolve();
+    }
+    return frameCommits;
+  })()`);
+  assert.ok(commits >= 130 && commits <= 132, 'one commit per text frame, got ' + commits);
+  await until('document.querySelector(".message-list-content").textContent.includes("frame-129")', 'last frame visible');
+  await run('dispatchFrame({sending:false, activeTurnId:""})');
+  await until('!editControl().disabled && !retryControl().disabled && !appControl().disabled', 'history actions unlock after completion');
+  assert.ok(await run('__bubbleRenders.every(id => id === "pressure-11")'), 'unchanged history stays memoized on completion');
+  await run('editControl().click()');
+  await until('document.querySelector(\'[data-message-id="pressure-0"] textarea\')?.value === "Row 0"', 'edit opens with the original user text');
+}

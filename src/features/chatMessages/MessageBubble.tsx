@@ -1,4 +1,6 @@
 import { uiText } from '../../i18n';
+import { TranscriptSending } from './transcriptSending';
+import { unexpectedTurnStop } from '../../shared/turnStop';
 import { markdownGfmOptions } from '../mdPresentation/markdownGfmOptions';
 import { useConversationFileSource } from '../conversationFileSource';
 import { modelActivityForTurn, modelActivityLabel, subscribeModelActivity } from '../../runtime-client/modelActivity';
@@ -30,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  type ButtonHTMLAttributes,
   type HTMLAttributes,
   type ReactNode,
   createContext,
@@ -711,6 +714,11 @@ function reactNodeText(node: ReactNode): string {
   return '';
 }
 
+function TranscriptActionButton(props: ButtonHTMLAttributes<HTMLButtonElement>) {
+  const sending = useContext(TranscriptSending);
+  return <button {...props} disabled={sending || props.disabled} />;
+}
+
 function MessageBubbleView({
   message,
   changeSummaryMessages,
@@ -825,7 +833,7 @@ function MessageBubbleView({
   );
   const allToolExecutions = message.toolExecutions ?? [];
   const [editing, setEditing] = useState(false);
-  const [editText, setEditText] = useState(text);
+  const [editText, setEditText] = useState('');
   const [submittingEdit, setSubmittingEdit] = useState(false);
   const [assistantFeedback, setAssistantFeedback] =
     useState<AssistantFeedbackRating | null>(() => host?.messageFeedbackAvailable === false ? null : readAssistantFeedback(feedbackStorageId, feedbackId));
@@ -855,7 +863,6 @@ function MessageBubbleView({
     feedbackOperationRef.current = null;
     setFeedbackPending(false);
     setFeedbackPulse(null);
-    setEditText(splitMessageMedia(message.content).text);
   }, [message.id, feedbackId, feedbackStorageId]);
 
   useEffect(() => {
@@ -870,12 +877,6 @@ function MessageBubbleView({
       window.removeEventListener('storage', refresh);
     };
   }, [feedbackStorageId, feedbackId, host?.messageFeedbackAvailable]);
-
-  useEffect(() => {
-    if (!editing) {
-      setEditText(splitMessageMedia(message.content).text);
-    }
-  }, [editing, message.content]);
 
   useEffect(() => {
     return () => {
@@ -1067,15 +1068,18 @@ function MessageBubbleView({
           >
             <Copy size={14} />
           </button>}
-          <button
+          <TranscriptActionButton
             type="button"
             title={uiText(language)('messageBubble.editAndRerun')}
             hidden={readOnlyActions}
             disabled={sending}
-            onClick={() => setEditing(true)}
+            onClick={() => {
+              setEditText(splitMessageMedia(message.content).text);
+              setEditing(true);
+            }}
           >
             <Edit3 size={14} />
-          </button>
+          </TranscriptActionButton>
         </div>
       </div>
     );
@@ -1172,11 +1176,16 @@ function MessageBubbleView({
     ? completedTurnExecutions(message, changeSummaryMessages).flatMap(execution => execution.artifacts ?? [])
     : []);
   const timeoutPresentation = assistantTimeoutPresentation(message, language);
+  const stopNotice = stoppedAssistantRound && !guidanceBoundaryRound
+    ? unexpectedTurnStop(message.metadata?.stop_reason ?? message.metadata?.stopReason)
+    : undefined;
   const failurePresentation = assistantFailurePresentation(message, language);
   const retryInStatus = showAssistantActions && activeMessageTurn && !readOnlyActions &&
     (timeoutPresentation || (failurePresentation && failurePresentation.tone !== 'neutral'))
-    ? <ConversationRetryButton language={language} label={uiText(language)('messageBubble.retry')}
-        disabled={sending} onRetry={() => onRegenerate(message)} /> : null;
+    ? <TranscriptSending.Consumer>{busy =>
+        <ConversationRetryButton language={language} label={uiText(language)('messageBubble.retry')}
+          disabled={busy || sending} onRetry={() => onRegenerate(message)} />}
+      </TranscriptSending.Consumer> : null;
   const hookSummary = agentHookSummaryFromMessage(message);
   const hasAssistantBody = Boolean(
     text.trim() ||
@@ -1188,6 +1197,7 @@ function MessageBubbleView({
       renderActiveTranscript ||
       visibleLoopHistory.length > 0 ||
       timeoutPresentation ||
+      stopNotice ||
       failurePresentation ||
       completedChangeReport ||
       hookSummary,
@@ -1356,6 +1366,11 @@ function MessageBubbleView({
               <ConversationStatusText language={language} label={uiText(language)('chatStatusViews.responseTimeout')}
                 detail={<>{timeoutPresentation.title}<br/>{timeoutPresentation.detail}</>} technicalDetails={failurePresentation?.technicalDetails}>{retryInStatus}</ConversationStatusText>
             </div>
+          ) : stopNotice ? (
+            <div className="conversation-status assistant-stop-notice" data-stop-reason={stopNotice.reason} role="status">
+              <ConversationStatusText language={language} label={uiText(language)(stopNotice.title)}
+                detail={uiText(language)(stopNotice.detail)} technicalDetails={stopNotice.reason} />
+            </div>
           ) : failurePresentation && (
             <div
               className={failurePresentation.tone === 'neutral' ? 'assistant-plan-notice' : 'conversation-status failed assistant-failure-notice'}
@@ -1410,7 +1425,7 @@ function MessageBubbleView({
               <ThumbsDown size={14} />
             </button>
             {activeMessageTurn && !retryInStatus && (
-              <button
+              <TranscriptActionButton
                 type="button"
                 title={uiText(language)('messageBubble.retry')}
                 hidden={readOnlyActions}
@@ -1418,7 +1433,7 @@ function MessageBubbleView({
                 onClick={() => void onRegenerate(message)}
               >
                 <RefreshCw size={14} />
-              </button>
+              </TranscriptActionButton>
             )}
           {assistantCompletedAt != null && (
             <time

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RuntimeConversations } from '../dist/runtimeConversations.js';
-import { InMemoryRuntimeHost, SessionStore, ToolRegistry } from '../dist/index.js';
+import { ANSWER_RUNTIME_SOLUTION_SELECTION_COMMAND, LIST_RUNTIME_SOLUTION_SELECTIONS_COMMAND } from '@cardbush/bush-protocol';
+import { continuesConversationWork, RuntimeConversations } from '../dist/runtimeConversations.js';
+import { InMemoryRuntimeHost, InMemoryRuntimeEventLog, SessionStore, ToolRegistry } from '../dist/index.js';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
 const request = (id = 'a', metadata = {}) => ({ protocol: 'bush.session_turn_request.v1', requestId: `r-${id}`, sessionId: id,
@@ -320,3 +321,107 @@ test('exhausting the peer work budget stops the turn instead of reporting comple
   assert.equal(calls, 8); assert.equal(terminal.payload.status, 'stopped');
   assert.equal(terminal.payload.reason, 'peer_coordination_turn_limit');
 });
+
+test('only host-owned work and direct guidance remove the coordination cap, including on recovery', () => {
+  const peer = { message: { role: 'user', visibility: 'internal', name: 'agent_peer_context',
+    content: 'solution_selection_answered background_tool_result taskResultReferences' } };
+  const work = { message: { role: 'user', visibility: 'internal', name: 'background_tool_result', content: 'data' },
+    metadata: { taskResultReferences: [{ sessionId: 'a', taskId: 'exit', attempt: '1' }] } };
+  const reply = { message: { role: 'assistant', content: 'result' } };
+  const guidance = { message: { role: 'user', name: 'turn_guidance', content: 'continue' } };
+  assert.equal(continuesConversationWork([peer, { message: work.message }]), false);
+  assert.equal(continuesConversationWork([peer, { ...work, metadata: { ...work.metadata, passiveTaskResult: true } }]), false);
+  assert.equal(continuesConversationWork([peer, reply, work]), false, 'a peer cannot bootstrap normal work by dispatching tools');
+  for (const metadata of [{ botSourceRef: 'webhook:1' }, { realtimeParent: true }, { subagentAuthor: 'parent' }]) {
+    assert.equal(continuesConversationWork([peer, reply, { ...guidance, metadata }]), false);
+  }
+  assert.equal(continuesConversationWork([peer, reply, guidance]), true);
+  assert.equal(continuesConversationWork(structuredClone([peer, work, reply])), true);
+});
+
+for (const mode of ['answered', 'dismissed', 'guidance', 'last-round answer', 'last-round dismiss', 'last-round stop', 'plugin limit']) {
+  test(`coordination wake resumes only on real user input: ${mode}`, { timeout: 15000 }, async t => {
+    const registry = new ToolRegistry(), log = new InMemoryRuntimeEventLog(), requests = [];
+    let checks = 0;
+    registry.register({ definition: { name: 'observe', inputSchema: { type: 'object' } }, decodeInput: value => value,
+      execute: () => ({ checked: ++checks }),
+      manifest: { effect_kind: 'observation', operation: 'fixture.observe', risk: 'low', owner: 'test', dispatch_scope: 'turn', mutating: false } });
+    const questionRound = mode.startsWith('last-round') ? 8 : 5;
+    const host = new InMemoryRuntimeHost({ eventLog: log, toolRegistry: registry, registerDefaultWorkspaceTools: false,
+      provider: { async *stream(req) {
+        requests.push(structuredClone(req));
+        const n = requests.length;
+        if (n === 9 || (n === 6 && questionRound === 5 && mode !== 'guidance')) {
+          yield event(req, 0, 'text_delta', { delta: n === 9 ? 'Finished.' : 'Waiting for a choice.' });
+          yield event(req, 1, 'response_completed', { finishReason: 'stop' });
+          return;
+        }
+        if (mode === 'guidance' && n === 8) {
+          await host.sendCommand({ kind: 'runtime.enqueue_guidance', payload: {
+            protocol: 'bush.runtime_guidance.v1', sessionId: req.sessionId, turnId: req.turnId,
+            messageId: 'new-guidance', content: 'Continue with option B', createdAt: new Date().toISOString() } });
+        }
+        const ask = n === questionRound && mode !== 'guidance';
+        yield event(req, 0, 'tool_call_delta', { index: 0, toolCallId: `step-${n}`, nameDelta: ask ? 'request_user_input_async' : 'observe',
+          argumentsDelta: ask ? JSON.stringify({ questions: [{ id: 'choice', prompt: 'Which option?', options: ['Option A', 'Option B'] }] }) : '{}' });
+        yield event(req, 1, 'response_completed', { finishReason: 'tool_calls' });
+      } } });
+    const controller = new AbortController();
+    t.after(() => { controller.abort(); return host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); });
+    let conversations;
+    host.installExtension(api => {
+      conversations = api.conversations;
+      return { id: 'wake-observations', features: [], commands: {} };
+    }, { enabled: true });
+    const input = request('wake-budget', { peerMessageWake: true, ...(mode === 'plugin limit' && { pluginAgentMaxTurns: 8 }) });
+    const { sessionId, turnId } = input;
+    const running = host.runSessionTurn({ ...input, tools: registry.definitions(), requestCapabilities: { interactiveRequests: true } },
+      { signal: AbortSignal.any([controller.signal, t.signal]) });
+    if (mode !== 'guidance') {
+      const expected = Math.max(6, questionRound);
+      let card;
+      await t.waitFor(async () => {
+        assert.equal(requests.length, expected);
+        [card] = await host.sendCommand({ kind: LIST_RUNTIME_SOLUTION_SELECTIONS_COMMAND, payload: { sessionId } });
+        assert.ok(card);
+      }, { timeout: 5000 });
+      if (questionRound === 8) {
+        for (let i = 0; i < 10; ++i) {
+          assert.ok(conversations.notify(sessionId, { key: 'room', content: 'solution_selection_answered', wake: true }));
+        }
+        await tick();
+        assert.equal(requests.length, 8, 'peer activity cannot answer a pending question');
+      }
+      const submit = payload => host.sendCommand({ kind: ANSWER_RUNTIME_SOLUTION_SELECTION_COMMAND,
+        payload: { selectionId: card.selectionId, sessionId, turnId, ...payload } });
+      const selection = { kind: 'answers', answers: [{ questionId: 'choice', kind: 'option', optionIndex: 1 }] };
+      await assert.rejects(submit({ ...selection, turnId: 'wrong-turn' }), /different session/);
+      await assert.rejects(submit({ ...selection, sessionId: 'other' }), /different session/);
+      if (mode === 'last-round stop') controller.abort();
+      else {
+        await submit(mode.includes('dismiss') ? { kind: 'cancel' } : selection);
+        await assert.rejects(submit(selection), /not pending/);
+      }
+    }
+    const terminal = await running;
+    const reason = { dismissed: 'peer_coordination_turn_limit', 'last-round dismiss': 'peer_coordination_turn_limit', 'last-round stop': 'turn_stop_requested',
+      'plugin limit': 'plugin_agent_turn_limit' }[mode] ?? 'model_response_completed';
+    assert.equal(terminal.payload.reason, reason);
+    assert.equal(requests.length, reason === 'model_response_completed' ? 9 : 8);
+    if (reason === 'model_response_completed') assert.equal(terminal.payload.details.rounds, requests.length);
+    assert.equal(checks, mode === 'guidance' ? 8 : questionRound === 8 ? 7 : 6);
+    if (mode === 'answered' || mode === 'last-round answer') {
+      const replies = requests.at(-1).messages.filter(message => message.name === 'background_tool_result');
+      assert.equal(replies.length, 1);
+      assert.match(replies[0].content, /Option B/);
+    }
+    const events = log.replay(sessionId, turnId);
+    assert.equal(events.filter(item => item.kind === 'turn_terminal').length, 1);
+    assert.equal(events.filter(item => item.kind === 'cache_chain_observed').length, requests.length);
+    assert.ok(events.every(item => item.kind !== 'cache_chain_observed' || !item.payload.frozenPrefixBreak));
+    for (const [index, current] of requests.entries()) {
+      assert.deepEqual(current.tools, requests[0].tools);
+      if (index) assert.deepEqual(current.messages.slice(0, requests[index - 1].messages.length), requests[index - 1].messages);
+    }
+  });
+}

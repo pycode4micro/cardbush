@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import type { ChatMessage } from '../../types';
 
 const transcriptCommitIntervalMs = 500;
@@ -23,39 +23,43 @@ export function useBatchedTranscript(
     }
     return JSON.stringify([sessionId, turnId, userId]);
   }, [messages, sessionId, turnId]);
-  const [visible, setVisible] = useState(() => ({ scope, messages }));
+  // Immediate snapshots already reach the caller in this render. Remember only
+  // committed frames, and request a render only when a delayed batch is due.
+  const committed = useRef({ scope, messages });
+  const visible = committed.current;
+  const [, flush] = useReducer((revision: number) => revision + 1, 0);
   // Text is already paced by the stream queue. Keep the existing 500ms tool-only
   // batching, but never make a new text frame wait behind it.
-  const immediate = !active || urgent || (delivery === 'frame' && textFrameChanged(visible.messages, messages));
-  const latest = useRef({ scope, messages });
+  const immediate = visible.scope !== scope || !active || urgent ||
+    (delivery === 'frame' && textFrameChanged(visible.messages, messages));
+  const latest = useRef(visible);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useLayoutEffect(() => {
     latest.current = { scope, messages };
-    if (immediate || visible.scope !== scope) {
+    if (immediate || committed.current.messages === messages) {
       if (timer.current !== null) clearTimeout(timer.current);
       timer.current = null;
-      if (visible.scope !== scope || visible.messages !== messages) {
-        setVisible(latest.current);
-      }
-    } else if (messages !== visible.messages && timer.current === null) {
+      committed.current = latest.current;
+    } else if (timer.current === null) {
       // Do not reset on every event: even a continuous stream commits within
       // one interval, and a short queued/running/completed burst commits once.
       timer.current = setTimeout(() => {
         timer.current = null;
-        setVisible(latest.current);
+        committed.current = latest.current;
+        flush();
       }, transcriptCommitIntervalMs);
     }
-  }, [immediate, messages, scope, visible]);
+  }, [immediate, messages, scope]);
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
   }, []);
 
   // Never paint the previous conversation/turn or leave a stopped turn stale
   // while waiting for an effect. The layout effect also cancels its timer.
-  return immediate || visible.scope !== scope ? messages : visible.messages;
+  return immediate ? messages : visible.messages;
 }
 
 function textFrameChanged(previous: ChatMessage[], next: ChatMessage[]) {

@@ -152,10 +152,17 @@ for (const action of ['wait', 'inspect']) test(`real terminal exit is delivered 
   } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
 });
 
-for (const timing of ['idle', 'during reply', 'next user turn']) test(
+for (const timing of ['idle', 'during reply', 'next user turn', 'long continuation']) test(
   `a final reply releases the conversation and hands off one terminal exit (${timing})`, { timeout: 25000 }, async t => {
     const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
     const requests = [], sessionId = 'exit-owner', turnId = 'launch';
+    const extraSteps = timing === 'long continuation' ? 10 : 0;
+    let checks = 0;
+    if (extraSteps) registry.register({
+      definition: { name: 'inspect_exit', inputSchema: { type: 'object' } }, decodeInput: value => value,
+      execute: () => ({ step: ++checks }),
+      manifest: { effect_kind: 'observation', operation: 'fixture.inspect', risk: 'low', owner: 'test', dispatch_scope: 'turn', mutating: false },
+    });
     const release = () => writeFile(join(root, 'release'), '');
     let taskId;
     const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, toolExecutionStore: store, provider: { async *stream(request) {
@@ -183,6 +190,10 @@ for (const timing of ['idle', 'during reply', 'next user turn']) test(
         assert.equal(notices.length, 1);
         assert.equal(notices[0].visibility, 'internal');
         assert.match(notices[0].content, /exit-marker/);
+        if (requests.length <= 2 + extraSteps) {
+          yield* response(request, { name: 'inspect_exit', args: {} });
+          return;
+        }
         yield* response(request, undefined, 'Received.');
       }
     } } });
@@ -211,7 +222,7 @@ for (const timing of ['idle', 'during reply', 'next user turn']) test(
         assert.equal(requests[3].turnId, 'followup');
         assert.equal(JSON.parse(requests[3].messages.filter(m => m.role === 'tool').at(-1).content).wake_reason, 'task_completed');
       } else {
-        if (timing === 'idle') await release();
+        if (timing === 'idle' || extraSteps) await release();
         await t.waitFor(async () => assert.equal((await history()).turns.length, 2), { timeout: 12000 });
         assert.equal(requests[2].metadata.peerMessageWake, true);
         assert.notEqual(requests[2].turnId, turnId);
@@ -223,7 +234,13 @@ for (const timing of ['idle', 'during reply', 'next user turn']) test(
         [{ sessionId, taskId, attempt: turnId }]);
       assert.equal(store.listByTool(sessionId, 'terminal_exec').length, 1);
       assert.equal(store.listByTool(sessionId, 'terminal_completion').length, 1);
-      assert.equal(requests.length, timing === 'next user turn' ? 4 : 3);
+      assert.equal(requests.length, timing === 'next user turn' ? 4 : 3 + extraSteps);
+      assert.equal(checks, extraSteps);
+      assert.equal(new Set(requests.slice(2).map(request => request.turnId)).size, 1);
+      for (let index = 3; index < requests.length; index++) {
+        const previous = requests[index - 1].messages;
+        assert.deepEqual(requests[index].messages.slice(0, previous.length), previous);
+      }
       for (const request of requests.slice(1)) {
         assert.deepEqual(request.tools, requests[0].tools);
         assert.deepEqual(request.messages.slice(0, requests[0].messages.length), requests[0].messages);

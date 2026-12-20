@@ -177,7 +177,7 @@ async function buildViews() {
     'src/features/tools/WorkspaceChangeStateContext.ts',
     'src/features/tools/toolChangeReports.ts',
     'src/features/sidebar/reviewCommentModel.ts',
-    ...(process.env.CARDBUSH_APP_VIEWS_CASE === 'shadow-state' ? ['src/ShadowWindow.tsx'] : []),
+    ...(process.env.CARDBUSH_APP_VIEWS_CASE === 'shadow-state' ? ['src/ShadowWindow.tsx', 'src/features/inspector/inspectorPageVisibility.ts'] : []),
     'src/features/inspector/InspectorErrorBoundary.tsx',
     'src/features/composer/queueOrdering.ts',
     'src/features/settings/SettingsKeyboardPanel.tsx',
@@ -213,10 +213,14 @@ async function buildViews() {
         if (process.env.CARDBUSH_APP_VIEWS_CASE !== 'long-transcript' || !id.replaceAll('\\', '/').endsWith('/chatMessages/MessageBubble.tsx')) return;
         // Count real content renders without adding instrumentation to the product.
         const ast = ts.createSourceFile(id, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-        const render = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'AssistantMessageContent');
-        assert.ok(render?.body, 'the long-transcript fixture must measure the real content renderer');
-        const offset = render.body.getStart(ast) + 1;
-        return source.slice(0, offset) + '\n(window as any).__transcriptRenders?.push(message.id);\n' + source.slice(offset);
+        const counters = { AssistantMessageContent: '__transcriptRenders', MessageBubbleView: '__bubbleRenders' };
+        const renders = ast.statements.filter(node => ts.isFunctionDeclaration(node) && Object.hasOwn(counters, node.name?.text));
+        assert.equal(renders.length, Object.keys(counters).length, 'measure the real bubble and content renderers');
+        for (const render of renders.reverse()) {
+          const offset = render.body.getStart(ast) + 1;
+          source = source.slice(0, offset) + '\n(window as any).' + counters[render.name.text] + '?.push(message.id);\n' + source.slice(offset);
+        }
+        return source;
       },
       resolveId: (value, importer) => {
         if (process.env.CARDBUSH_APP_VIEWS_CASE === 'assistant-feedback' && value.endsWith('runtime-client/ElectronRuntimeSession')) return '\0assistant-feedback-runtime';
@@ -377,9 +381,9 @@ runElectronFixture(app, async () => {
       };
       const onNavigationStateChange = (identity, state) => navigation.push({ identity, ...state });
       const onOpenTarget = () => {};
-      window.preview = target => renderView(h(views.InspectorWebview, {
+      window.preview = (target, language = 'en') => renderView(h(views.InspectorWebview, {
         ref: inspectorRef, identity: target, target, source: views.inspectorSource(target),
-        language: 'en', onNavigationStateChange, onOpenTarget,
+        language, onNavigationStateChange, onOpenTarget,
       }));
       window.resolveReads = (path, content, truncated = false, encoding = 'utf-8') => {
         for (const read of reads.filter(read => read.path === path && !read.done)) {
@@ -618,6 +622,9 @@ runElectronFixture(app, async () => {
     assert.equal(await run("document.querySelector('.source-inspector-preview')?.textContent.includes('中文😀')"), false, 'new path does not show the old file while waiting');
     await run("resolveReads('D:/fixture/legacy.log', '旧编码中文', false, 'gb18030')");
     await until("document.querySelector('.inspector-preview-notice')?.textContent.includes('GB18030')", 'legacy decoding is explicit');
+    if (!process.env.CARDBUSH_APP_VIEWS_CASE) {
+      await require('./helpers/preview-language-stability.cjs')({ run, until, pause });
+    }
     for (const extension of ['txt', 'md']) {
       await run(`preview('D:/fixture/huge.${extension}')`);
       await until(`reads.some(read => read.path.endsWith('huge.${extension}'))`, 'large text read');

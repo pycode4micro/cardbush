@@ -17,6 +17,10 @@ export class RuntimeAsyncJobs {
     private readonly deliver: (session: string, turn: string, id: string, result: Promise<JoinedSubagentResult['message']>, reference?: TaskResultReference) => void,
     private readonly delivery?: TaskResultDelivery) {}
   readonly source: TaskSource = context => [...this.jobs.values()].filter(job => job.session === context.sessionId && job.turn === context.turnId);
+  isQuestion(session: string, turn: string, taskId: string) {
+    const job = this.jobs.get(taskId);
+    return job?.session === session && job.turn === turn && job.kind === 'question';
+  }
   stopReason(session: string, turn: string) { return [...this.jobs.values()].find(job => job.session === session && job.turn === turn && job.hookStop)?.hookStop; }
   start(context: ToolHandlerContext<unknown>, kind: 'question' | 'script', run: (signal: AbortSignal,
     onHooks: (messages: string[], stop?: string) => void, onPermissionWait: ToolPermissionWaitObserver,

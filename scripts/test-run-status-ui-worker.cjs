@@ -98,6 +98,21 @@ app.whenReady().then(async () => {
     await read('window.renderFailure("en", { readOnlyActions: true })');
     await until('document.querySelector(".conversation-status-capsule") && !document.querySelector(".conversation-status-capsule .runtime-status-action")');
     assert.equal(await read('document.querySelector(".conversation-status-summary").disabled'), false, 'read-only viewers can still inspect diagnostics');
+    for (const history of [false, true]) {
+      await read(`window.renderStopped("zh", "peer_coordination_turn_limit", ${history})`);
+      await until(`document.querySelector('.app[data-history="${history}"]') && document.body.innerText.includes("Last step")`);
+      assert.equal(await read('document.querySelectorAll(".assistant-stop-notice").length'), 1);
+      assert.match(await read('document.querySelector(".assistant-stop-notice").innerText'), /自动协调轮次上限/);
+      assert.equal(await read('document.querySelector(".assistant-stop-notice .runtime-status-action")'), null);
+      await read('document.querySelector(".assistant-stop-notice .conversation-status-summary").click()');
+      await until('document.querySelector(".assistant-stop-notice").innerText.includes("peer_coordination_turn_limit")');
+      assert.ok(await read('document.documentElement.scrollWidth <= window.innerWidth'));
+      await read(`window.renderStopped("en", "runtime_restart_interrupted", ${history}, true)`);
+      await until('document.querySelector(".assistant-stop-notice")?.innerText.includes("restart")');
+      await read(`window.renderStopped("zh", "turn_stop_requested", ${history}, true)`);
+      await until('document.querySelector(".app")?.dataset.fixture === "turn_stop_requested"');
+      assert.equal(await read('document.querySelector(".assistant-stop-notice, .assistant-failure-notice")'), null);
+    }
     await read('window.renderPlan("open_task_plan_not_resolved", "failed")');
     await until('document.querySelector(".assistant-plan-notice")?.dataset.planReason === "open_task_plan_not_resolved"');
     assert.equal(await read('document.querySelector(".assistant-plan-notice").getAttribute("role")'), 'status');

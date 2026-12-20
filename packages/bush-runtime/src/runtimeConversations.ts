@@ -4,6 +4,7 @@ import { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import { AgentMailbox } from './agentMailbox.js';
 import { latestPreferences } from './conversationPreferences.js';
 import { taskResultKey, type TaskResultReference } from './taskResultDelivery.js';
+import type { GeneratedMessageFact } from './runtimeSessionCoordinator.js';
 
 /** Host facts only. Plugins never need another conversation's prompt or transcript. */
 export interface RuntimeConversation {
@@ -32,8 +33,31 @@ export interface RuntimeConversationsApi {
   dismiss(agentId: string, key: string): void;
   wait(agentId: string, turnId: string, event: Promise<unknown>, signal?: AbortSignal): Promise<string>;
 }
-type Completion = { taskId: string; reference: TaskResultReference; message: ModelMessage & { role: 'user' }; passive?: boolean };
+export type ConversationDelivery = {
+  taskId: string;
+  reference?: TaskResultReference;
+  message: ModelMessage & { role: 'user' };
+  passive?: boolean;
+};
+type Completion = ConversationDelivery & { reference: TaskResultReference };
 const maxIdleWakes = 3;
+export const maxCoordinationRounds = 8;
+
+// Use only this Turn's host journal. Model-visible history, peer text and
+// user-supplied input metadata are not evidence of a task handoff.
+export function continuesConversationWork(generated: readonly GeneratedMessageFact[]): boolean {
+  let beforeWork = true;
+  for (const { message, metadata } of generated) {
+    if (metadata?.runtimeMaintenance === 'context_compaction') continue;
+    if (message.role === 'assistant') beforeWork = false;
+    if (message.role !== 'user') continue;
+    if (message.name === 'turn_guidance' && !metadata?.realtimeParent && metadata?.subagentAuthor !== 'parent' && !metadata?.botSourceRef) return true;
+    // An operation started by the coordinating Agent itself cannot remove its limit.
+    if (beforeWork && message.visibility === 'internal' && metadata?.passiveTaskResult !== true &&
+        Array.isArray(metadata?.taskResultReferences) && metadata.taskResultReferences.length) return true;
+  }
+  return false;
+}
 type Entry = { request: RuntimeSessionTurnRequest; coordinationRequest: RuntimeSessionTurnRequest; childProjectCoordination: boolean;
   completions: Map<string, Completion>;
   notices: Map<string, ConversationNotice & { childApproval: boolean }>; wakes: number; scheduled?: boolean };
@@ -142,7 +166,7 @@ export class RuntimeConversations {
     else this.schedule(entry);
     return true;
   }
-  take(sessionId: string, turnId?: string, includePassive = false, closingReply = false): Array<{ taskId: string; reference?: TaskResultReference; message: ModelMessage & { role: 'user' } }> {
+  take(sessionId: string, turnId?: string, includePassive = false, closingReply = false): ConversationDelivery[] {
     const entry = this.entries.get(sessionId);
     if (!entry || turnId && entry.request.turnId !== turnId) return [];
     const notices = [...entry.notices.values()].filter(notice => includePassive || !notice.passive);

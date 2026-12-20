@@ -64,7 +64,7 @@ assert.match(bubble, /const stoppedAssistantRound = isStoppedAssistantMessage\(m
 assert.match(bubble, /const failedAssistantRound = isFailedAssistantMessage\(message\)/);
 assert.match(
   bubble,
-  /const freezeTerminalTranscript =\s*\(stoppedAssistantRound \|\| failedAssistantRound \|\| guidanceBoundaryRound\) && loopHistory\.length > 0/,
+  /const freezeTerminalTranscript =\s*\(frozenProcess && !isFinalAssistantDisplayMessage\(message\)\) \|\|\s*\(\(stoppedAssistantRound \|\| failedAssistantRound \|\| guidanceBoundaryRound\) && loopHistory\.length > 0\)/,
   'A stopped or failed multi-segment Turn must keep the continuous transcript presentation it had when the terminal event settled.',
 );
 assert.match(

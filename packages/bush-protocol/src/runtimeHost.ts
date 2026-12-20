@@ -528,6 +528,13 @@ export const runtimeEventSchema = z.discriminatedUnion("kind", [
 
 export type RuntimeEvent = z.infer<typeof runtimeEventSchema>;
 
+/** For stopped turns, separate interruptions from a cancellation or an unspecified stop. */
+export function turnInterruptionReason(value: unknown): string | undefined {
+  const reason = typeof value === 'string' ? value.trim() : '';
+  if (!reason || ['turn_stop_requested', 'user_stop', 'stopped', 'cancelled'].includes(reason)) return undefined;
+  return reason;
+}
+
 export type RuntimeContextCompactionEvent = Extract<
   RuntimeEvent,
   {
