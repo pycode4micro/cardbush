@@ -61,7 +61,7 @@ for (const remote of [false, true]) test(`a ${remote ? 'remote' : 'local'} child
     }
     parentRound++;
     if (parentRound === 1) yield* respond(request, 'subagent', { prompt: 'Prepare the release', ...(remote ? { target_agent: 'worker' } : {}) });
-    else if (parentRound === 2) yield* respond(request, 'await', { mode: 'all' });
+    else if (parentRound === 2) yield* respond(request, 'wait', { task_ids: [tasks.list('parent')[0].taskId] });
     else if (!answered) {
       const notice = request.messages.find(m => typeof m.content === 'string' && /Your child task .* (asks:|needs a response)/.test(m.content));
       assert.ok(notice, JSON.stringify(request.messages.slice(-4)));
@@ -71,7 +71,7 @@ for (const remote of [false, true]) test(`a ${remote ? 'remote' : 'local'} child
       yield* respond(request, 'subagent', { task_id: task.taskId, response: { kind: 'answer', interactionId, text: 'October 30' } });
     } else if (!waitedAfterAnswer) {
       waitedAfterAnswer = true;
-      yield* respond(request, 'await', { task_ids: [tasks.list('parent')[0].taskId], yield_time_ms: 3000 });
+      yield* respond(request, 'wait', { task_ids: [tasks.list('parent')[0].taskId] });
     } else yield* respond(request);
   } };
   const host = new InMemoryRuntimeHost({ provider, toolRegistry: registry, subagentTaskStore: tasks, ...(remote ? { remoteAgents: {
@@ -104,7 +104,7 @@ test('resumes original fork history after host recreation with the current paren
     }
     const round = (parentRounds.get(request.turnId) ?? 0) + 1; parentRounds.set(request.turnId, round);
     if (round === 1) yield* respond(request, 'subagent', resumeId ? { task_id: resumeId, prompt: 'continue' } : { prompt: 'first task' });
-    else if (round === 2) yield* respond(request, 'await', { yield_time_ms: 3000 });
+    else if (round === 2) yield* respond(request, 'wait', { task_ids: [JSON.parse(request.messages.findLast(m => m.role === 'tool').content).taskId] });
     else yield* respond(request);
   } };
   const makeHost = () => new InMemoryRuntimeHost({ provider, sessionStore: sessions, subagentTaskStore: tasks, dataRoot,
@@ -165,7 +165,7 @@ test('a clean child reopens its disk session on a cold host and prepares its own
         } else if (++round === 1) yield* respond(request, 'subagent', taskId
           ? { task_id: taskId, prompt: 'continue' }
           : { mode: 'clean', system_prompt: 'private system', prompt: 'first', settings: { model_id: 'reviewer' } });
-        else if (round === 2) yield* respond(request, 'await', { yield_time_ms: 3000 });
+        else if (round === 2) yield* respond(request, 'wait', { task_ids: [JSON.parse(request.messages.findLast(m => m.role === 'tool').content).taskId] });
         else yield* respond(request);
       } },
     });
@@ -271,9 +271,9 @@ test('tasks wait any returns the first result while its sibling stays running', 
     }
     parentRound++;
     if (parentRound <= 2) yield* respond(request, 'subagent', { prompt: parentRound === 1 ? 'A' : 'B' });
-    else if (parentRound === 3) yield* respond(request, 'await', { mode: 'any' });
+    else if (parentRound === 3) yield* respond(request, 'wait', { task_ids: [JSON.parse(request.messages.find(m => m.role === 'tool').content).taskId] });
     else if (parentRound === 4) {
-      const result = request.messages.filter(m => m.role === 'tool').at(-1);
+      const result = request.messages.find(m => m.name === 'subagent_result');
       assert.match(result.content, /result A/); assert.doesNotMatch(result.content, /result B/);
       yield* respond(request, 'release_b', {});
     } else yield* respond(request);

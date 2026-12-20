@@ -204,7 +204,7 @@ for (const sessionId of [id, 'ordinary-parent']) for (const kind of ['background
           else yield* response(request, '', [{ id: 'wait', name: 'wait', args: { task_ids: [taskId] } }]);
         } else yield* response(request, 'Done.');
       } } });
-    const wait = registry.resolve('await'), execute = wait.execute;
+    const wait = registry.resolve('wait'), execute = wait.execute;
     wait.execute = context => { waiting.release(); return execute(context); };
     const tasks = registry.resolve('tasks'), manage = tasks.execute;
     tasks.execute = context => { inspections++; return manage(context); };

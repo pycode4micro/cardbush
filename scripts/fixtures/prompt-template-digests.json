@@ -61,7 +61,7 @@
     "slots": [
       "corePolicy"
     ],
-    "sha256": "86aa8c6fb14fb1c3227a739068963833a4030a49d2a136532fc46f8ae36686b9"
+    "sha256": "249c94952d21f3e803e8986122d2d8acb1130ed80b2992ad9b2bbf08590664b3"
   },
   {
     "name": "assistant-report",
@@ -93,12 +93,32 @@
   {
     "name": "source-enabled",
     "slots": [],
-    "sha256": "19877315c725b22af77c5781a5096ca89f6a72f372c034ef172a8dfd7e595d6b"
+    "sha256": "0e1ebe85cc765a0b88c29df2ff11e41b9e7e88897ced6dbf2941fe07b3e66737"
   },
   {
     "name": "source-disabled",
     "slots": [],
-    "sha256": "fc69c97816c3f3d1cda363be2e0c02787dcc672ff244c9b5790c87eb33c48c9e"
+    "sha256": "d257f6f5d69c197a074f4c63b2961fdb636abae51cc44f8bf0c6b78ee37e747d"
+  },
+  {
+    "name": "individuation-preference",
+    "slots": [
+      "habits",
+      "predictions",
+      "finalSignal",
+      "summaryNote"
+    ],
+    "sha256": "36bb8f4ffbffed2c94ee300608ade899d3a63d8b7df30f73a3ec7aae94c6f9f3"
+  },
+  {
+    "name": "individuation-memory-enabled",
+    "slots": [],
+    "sha256": "e2125b87e1a9cb277283769b5df7842007cadbe00beda7d67749bbf14ee186eb"
+  },
+  {
+    "name": "individuation-memory-disabled",
+    "slots": [],
+    "sha256": "9a5f90569b4cedc103ca4f6bdf060a14a80eb0adba6d3ca599cc5c5092682e01"
   },
   {
     "name": "realtime-context-compaction",
@@ -172,7 +192,7 @@
     "slots": [
       "reportConversationPolicy"
     ],
-    "sha256": "1d85e88d70a1af6b7f81f0c9664bd5bc51b0571f9809e0b5669c7445d8463bda"
+    "sha256": "1585308d0d63a70d7742a2d4af282f39315ee5eaed20d489489ce89149be9070"
   },
   {
     "name": "friends-startup",
@@ -182,12 +202,12 @@
   {
     "name": "runtime-environment-observation",
     "slots": [],
-    "sha256": "72ea12ceb01f38d400ed7f4e7cac533ef02eedd6765b4dcbe1220292f8341fbf"
+    "sha256": "02da746c80986cc4ea1d6ee2c859b8e2feab3294e69acd2d53797889a0ae255a"
   },
   {
     "name": "subagent-result-delivery",
     "slots": [],
-    "sha256": "9fceb342a0bace2b72e139236a9a6cbfd5366316893dfa62bedf93df839ebd78"
+    "sha256": "8e00cbcc07b03a4df7106494b74842a2028acde0e62cfce40b0bfcc65f0937f9"
   },
   {
     "name": "agent-core-policy",

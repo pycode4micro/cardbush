@@ -92,7 +92,7 @@ for (const protocol of ['chat', 'responses']) test(`${protocol}: settings and re
   const latest = name => requests[2].messages.filter(message => message.name === name).map(message => JSON.parse(message.content));
   assert.deepEqual(latest('registered_user_profile'), [{ preferredName: 'Lin' }, { preferredName: '' }]);
   assert.deepEqual(latest('confirmed_preferences').map(item => item.proactive), [true, false]);
-  assert.equal(latest('assistant_profile').at(-1).persona, '  Revised persona {{value:sample}}  ');
+  assert.deepEqual(latest('assistant_profile').map(item => item.persona), ['Original personality', '  Revised persona {{value:sample}}  ']);
   assert.match(requests[1].messages.findLast(message => message.name === 'turn_runtime_context').content, /"structuredQuestions":false/);
   assert.doesNotMatch(requests[2].messages.findLast(message => message.name === 'turn_runtime_context').content, /"structuredQuestions":false/);
 });
@@ -545,6 +545,9 @@ test('pressure checkpoints complete tool exchanges, retains source, and restores
   const maintenance = requests.filter(r => r.tools[0]?.name === 'checkpoint_context');
   assert.ok(maintenance.some(r => JSON.stringify(r.messages).includes('old-call') && JSON.stringify(r.messages).includes('receipt-marker')));
   const before = requests.at(-1); validateConversation(before.messages);
+  for (const name of ['assistant_profile', 'confirmed_preferences', 'registered_user_profile']) {
+    assert.equal(before.messages.filter(m => m.name === name).length, 1, name);
+  }
   assert.ok(before.messages.some(m => m.name === 'conversation_memory'));
   assert.ok(!before.messages.some(m => m.role === 'tool'));
   const observations = request => request.messages.filter(m => m.name === 'runtime_environment').map(m => JSON.parse(m.content));

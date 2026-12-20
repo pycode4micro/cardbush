@@ -1,12 +1,12 @@
 import { observationActivity, waitActivity } from './toolActivity.js';
-import { TASK_WAIT_MAX_MS, TASK_BATCH_LIMIT, TASK_PAGE_DEFAULT } from './taskLimits.js';
+import { TASK_BATCH_LIMIT, TASK_PAGE_DEFAULT } from './taskLimits.js';
 import type { RuntimeTaskProgress } from './runtimeTaskProgress.js';
-import { TEAM_WORKFLOW_MAX_NODES, type ModelRequest } from '@cardbush/bush-protocol';
+import { TEAM_WORKFLOW_MAX_NODES } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
 import { briefText, projectCatalogPage } from './catalogPage.js';
 import { taskReceiptDelivery, type ResultLease } from './taskResultDelivery.js';
-import { boundModelTools, presentTool } from './toolPresentation.js';
+import { presentTool } from './toolPresentation.js';
 
 export interface RuntimeTaskRead {
   result: unknown;
@@ -50,30 +50,17 @@ const schema = z.object({
   after: revisions,
   offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(TASK_BATCH_LIMIT).default(TASK_PAGE_DEFAULT),
 }).strict();
-const awaitSchema = z.object({
+const waitSchema = z.object({
   task_ids: taskIds.min(1).describe('Owned task handles returned by dispatch. Use the run ID for Team.'),
 }).strict();
-// Already-bound catalogs and existing integrations can still send the former wait arguments.
-const legacyAwaitSchema = z.object({
-  task_ids: taskIds.optional().describe('Host handles; omit for pending tasks, [] for user/peer messages only.'),
-  mode: z.enum(['any', 'all']).optional(),
-  yield_time_ms: z.number().int().min(0).max(TASK_WAIT_MAX_MS).optional(),
-  after: revisions,
-}).strict();
-type AwaitInput = z.infer<typeof legacyAwaitSchema>;
-type TaskOperation = z.infer<typeof schema> | (AwaitInput & { action: 'await'; compact?: boolean;
-  offset: number; limit: number; node_ids?: never; cursor?: never; scope?: never;
+type TaskOperation = z.infer<typeof schema> | (z.infer<typeof waitSchema> & {
+  action: 'wait'; node_ids?: never; cursor?: never; scope?: never;
 });
-
-function boundLegacyAwait(request?: ModelRequest) {
-  const properties = request && boundModelTools(request).find(tool => tool.name === 'await')?.inputSchema.properties;
-  return !!properties && Object.hasOwn(properties, 'yield_time_ms');
-}
 
 /** A facade over existing executors; never creates a second task lifecycle. */
 export class RuntimeTaskTools {
   private readonly sources: TaskSource[] = [];
-  constructor(private readonly waitForWork: (context: ToolHandlerContext<unknown>, promises: Promise<unknown>[], mode: 'any' | 'all', signal: AbortSignal, duration?: number) => Promise<string>) {}
+  constructor(private readonly waitForWork: (context: ToolHandlerContext<unknown>, promises: Promise<unknown>[], mode: 'all', signal: AbortSignal) => Promise<string>) {}
   addSource(source: TaskSource) { this.sources.push(source); }
   async snapshot(context: ToolHandlerContext<unknown>) {
     context.signal?.throwIfAborted();
@@ -97,22 +84,12 @@ export class RuntimeTaskTools {
   register(registry: ToolRegistry) {
     registry.register({
       directInvocation: true,
-      modelName: 'wait',
-      definition: { name: 'await', description: 'Asynchronously wait for all selected tasks already started. The model pauses until completion, new guidance or a required decision. Call once with all outstanding task_ids instead of polling. Results arrive separately: automatic can wake the conversation, active_turn delivers within the turn, and next_turn delivers when the conversation runs again. Use tasks inspect for manual delivery or requested progress. For synchronous steps call the original tool with its supported wait or timeout.', inputSchema: z.toJSONSchema(awaitSchema, { io: 'input' }) },
-      manifest: { effect_kind: 'observation', operation: 'tasks.await', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
-      nestedCallable: false, executionChannel: 'runtime:await',
+      definition: { name: 'wait', description: 'Asynchronously wait for all selected tasks already started. The model pauses until completion, new guidance or a required decision. Call once with all outstanding task_ids instead of polling. Results arrive separately: automatic can wake the conversation, active_turn delivers within the turn, and next_turn delivers when the conversation runs again. Use tasks inspect for manual delivery or requested progress. For synchronous steps call the original tool with its supported wait or timeout.', inputSchema: z.toJSONSchema(waitSchema, { io: 'input' }) },
+      manifest: { effect_kind: 'observation', operation: 'tasks.wait', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
+      nestedCallable: false, executionChannel: 'runtime:wait',
       activity: waitActivity,
-      projectModelPage: (value, budget) => projectCatalogPage(value, budget, ['tasks'], 'total', page => 'after' in page ? { ...page,
-        after: Object.fromEntries((page.tasks as RuntimeTaskHandle[]).map(task => [task.task_id, task.revision])) } : page),
-      decodeInput: value => legacyAwaitSchema.parse(value),
-      execute: context => {
-        const { input } = context;
-        if (boundLegacyAwait(context.turn?.request) || input.yield_time_ms !== undefined || input.mode !== undefined || input.after !== undefined) {
-          return this.execute({ ...context, input: { ...input, task_ids: input.task_ids?.length ? input.task_ids : undefined,
-            action: 'await', offset: 0, limit: TASK_BATCH_LIMIT } }, input.task_ids?.length === 0);
-        }
-        return this.execute({ ...context, input: { ...awaitSchema.parse(input), action: 'await', mode: 'all', compact: true, offset: 0, limit: TASK_BATCH_LIMIT } });
-      },
+      decodeInput: value => waitSchema.parse(value),
+      execute: context => this.execute({ ...context, input: { ...context.input, action: 'wait' } }),
     });
     registry.register({
       definition: { name: 'tasks', description: 'Read or control owned task executions. Creates no work. list defaults to active or unresolved tasks; scope=all includes history. inspect returns current progress or results. conversation pages one child’s ordered inputs and final replies via nextCursor, excluding private reasoning and tool logs. All but list require task_ids. after skips unchanged results. stop is a stop request; cancel_observation removes only a subscription. Automatic delivery does not require polling.', inputSchema: z.toJSONSchema(schema, { io: 'input' }) },
@@ -129,13 +106,13 @@ export class RuntimeTaskTools {
       decodeInput: value => schema.parse(value), execute: context => this.execute(context),
     });
   }
-  private async execute(context: ToolHandlerContext<TaskOperation>, messagesOnly = false) {
+  private async execute(context: ToolHandlerContext<TaskOperation>) {
     const input = context.input;
     if (input.scope !== undefined && input.action !== 'list') throw new Error('scope applies only to tasks list.');
     if (['inspect', 'conversation', 'stop', 'cancel_observation'].includes(input.action) && !input.task_ids) throw new Error('Explicit task_ids are required for this action.');
     if (input.action === 'conversation' && input.task_ids?.length !== 1) throw new Error('Read one child conversation at a time.');
     if (input.cursor !== undefined && input.action !== 'conversation') throw new Error('A conversation cursor requires action=conversation.');
-    let snapshot = messagesOnly ? { handles: [], unavailable_sources: [] } : await this.snapshot(context);
+    let snapshot = await this.snapshot(context);
     const all = snapshot.handles;
     const select = (items: RuntimeTaskHandle[], ids: string[]) => [...new Set(ids.map(id => {
       const exact = items.find(item => item.task_id === id);
@@ -145,8 +122,37 @@ export class RuntimeTaskTools {
       if (!matches.length) throw new Error(`Task ${id} is not available in this conversation. Use tasks list to find an existing task_id; employee IDs, workflow definition IDs, node IDs and chat session IDs are not task handles.`);
       return matches[0]!;
     }))];
+    if (input.action === 'wait') {
+      let selected = select(all, input.task_ids);
+      const pending = selected.filter(taskPending);
+      let wake: string;
+      if (selected.some(task => taskActive(task) && !taskPending(task))) wake = 'observation_unavailable';
+      else if (!pending.length) wake = 'task_completed';
+      else if (pending.some(task => task.needsParent?.())) wake = 'peer_message';
+      else if (pending.some(task => !task.wait)) wake = 'observation_unavailable';
+      else {
+        const waiting = new AbortController();
+        const signal = context.signal ? AbortSignal.any([context.signal, waiting.signal]) : waiting.signal;
+        try {
+          const promises = pending.map(async task => task.wait!(signal));
+          // Guidance can return before the waiter subscribes. Still observe later rejections.
+          for (const promise of promises) void promise.catch(() => {});
+          wake = await this.waitForWork(context, promises, 'all', signal);
+        } finally { waiting.abort(); }
+      }
+      snapshot = await this.snapshot(context);
+      selected = select(snapshot.handles, selected.map(task => task.task_id));
+      // Only acknowledge state. The completion channel owns the payload.
+      return {
+        wake_reason: wake === 'task_completed' && selected.some(taskActive) ? 'observation_unavailable' : wake,
+        tasks: selected.map(({ task_id, kind, status, queued, revision, resultDelivery }) => ({
+          task_id, kind, status: queued ? 'queued' : status, revision, result_delivery: resultDelivery ?? 'manual',
+        })),
+        ...(snapshot.unavailable_sources.length ? { complete: false, unavailable_sources: snapshot.unavailable_sources } : {}),
+      };
+    }
     const listing = input.action === 'list' && input.scope !== 'all' ? all.filter(taskActive) : all;
-    let selected = input.task_ids ? select(all, input.task_ids) : input.action === 'await' ? all.filter(taskPending).slice(0, TASK_BATCH_LIMIT) : listing.slice(input.offset, input.offset + input.limit);
+    let selected = input.task_ids ? select(all, input.task_ids) : listing.slice(input.offset, input.offset + input.limit);
     if (input.node_ids && (!['inspect', 'conversation'].includes(input.action) || selected.length !== 1 || selected[0]!.kind !== 'team' || !input.task_ids)) throw new Error('node_ids requires inspect or conversation and one explicit Team task_id.');
     if (input.action === 'conversation') {
       const task = selected[0]!;
@@ -166,36 +172,10 @@ export class RuntimeTaskTools {
       context.signal?.throwIfAborted();
       task.cancelObservation!();
     }
-    let wake: string | undefined;
-    if (input.action === 'await') {
-      const pending = selected.filter(taskPending), observedCompletion = selected.some(task => !taskPending(task) && input.after?.[task.task_id] !== task.revision);
-      const waitForMessage = !selected.length && !input.task_ids;
-      if (waitForMessage && snapshot.unavailable_sources.length) wake = 'sources_unavailable';
-      else if (input.compact && selected.some(task => taskActive(task) && !taskPending(task))) wake = 'observation_unavailable';
-      else if (!waitForMessage && (!pending.length || input.mode !== 'all' && observedCompletion)) wake = 'task_completed';
-      else if (input.yield_time_ms === 0) wake = 'snapshot';
-      else if (pending.some(task => task.needsParent?.())) wake = 'peer_message';
-      else if (input.compact && pending.some(task => !task.wait)) wake = 'observation_unavailable';
-      else {
-        const waiting = new AbortController();
-        const signal = context.signal ? AbortSignal.any([context.signal, waiting.signal]) : waiting.signal;
-        const promises = pending.map(task => task.wait ? task.wait(signal) : new Promise<void>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
-        // Guidance can return before the waiter subscribes. Cleanup rejections
-        // must still be observed without changing the original promises.
-        for (const promise of promises) void promise.catch(() => {});
-        try { wake = await this.waitForWork(context, promises, waitForMessage ? 'any' : input.mode ?? 'any', signal, input.yield_time_ms); }
-        finally { waiting.abort(); }
-      }
+    if (input.action !== 'list') {
+      snapshot = await this.snapshot(context);
+      selected = select(snapshot.handles, selected.map(task => task.task_id));
     }
-    if (input.action !== 'list' && !messagesOnly) { snapshot = await this.snapshot(context); selected = select(snapshot.handles, selected.map(task => task.task_id)); }
-    // A wait acknowledges state only. The existing result owner delivers the payload once.
-    if (input.action === 'await' && input.compact) return {
-      wake_reason: wake === 'task_completed' && selected.some(taskActive) ? 'observation_unavailable' : wake,
-      tasks: selected.map(({ task_id, kind, status, queued, revision, resultDelivery }) => ({
-        task_id, kind, status: queued ? 'queued' : status, revision, result_delivery: resultDelivery ?? 'manual',
-      })),
-      ...(snapshot.unavailable_sources.length ? { complete: false, unavailable_sources: snapshot.unavailable_sources } : {}),
-    };
     const reads = await Promise.all(selected.map(async task => {
       const { task_id, kind, summary, readProgress, readResult, stop, cancelObservation } = task;
       const unchanged = !input.node_ids && input.after?.[task_id] === task.revision;
@@ -210,20 +190,10 @@ export class RuntimeTaskTools {
     const deliveries = reads.flatMap((read): Parameters<typeof taskReceiptDelivery>[1] => {
       const { row, reserveResult } = read;
       if (!reserveResult || taskPending(row) || !('result' in row)) return [];
-      // Script completions can also arrive through the automatic result queue.
-      // Claim before projection so two legacy waits cannot both return the payload.
-      if (context.turn && input.action === 'await' && row.kind === 'script') {
-        const lease = reserveResult();
-        if (lease) return [{ lease, value: row, taskId: row.task_id }];
-        const { result: _payload, ...status } = row;
-        read.row = status;
-        return [];
-      }
       return [{ reserveResult, value: row, taskId: row.task_id }];
     });
-    const result = { ...(wake ? { wake_reason: wake } : {}), ...(controls.length ? { controls } : {}),
+    const result = { ...(controls.length ? { controls } : {}),
       ...(snapshot.unavailable_sources.length ? { complete: false, unavailable_sources: snapshot.unavailable_sources, note: 'Unavailable sources do not prove tasks ended or never started. Inspect the original handles before retrying.' } : {}),
-      ...(input.action === 'await' && !input.task_ids && all.filter(taskPending).length > selected.length ? { selection_limited: true, pending_count: snapshot.handles.filter(taskPending).length } : {}),
       ...(input.action === 'list' && !input.task_ids ? { scope: input.scope ?? 'active', total: listing.length, offset: input.offset, next_offset: input.offset + selected.length < listing.length ? input.offset + selected.length : null } : {}),
       tasks: reads.map(read => read.row),
       after: Object.fromEntries(reads.map(({ row }) => [row.task_id, row.revision])),

@@ -3,6 +3,8 @@ import test from 'node:test';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { REPORT_DELIVERY_INSTRUCTIONS } from '@cardbush/bush-protocol';
 import { CacheChainTracker, InMemoryRuntimeHost, SessionStore } from '@cardbush/bush-runtime';
 import { toResponsesCreateParams } from '@cardbush/bush-provider-openai';
 import { responsesInputFingerprint } from '../../bush-provider-openai/dist/responsesInputFingerprint.js';
@@ -11,6 +13,9 @@ import { orderedCheckpointTool } from '../../bush-runtime/test/helpers/orderedCh
 
 const now = '2026-09-18T08:00:00Z';
 const preferences = messages => messages.filter(message => message.name === 'conversation_preferences');
+const stableChannels = ['source_preference', 'individuation_preference', 'delivery_guidance'];
+const factsOf = (messages, name) => messages.filter(message =>
+  message.role === 'user' && message.visibility === 'internal' && message.name === name);
 const event = (request, sequence, kind, payload = {}) => ({ protocol: 'bush.model_event.v1',
   requestId: request.requestId, createdAt: now, sequence, kind, ...payload });
 const request = (id, options = {}) => createProductAgentTurnRequest({
@@ -57,6 +62,92 @@ function fixture(t, substantialHistory = false) {
   };
   return { open, observed, compact: () => { compact = true; } };
 }
+
+function wakeSession(host, observed) {
+  let conversations;
+  host.installExtension(api => {
+    conversations = api.conversations;
+    return { id: 'preference-wake', features: [], commands: {} };
+  }, { enabled: true });
+  return async key => {
+    const before = observed.length;
+    assert.equal(conversations.notify('preferences', { key, content: key, wake: true }), true);
+    const until = Date.now() + 5000;
+    while ((observed.length === before || host.hasActiveSession('preferences')) && Date.now() < until) await sleep(10);
+    assert.equal(host.hasActiveSession('preferences'), false);
+    assert.equal(observed.length, before + 1);
+    const input = observed.at(-1);
+    assert.equal(input.metadata.peerMessageWake, true);
+    assert.equal(factsOf(input.messages, 'agent_peer_context').filter(m => m.content.includes(key)).length, 1);
+    return input;
+  };
+}
+
+test('bound report policy stays in the same prefix through guidance-free turns and idle wakes', async t => {
+  const { open, observed } = fixture(t);
+  const { host, store } = open();
+  const wake = wakeSession(host, observed);
+  const first = request('old');
+  first.prefixMessages[0].content = 'Previously bound product policy.';
+  await host.runSessionTurn(first);
+  const original = structuredClone(store.snapshot('preferences').turns[0]);
+  const bare = request('bare');
+  bare.inputMessages = bare.inputMessages.filter(i => i.message.name !== 'delivery_guidance');
+  await host.runSessionTurn(bare);
+  await wake('first-result');
+  await host.runSessionTurn(request('continued'));
+  await wake('second-result');
+  await host.runSessionTurn(request('final'));
+  assert.equal(observed.length, 6);
+  const tracker = new CacheChainTracker();
+  let previous;
+  for (const input of observed) {
+    assert.deepEqual(input.messages[0], first.prefixMessages[0]);
+    assert.equal(input.messages[1].content, REPORT_DELIVERY_INSTRUCTIONS);
+    assert.equal(input.messages.filter(m => m.content === REPORT_DELIVERY_INSTRUCTIONS).length, 1);
+    assert.equal(tracker.observe(input).frozenPrefixBreak, false);
+    const wire = toResponsesCreateParams(input, { disableProviderState: true });
+    if (previous) {
+      assert.deepEqual(wire.input.slice(0, previous.input.length), previous.input);
+      assert.deepEqual(wire.tools, previous.tools);
+    }
+    previous = wire;
+  }
+  assert.deepEqual(store.snapshot('preferences').turns[0], original);
+});
+
+test('idle wake rehydrates settings whose sole carrier disappeared, then sends only new observations', async t => {
+  const { open, observed } = fixture(t);
+  const { host, store } = open();
+  const wake = wakeSession(host, observed);
+  const options = { sourceEnabled: false, individuation: { habits: true, predictions: false } };
+  await host.runSessionTurn(request('removed', options));
+  const latest = request('surviving', options);
+  await host.runSessionTurn(latest);
+  const prior = store.snapshot('preferences').turns;
+  const settings = [...stableChannels, 'conversation_preferences'];
+  assert.ok(!prior[1].messages.some(m => settings.includes(m.message.name)));
+  await host.sendCommand({ kind: 'runtime.supersede_session_messages', payload: { sessionId: 'preferences',
+    messageIds: prior[0].messages.map(m => m.messageId), reason: 'user_edit_regenerate' } });
+  const a = await wake('ready-a');
+  const b = await wake('ready-b');
+  await host.runSessionTurn(request('next', options));
+  assert.equal(observed.length, 5);
+  for (const input of [a, b, observed.at(-1)]) {
+    for (const name of settings) {
+      const expected = latest.inputMessages.find(i => i.message.name === name).message;
+      assert.deepEqual(factsOf(input.messages, name), [expected]);
+    }
+    assert.ok(!input.messages.some(m => m.content === 'Continue removed.'));
+    assert.equal(input.messages.filter(m => m.content === 'Continue surviving.').length, 1);
+  }
+  const turns = store.snapshot('preferences').turns;
+  assert.deepEqual(turns.slice(0, 2), prior);
+  assert.equal(turns[2].messages.filter(m => settings.includes(m.message.name)).length, 4);
+  assert.ok(!turns[3].messages.some(m => settings.includes(m.message.name)));
+  const ids = turns.flatMap(turn => turn.messages.map(m => m.messageId));
+  assert.equal(new Set(ids).size, ids.length);
+});
 
 test('only first, changed and restored preferences append; attachments and user requests remain per-turn', async t => {
   const root = await mkdtemp(join(tmpdir(), 'cardbush-attachment-preferences-'));
@@ -148,6 +239,10 @@ for (const format of ['ordered', 'incremental']) for (const changed of [false, t
     assert.equal(result.payload.status, 'completed', JSON.stringify(result));
     const visible = preferences(observed.at(-1).messages);
     assert.equal(visible.length, 1);
+    for (const name of stableChannels) {
+      assert.deepEqual(factsOf(observed.at(-1).messages, name), factsOf(observed[0].messages, name), name);
+      assert.equal(factsOf(observed[0].messages, name).length, 1);
+    }
     assert.equal(visible[0].role, 'user');
     assert.equal(visible[0].visibility, 'internal');
     assert.match(visible[0].content, new RegExp(`Mode: ${settings.conversationStyle.mode}`));
@@ -161,6 +256,8 @@ for (const format of ['ordered', 'incremental']) for (const changed of [false, t
   assert.deepEqual(observed.at(-1).messages.slice(0, beforeRestart.length), beforeRestart);
   assert.equal(preferences(observed.at(-1).messages).length, 1);
   assert.equal(preferences(store.snapshot('preferences').turns.at(-1).messages.map(item => item.message)).length, 0);
+  for (const name of stableChannels) assert.equal(factsOf(observed.at(-1).messages, name).length, 1);
+  assert.equal(observed.length, 6, 'four normal requests and exactly two maintenance requests');
 });
 
 
@@ -179,6 +276,8 @@ test('Source toggles append user facts without changing frozen prefixes, tools o
     assert.deepEqual(store.snapshot('preferences').turns.slice(0, before.length), before);
     const model = observed.at(-1);
     const latest = model.messages.filter(message => message.name === 'source_preference').at(-1);
+    assert.equal(factsOf(model.messages, 'source_preference').length, [1, 2, 2, 3][index]);
+    assert.match(latest.content, /until changed/);
     assert.equal(latest.role, 'user'); assert.equal(latest.visibility, 'internal');
     assert.match(latest.content, enabled === false ? /Source is disabled/ : /Source is enabled/);
     if (enabled === false) {
@@ -194,6 +293,79 @@ test('Source toggles append user facts without changing frozen prefixes, tools o
     if (previous) { assert.deepEqual(wire.input.slice(0, previous.input.length), previous.input); assert.deepEqual(wire.tools, previous.tools); }
     previous = wire;
   }
+});
+
+test('preference deltas survive toggles and restart without suppressing fresh inputs or matching lookalikes', async t => {
+  const { open, observed } = fixture(t);
+  let { host, store } = open();
+  const tracker = new CacheChainTracker();
+  const states = [false, false, true, true, false, false];
+  for (const [i, habits] of states.entries()) {
+    if (i === 3) {
+      await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+      ({ host, store } = open());
+    }
+    const input = request('delta_' + i, { individuation: { habits, predictions: false } });
+    const source = input.inputMessages.find(entry => entry.message.name === 'source_preference').message;
+    const delivery = input.inputMessages.find(entry => entry.message.name === 'delivery_guidance').message;
+    input.inputMessages.push(
+      { messageId: 'human_' + i, message: { role: 'user', name: source.name, content: source.content } },
+      { messageId: 'same_' + i, message: { role: 'user', content: delivery.content } },
+      { messageId: 'other_' + i, message: { ...source, name: 'custom_task_guidance' } },
+    );
+    const result = await host.runSessionTurn(input);
+    assert.equal(result.payload.status, 'completed', JSON.stringify(result.payload));
+    const model = observed.at(-1);
+    assert.equal(tracker.observe(model).frozenPrefixBreak, false);
+    assert.equal(factsOf(model.messages, 'source_preference').length, 1);
+    assert.equal(factsOf(model.messages, 'delivery_guidance').length, 1);
+    const gates = factsOf(model.messages, 'individuation_preference');
+    assert.equal(gates.length, [1, 1, 2, 2, 3, 3][i]);
+    assert.ok(gates.at(-1).content.includes('habits ' + (habits ? 'enabled' : 'disabled')));
+    const committed = store.snapshot('preferences').turns.at(-1).messages;
+    for (const expected of input.inputMessages.slice(-4)) {
+      assert.deepEqual(committed.find(row => row.messageId === expected.messageId)?.message, expected.message);
+    }
+    assert.equal(factsOf(model.messages, 'turn_runtime_context').length, i + 1);
+  }
+  assert.equal(observed.length, states.length);
+});
+
+test('ten checkpoints keep one current copy, including after a mid-sequence restart and a switch back', async t => {
+  const { open, observed, compact } = fixture(t, true);
+  let { host } = open();
+  for (let i = 0; i <= 10; i++) {
+    if (i === 5) {
+      await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+      ({ host } = open());
+    }
+    const enabled = i < 3 || i >= 7;
+    const input = request('repeat_' + i, { tools: [], sourceEnabled: enabled,
+      individuation: { habits: !enabled, predictions: enabled } });
+    if (i) compact();
+    const result = await host.runSessionTurn(input);
+    assert.equal(result.payload.status, 'completed', JSON.stringify(result.payload));
+    for (const name of stableChannels) {
+      const expected = input.inputMessages.find(item => item.message.name === name).message;
+      assert.deepEqual(factsOf(observed.at(-1).messages, name), [expected]);
+    }
+    assert.equal(observed.length, 1 + 2 * i, 'no extra generation or checkpoint retry');
+  }
+});
+
+test('editing away the only preference source restores it from the new input without changing old facts', async t => {
+  const { open, observed } = fixture(t);
+  const { host, store } = open();
+  await host.runSessionTurn(request('before_edit'));
+  const before = store.snapshot('preferences');
+  const input = request('after_edit');
+  input.supersession = { expectedRevision: before.revision, reason: 'user_edit_regenerate',
+    messageIds: before.turns[0].messages.map(m => m.messageId) };
+  const result = await host.runSessionTurn(input);
+  assert.equal(result.payload.status, 'completed', JSON.stringify(result.payload));
+  assert.equal(observed.length, 2);
+  for (const name of stableChannels) assert.equal(factsOf(observed[1].messages, name).length, 1);
+  assert.deepEqual(store.snapshot('preferences').turns[0].messages, before.turns[0].messages);
 });
 
 for (const format of ['ordered', 'incremental']) test(`Source off survives ${format} compaction and restart`, async t => {

@@ -96,13 +96,13 @@ module.exports = async ({run, until, pause, window, root}) => {
     loopReply={...loopReply,toolExecutions:loopExecutions.map(item=>item.id==='image'?{...item,artifacts:loopImages}:item).concat([
       {...loopExecutions[1],id:'repeated-image',sequence:5,artifacts:[loopImages[0]]},
       {...loopExecutions[2],id:'team',name:'team_delegate',sequence:6,metadata:{nativeResult:{members:[{taskId:'child-1'},{taskId:'child-2'}]}}},
-      {...loopExecutions[2],id:'wait',name:'await_subagents',summary:'等待子 Agent',sequence:7,metadata:{nativeResult:{taskIds:['child-1','child-2','wait-only-child'],status:'completed'}}},
+      {...loopExecutions[2],id:'wait',name:'wait',summary:'等待子 Agent',sequence:7,metadata:{nativeResult:{tasks:['child-1','child-2','wait-only-child'].map(task_id=>({task_id,kind:'subagent',status:'completed'})),wake_reason:'task_completed'}}},
     ])};
     showArchivedLoop(); dispatchEvent(new Event('focus')); void 0;
   `);
   await until("document.querySelectorAll('.loop-subagent-preview').length===2 && document.querySelectorAll('.tool-image-thumbnail img').length===4", 'only dispatched children and images appear in preview groups');
-  assert.equal(await run("document.querySelectorAll('.loop-subagent-preview[data-execution-id=wait]').length"), 0, 'await never creates child cards, even when its result contains task IDs');
-  assert.ok((await run("document.querySelector('.tool-execution-block').textContent")).includes(uiText('zh')('toolExecutionState.wait_task_results')), 'await remains in the ordinary activity list with its language-pack action');
+  assert.equal(await run("document.querySelectorAll('.loop-subagent-preview[data-execution-id=wait]').length"), 0, 'wait never creates child cards, even when its result contains task IDs');
+  assert.ok((await run("document.querySelector('.tool-execution-block').textContent")).includes(uiText('zh')('toolExecutionState.confirm_background_task_status')), 'wait remains in the ordinary activity list with its language-pack action');
   await until("[...document.querySelectorAll('.tool-image-thumbnail img')].every(img=>img.complete&&img.naturalWidth===240)", 'all thumbnails decode');
   assert.match(await run("document.querySelector('.loop-image-previews .loop-preview-summary').textContent"), /已查看 4 张图像/);
   assert.equal(await run("document.querySelectorAll('.loop-subagent-previews').length"), 1, 'configured and temporary dispatches share a preview group');

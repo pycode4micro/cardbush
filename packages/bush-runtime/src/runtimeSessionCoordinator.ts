@@ -27,7 +27,7 @@ import {
   type AssembleContextInput,
 } from "./contextAssembler.js";
 import { SessionStore, projectSessionSupersession, validateConversation } from "./sessionStore.js";
-import { isConversationPreference, latestConversationPreference } from "./conversationPreferences.js";
+import { preferenceDelta } from "./conversationPreferences.js";
 import { findPreparedToolHandoff } from './preparedToolHandoff.js';
 import { findRecordedToolHandoff, isRecordedToolHandoff, recordedToolHandoffMessages } from './recordedToolHandoff.js';
 import { estimateRuntimeTurnTokens } from './inputTokenBasis.js';
@@ -279,13 +279,11 @@ export class RuntimeSessionCoordinator {
       current: request.inputMessages.map((item) => item.message),
     });
     const history = context.messages.slice(0, context.messages.length - request.inputMessages.length);
-    let preference = latestConversationPreference(history);
-    const inputMessages = request.inputMessages.filter(({ message }) => {
-      if (!isConversationPreference(message)) return true;
-      const changed = preference?.content !== message.content;
-      preference = message;
-      return changed;
-    });
+    const changed = preferenceDelta(history, 'session');
+    const delta = request.inputMessages.filter(({ message, metadata }) =>
+      changed(message) || metadata?.attachments || metadata?.promptContext);
+    // Even a settings-only Turn must have a valid, non-empty recovery boundary.
+    const inputMessages = delta.length ? delta : request.inputMessages;
     const modelRequest = modelRequestSchema.parse({
       ...request,
       protocol: BUSH_MODEL_REQUEST_PROTOCOL,

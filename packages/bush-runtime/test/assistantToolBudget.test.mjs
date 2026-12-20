@@ -6,7 +6,7 @@ import { schemaActivity, catalogActivity, waitActivity, definitionActivity } fro
 
 const activity = ([name, result]) => {
   if (name === 'get_tool_schema') return schemaActivity({}, result);
-  if (name === 'await') return waitActivity({}, result);
+  if (name === 'wait') return waitActivity({}, result);
   if (name === 'team' && result.team_id) return definitionActivity(result, 'team_id');
   if (name === 'subagent') return result.agent_id ? definitionActivity(result, 'agent_id') : undefined;
   return catalogActivity({}, result);
@@ -17,7 +17,7 @@ const teams = ['team', { teams: [{ id: 'ops', revision: 1 }] }];
 const save = ['team', { team_id: 'ops', revision: 1 }];
 const dispatch = ['subagent', { taskId: 'launched', status: 'running' }];
 const sources = ['assistant_event', { services: [{ id: 'table' }] }];
-const done = (...ids) => ['await', { wake_reason: 'task_completed',
+const done = (...ids) => ['wait', { wake_reason: 'task_completed',
   tasks: ids.map(task_id => ({ task_id, status: 'completed' })) }];
 function settle(budget, batch, outcome = { kind: 'returned' }, failed = false) {
   budget.settled(new Map(batch.map(([name], i) => [i, name])),
@@ -34,8 +34,8 @@ test('completed handoffs count once per batch, never for the same task or a time
   settle(budget, [dispatch]);
   settle(budget, [done('A', 'B'), done('C')]);
   settle(budget, [done('C', 'B')]);
-  settle(budget, [['await', { ...done('D')[1], wake_reason: 'yield_timeout' }]]);
-  settle(budget, [['await', { wake_reason: 'task_completed', tasks: [{ task_id: 'E', status: 'failed' }] }]]);
+  settle(budget, [['wait', { ...done('D')[1], wake_reason: 'yield_timeout' }]]);
+  settle(budget, [['wait', { wake_reason: 'task_completed', tasks: [{ task_id: 'E', status: 'failed' }] }]]);
   limit(budget, 12);
   settle(budget, [done('D')]);
   limit(budget, 13);

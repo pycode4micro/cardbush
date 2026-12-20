@@ -18,7 +18,7 @@ const waitFor = async predicate => { const deadline = Date.now() + 2500; while (
   if (Date.now() > deadline) throw Error('Timed out waiting for continuation'); await new Promise(resolve => setTimeout(resolve, 5));
 } };
 
-for (const legacy of [false, true]) test(`new guidance wakes ${legacy ? 'legacy' : 'current'} await without stopping the child`, { timeout: 8000 }, async t => {
+test(`new guidance wakes wait without stopping the child`, { timeout: 8000 }, async t => {
   const tasks = new SubagentTaskStore(), registry = new ToolRegistry(), finish = Promise.withResolvers();
   let rounds = 0;
   const host = new InMemoryRuntimeHost({ subagentTaskStore: tasks, toolRegistry: registry, provider: { async *stream(input, options) {
@@ -33,8 +33,8 @@ for (const legacy of [false, true]) test(`new guidance wakes ${legacy ? 'legacy'
       yield event(input.requestId, 1, 'response_completed', { finishReason: 'tool_calls' });
     } else if (rounds === 2) {
       const receipt = JSON.parse(input.messages.find(message => message.toolCallId === 'wait-dispatch').content);
-      yield event(input.requestId, 0, 'tool_call_delta', { index: 0, toolCallId: 'open-await', nameDelta: 'await',
-        argumentsDelta: JSON.stringify({ task_ids: [receipt.taskId], ...(legacy && { yield_time_ms: 3000 }) }) });
+      yield event(input.requestId, 0, 'tool_call_delta', { index: 0, toolCallId: 'open-await', nameDelta: 'wait',
+        argumentsDelta: JSON.stringify({ task_ids: [receipt.taskId] }) });
       yield event(input.requestId, 1, 'response_completed', { finishReason: 'tool_calls' });
     } else {
       assert.ok(input.messages.some(message => message.content === 'Correction during-wait'));
@@ -49,7 +49,7 @@ for (const legacy of [false, true]) test(`new guidance wakes ${legacy ? 'legacy'
       yield event(input.requestId, 1, 'response_completed', { finishReason: 'stop' });
     }
   } } });
-  const observing = Promise.withResolvers(), observation = registry.resolve('await'), execute = observation.execute;
+  const observing = Promise.withResolvers(), observation = registry.resolve('wait'), execute = observation.execute;
   observation.execute = context => { observing.resolve(); return execute(context); };
   const running = host.runSessionTurn({ ...request(), tools: registry.definitions() }, { signal: AbortSignal.timeout(5500) });
   t.after(async () => { finish.resolve(); await running.catch(() => {}); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); });

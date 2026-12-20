@@ -261,7 +261,7 @@ async function scenario(name, advanced, ordinaryChat = false) {
     for (const call of calls) assert.equal(receipts.filter(message => message.toolCallId === call.id).length, 1, 'one receipt per model tool call');
     const completionMessages = history.filter(message => message.name === notificationName);
     const foregroundCompletions = receipts.filter(message => message.content.includes(marker) &&
-      ['tasks', 'await'].includes(calls.find(call => call.id === message.toolCallId)?.name));
+      ['tasks', 'wait'].includes(calls.find(call => call.id === message.toolCallId)?.name));
     result.resultDeliveries = { notification: completionMessages.length, foreground: foregroundCompletions.length };
     assert.equal(completionMessages.length + foregroundCompletions.length, 1, 'the complete child result is consumed exactly once');
     for (const group of ['foreground', 'completion', 'followup']) {

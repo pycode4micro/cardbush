@@ -166,6 +166,39 @@ for (const stop of ['settled task', 'runtime shutdown']) test(`a late remote obs
   }
 });
 
+test('remote wait ignores only confirmed responses, including when observations arrive late', async () => {
+  const tasks = new SubagentTaskStore(), remote = { connectionId: 'worker', agentId: 'agent' };
+  const a = start(tasks, 'a', { remote }), b = start(tasks, 'b', { remote });
+  const delayed = Promise.withResolvers();
+  const observation = task => ({
+    contextId: task.childSessionId, taskId: task.taskId, cursor: 3, state: 'input_required',
+    progress: { phase: 'waiting', text: '', completedActions: 0, failedActions: 0 },
+    interactions: ['one', 'two'].map(interactionId => ({ contextId: task.childSessionId, taskId: task.taskId,
+      kind: 'question', interactionId, text: 'Which version?', suggestions: [], blocking: true, createdAt: '2026-11-29T00:00:00.000Z' })),
+  });
+  const adapter = { capabilities: { operations: ['observe', 'respond'] }, async control(task, request) {
+    if (request.operation === 'observe') return request.waitMs ? delayed.promise : observation(task);
+    if (request.messageId === 'failed') throw new Error('response rejected');
+    return { selectionId: request.messageId === 'wrong' ? 'two' : 'one', kind: 'text', text: 'Version 3',
+      sessionId: 'worker-session', turnId: 'worker-turn' };
+  } };
+  const channel = new SubagentInteractions(tasks, () => adapter, () => assert.fail());
+  const inspect = (task, waitMs = 0) => channel.control(context(), control(task, 'observe', { waitMs }));
+  const respond = messageId => channel.control(context(), control(a, 'respond', { messageId,
+    response: { kind: 'answer', interactionId: 'one', text: 'Version 3' } }));
+  const ids = value => value.interactions.map(item => item.interactionId);
+  await inspect(a);
+  const stale = inspect(a, 100);
+  await assert.rejects(respond('failed'), /rejected/);
+  await respond('wrong');
+  assert.deepEqual(ids(tasks.get('parent', 'a').observation), ['one', 'two']);
+  await respond('confirmed');
+  assert.deepEqual(ids(tasks.get('parent', 'a').observation), ['two']);
+  delayed.resolve(observation(a));
+  assert.deepEqual(ids(await stale), ['two']);
+  assert.deepEqual(ids(await inspect(b)), ['one', 'two']);
+});
+
 test('shared admission rejects foreign owners, child callers, unsupported operations and duplicate mutations', async () => {
   const tasks = new SubagentTaskStore(), task = start(tasks); let calls = 0, queues = 0;
   const adapter = { capabilities: { operations: ['insert', 'queue', 'cancel'] }, control: async () => { calls++; return { accepted: true }; } };
@@ -298,14 +331,16 @@ for (const [routing, requiresHuman, responder, decision] of [
       yield* respond(request, childRound === 1 ? 'protected_action' : undefined, {}); return;
     }
     if (++parentRound === 1) { yield* respond(request, 'subagent', { prompt: 'Read the item' }); return; }
-    if (parentRound === 2) { yield* respond(request, 'await', { mode: 'all' }); return; }
-    const task = tasks.list('parent')[0], permission = task.observation?.interactions.find(item => item.kind === 'permission');
+    if (parentRound === 2) { yield* respond(request, 'wait', { task_ids: [tasks.list('parent')[0].taskId] }); return; }
+    const task = tasks.list('parent')[0];
+    const notice = request.messages.findLast(m => m.name === 'child_interaction' || (m.name === 'plugin_hook_feedback' && m.content.includes('Your child task')));
+    const permission = delegated ? JSON.parse(notice.content.split('\n').at(-1)) : task.observation?.interactions.find(item => item.kind === 'permission');
     if (parentRound === 3) {
       assert.equal(permission.authority, delegated ? 'parent_delegate' : 'human_required');
       if (responder === 'user') {
         await host.sendCommand({ kind: 'runtime.answer_permission', payload: { protocol: 'bush.runtime_permission_answer.v1',
           permissionId: permission.interactionId, answerId: 'human-answer', decision } });
-        yield* respond(request, 'await', { mode: 'all' }); return;
+        yield* respond(request, 'wait', { task_ids: [tasks.list('parent')[0].taskId] }); return;
       }
       yield* respond(request, 'subagent', { task_id: task.taskId, response: { kind: 'permission', interactionId: permission.interactionId, actionDigest: permission.actionDigest, decision: delegated ? decision : 'allow_once' } }); return;
     }
@@ -313,7 +348,7 @@ for (const [routing, requiresHuman, responder, decision] of [
       assert.equal(effects, 0); assert.match(request.messages.filter(m => m.role === 'tool').at(-1).content, /human_authority_required/); deniedHuman = true;
       yield* respond(request, 'subagent', { task_id: task.taskId, response: { kind: 'permission', interactionId: permission.interactionId, actionDigest: permission.actionDigest, decision: 'deny' } }); return;
     }
-    if (task.status === 'running') yield* respond(request, 'await', { mode: 'all' }); else yield* respond(request);
+    if (task.status === 'running') yield* respond(request, 'wait', { task_ids: [tasks.list('parent')[0].taskId] }); else yield* respond(request);
   } };
   const host = new InMemoryRuntimeHost({ provider, toolRegistry: registry, subagentTaskStore: tasks,
     subagentPermissionPolicy: { permissionRouting: routing === 'parent' ? 'user' : 'parent', childPermissionMode: 'ask_for_approval' } });

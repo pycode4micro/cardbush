@@ -53,7 +53,7 @@ test('retired handlers are absent from the actual registry and cannot be recalle
     assert.equal((await f.run('get_tool_schema', { name })).kind, 'failed');
     assert.equal((await f.run(name)).kind, 'failed');
   }
-  for (const name of ['await', 'tasks', 'run_tools', 'request_user_input_async', 'update_task_plan', 'terminal_list', 'read_file', 'mcp_app_status']) assert.ok(nativeRegistry.resolve(name), name);
+  for (const name of ['wait', 'tasks', 'exec', 'request_user_input_async', 'update_task_plan', 'terminal_list', 'read_file', 'mcp_app_status']) assert.ok(nativeRegistry.resolve(name), name);
 });
 
 test('schema loading preserves the frozen presentation and execution admission', async () => {
@@ -90,7 +90,7 @@ test('diagnostics stay callable on demand and direct when recall is unavailable'
 });
 
 test('common event and task actions remain directly declared across recall and model rounds', async () => {
-  const names = ['assistant_event', 'tasks', 'await'];
+  const names = ['assistant_event', 'tasks', 'wait'];
   const f = fixture(names, PERSONAL_ASSISTANT_SESSION);
   const initial = f.definitions();
   const event = initial.find(tool => tool.name === 'assistant_event').inputSchema;
@@ -260,8 +260,8 @@ test('operation receipts cannot authorize another action and historical full rec
   assert.equal((await f.run('call_tool', save)).kind, 'returned');
 });
 
-test('child dispatch and await agree on async delivery across recall without rewriting a frozen provider contract', async () => {
-  const f = fixture(['subagent', 'await', 'tasks']);
+test('child dispatch and wait agree on async delivery across recall without rewriting a frozen provider contract', async () => {
+  const f = fixture(['subagent', 'wait', 'tasks']);
   const tools = structuredClone(f.definitions());
   const status = tools.find(tool => tool.name === 'wait');
   assert.match(status.description, /Asynchronously wait for all selected tasks/);
@@ -272,7 +272,7 @@ test('child dispatch and await agree on async delivery across recall without rew
   for (const dispatch of [compact, full]) {
     assert.match(dispatch.description, /result_delivery/);
     assert.match(dispatch.description, /without polling/);
-    assert.doesNotMatch(dispatch.description, /\bawait\b/i, 'the await tool owns its wait semantics');
+    assert.doesNotMatch(dispatch.description, /\bawait\b/i, 'the wait tool owns its wait semantics');
   }
   assert.deepEqual(f.definitions(), tools);
   const legacy = structuredClone(tools);
@@ -280,7 +280,7 @@ test('child dispatch and await agree on async delivery across recall without rew
   legacy.find(tool => tool.name === 'wait').name = 'await';
   legacy.find(tool => tool.name === 'await').inputSchema.properties.yield_time_ms = { type: 'integer' };
   f.request.metadata.mcpModelToolSnapshot.tools = structuredClone(legacy);
-  assert.deepEqual(f.definitions(), legacy, 'existing contracts retain their exact tool descriptions and order');
+  assert.deepEqual(f.definitions(), legacy.filter(tool => tool.name !== 'await'), 'retired tools are omitted while other entries keep their descriptions and order');
   f.request.turnId = 'new-unbound-turn';
   assert.deepEqual(f.definitions(), tools, 'a different turn cannot reuse the stale in-memory snapshot');
 });
@@ -361,9 +361,9 @@ test('real model rounds follow plugin capability changes and persist actual tool
   }
 });
 
-test('public names match direct and recalled tools without widening the active scope or changing old catalogs', async () => {
-  const names = { run_tools: 'exec', await: 'wait', terminal_exec: 'exec_command', terminal_write: 'write_stdin' };
-  const f = fixture(Object.keys(names));
+test('public names match direct and recalled tools without widening the active scope or retaining retired tool aliases', async () => {
+  const names = { terminal_exec: 'exec_command', terminal_write: 'write_stdin' };
+  const f = fixture(['exec', 'wait', ...Object.keys(names)]);
   const tools = structuredClone(f.definitions());
   for (const [host, name] of Object.entries(names)) {
     assert.ok(tools.some(tool => tool.name === name), name);
@@ -377,30 +377,38 @@ test('public names match direct and recalled tools without widening the active s
   const bad = await f.run('call_tool', { name: 'wait', arguments: { task_ids: ['some-id'] } });
   assert.equal(bad.error.code, 'tool_requires_direct_call');
   assert.equal(bad.error.details.corrected_call.name, 'wait');
-  const legacy = structuredClone(tools).map(t => ({ ...t, name: f.registry.hostToolName(t.name) }));
-  f.request.metadata.mcpModelToolSnapshot.tools = structuredClone(legacy);
-  assert.deepEqual(f.definitions(), legacy);
-  assert.equal((await f.load('await')).matches[0].name, 'await');
-  assert.deepEqual(f.definitions(), legacy);
+  for (const name of ['run_tools', 'await']) {
+    assert.equal(f.registry.resolve(name), undefined);
+    assert.equal((await f.run('get_tool_schema', { name })).error.code, 'tool_not_found');
+  }
+  for (const name of ['exec', 'wait']) {
+    assert.equal((await f.load(name)).matches[0].name, name);
+    assert.deepEqual(f.definitions(), tools);
+  }
   const scoped = { ...f.request, tools: tools.filter(t => t.name === 'wait') };
   const toolNameScope = createToolNameScope(scoped, n => !!f.registry.resolve(n), f.registry);
   const turn = { request: scoped, toolNameScope };
   assert.equal(resolveToolReferenceName('exec_command', turn), 'exec_command');
-  assert.equal(resolveToolReferenceName('wait', turn), 'await');
-  assert.equal(resolveToolReferenceName('_wait', turn), 'await');
+  assert.equal(resolveToolReferenceName('wait', turn), 'wait');
+  assert.equal(resolveToolReferenceName('_wait', turn), 'wait');
   assert.equal(resolveToolReferenceName('wait', { ...turn, request: { ...scoped, turnId: 'other' } }), 'wait');
   f.request.tools = f.request.tools.filter(t => t.name !== 'terminal_exec');
   assert.equal((await f.run('get_tool_schema', { name: 'terminal_exec' })).error.code, 'tool_not_exposed');
 });
 
 test('plugin names and parameters cannot take over the public alias table', () => {
-  const f = fixture(['run_tools', 'await']);
+  const f = fixture(['exec', 'wait']);
   const plugin = name => ({ definition: { name, description: 'Fixture', inputSchema: { type: 'object' } },
     modelName: 'exec', manifest, decodeInput: v => v, execute: c => c.input });
   f.registry.replaceOwned('plugin:fixture', [plugin('external')]);
   assert.equal(f.registry.modelToolName('external'), 'external');
   assert.throws(() => f.registry.replaceOwned('plugin:fixture', [plugin('wait')]), /another registration/);
+  for (const name of ['run_tools', 'await']) {
+    assert.throws(() => f.registry.replaceOwned('plugin:fixture', [plugin(name)]), /Retired execution/);
+    assert.throws(() => f.registry.register({ ...plugin('replacement'), modelName: name }), /Retired execution/);
+    assert.equal(f.registry.resolve(name), undefined);
+  }
   assert.ok(f.registry.resolve('external'));
-  assert.equal(f.registry.hostToolName('wait'), 'await');
+  assert.equal(f.registry.hostToolName('wait'), 'wait');
   assert.throws(() => f.registry.register(plugin('exec')), /already registered/);
 });

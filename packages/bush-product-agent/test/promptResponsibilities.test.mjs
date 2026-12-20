@@ -21,7 +21,7 @@ registerCoordinationTools(registry, new CoordinationStore());
 registerContextCompactionTool(registry, unused);
 registerAsyncInteraction(registry, { request: unused }, { start: unused });
 new RuntimeTaskTools(unused).register(registry);
-registerSubagentTool(registry, new SubagentTaskStore(), unused, { awaitAsyncResults: unused });
+registerSubagentTool(registry, new SubagentTaskStore(), unused);
 registerSkillTools(registry, []);
 registerPluginCommandTools(registry, async () => [], { skill: true });
 registerWorkspaceTools(registry);
@@ -47,8 +47,8 @@ test('system policy keeps cross-tool obligations without a second tool manual', 
   assert.equal(ROOT_AGENT_SYSTEM_PROMPT.split(REPORT_DELIVERY_INSTRUCTIONS).length, 2);
   assert.equal(ROOT_AGENT_SYSTEM_PROMPT.split(FINAL_RESPONSE_SIGNAL_INSTRUCTIONS).length, 2);
   assert.match(tool('tasks').description, /inspect returns current progress or results.*conversation pages one child/);
-  assert.match(tool('await').description, /Asynchronously wait for all selected tasks/);
-  assert.match(tool('await').description, /automatic can wake.*active_turn.*next_turn/);
+  assert.match(tool('wait').description, /Asynchronously wait for all selected tasks/);
+  assert.match(tool('wait').description, /automatic can wake.*active_turn.*next_turn/);
   const invocationDetails = /mcp_search|read_archived_tool_result|edit_file|terminal_poll|completion_notification|context_pressure|solution_selection|await_subagents|resume_task_id|display_title|run_skill|update_goal|system_prompt/g;
   assert.doesNotMatch(ROOT_AGENT_SYSTEM_PROMPT, invocationDetails, 'invocation manuals belong to their tools');
 });
@@ -90,8 +90,8 @@ test('execution-specific guidance is discoverable on the tool or its parameter',
   assert.match(mode.description, /use task_id to continue an existing thread/i);
   assert.match(subagent.inputSchema.properties.prompt.description, /original user's communication language/);
   assert.match(tool('tasks').description, /Automatic delivery does not require polling/);
-  // The current model waits on task IDs and receives a compact receipt. Runtime's bound legacy sessions have separate wake/cancel tests.
-  const receipt = tool('await');
+  assert.equal(registry.resolve('await'), undefined);
+  const receipt = tool('wait');
   assert.deepEqual(Object.keys(receipt.inputSchema.properties), ['task_ids']);
   assert.deepEqual(receipt.inputSchema.required, ['task_ids']);
   assert.equal(receipt.inputSchema.additionalProperties, false);

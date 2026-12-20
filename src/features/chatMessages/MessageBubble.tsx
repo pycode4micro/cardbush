@@ -77,6 +77,7 @@ import {
   normalizeMarkdownContentForDisplay,
   remarkAutolinkBoundaries,
   remarkSectionLists,
+  remarkUserMessageSeparators,
 } from './markdownFormat';
 import { ImagePreviewDialog, type ImagePreviewSource as ImagePreview } from './ImagePreviewDialog';
 import { MessageImageGallery, type MessageGalleryImage } from './MessageImageGallery';
@@ -534,6 +535,7 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
     const host = useContext(ConversationHostContext);
     const richFileReferences = useContext(RichFileReferencesContext);
     const presentedMedia = useContext(PresentedMediaContext);
+    const userBubble = useContext(UserTextBubbleContext);
     const sourceReferences = useSourceMemoReferences(content);
     const live = useContext(LiveReplyContext);
     const { sourceReferences: legacySourceScope } = useContext(FileMemoScopeContext);
@@ -542,6 +544,7 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
       [workspaceRoot, pathAliases, language, referenceMode, compactImages, imageLoading]);
     const remarkPlugins = useMemo(() => {
       const plugins: NonNullable<MarkdownOptions['remarkPlugins']> = [[remarkGfm, markdownGfmOptions], remarkCjkFriendly, remarkSectionLists];
+      if (userBubble) plugins.push(remarkUserMessageSeparators);
       if (streaming) plugins.push(remarkStreamingLinks);
       plugins.push(remarkAutolinkBoundaries);
       if (streaming) plugins.push(remarkStreamingTables);
@@ -567,7 +570,7 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
           && !/^data:(?:audio|video)\//i.test(path) && !presentedMedia.has(mediaPresentationKey(path));
       } }]);
       return plugins;
-    }, [workspaceRoot, pathAliases, richFileReferences, referenceMode, sourceReferences, sourceFootnotes, legacySourceScope, compactImages, presentedMedia, streaming, markdown.invocation, host?.fileReferencePath, language]);
+    }, [workspaceRoot, pathAliases, richFileReferences, referenceMode, sourceReferences, sourceFootnotes, legacySourceScope, compactImages, presentedMedia, streaming, markdown.invocation, host?.fileReferencePath, language, userBubble]);
     const urlTransform = useCallback((url: string, key: string) => {
       if (key === 'href' && /^tool-result:/i.test(url)) return url;
       if (host?.fileReferencePath) {

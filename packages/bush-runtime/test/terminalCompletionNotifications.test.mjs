@@ -55,7 +55,7 @@ test('idle polls carry the active subscription; a timed wait neither replaces no
       assert.equal(poll.completion_notification, true);
       assert.equal(poll.task_id, initial.task_id);
       assert.equal(poll.sandbox, undefined);
-      yield* response(request, { name: 'await', args: { task_ids: [poll.task_id], yield_time_ms: 15 } });
+      yield* response(request, { name: 'tasks', args: { action: 'inspect', task_ids: [poll.task_id] } });
     } else if (round === 4) {
       assert.equal(receipt().tasks[0].status, 'running');
       await writeFile(join(root, 'done'), '');
@@ -79,7 +79,7 @@ test('idle polls carry the active subscription; a timed wait neither replaces no
   } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
 });
 
-for (const action of ['await', 'inspect']) test(`real terminal exit is delivered once after ${action}, with no model polling and a stable message prefix`, { timeout: 20000 }, async t => {
+for (const action of ['wait', 'inspect']) test(`real terminal exit is delivered once after ${action}, with no model polling and a stable message prefix`, { timeout: 20000 }, async t => {
   const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
   let rounds = 0, worked = false, previous = [], taskId;
   registry.register({ definition: { name: 'independent', description: 'independent fixture', inputSchema: { type: 'object' } },
@@ -128,7 +128,7 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
       yield* response(request);
     }
   } } });
-  const waiter = registry.resolve('await'), execute = waiter.execute;
+  const waiter = registry.resolve('wait'), execute = waiter.execute;
   waiter.execute = async context => {
     const pending = execute(context);
     await writeFile(join(root, 'release'), '');
@@ -200,7 +200,7 @@ for (const timing of ['idle', 'during reply', 'next user turn']) test(
       assert.ok(!saved.messages.some(({ message }) => message.name === 'background_tool_result'));
       if (timing !== 'during reply') assert.equal(store.listByTool(sessionId, 'terminal_completion').length, 0);
       if (timing === 'next user turn') {
-        const waiter = registry.resolve('await'), execute = waiter.execute;
+        const waiter = registry.resolve('wait'), execute = waiter.execute;
         waiter.execute = async context => {
           const waiting = execute(context);
           await release();
@@ -364,13 +364,13 @@ test('SSH observers renew in the host and wait(any) ignores already settled jobs
   const tasks = new RuntimeTaskTools((ctx, promises, mode, signal, duration) => jobs.waitForWork(ctx.sessionId, ctx.turnId, promises, mode, signal, duration));
   tasks.addSource(ctx => watcher.list(ctx.sessionId, ctx.turnId).map(job => ({ task_id: job.id, kind: 'terminal', status: job.status, revision: job.status, wait: () => job.promise })));
   tasks.register(registry);
-  const manage = registry.resolve('await');
+  const manage = registry.resolve('wait');
   const run = (input, sessionId = 's') => manage.execute({ sessionId, turnId: 't', input: manage.decodeInput(input) });
   await assert.rejects(() => run({ task_ids: [id] }, 'foreign'), /not available in this conversation/);
-  const waited = await run({ task_ids: [id], mode: 'any' });
+  const waited = await run({ task_ids: [id] });
   assert.equal(waited.tasks[0].status, 'completed'); assert.equal(observations, 3);
   assert.match((await deliveries[0]).content, /ssh-done/);
-  assert.deepEqual((await run({ yield_time_ms: 0 })).tasks, []);
+  assert.throws(() => run({ yield_time_ms: 0 }), /task_ids/);
   watcher.endTurn('s', 't');
 });
 
@@ -389,7 +389,7 @@ test('stopping while awaiting a terminal never resumes the model; persistent opt
         if (notify) {
           assert.equal(receipt.completion_notification, true);
           setTimeout(() => controller.abort(), 40);
-          yield* response(request, { name: 'await', args: { task_ids: [receipt.completion_task_id], mode: 'any' } });
+          yield* response(request, { name: 'wait', args: { task_ids: [receipt.completion_task_id] } });
         } else { assert.equal(receipt.completion_notification, undefined); yield* response(request); }
       }
     } } });

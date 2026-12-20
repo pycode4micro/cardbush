@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_MAX_CONTEXT_TOKENS, normalizeIndividuation, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type ToolDefinition } from '@cardbush/bush-protocol';
 import { historyMemoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
 import { AssistantModelHistory } from './assistantModelHistory.js';
+import { missingPreferences } from './conversationPreferences.js';
 import { assistantEvidenceBudget, projectAssistantReceipts } from './assistantHistoryProjection.js';
 import { completeContextUnits } from './contextCompactionTransaction.js';
 import { estimateContextPressure, fitsCompactedContext, resolveContextOutputTokens } from './contextCompaction.js';
@@ -153,7 +154,8 @@ export class AssistantContextMaintenance {
       const preview = history.previewCheckpoint(plan.through, evidenceBudget, settings);
       const retained = source.messages.slice(plan.messages.length);
       const references = checkpointReferences?.(source.messages, retained);
-      const tail = projectMemoryHistory(references ? [...retained, references] : retained, settings);
+      const restored = [...(references ? [references] : []), ...missingPreferences(source.messages, retained, 'assistant')];
+      const tail = projectMemoryHistory([...retained, ...restored], settings);
       const projectedSummary = (text: string) => measure(tail, preview(text));
       // Archive locators, quotes and retained references have a cost even
       // with an empty summary. No generation can shrink this fixed part.
@@ -193,7 +195,7 @@ export class AssistantContextMaintenance {
       }
       history.checkpoint(plan.through, summary.summary, [], evidenceBudget,
         source.summaryScope | historyMemoryScope(projected));
-      if (references) history.append([references]);
+      history.append(restored);
       const after = history.readForModel(settings);
       const projectedAfter = projectMemoryHistory(after.messages, settings);
       const remaining = measure(projectedAfter, after.memory);

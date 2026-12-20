@@ -1,7 +1,7 @@
 import { compactConversationTitle, MESSAGE_ATTACHMENT_LIMIT } from '@cardbush/bush-protocol';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { CHECKPOINT_CONTINUATION_INSTRUCTIONS, DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS, collectTurnAttachments, formatTurnAttachmentContext } from "@cardbush/bush-protocol";
-import { AGENT_CORE_POLICY, TASK_CONTINUATION_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import { AGENT_CORE_POLICY, PRODUCT_DELIVERY_GUIDANCE } from '@cardbush/bush-protocol';
 import { FINAL_RESPONSE_SIGNAL_INSTRUCTIONS, individuationPreferenceText, normalizeIndividuation, type IndividuationSettings } from '@cardbush/bush-protocol';
 import { createTurnTimeContext } from "@cardbush/bush-protocol";
 export { createTurnTimeContext } from "@cardbush/bush-protocol";
@@ -262,11 +262,11 @@ export function createProductAgentTurnRequest(
       { messageId: `${input.messageId}:individuation-preference`, createdAt: input.createdAt,
         message: { role: 'user' as const, name: 'individuation_preference', visibility: 'internal' as const,
           content: individuationPreferenceText(input.individuation) } },
-      // Compatible guidance is appended to the current turn. Existing sessions
-      // retain their frozen system/tool contract and need no history migration.
+      // Supply the desired state every turn. Runtime appends only changes to
+      // visible guidance and keeps the bound system/tool contract intact.
       { messageId: `${input.messageId}:delivery-guidance`, createdAt: input.createdAt,
         message: { role: 'user' as const, name: 'delivery_guidance', visibility: 'internal' as const,
-          content: [TASK_CONTINUATION_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS].join('\n\n') } },
+          content: PRODUCT_DELIVERY_GUIDANCE } },
       ...request.inputMessages,
     ],
   });

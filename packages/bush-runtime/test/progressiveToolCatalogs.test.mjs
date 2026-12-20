@@ -72,12 +72,12 @@ test('background task discovery and status receipts omit large answers; selected
   const second = await call(registry, 'tasks', { action: 'list', scope: 'all', offset: page.next_offset });
   assert.equal(second.tasks.length, 14);
   assert.equal(second.next_offset, null);
-  const receipt = await call(registry, 'await', { task_ids: ['task-3'] });
+  const receipt = await call(registry, 'wait', { task_ids: ['task-3'] });
   assert.deepEqual(receipt.tasks, [{ task_id: 'task-3', kind: 'subagent', status: 'completed', revision: 'completed', result_delivery: 'manual' }]);
   const read = await call(registry, 'tasks', { action: 'inspect', task_ids: ['task-3'] });
   assert.equal(read.tasks.length, 1);
   assert.equal(read.tasks[0].result.finalResponse, answer);
-  await assert.rejects(call(registry, 'await', { task_ids: ['task-34'] }), /not available in this conversation/);
+  await assert.rejects(call(registry, 'wait', { task_ids: ['task-34'] }), /not available in this conversation/);
   await assert.rejects(call(registry, 'tasks', { action: 'inspect', task_ids: ['task-34'] }), /not available in this conversation/);
   await assert.rejects(call(registry, 'tasks', { action: 'inspect' }), /task_ids are required/);
   assert.equal(tasks.get('session', 'task-3').finalResponse, answer, 'discovery never rewrites the saved answer');

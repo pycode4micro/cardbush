@@ -21,6 +21,15 @@ assert(model, 'Configure a DeepSeek model on ' + origin);
 const log = (...args) => console.log(new Date().toISOString().slice(11, 23), ...args);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const wire = [], requests = [], usage = [], projections = [];
+function checkExecutionCatalog(tools) {
+  const names = tools.map(t => t.name ?? t.function?.name);
+  for (const name of ['exec', 'wait']) assert.equal(names.filter(n => n === name).length, 1, name);
+  for (const retired of ['run_tools', 'await']) assert.ok(!names.includes(retired), retired);
+  const wait = tools.find(t => t.name === 'wait' || t.function?.name === 'wait');
+  const schema = wait.inputSchema ?? wait.parameters ?? wait.function?.parameters;
+  assert.deepEqual(Object.keys(schema.properties), ['task_ids']);
+  assert.deepEqual(schema.required, ['task_ids']);
+}
 const providers = new ModelProviderRegistry({ createProvider: options => createModelProvider({
   ...options, timeoutMs: 90000,
   fetch: async (url, init) => {
@@ -29,6 +38,7 @@ const providers = new ModelProviderRegistry({ createProvider: options => createM
     const response = await fetch(url, init);
     if (/\/(responses|chat\/completions)$/.test(endpoint.pathname)) {
       const { input, messages, previous_response_id, ...params } = JSON.parse(init.body);
+      checkExecutionCatalog(params.tools);
       wire.push({ status: response.status, prefix: (input ?? messages).map(digest), params: digest(params),
         previous: previous_response_id });
       log('HTTP', endpoint.pathname, response.status, previous_response_id ? 'continuation' : 'full', wire.at(-1).prefix.length);
@@ -48,14 +58,23 @@ const provider = {
     const row = { turnId: request.turnId, wake: request.metadata.peerMessageWake === true,
       prefix: request.messages.map(digest), params: digest(request.tools), expected: sent.input.map(digest) };
     requests.push(row);
+    checkExecutionCatalog(request.tools);
     log('request', requests.length, requests.at(-1).wake ? 'automatic' : 'foreground', request.messages.length);
+    for (const name of ['conversation_preferences', 'source_preference', 'individuation_preference', 'delivery_guidance']) {
+      const count = request.messages.filter(m => m.role === 'user' && m.visibility === 'internal' && m.name === name).length;
+      assert.equal(count, 1, `Expected one ${name} on request ${requests.length}`);
+    }
     if (requests.length === 1) log('tools', request.tools.map(t => t.name));
     for await (const event of providers.stream(request, { ...options, onInputProjection(input) {
       projections.push({ prefix: input.inputDigests, params: digest(input.parameterDigests), transport: input.transport });
       options?.onInputProjection?.(input);
     } })) {
       if (event.kind === 'response_started') row.responseId = event.providerResponseId;
-      if (event.kind === 'usage') usage.push(event);
+      if (event.kind === 'usage') {
+        usage.push(event);
+        log('usage', JSON.stringify({ request: requests.length, wake: row.wake, continuation: !!wire.at(-1)?.previous,
+          input: event.inputTokens, cached: event.cachedInputTokens ?? 0, output: event.outputTokens }));
+      }
       if (event.kind === 'response_failed') log('provider error', event.code);
       yield event;
     }
@@ -66,7 +85,7 @@ const root = await mkdtemp(join(tmpdir(), 'cardbush-live-exec-'));
 const work = join(root, 'fixture'), sessionId = randomUUID();
 const registry = new ToolRegistry(), sessions = new SessionStore(), eventLog = new InMemoryRuntimeEventLog();
 const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, sessionStore: sessions, eventLog, provider, maxAttempts: 1 });
-const tools = registry.definitions().filter(t => ['read_file', 'terminal_exec', 'run_tools', 'await', 'summary_for_user'].includes(t.name));
+const tools = registry.definitions().filter(t => ['read_file', 'terminal_exec', 'exec', 'wait', 'summary_for_user'].includes(t.name));
 const shell = process.platform === 'win32' ? 'powershell' : 'posix';
 const token = () => randomUUID().slice(0, 8);
 const left = token(), right = token(), waited = token(), late = token();
@@ -136,7 +155,7 @@ try {
   eventLog.observe(event => {
     if (event.kind === 'tool_running') {
       log('running', event.payload.toolName);
-      if (['await', 'wait'].includes(event.payload.toolName)) {
+      if (event.payload.toolName === 'wait') {
         releaseWait ??= delay(500).then(() => writeFile(join(work, 'waited.release'), ''));
       }
     }
@@ -171,6 +190,10 @@ try {
   assert.ok(id);
   assert.deepEqual(JSON.parse(wait[0].argumentsText).task_ids, [id]);
   assert.equal(receipt(second, wait[0]).wake_reason, 'task_completed');
+  const [observed] = receipt(second, wait[0]).tasks;
+  assert.equal(observed.task_id, id);
+  assert.equal(observed.status, 'completed');
+  assert.ok(!Object.hasOwn(observed, 'result'));
   assert.equal(notifications(second).length, 1);
   assert.equal(JSON.parse(notifications(second)[0].message.content).task_id, id);
   assert.ok(replies(second).at(-1).includes(waited));
@@ -208,6 +231,11 @@ try {
   assert.ok(notifications(wake)[0].message.content.includes(late));
   assert.ok(replies(wake).at(-1).includes(late));
   assert.deepEqual(history[2], launch);
+  const toolNames = history.flatMap(calls).map(c => c.name);
+  assert.ok(!toolNames.some(n => n === 'run_tools' || n === 'await'));
+  assert.deepEqual(toolNames.filter(n => n === 'exec' || n === 'wait'), ['exec', 'exec', 'wait']);
+  assert.equal(history.flatMap(notifications).length, 2);
+  assert.deepEqual(calls(wake).filter(c => c.name !== 'summary_for_user').map(c => c.name), []);
   assert.equal(executed.length, 4);
   assert.deepEqual(executed.slice(2), ['node waited.cjs', 'node late.cjs']);
   const events = history.flatMap(t => host.events(sessionId, t.turnId));

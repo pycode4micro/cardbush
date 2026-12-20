@@ -8,8 +8,8 @@ import type { TaskResultDelivery, TaskResultReference } from './taskResultDelive
 import { toolFailureFacts } from './toolFailureFacts.js';
 import { scriptRecoverySteps, projectJobReceipt, stepReceipt, type ScriptReceiptObserver } from './toolResultProjection.js';
 
-type Job = RuntimeTaskHandle & { session: string; turn: string; toolCallId: string; controller: AbortController;
-  completion: Promise<void>; permissionRequested: Promise<void>; hookStop?: string };
+type Job = RuntimeTaskHandle & { session: string; turn: string; controller: AbortController;
+  completion: Promise<void>; hookStop?: string };
 /** Small turn-owned jobs share the normal journal and completion delivery. */
 export class RuntimeAsyncJobs {
   private readonly jobs = new Map<string, Job>();
@@ -18,10 +18,6 @@ export class RuntimeAsyncJobs {
     private readonly delivery?: TaskResultDelivery) {}
   readonly source: TaskSource = context => [...this.jobs.values()].filter(job => job.session === context.sessionId && job.turn === context.turnId);
   stopReason(session: string, turn: string) { return [...this.jobs.values()].find(job => job.session === session && job.turn === turn && job.hookStop)?.hookStop; }
-  scriptObservation(session: string, turn: string, toolCallId: string) {
-    const job = [...this.jobs.values()].find(job => job.kind === 'script' && job.session === session && job.turn === turn && job.toolCallId === toolCallId);
-    return job && { taskId: job.task_id, permissionRequested: job.permissionRequested };
-  }
   start(context: ToolHandlerContext<unknown>, kind: 'question' | 'script', run: (signal: AbortSignal,
     onHooks: (messages: string[], stop?: string) => void, onPermissionWait: ToolPermissionWaitObserver,
     onReceipt: ScriptReceiptObserver) => Promise<unknown>) {
@@ -32,13 +28,10 @@ export class RuntimeAsyncJobs {
     const cancel = () => controller.abort();
     outer?.addEventListener('abort', cancel, { once: true }); if (outer?.aborted) cancel();
     const id = `tool_task_${kind}_${randomUUID()}`;
-    let notifyPermission!: () => void;
-    const permissionRequested = new Promise<void>(resolve => { notifyPermission = resolve; });
     const delivery = kind === 'script' ? this.delivery : undefined;
     const reference = delivery ? { sessionId: context.sessionId, taskId: id, attempt: context.turnId } : undefined;
     const job: Job = { task_id: id, kind, status: kind === 'question' ? 'waiting_user' : 'running', revision: '1', resultDelivery: 'active_turn',
-      session: context.sessionId, turn: context.turnId, toolCallId: context.toolCall.id, controller, completion: undefined!,
-      permissionRequested,
+      session: context.sessionId, turn: context.turnId, controller, completion: undefined!,
       ...(delivery && reference ? { reserveResult: () => delivery.reserveReference(reference) } : {}),
       stop: async () => { controller.abort(); return { stop_requested: true, effects: kind === 'script' ? 'Inspect nested tool records before retrying; completed changes remain.' : 'No answer or approval inferred.' }; },
       wait: () => job.completion };
@@ -49,7 +42,6 @@ export class RuntimeAsyncJobs {
       if (kind !== 'script' || controller.signal.aborted || !['running', 'waiting_user'].includes(job.status)) return;
       const before = permissionWaits.size;
       if (waiting) permissionWaits.add(callId); else permissionWaits.delete(callId);
-      if (waiting) notifyPermission();
       if (before === permissionWaits.size) return;
       job.status = permissionWaits.size ? 'waiting_user' : 'running';
       job.summary = permissionWaits.size ? `Waiting for user approval (${permissionWaits.size} pending). Other independent calls may still be running.` : undefined;

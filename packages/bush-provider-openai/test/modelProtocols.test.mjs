@@ -90,7 +90,7 @@ test('actual SDK requests keep portable object tool schemas in new and frozen se
           for (const keyword of ['oneOf', 'allOf', 'anyOf']) {
             assert.equal(Object.hasOwn(parameters, keyword), false, `${name} must not send a root ${keyword} to a provider`);
           }
-          if (name === 'run_tools') {
+          if (name === 'exec') {
             assert.equal(parameters.anyOf, undefined); assert.equal(parameters.oneOf, undefined);
             assert.equal(parameters.properties.code.type, 'string');
             assert.deepEqual(parameters.required, ['display_title', 'code']);
@@ -132,7 +132,7 @@ test('actual SDK requests keep portable object tool schemas in new and frozen se
           inputMessages: [{ messageId: turn, message: { role: 'user', content: 'Reply briefly.' } }] });
         assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal));
       }
-      assert.equal(bodies.length, 2); assert.ok(bodies[0].tools.some(tool => (tool.function?.name ?? tool.name) === 'run_tools'));
+      assert.equal(bodies.length, 2); assert.ok(bodies[0].tools.some(tool => (tool.function?.name ?? tool.name) === 'exec'));
       assert.deepEqual(bodies[1].tools, bodies[0].tools, 'repair must be stable across turns');
       assert.equal(!!sessions.modelContract(sessionId).tools.find(tool => tool.name === 'update_task_plan').inputSchema.anyOf, legacy,
         'provider projection must retain either the legacy or current frozen validation contract');

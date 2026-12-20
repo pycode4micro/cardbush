@@ -110,7 +110,7 @@ async function turn(text) {
   const receipts = history.filter(message => message.role === 'tool').map(message => message.content);
   const final = history.findLast(message => message.role === 'assistant' && !message.toolCalls?.length && message.content.trim())?.content || '';
   log('tools', calls.map(({ name, args }) => [name, ...(name === 'call_tool' ? [args.name, args.arguments?.action] : [args.action, args.agent_id])].filter(Boolean).join('/')).join(' '));
-  const waitIds = new Set(calls.filter(call => call.name === 'await').map(call => call.id));
+  const waitIds = new Set(calls.filter(call => call.name === 'wait').map(call => call.id));
   const waits = history.filter(message => message.role === 'tool' && waitIds.has(message.toolCallId));
   log('turn', { requests: requests.length - before, elapsedMs: Math.round(performance.now() - start),
     waits: waits.map(message => JSON.parse(message.content).wake_reason),

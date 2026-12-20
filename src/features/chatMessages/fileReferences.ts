@@ -15,8 +15,10 @@ export type LocalFileReference = {
 const fileExtensionPattern = /\.[a-z0-9][a-z0-9._-]{0,15}$/i;
 const trailingLocationPattern = /:(\d+)(?::(\d+))?$/;
 const relativeFilePattern = /(?:\.{0,2}[\\/])?(?:[\w@.+-]+[\\/])+[\w@.+-]+\.[a-z0-9][a-z0-9._-]{0,15}(?::\d+(?::\d+)?)?/gi;
-const windowsFilePattern = /[a-z]:[\\/](?:[^<>:"|?*\r\n`]+[\\/])*[^<>:"|?*\r\n`]+\.[a-z0-9][a-z0-9._-]{0,15}(?::\d+(?::\d+)?)?/gi;
-const bareWindowsAbsolutePathPattern = /[a-z]:[\\/][^\s<>:"|?*`\r\n,;，。；：、(){}\[\]]+/gi;
+const quotedWindowsPathPattern = /"(?<windowsPath>[a-z]:[\\/][^<>:"|?*\r\n`]+(?::\d+(?::\d+)?)?)"/gi;
+// Allow spaces up to a dotted filename, but stop before the next word in prose.
+const windowsFilePattern = /[a-z]:[\\/][^<>:"|?*\r\n`，。；：、！？]+?\.[a-z0-9][\p{L}\p{N}\p{M}_-]*(?::\d+(?::\d+)?)?(?=\.*(?:$|[\s<>:"'|!?*`,;，。；：、(){}\[\]（）【】“”‘’！？]))/giu;
+const bareWindowsAbsolutePathPattern = /[a-z]:[\\/](?:[^\s<>:"|?*`,;，。；：、(){}\[\]（）【】“”‘’！？]|（[^（）\s<>:"|?*`]*）)+/gi;
 const bareUncAbsolutePathPattern = /\\\\[^\s<>:"|?*`\r\n,;，。；：、(){}\[\]]+/g;
 // A POSIX path must begin at a text boundary. Without this guard, the second
 // half of a date such as `2026/9/29` is indistinguishable from `/9/29` and is
@@ -92,6 +94,8 @@ type MarkdownNode = {
   value?: string;
   url?: string;
   children?: MarkdownNode[];
+  position?: { start: { offset?: number }; end: { offset?: number } };
+  data?: { originalLiteral?: string };
 };
 
 /**
@@ -101,8 +105,8 @@ type MarkdownNode = {
  */
 export function remarkLocalFileReferences(options: { workspaceRoot?: string } = {}) {
   const workspaceRoot = options.workspaceRoot ?? '';
-  return (tree: MarkdownNode) => {
-    visitMarkdownText(tree, workspaceRoot);
+  return (tree: MarkdownNode, file?: { value: unknown }) => {
+    visitMarkdownText(tree, workspaceRoot, String(file?.value ?? ''));
   };
 }
 
@@ -110,22 +114,33 @@ function posixPathConflictsWithWindowsWorkspace(value: string, workspaceRoot: st
   return value.startsWith('/') && /^[a-zA-Z]:[\\/]/.test(workspaceRoot.trim());
 }
 
-function visitMarkdownText(node: MarkdownNode, workspaceRoot: string) {
+function visitMarkdownText(node: MarkdownNode, workspaceRoot: string, source: string) {
   if (!node.children || markdownNativeBoundary(node.type)) {
     return;
   }
   for (let index = 0; index < node.children.length; index += 1) {
     const child = node.children[index]!;
     if (child.type === 'text' && typeof child.value === 'string') {
-      const replacement = localFileMarkdownNodes(child.value, workspaceRoot);
+      const replacement = localFileMarkdownNodes(restoreQuotedPaths(child, child.value, source), workspaceRoot);
       if (replacement) {
         node.children.splice(index, 1, ...replacement);
         index += replacement.length - 1;
       }
       continue;
     }
-    visitMarkdownText(child, workspaceRoot);
+    visitMarkdownText(child, workspaceRoot, source);
   }
+}
+
+// Markdown consumes the separator before punctuation such as \( or \[.
+// Use the literal only if escapes inside quoted paths explain every change.
+function restoreQuotedPaths(node: MarkdownNode, value: string, source: string) {
+  if (!value.includes('"')) return value;
+  const start = node.position?.start.offset, end = node.position?.end.offset;
+  const literal = node.data?.originalLiteral ?? (start !== undefined && end !== undefined ? source.slice(start, end) : undefined);
+  if (!literal || literal === value) return value;
+  const parsed = literal.replace(quotedWindowsPathPattern, path => path.replace(/\\([!-/:-@[-`{-~])/g, '$1'));
+  return parsed === value ? literal : value;
 }
 
 function markdownNativeBoundary(type: string) {
@@ -138,22 +153,26 @@ function markdownNativeBoundary(type: string) {
 }
 
 function localFileMarkdownNodes(value: string, workspaceRoot: string): MarkdownNode[] | null {
+  // A version number may look like a file extension. Prefer the whole path
+  // over a shorter file match starting at exactly the same character.
   const matches = [
     ...value.matchAll(/\bfile:\/\/[^\s<>()（）\[\]【】`，。；、]+/gi),
     ...value.matchAll(/ssh:\/\/[^\s<>()（）\[\]【】`]+/g),
+    ...value.matchAll(quotedWindowsPathPattern),
     ...value.matchAll(windowsFilePattern),
     ...value.matchAll(relativeFilePattern),
     ...value.matchAll(bareWindowsAbsolutePathPattern),
     ...value.matchAll(bareUncAbsolutePathPattern),
     ...value.matchAll(barePosixAbsolutePathPattern),
-  ].sort((left, right) => (left.index ?? 0) - (right.index ?? 0));
+  ].sort((left, right) => left.index - right.index || right[0].length - left[0].length);
   if (matches.length === 0) {
     return null;
   }
   let cursor = 0, fileUriEnd = 0;
   const result: MarkdownNode[] = [];
   for (const match of matches) {
-    const index = match.index ?? 0;
+    const quoted = match.groups?.windowsPath;
+    const index = match.index + (quoted ? 1 : 0);
     if (index < cursor || index < fileUriEnd) {
       continue;
     }
@@ -166,7 +185,12 @@ function localFileMarkdownNodes(value: string, workspaceRoot: string): MarkdownN
       fileUriEnd = index + match[0].length;
       if (resourceTargetKind(match[0]) !== 'local-file') continue;
     }
-    const reference = localFileReference(match[0], workspaceRoot);
+    let target = match[0];
+    if (/^[a-z]:[\\/]/i.test(target)) {
+      target = target.replace(/[.!]+$/, '');
+      if (value[index - 1] === "'" && target.endsWith("'")) target = target.slice(0, -1);
+    }
+    const reference = localFileReference(target, workspaceRoot);
     if (!reference) {
       continue;
     }
@@ -178,7 +202,7 @@ function localFileMarkdownNodes(value: string, workspaceRoot: string): MarkdownN
       url: localFileReferenceHref(reference.path),
       children: [{ type: 'text', value: reference.label }],
     });
-    cursor = index + match[0].length;
+    cursor = index + (quoted ?? target).length;
   }
   if (result.length === 0) {
     return null;
@@ -201,7 +225,10 @@ function isInsideWebUrl(value: string, index: number) {
 }
 
 function cleanFileReferenceValue(value: string) {
-  const unwrapped = stripWrappingQuotes(value.trim());
+  const trimmed = value.trim();
+  const unwrapped = stripWrappingQuotes(trimmed);
+  // Explorer's Copy as path includes quotes. Punctuation inside them is literal.
+  if (unwrapped !== trimmed && /^[a-z]:[\\/]/i.test(unwrapped)) return unwrapped;
   if (parseSshWorkspace(unwrapped)) return unwrapped;
   const localValue = /^file:\/\//i.test(unwrapped)
     ? localPathFromFileUrl(unwrapped)

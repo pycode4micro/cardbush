@@ -7,6 +7,7 @@ import {
 } from '@cardbush/bush-protocol';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { tryAssistantReceiptProjection } from './assistantContextMaintenance.js';
+import { missingPreferences, preferenceDelta } from './conversationPreferences.js';
 import type { AssistantModelHistory } from './assistantModelHistory.js';
 import { assistantEvidenceBudget, projectOversizedEnvironment } from './assistantHistoryProjection.js';
 import type { AssistantTaskSource } from './assistantTaskMonitor.js';
@@ -101,9 +102,9 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
   for (;;) {
     signal.throwIfAborted();
     if (deps.memory) {
-      const preference = individuationPreferenceText(parent.metadata.individuation);
-      const previous = history.read().messages.reverse().find(item => item.role === 'user' && item.name === 'individuation_preference');
-      if (previous?.content !== preference) history.append([{ role: 'user', name: 'individuation_preference', visibility: 'internal', content: preference }]);
+      const preference: ModelMessage = { role: 'user', name: 'individuation_preference', visibility: 'internal',
+        content: individuationPreferenceText(parent.metadata.individuation) };
+      if (preferenceDelta(history.read().messages, 'assistant')(preference)) history.append([preference]);
     }
     const environment = await deps.environment?.modelObservation({ ...parent, tools: modelTools }, history.read().messages, signal);
     signal.throwIfAborted();
@@ -186,7 +187,8 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
     const moreSources = source.length < compactableUnits;
     const retained = state.messages.slice(records.length);
     const references = deps.memory?.checkpointReferences(state.messages, retained);
-    const tail = references ? [...retained, references] : retained;
+    const restored = [...(references ? [references] : []), ...missingPreferences(state.messages, retained, 'assistant')];
+    const tail = [...retained, ...restored];
     if (!moreSources && !fitTail(tail, preview(''))) {
       throw Object.assign(Error('The retained Assistant input exceeds the checkpoint budget.'), { code: 'context_compaction_result_limit_exceeded' });
     }
@@ -210,6 +212,6 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
     history.checkpoint(through, result.summary, [], evidenceBudget,
       state.summaryScope | historyMemoryScope(projectedSource));
     compactableUnits -= source.length;
-    if (references) history.append([references]);
+    history.append(restored);
   }
 }

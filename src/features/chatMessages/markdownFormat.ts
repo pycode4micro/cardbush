@@ -1,5 +1,7 @@
 import { codeLanguageForPath } from '../../shared/codeLanguages';
 import type { Root } from 'mdast';
+import type {} from 'remark-parse';
+import type { Processor } from 'unified';
 
 const shellFenceLanguages = new Set([
   'powershell',
@@ -106,6 +108,13 @@ type MarkdownNode = {
 };
 
 type MarkdownParser = (content: string) => MarkdownNode;
+
+/** A line of dashes in a user prompt separates instructions. Let Markdown
+ * parse the rule itself so lists, tables and code keep their normal grammar. */
+export function remarkUserMessageSeparators(this: Processor) {
+  const data = this.data();
+  (data.micromarkExtensions ??= []).push({ disable: { null: ['setextUnderline'] } });
+}
 
 /** A bold section label is a paragraph. CommonMark only lets 1. interrupt it,
  * so a list continuing with 4. needs a blank line to keep its numbering. */

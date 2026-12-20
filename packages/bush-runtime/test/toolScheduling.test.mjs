@@ -139,7 +139,7 @@ test('native pre-start facts survive direct receipts and background scripts with
     ['return await tools.broken_search({});', 'correct_input'],
     ['await tools.perform_write({}); return await tools.broken_search({});', 'inspect_existing'],
   ]) {
-    const handle = result(await f.run('run_tools', { code }));
+    const handle = result(await f.run('exec', { background: true, code }));
     await completions.get(handle.task_id);
     const completion = f.store.get('s', 't', handle.task_id);
     assert.equal(completion.error.details.recovery, recovery);
@@ -367,9 +367,9 @@ test('real script task handles and background MCP waits share leases after a tas
   }, { parallelSafe: true });
   await f.load([name]);
   const code = count => `return await Promise.all(Array.from({length:${count}}, () => tools.call(${JSON.stringify(name)}, {})));`;
-  const first = result(await f.run('run_tools', { code: code(12) }));
+  const first = result(await f.run('exec', { background: true, code: code(12) }));
   await until(() => started === 8);
-  const second = result(await f.run('run_tools', { code: code(8) }));
+  const second = result(await f.run('exec', { background: true, code: code(8) }));
   const wait = result(await f.run('start_mcp_tool', { name, arguments: {} }));
   assert.ok(first.task_id); assert.ok(second.task_id); assert.ok(wait.task_id);
   await flush(); assert.equal(started, 8);

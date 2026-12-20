@@ -297,7 +297,7 @@ test('a gateway preserves nested business arguments even when the direct target 
 
 test('name repair respects exact registrations, session, turn, visibility and authorization', async () => {
   const registry = new ToolRegistry(), eventLog = new InMemoryRuntimeEventLog(), seen = [];
-  for (const name of ['read_file', 'write_file', 'other', '_other', 'hidden', 'private', '_private', 'run_tools']) {
+  for (const name of ['read_file', 'write_file', 'other', '_other', 'hidden', 'private', '_private', 'exec']) {
     registry.register({ definition: { ...definition, name }, manifest,
       decodeInput: input => input, authorize: () => name === 'write_file'
         ? { kind: 'deny', code: 'fixture_denied', message: 'Denied' } : { kind: 'allow' },
@@ -307,7 +307,7 @@ test('name repair respects exact registrations, session, turn, visibility and au
     messages: [], metadata: {} };
   const scope = createToolNameScope(request, name => !!registry.resolve(name));
   const turn = { request, toolNameScope: scope };
-  assert.equal(resolveToolReferenceName('_run_tools', turn), 'run_tools');
+  assert.equal(resolveToolReferenceName('_exec', turn), 'exec');
   for (const name of ['__read_file', '_private', '_hidden', '_other', '_display_title', '_cb_mcp_abc']) {
     assert.equal(resolveToolReferenceName(name, turn), name);
   }

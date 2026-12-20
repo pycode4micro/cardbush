@@ -2,7 +2,7 @@ import type { ChatMessage, ChatToolExecution } from '../types';
 import { compareToolExecutionOrder, mergeToolExecutionUpdate } from './toolExecutionProjection';
 
 // ToolExecutionCoordinator assigns this suffix to each nested invocation.
-// Require a real run_tools parent before using it, never an activity title.
+// Require a real script parent before using it, never an activity title.
 export function nestedToolParentId(id: string) {
   return /^(.+):child:(?:0|[1-9]\d*)$/.exec(id)?.[1];
 }
@@ -74,7 +74,7 @@ function historyToolTargetIndex(
     const parentIndex = messages.findIndex(message =>
       message.role === 'assistant' && messageTurnId(message) === turnId &&
       Array.isArray(message.metadata?.toolCalls) &&
-      message.metadata.toolCalls.some(call => call?.id === parentId && call.name === 'run_tools'));
+      message.metadata.toolCalls.some(call => call?.id === parentId && call.name === 'exec'));
     if (parentIndex >= 0) return parentIndex;
   }
 

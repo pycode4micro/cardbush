@@ -90,7 +90,7 @@ test('team definition, run and node IDs stay separate across direct and recalled
   await f.call('get_tool_schema', { names: ['team', 'tasks'] });
   await f.call('call_tool', { name: 'team', arguments: { action: 'save', definition: workflow, expected_revision: 0 } });
   const started = await f.call('team', { action: 'run', team_id: workflow.id, input: 'Check fixture.' });
-  const finished = await f.call('await', { task_ids: [started.task_id], mode: 'any' });
+  const finished = await f.call('wait', { task_ids: [started.task_id] });
   assert.equal(finished.tasks[0].status, 'completed');
   assert.equal(started.task_id, started.run_id);
   const node = f.store.list('parent').find(task => task.origin === 'team');
@@ -100,7 +100,7 @@ test('team definition, run and node IDs stay separate across direct and recalled
     for (const action of ['inspect', 'stop']) {
       await f.reject('call_tool', { name: 'tasks', arguments: { action, task_ids: [run_id] } }, /tasks list.*task_id/);
     }
-    await f.reject('await', { task_ids: [run_id] }, /tasks list.*task_id/);
+    await f.reject('wait', { task_ids: [run_id] }, /tasks list.*task_id/);
   }
   for (const team_id of [started.run_id, node.taskId, node.childSessionId, 'employee-review']) {
     await f.reject('team', { action: 'run', team_id, input: 'Check fixture.' }, /team_id.*run_id/);
@@ -113,7 +113,7 @@ test('team definition, run and node IDs stay separate across direct and recalled
   for (const action of ['inspect', 'stop']) {
     await f.reject('tasks', { action, task_ids: [started.task_id] }, /not available in this conversation/, 'other-parent');
   }
-  await f.reject('await', { task_ids: [started.task_id] }, /not available in this conversation/, 'other-parent');
+  await f.reject('wait', { task_ids: [started.task_id] }, /not available in this conversation/, 'other-parent');
   await f.reject('subagent', { task_id: node.taskId, prompt: 'Bypass the workflow.' }, /Team workflow node.*run_id/);
   assert.equal(f.executions.length, 1); assert.deepEqual(f.guidance, []);
   assert.deepEqual(await f.teams.listRuns('parent'), before);
@@ -132,7 +132,7 @@ test('tasks rejects wrong-domain and foreign IDs before any mixed selection read
     for (const action of ['inspect', 'stop', 'cancel_observation']) {
       await f.reject('tasks', { action, task_ids: ['existing-task', id] }, /tasks list.*task_id/);
     }
-    await f.reject('await', { task_ids: ['existing-task', id] }, /tasks list.*task_id/);
+    await f.reject('wait', { task_ids: ['existing-task', id] }, /tasks list.*task_id/);
     await f.reject('tasks', { action: 'conversation', task_ids: [id] }, /tasks list.*task_id/);
   }
   await f.reject('tasks', { action: 'stop', task_ids: ['existing-task'] }, /not available in this conversation/, 'other-parent');
@@ -155,7 +155,7 @@ test('tasks prefers canonical IDs over aliases and rejects ambiguous aliases bef
   for (const action of ['inspect', 'stop', 'cancel_observation']) {
     await f.reject('tasks', { action, task_ids: ['terminal', 'ambiguous'] }, /ambiguous.*exact task_id/);
   }
-  await f.reject('await', { task_ids: ['terminal', 'ambiguous'] }, /ambiguous.*exact task_id/);
+  await f.reject('wait', { task_ids: ['terminal', 'ambiguous'] }, /ambiguous.*exact task_id/);
   assert.deepEqual(stopped, ['team-run']); assert.deepEqual(cancelled, []);
   const alias = await f.call('tasks', { action: 'stop', task_ids: ['terminal-notice', 'terminal'] });
   assert.deepEqual(stopped, ['team-run', 'terminal']);

@@ -436,7 +436,7 @@ async function inventoryMonitor() {
   assert.equal(streams.size, 1);
   assert.equal(tasks.list(assistant).length, 0);
   const setup = calls.length;
-  assert.ok(calls.every(r => r.role === assistant && !r.actions.includes('await')));
+  assert.ok(calls.every(r => r.role === assistant && !r.actions.includes('wait')));
   assert.ok(calls.slice(1).every(r => r.wire.prefixComparisonAvailable));
   checks.push('empty directory to an approved, active employee route in ' + setup + ' inferences');
   log('PASS', checks.at(-1));

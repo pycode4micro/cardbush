@@ -11,7 +11,7 @@ export function displayTitleCallHint(name: string): string | undefined {
 
 export type DisplayTitleAlias = '_display_title' | 'title';
 export const TOOL_DISPLAY_GUIDANCE = 'tool_display_guidance';
-const hostLabeledTools = new Set(['checkpoint_context', 'summary_for_user', 'await']);
+const hostLabeledTools = new Set(['checkpoint_context', 'summary_for_user', 'wait']);
 
 function acceptsDisplayTitle(definition: ToolDefinition): boolean {
   // Maintenance and passive waiting use host UI labels, not per-call model prose.

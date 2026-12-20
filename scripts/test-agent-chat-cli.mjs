@@ -718,6 +718,7 @@ async function fixture(t) {
       calls.push(body); index = calls.length;
       if (nextFailure) { const message = nextFailure; nextFailure = undefined; res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message, type: 'invalid_request_error' } })); return; }
       selected = nextTool ?? toolQueue.shift(); nextTool = undefined;
+      if (typeof selected === 'function') selected = selected(body);
       text = nextText ?? `fixture-answer-${index}`; nextText = undefined;
     }
     const item = selected ? { id: `function-${index}`, call_id: `call-${index}`, type: 'function_call', name: selected.name,
@@ -1595,7 +1596,10 @@ test('real Agent and native readline submit all question answers to the offline 
   const process = cli(t, [], { env: f.env, cwd: f.cwd, interactive: true });
   await until(() => process.stderr, text => text.includes('❯ '));
   f.tools({ name: 'request_user_input_async', arguments: { questions: multiQuestion.questions } },
-    { name: 'await', arguments: { yield_time_ms: 15000 } });
+    body => {
+      const question = body.input.findLast(item => item.type === 'function_call_output');
+      return { name: 'wait', arguments: { task_ids: [JSON.parse(question.output).task_id] } };
+    });
   process.child.stdin.write('ask two questions\n');
   await until(() => process.stderr, text => text.includes('[1/2] Which version?') && text.includes('/cancel'));
   process.child.stdin.write('2\n');
@@ -1608,7 +1612,13 @@ test('real Agent and native readline submit all question answers to the offline 
   await until(() => f.service.call('chat.jobs'), jobs => jobs.at(-1)?.status === 'completed');
   assert.equal(f.calls.length, 3);
   const waitOutput = f.calls.at(-1).input.findLast(item => item.type === 'function_call_output');
-  const question = JSON.parse(waitOutput.output).tasks.find(task => task.kind === 'question');
+  const handle = JSON.parse(waitOutput.output).tasks.find(task => task.kind === 'question');
+  assert.equal(handle.result, undefined);
+  const deliveries = f.calls.at(-1).input.flatMap(item => Array.isArray(item.content) ? item.content.map(part => part.text) : [item.content])
+    .filter(text => text?.startsWith('[background_tool_result]\n') && text.includes('"kind":"question"'));
+  assert.equal(deliveries.length, 1);
+  const question = JSON.parse(deliveries[0].slice('[background_tool_result]\n'.length));
+  assert.equal(question.task_id, handle.task_id);
   assert.deepEqual(question.result.value.answers.map(({ questionId, text }) => [questionId, text]), [
     ['version', 'New'], ['period', 'Last month'],
   ]);

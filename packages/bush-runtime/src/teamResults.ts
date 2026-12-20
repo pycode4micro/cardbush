@@ -81,18 +81,17 @@ function jsonObject(text: string): Record<string, unknown> | undefined {
 export function teamCompletionAlreadyRead(content: string, messages: ModelMessage[]): boolean {
   const notice = jsonObject(content);
   if (notice?.type !== 'team_result' || typeof notice.run_id !== 'string' || typeof notice.result_version !== 'string') return false;
-  const waits = new Set<string>();
+  const inspections = new Set<string>();
   for (const message of messages) {
     if (message.role === 'assistant') for (const call of message.toolCalls) {
       const input = jsonObject(call.argumentsText);
-      const waiting = call.name === 'await' || call.name === 'wait';
-      const args = waiting && input ? { ...input, action: 'await' } : call.name === 'tasks' ? input : call.name === 'call_tool' && input?.name === 'tasks' &&
+      const args = call.name === 'tasks' ? input : call.name === 'call_tool' && input?.name === 'tasks' &&
         input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
         ? input.arguments as Record<string, unknown> : undefined;
-      if (args && (waiting || args.action === 'inspect') &&
-        (!args.task_ids || Array.isArray(args.task_ids) && args.task_ids.includes(notice.run_id))) waits.add(call.id);
+      if (args && args.action === 'inspect' &&
+        Array.isArray(args.task_ids) && args.task_ids.includes(notice.run_id)) inspections.add(call.id);
     }
-    if (message.role !== 'tool' || !waits.has(message.toolCallId)) continue;
+    if (message.role !== 'tool' || !inspections.has(message.toolCallId)) continue;
     const output = jsonObject(message.content);
     if (!Array.isArray(output?.tasks)) continue;
     const result = output.tasks.find(task => task?.task_id === notice.run_id && task.kind === 'team')?.result;

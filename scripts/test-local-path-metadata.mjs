@@ -119,6 +119,30 @@ const directoryLink = linkedDirectoryTree.children[0].children.find((node) => no
 assert.equal(directoryLink.children[0].value, 'transport-delivery');
 assert.ok(directoryLink.url.includes(encodeURIComponent(absoluteSkillDirectory)));
 
+const versioned = 'C:\\Users\\fixture\\outputs\\云舟直播台-1.2.4-源码';
+const spaced = 'D:\\Work files\\版本 1.2.4 [源码] (副本)';
+for (const [value, targets, prose] of [
+  [`"${versioned}"`, [versioned], '""'],
+  [`打开 ${versioned}，再继续。`, [versioned], '打开 ，再继续。'],
+  ['C:\\Work files\\示例-1.2.4-源码。', ['C:\\Work files\\示例-1.2.4-源码'], '。'],
+  ['C:\\work\\示例-1.2.4（副本），', ['C:\\work\\示例-1.2.4（副本）'], '，'],
+  ['C:\\work\\file.txt.', ['C:\\work\\file.txt'], '.'],
+  ["'C:\\work\\file.txt'!", ['C:\\work\\file.txt'], "''!"],
+  [`（${versioned}）继续`, [versioned], '（）继续'],
+  ['C:\\Work files\\demo.v2.md.', ['C:\\Work files\\demo.v2.md'], '.'],
+  [`"${spaced}" 和 "${versioned}"`, [spaced, versioned], '"" 和 ""'],
+  [`"${versioned}\\说明.v2.md":`, [versioned + '\\说明.v2.md'], '"":'],
+  ['C:\\Program Files\\demo.v2.js:30:4 and notes.md', ['C:\\Program Files\\demo.v2.js'], ' and notes.md'],
+  ['C:\\test\\one.md。另见 two.txt', ['C:\\test\\one.md'], '。另见 two.txt'],
+]) {
+  const tree = { type: 'paragraph', children: [{ type: 'text', value }] };
+  remarkLocalFileReferences({ workspaceRoot: 'D:\\fixture' })(tree);
+  const links = tree.children.filter(node => node.type === 'link');
+  assert.deepEqual(links.map(node => localFileReferenceFromHref(node.url)), targets, value);
+  assert.deepEqual(links.map(node => node.children[0].value), targets.map(target => path.win32.basename(target)));
+  assert.equal(tree.children.filter(node => node.type === 'text').map(node => node.value).join(''), prose, value);
+}
+
 const nativeMarkdownTree = {
   type: 'root',
   children: [{

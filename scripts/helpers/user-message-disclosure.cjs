@@ -30,11 +30,39 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await until("userDisclosureBubble()?.textContent.includes('一句很短的提问。')", 'short question');
     await pause();
     assert.equal(await run('!!userDisclosureToggle()'), false, 'short questions remain complete without a toggle');
+    const folder = 'C:\\Users\\fixture\\outputs\\云舟直播台-1.2.4-源码';
+    const special = 'D:\\Work files\\(组一)\\版本 1.2.4 [源码] (副本)';
+    const prompt = `"${folder}"\r\n----\r\n请查看 "${special}"`;
+    await run(`
+      window.userDisclosureDesktop = window.cardbushDesktop;
+      window.userDisclosureOpened = [];
+      window.cardbushDesktop = { ...userDisclosureDesktop,
+        inspectLocalReference: async path => ({ path, kind: 'folder' }),
+        openPath: path => userDisclosureOpened.push(path) };
+      showUserDisclosure({ messages: [{ ...userDisclosureMessage, attachments: [], content: ${JSON.stringify(prompt)} }] });
+    `);
+    await until('userDisclosureBubble()?.querySelectorAll("a.local-file-reference").length === 2', 'two complete folder links');
+    assert.deepEqual(await run(`[...userDisclosureBubble().querySelector('.markdown-content').children].map(el => el.tagName)`),
+      ['P', 'HR', 'P'], 'a divider after a path does not promote the path to a heading');
+    assert.deepEqual(await run(`[...userDisclosureBubble().querySelectorAll('a.local-file-reference')].map(a => {
+      a.click(); return [a.title, a.textContent, !!a.querySelector('svg')];
+    })`), [folder, special].map(target => [target, path.win32.basename(target), true]));
+    assert.deepEqual(await run('userDisclosureOpened'), [folder, special], 'folder clicks use exact paths with no truncation');
+    await run('window.cardbushDesktop = userDisclosureDesktop; void 0');
+    const syntax = ['| A | B |', '| --- | --- |', '| 1 | 2 |', '', '```text', 'Original', '----', '```'].join('\n');
+    await run(`showUserDisclosure({ messages: [
+      { ...userDisclosureMessage, attachments: [], content: ${JSON.stringify(syntax)} },
+      { id: 'answer-heading', role: 'assistant', content: 'Original\\n----\\nAfter' }
+    ] });`);
+    await until('!!userDisclosureBubble()?.querySelector("table") && !!document.querySelector("[data-message-id=answer-heading] h2")',
+      'tables in user prompts and Setext headings in answers keep their grammar');
+    assert.equal(await run('userDisclosureBubble().querySelector("pre code").textContent.trim()'), 'Original\n----');
+    assert.equal(await run('userDisclosureBubble().querySelectorAll("hr, h2").length'), 0);
     for (const theme of ['theme-dark', 'theme-bright']) {
       const heading = '请为这款商品制作一段介绍视频，画面从街景切换到室内展示，再给几个细节特写，最后回到商品全景。'.repeat(2);
       await run(`viewTheme = ${JSON.stringify(theme)}; showUserDisclosure({ messages: [{ ...userDisclosureMessage,
-        attachments: [], content: ${JSON.stringify(heading + '\n------\n另外准备几个参考画面。')} }] });`);
-      await until('!!userDisclosureBubble()?.querySelector("h2")', 'Markdown underline produces a heading');
+        attachments: [], content: ${JSON.stringify('## ' + heading + '\n------\n另外准备几个参考画面。')} }] });`);
+      await until('!!userDisclosureBubble()?.querySelector("h2 + hr")', 'explicit Markdown headings still wrap above a divider');
       const layout = await run(`(() => {
         const bubble = userDisclosureBubble().querySelector('.user-bubble');
         const h = bubble.querySelector('h2');
@@ -132,6 +160,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     console.log('User message disclosure passed: compact preview, full copy/edit, both themes, responsive wrapping, stable scroll and keyboard access.');
   } finally {
     await run(`
+      if (window.userDisclosureDesktop) window.cardbushDesktop = userDisclosureDesktop;
       if (userDisclosureClipboard) Object.defineProperty(navigator, 'clipboard', userDisclosureClipboard);
       else delete navigator.clipboard;
       viewTheme = userDisclosureTheme;

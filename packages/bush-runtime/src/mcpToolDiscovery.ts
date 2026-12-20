@@ -4,7 +4,7 @@ import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.j
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { projectBuiltinDefinitions, synchronizeBuiltinSchemas, visibleBuiltinSchemas } from './builtinToolDisclosure.js';
 import { searchLimitParameter, searchResultLimitSchema, toolDefinitionSchema, type McpDiscoveryIssue, type ModelMessage, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
-import type { ToolHandlerContext, ToolRegistry } from './toolRegistry.js';
+import { isRetiredExecutionName, type ToolHandlerContext, type ToolRegistry } from './toolRegistry.js';
 import { MCP_HOST_CAPABILITIES } from './mcpHostCapabilities.js';
 import { resolveToolReferenceName, unknownToolReferenceError, wrongToolRouteError } from './toolReferenceNames.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
@@ -381,7 +381,7 @@ export function modelToolDefinitions(registry: ToolRegistry, request: ModelReque
         if (tool.name === 'send_message' && !registration?.modelAvailable?.(request)) return false;
         if (fixedCatalog && (!registration || !request.tools.some(bound => bound.name === hostName) ||
             registration.mcpHook?.modelVisible === false || childAgentToolDenial(request, registration))) return false;
-        return !retiredTools.has(tool.name) && (!canRecall || !recalledDiagnostics.has(tool.name)) &&
+        return !isRetiredExecutionName(tool.name) && !retiredTools.has(tool.name) && (!canRecall || !recalledDiagnostics.has(tool.name)) &&
           (tool.name !== 'assistant_event' || event) && (!registration || presetAllows(request, registration));
       });
       if (!event || !parsed.data.some(tool => tool.name === 'schedule_task' || tool.name === 'scheduled_results')) return tools;
@@ -393,6 +393,7 @@ export function modelToolDefinitions(registry: ToolRegistry, request: ModelReque
   }
 
   const tools = request.tools.filter(tool => {
+    if (isRetiredExecutionName(tool.name)) return false;
     const registration = registry.resolve(tool.name);
     if (fixedCatalog) return !!registration && registration.mcpHook?.modelVisible !== false &&
       presetAllows(request, registration) && !childAgentToolDenial(request, registration);

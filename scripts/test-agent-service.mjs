@@ -586,7 +586,8 @@ for (const remote of [false, true]) test(`unified child lifecycle through ${remo
       }
       default:
         assert.ok(stage < 14, 'no model polling loop');
-        if (tasks.list('parent').some(task => task.status === 'running')) yield* response(request, 'await', { mode: 'all' });
+        const ids = tasks.list('parent').filter(task => task.status === 'running').map(task => task.taskId);
+        if (ids.length) yield* response(request, 'wait', { task_ids: ids });
         else yield* response(request);
     }
   } };
@@ -735,7 +736,7 @@ test('a parent model approves a remote child through the real HTTP bridge and th
         assert.equal(permission.authority, 'parent_delegate'); approvals++;
         call = ['subagent', { task_id: task.taskId, response: { kind: 'permission', interactionId: permission.interactionId,
           actionDigest: permission.actionDigest, decision: 'allow_once' } }];
-      } else if (task.status === 'running') call = ['await', { task_ids: [task.taskId], mode: 'all' }];
+      } else if (task.status === 'running') call = ['wait', { task_ids: [task.taskId] }];
       const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
       yield call ? { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: `call-${round}`, nameDelta: call[0], argumentsDelta: JSON.stringify(call[1]) }
         : { ...base, sequence: 0, kind: 'text_delta', delta: 'Child completed.' };

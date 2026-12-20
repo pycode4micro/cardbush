@@ -34,13 +34,13 @@ for (const clean of [false, true]) test(`ordinary conversation ${clean ? 'recall
       const args = { prompt: 'Verify the inventory.', name: 'Inventory check', ...(clean ? { mode: 'clean', system_prompt: systemPrompt } : {}) };
       const call = clean && step === 1 ? { name: 'get_tool_schema', input: { name: 'subagent' } }
         : step === (clean ? 2 : 1) ? { name: clean ? 'call_tool' : 'subagent', input: clean ? { name: 'subagent', arguments: args } : args }
-        : step === (clean ? 3 : 2) ? { name: 'await', input: { yield_time_ms: 3000 } } : undefined;
+        : step === (clean ? 3 : 2) ? { name: 'wait', input: { task_ids: [JSON.parse(request.messages.findLast(m => m.role === 'tool').content).taskId] } } : undefined;
       if (call) yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: `dispatch-${step}`, nameDelta: call.name, argumentsDelta: JSON.stringify(call.input) };
       else yield { ...base, sequence: 0, kind: 'text_delta', delta: 'Dispatched.' };
       yield { ...base, sequence: 1, kind: 'response_completed', finishReason: call ? 'tool_calls' : 'stop' };
     } },
   });
-  const observation = registry.resolve('await'), wait = observation.execute;
+  const observation = registry.resolve('wait'), wait = observation.execute;
   observation.execute = context => { observing.resolve(); return wait(context); };
   t.after(async () => {
     observing.resolve();
@@ -53,8 +53,8 @@ for (const clean of [false, true]) test(`ordinary conversation ${clean ? 'recall
     permissionMode: 'ask_for_approval', planEnabled: false, individuation: { habits: false, predictions: false },
   }));
   assert.equal(result.payload.status, 'completed', JSON.stringify(result));
-  const completionRequests = parents.filter(request => request.messages.some(message => message.role === 'tool' && message.content.includes('Inventory verified.')));
-  assert.equal(completionRequests.length, 1, 'the explicit wait returns the child result once');
+  const completionRequests = parents.filter(request => request.messages.some(message => message.name === 'subagent_result' && message.content.includes('Inventory verified.')));
+  assert.equal(completionRequests.length, 1, 'the result queue delivers the child result once');
   assert.equal(completionRequests[0].messages.filter(message => message.content.includes('Inventory verified.')).length, 1);
   assert.equal(parents.length - completionRequests.length, clean ? 3 : 2, 'schema lookup is the only extra foreground round');
   assert.equal(children.length, 1); assert.equal(tasks.list('ordinary').length, 1);
@@ -477,7 +477,7 @@ test("keeps the parent non-blocking while sibling Subagents run and explicitly a
       parentFollowups.push(request);
       if (parentFollowups.length === 1) {
         yield { ...base, sequence: 1, kind: 'tool_call_delta', index: 0, toolCallId: 'join-siblings',
-          nameDelta: 'await', argumentsDelta: JSON.stringify({ mode: 'all', yield_time_ms: 3000 }) };
+          nameDelta: 'wait', argumentsDelta: JSON.stringify({ task_ids: request.messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content).taskId) }) };
         yield { ...base, sequence: 2, kind: 'response_completed', finishReason: 'tool_calls' };
         return;
       }
@@ -487,7 +487,7 @@ test("keeps the parent non-blocking while sibling Subagents run and explicitly a
   };
   const registry = new ToolRegistry();
   const host = new InMemoryRuntimeHost({ provider, toolRegistry: registry });
-  const observation = registry.resolve('await'), wait = observation.execute;
+  const observation = registry.resolve('wait'), wait = observation.execute;
   observation.execute = async context => { await bothRunning.promise; release.resolve(); return wait(context); };
   t.after(async () => { bothRunning.resolve(); release.resolve(); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); });
   const tools = await host.sendCommand({ kind: "runtime.get_tool_catalog", payload: {} });
@@ -518,9 +518,11 @@ test("keeps the parent non-blocking while sibling Subagents run and explicitly a
   assert.equal(receipt.wake_reason, 'task_completed');
   assert.equal(receipt.tasks.length, 2);
   assert.ok(receipt.tasks.every(task => task.status === 'completed'));
-  assert.ok(!last.some(message => message.name === 'subagent_result'), 'a result returned by await receives no separate delivery');
-  assert.match(JSON.stringify(receipt), /result A/);
-  assert.match(JSON.stringify(receipt), /result B/);
+  const delivered = last.filter(message => message.name === 'subagent_result');
+  assert.equal(delivered.length, 2);
+  assert.match(JSON.stringify(delivered), /result A/);
+  assert.match(JSON.stringify(delivered), /result B/);
+  assert.ok(receipt.tasks.every(task => !('result' in task)));
 });
 
 test("lets the parent execute independent work and finish before receiving the child result", async t => {
@@ -626,7 +628,7 @@ test("lets the parent execute independent work and finish before receiving the c
   assert.match(notices[0].content, /child evidence/);
 });
 
-test("legacy await joins an outstanding child without polling", async () => {
+test("wait joins an outstanding child without polling", async () => {
   let parentRound = 0;
   let releaseChild;
   const childGate = new Promise((resolve) => { releaseChild = resolve; });
@@ -670,8 +672,8 @@ test("legacy await joins an outstanding child without polling", async () => {
           kind: "tool_call_delta",
           index: 0,
           toolCallId: "join_children",
-          nameDelta: "await",
-          argumentsDelta: JSON.stringify({ task_ids: [JSON.parse(dispatch.content).taskId], mode: 'any' }),
+          nameDelta: "wait",
+          argumentsDelta: JSON.stringify({ task_ids: [JSON.parse(dispatch.content).taskId] }),
         };
         yield { ...base, sequence: 2, kind: "response_completed", finishReason: "tool_calls" };
         return;
@@ -700,7 +702,7 @@ test("legacy await joins an outstanding child without polling", async () => {
   assert.equal(terminal.payload.status, "completed");
   assert.equal(parentRound, 3);
   assert.ok(finalRequest.messages.some((message) =>
-    message.role === "tool" && message.content.includes("joined evidence")
+    message.name === "subagent_result" && message.content.includes("joined evidence")
   ));
 });
 
@@ -719,9 +721,9 @@ test('a short child join returns pending so the parent can execute independent w
     }
     rounds++;
     const call = rounds === 1 ? { name: 'subagent', args: { prompt: 'independent child' } }
-      : rounds === 2 ? { name: 'await', args: { yield_time_ms: 10 } }
+      : rounds === 2 ? { name: 'tasks', args: { action: 'inspect', task_ids: [JSON.parse(request.messages.findLast(m => m.role === 'tool').content).taskId] } }
       : rounds === 3 ? { name: 'independent_step', args: {} }
-      : rounds === 4 ? { name: 'await', args: { yield_time_ms: 3000 } } : undefined;
+      : rounds === 4 ? { name: 'wait', args: { task_ids: [JSON.parse(request.messages.find(m => m.toolCallId === 'call-1').content).taskId] } } : undefined;
     if (rounds === 2) {
       const submitted = JSON.parse(request.messages.findLast(message => message.role === 'tool').content);
       assert.equal(submitted.status, 'running'); assert.ok(submitted.taskId);
@@ -729,14 +731,14 @@ test('a short child join returns pending so the parent can execute independent w
     }
     if (rounds === 3) {
       const joined = JSON.parse(request.messages.findLast(message => message.role === 'tool').content);
-      assert.equal(joined.wake_reason, 'yield_timeout'); assert.equal(joined.tasks.filter(task => task.status === 'running').length, 1);
+      assert.equal(joined.wake_reason, undefined); assert.equal(joined.tasks.filter(task => task.status === 'running').length, 1);
       assert.equal(joined.next_step, undefined);
     }
     if (call) yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: `call-${rounds}`, nameDelta: call.name, argumentsDelta: JSON.stringify(call.args) };
     else { finalRequest = request; yield { ...base, sequence: 0, kind: 'text_delta', delta: 'parent done' }; }
     yield { ...base, sequence: 1, kind: 'response_completed', finishReason: call ? 'tool_calls' : 'stop' };
   } } });
-  const observation = registry.resolve('await'), wait = observation.execute;
+  const observation = registry.resolve('wait'), wait = observation.execute;
   observation.execute = context => { if (worked) gate.resolve(); return wait(context); };
   const terminal = await host.runModelTurn({ protocol: 'bush.model_request.v1', requestId: 'parent-request', sessionId: 'parent', turnId: 'parent-turn', model: 'fixture',
     tools: registry.definitions(), messages: [{ role: 'user', content: 'delegate and keep working' }] });
@@ -745,8 +747,9 @@ test('a short child join returns pending so the parent can execute independent w
   const result = JSON.parse(finalRequest.messages.find(message => message.toolCallId === 'call-4').content);
   assert.equal(result.wake_reason, 'task_completed');
   assert.equal(result.tasks.length, 1);
-  assert.match(JSON.stringify(result), /child reconciled/);
-  assert.equal(finalRequest.messages.filter(message => message.name === 'subagent_result').length, 0);
+  assert.doesNotMatch(JSON.stringify(result), /child reconciled/);
+  const delivered = finalRequest.messages.filter(message => message.name === 'subagent_result');
+  assert.equal(delivered.length, 1); assert.match(delivered[0].content, /child reconciled/);
 });
 
 function deterministicIds() {

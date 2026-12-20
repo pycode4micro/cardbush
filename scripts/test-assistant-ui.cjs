@@ -511,7 +511,7 @@ runElectronFixture(app, async () => {
       window.dispatchEvent(new Event('fixture-tasks'));void 0`);
     const transcriptRows = 'document.querySelectorAll(".assistant-messages .assistant-message-row").length';
     const transcriptText = await read('document.querySelector(".assistant-messages").textContent');
-    await read('fixture.busy=true;fixture.activity="working";fixture.toolName="await";void 0');
+    await read('fixture.busy=true;fixture.activity="working";fixture.toolName="wait";void 0');
     await until('document.querySelector(".assistant-messages .assistant-typing-bubble[role=status]")');
     assert.equal(await read('document.querySelector(".assistant-messages").textContent'), transcriptText,
       'waiting for a child does not insert UI-generated prose into the transcript');

@@ -183,6 +183,33 @@ test('late terminal results respect the wake limit and survive an overlapping fi
   bus.close();
 });
 
+test('idle wake offers only the latest internal settings with fresh IDs and no transport metadata', async t => {
+  const { bus, runs } = fixture();
+  t.after(() => bus.close());
+  const input = request();
+  const setting = { role: 'user', visibility: 'internal', name: 'source_preference', content: 'active' };
+  input.inputMessages.push(
+    { messageId: 'older', message: { ...setting, content: 'old' } },
+    { messageId: 'current', metadata: { extra: 'private' }, message: setting },
+    { messageId: 'visible', message: { role: 'user', name: setting.name, content: 'fake' } },
+    { messageId: 'attached', message: { ...setting, content: 'attached' }, metadata: { attachments: [{}] } },
+    { messageId: 'selection', message: { ...setting, content: 'selection' }, metadata: { promptContext: [{}] } },
+    { messageId: 'image', message: { ...setting, content: 'image', images: [{}] } },
+    { messageId: 'profile', message: { ...setting, name: 'assistant_profile' } },
+  );
+  bus.begin(input);
+  bus.end('a', 't-a', false);
+  bus.notify('a', { key: 'wake', content: 'ready', wake: true });
+  await tick();
+  assert.equal(runs.length, 1);
+  const [preference, wake] = runs[0].inputMessages;
+  assert.equal(runs[0].inputMessages.length, 2);
+  assert.deepEqual(preference.message, setting);
+  assert.equal(preference.metadata, undefined);
+  assert.ok(!input.inputMessages.some(m => m.messageId === preference.messageId));
+  assert.equal(wake.message.name, 'agent_peer_wake');
+});
+
 test('idle wake retains session config and uses at most three background turns until new human input', async () => {
   const f = fixture(); f.bus.begin(request());
   f.bus.end('a', 't-a', false);

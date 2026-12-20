@@ -213,7 +213,7 @@ test('assistant journals keep authored text and selection identity while the mod
   } finally { assistant.close(); }
 });
 
-test('assistant accepts provider display metadata on all four tools, including await without task_ids', async () => {
+test('assistant accepts provider display metadata on delegation, task management and page updates', async () => {
   const journal = new ConversationJournal(temporary()), tasks = [], delegated = [], receipts = [];
   const title = { zh: '核对后台任务', en: 'Check background tasks' };
   const batches = [

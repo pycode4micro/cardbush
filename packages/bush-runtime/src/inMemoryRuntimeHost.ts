@@ -181,7 +181,7 @@ import { activeToolHandoffPlans } from './activeToolHandoff.js';
 import { referenceSingleCheckpointSummary } from './checkpointReceipt.js';
 import { contextCompactionInputDigest, contextCompactionTarget, contextToolHandoffAdmissionPressure, selectContextCompactionScope, type ContextCompactionScope } from './contextCompactionScope.js';
 import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
-import { latestConversationPreference } from './conversationPreferences.js';
+import { missingPreferences } from './conversationPreferences.js';
 import { projectActiveTurnContext } from "./contextAssembler.js";
 
 import { CoordinationStore } from "./coordinationStore.js";
@@ -189,7 +189,7 @@ import { registerCoordinationTools } from "./coordinationTools.js";
 import { registerAsyncInteraction } from "./interactionTools.js";
 import { RuntimeTaskTools } from './taskTools.js';
 import { RuntimeAsyncJobs } from './runtimeAsyncJobs.js';
-import { registerToolScript, usesLegacyScriptDelivery } from './toolScript.js';
+import { registerToolScript } from './toolScript.js';
 import { RuntimeSolutionBroker } from './runtimeSolutionBroker.js';
 import { registerExtendedBuiltins } from "./extendedBuiltins.js";
 import type { AutomationScheduler } from './automationScheduler.js';
@@ -203,7 +203,7 @@ import { buildChildTurnRequest, resolveChildTurn } from './childTurn.js';
 import { pluginAgentTools, resolvePluginForkRole, PLUGIN_AGENT_DEFAULT_MAX_TURNS, PLUGIN_INVOCATION_MAX_DEPTH } from './pluginExtensions.js';
 import { registerMcpDiscovery, modelToolDefinitions, clearMcpDiscovery, synchronizeMcpDiscovery, synchronizeMcpCatalog, mcpEntryPoints, builtinEntryPoints, schemaSnapshot, schemaReloadDelta } from './mcpToolDiscovery.js';
 import { configurePluginSearch } from './pluginSearch.js';
-import { createToolNameScope, executionToolCall, type ToolNameScope } from './toolReferenceNames.js';
+import { createToolNameScope, type ToolNameScope } from './toolReferenceNames.js';
 import { registerBuiltinToolDisclosure } from './builtinToolDisclosure.js';
 import { toolDefinitionUsage } from './toolDefinitionUsage.js';
 import { childAgentToolDenial } from './childAgentPolicy.js';
@@ -606,7 +606,7 @@ export class InMemoryRuntimeHost {
       },
       activeEvent: () => this.#assistantEvents.activeAssistantEvent,
       delegate: (payload, signal, onOutcome) => this.sendCommand({ kind: REALTIME_AGENT_TOOL_COMMAND, payload }, signal, onOutcome),
-      delegationTools: () => this.#toolRegistry.definitions().filter(tool => ['subagent', 'list_subagent_options', 'team', 'tasks', 'await', 'worker_connection'].includes(tool.name)),
+      delegationTools: () => this.#toolRegistry.definitions().filter(tool => ['subagent', 'list_subagent_options', 'team', 'tasks', 'wait', 'worker_connection'].includes(tool.name)),
       wakeTurn: (session, turn, reason) => this.#turnSignals.wake(session, turn, reason),
       eventNeedsResponse: () => {
         const turnId = this.#assistantEvents.store.select(state => state.active?.turnId);
@@ -954,8 +954,8 @@ export class InMemoryRuntimeHost {
       this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result, reference), this.#subagentTasks.delivery);
     registerAsyncInteraction(this.#toolRegistry, this.#solutions, this.#asyncJobs);
     registerToolScript(this.#toolRegistry, this.#asyncJobs);
-    const taskTools = new RuntimeTaskTools((context, promises, mode, signal, duration) =>
-      this.#turnSignals.wait(context.sessionId, context.turnId, promises, mode, signal, duration));
+    const taskTools = new RuntimeTaskTools((context, promises, mode, signal) =>
+      this.#turnSignals.wait(context.sessionId, context.turnId, promises, mode, signal));
     taskTools.addSource(this.#asyncJobs.source);
     taskTools.addSource(async context => (await this.#teams.taskHandles(context.sessionId)).map(task => ({ ...task,
       resultDelivery: automaticDelivery(context.sessionId) ? 'automatic' : 'active_turn',
@@ -963,8 +963,10 @@ export class InMemoryRuntimeHost {
     taskTools.addSource(context => { subagents?.reconcile(context.sessionId); return this.#subagentTasks.list(context.sessionId).filter(task => task.origin !== 'team').map(task => ({
       task_id: task.taskId, kind: 'subagent' as const, status: task.status, queued: queuedChild(task),
       ...(task.resultWatched ? { resultDelivery: automaticDelivery(context.sessionId) ? 'automatic' : 'active_turn' } : {}),
-      needsParent: () => (task.remote ? task.observation : localChildren.snapshot(task))?.interactions
-        .some(item => item.kind === 'question' || item.authority === 'parent_delegate') ?? false,
+      // The broker may be ahead of the observer. Let the observer wake wait with the decision notice.
+      needsParent: () => task.observation?.interactions.some(item =>
+        (item.kind === 'question' || item.authority === 'parent_delegate') &&
+        (task.remote || localChildren.snapshot(task).interactions.some(current => current.interactionId === item.interactionId))) ?? false,
       revision: task.status === 'running' && task.observation
         ? `${task.revision}:${createHash('sha256').update(JSON.stringify(task.observation.progress)).digest('hex')}`
         : String(task.revision),
@@ -2215,14 +2217,16 @@ export class InMemoryRuntimeHost {
     const savedPolicy = this.#sessions.modelContract(candidate.sessionId);
     restoreSessionModelPolicy(candidate, savedPolicy);
     const delivery = candidate.inputMessages.find(({ message }) => isDeliveryGuidance(message));
-    if (delivery) {
+    // A bound product prefix must also be stable for machine turns with no guidance input.
+    const productPolicy = systemPolicyIdentity(candidate.metadata.systemPolicy)?.id === 'cardbush.product';
+    if (delivery || productPolicy) {
       candidate.prefixMessages = projectReportDeliveryPrefix(candidate.prefixMessages);
       if (!hasReportDeliveryPolicy(candidate.prefixMessages) &&
-        (candidate.metadata.agentRole === 'child' || savedPolicy?.policyId === 'cardbush.product' || hasReportDeliveryPolicy([delivery.message]))) {
+        (productPolicy || candidate.metadata.agentRole === 'child' || (delivery && hasReportDeliveryPolicy([delivery.message])))) {
         // A clean or previously bound system keeps its original role and text.
         candidate.prefixMessages.push({ role: 'user', name: 'delivery_guidance', visibility: 'internal', content: REPORT_DELIVERY_INSTRUCTIONS });
       }
-      delivery.message = withoutReportDeliveryPolicy(delivery.message);
+      if (delivery) delivery.message = withoutReportDeliveryPolicy(delivery.message);
     }
     if (candidate.metadata.agentRole !== 'child') {
       const children = new Map(this.#subagentTasks.list(candidate.sessionId).map(task => [task.childSessionId, task]));
@@ -2627,7 +2631,6 @@ export class InMemoryRuntimeHost {
     this.#toolLoops.add(toolLoop);
     let messages: ModelMessage[] = [...input.messages];
     let round = input.nextRound - 1;
-    let scriptBeforeNextRequest: string | undefined;
     let emptyStopRetries = 0;
     let referenceRetries = input.sessionCommit?.generatedMessages.filter(message => message.messageId.startsWith(`msg_reference_${request.turnId}_`)).length ?? 0;
     let toolCallRepairAttempts = input.sessionCommit?.toolCallRepairAttempts ?? 0;
@@ -3129,17 +3132,6 @@ export class InMemoryRuntimeHost {
         if (catalogUpdate) {
           messages.push(catalogUpdate);
           generatedMessages.push({ messageId: `plugin_catalog_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message: catalogUpdate });
-        }
-        const previousScript = scriptBeforeNextRequest;
-        scriptBeforeNextRequest = undefined;
-        if (previousScript && !compactionTransaction && !activeContextCompaction) {
-          const script = this.#asyncJobs.scriptObservation(request.sessionId, request.turnId, previousScript);
-          const pending = script && this.#undeliveredAgentGuidance(turnKey).find(entry => entry.taskId === script.taskId);
-          // Give a sole script a short chance to deliver via the existing queue.
-          // User/peer guidance, approval and cancellation can end the observation.
-          if (script && pending && !pending.settled) {
-            await this.#turnSignals.wait(request.sessionId, request.turnId, [pending.promise, script.permissionRequested], 'any', input.signal, 100);
-          }
         }
         // Also drain at entry: guidance can arrive during preflight/retry recovery,
         // before there is a model request to interrupt. Maintenance is atomic.
@@ -4159,9 +4151,6 @@ export class InMemoryRuntimeHost {
               ...(coveredMessages.size ? { coveredMessageIds: [...coveredMessages] } : {}),
               ...(compactionScope?.retainedMessageIds.length ? { retainedMessageIds: compactionScope.retainedMessageIds } : {}),
             };
-            const preference = latestConversationPreference(messages);
-            const sourcePreference = [...messages].reverse().find(message => message.role === 'user' && message.visibility === 'internal' && message.name === 'source_preference');
-            const individuationPreference = [...messages].reverse().find(message => message.role === 'user' && message.visibility === 'internal' && message.name === 'individuation_preference');
             const candidateContext = this.#rebuildCompactedMessages(
               request.sessionId,
               request.turnId,
@@ -4169,21 +4158,10 @@ export class InMemoryRuntimeHost {
               [...generatedMessages, ...candidateMessages],
               candidateCheckpoint,
             );
-            if (preference && latestConversationPreference(candidateContext)?.content !== preference.content) {
+            for (const preference of missingPreferences(messages, candidateContext, 'session')) {
               const message = structuredClone(preference);
               candidateContext.push(message);
-              candidateMessages.push({ messageId: `msg_preferences_${request.turnId}_${round}`,
-                createdAt: this.#sessionNow(), message });
-            }
-            if (sourcePreference && [...candidateContext].reverse().find(message => message.role === 'user' && message.visibility === 'internal' && message.name === 'source_preference')?.content !== sourcePreference.content) {
-              const message = structuredClone(sourcePreference);
-              candidateContext.push(message);
-              candidateMessages.push({ messageId: `msg_source_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message });
-            }
-            if (individuationPreference && [...candidateContext].reverse().find(message => message.role === 'user' && message.visibility === 'internal' && message.name === 'individuation_preference')?.content !== individuationPreference.content) {
-              const message = structuredClone(individuationPreference);
-              candidateContext.push(message);
-              candidateMessages.push({ messageId: `msg_individuation_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message });
+              candidateMessages.push({ messageId: `msg_${message.name}_${request.turnId}_${round}`, createdAt: this.#sessionNow(), message });
             }
             const memoryReferences = checkpointMemoryReferences(messages, candidateContext);
             if (memoryReferences) {
@@ -4353,7 +4331,7 @@ export class InMemoryRuntimeHost {
           }
           const joins = this.#undeliveredAgentGuidance(turnKey).filter(entry => entry.joinOnFinal && !(closingReply && entry.afterReply));
           if (joins.length) {
-            const { results, wakeReason } = await this.#joinPendingAgentGuidance(turnKey, joins.map(entry => entry.taskId));
+            const { results, wakeReason } = await this.#joinPendingAgentGuidance(turnKey, joins);
             if (input.signal?.aborted) return await stop(completedProjector.finalMessageId);
             const withJoinedResults = this.#appendAgentGuidance(request.sessionId, request.turnId, messages, generatedMessages, results);
             if (withJoinedResults.length > messages.length || wakeReason === 'user_message' || wakeReason === 'peer_message') {
@@ -4546,13 +4524,8 @@ export class InMemoryRuntimeHost {
           generatedMessages,
         });
         messages = appliedGuidance.messages;
-        if (toolRound.successfulTools.some(name => name !== 'send_message' && name !== 'await'))
+        if (toolRound.successfulTools.some(name => name !== 'send_message' && name !== 'wait'))
           this.#conversations.mailbox.progress(request.sessionId, request.turnId);
-        if (!appliedGuidance.count && completedRound.toolCalls.length === 1 &&
-            usesLegacyScriptDelivery(completedToolNameScope) &&
-            executionToolCall(completedRound.toolCalls[0]!, completedToolNameScope?.corrections).name === 'run_tools') {
-          scriptBeforeNextRequest = completedRound.toolCalls[0].id;
-        }
         // A watched child can still be waiting for this approval. Its future
         // completion has its own wake and must not force an acknowledgement round.
         if (toolRound.childApprovals && !input.signal?.aborted && completedRound.finishReason !== 'length' &&
@@ -4959,22 +4932,11 @@ export class InMemoryRuntimeHost {
 
   async #joinPendingAgentGuidance(
     turnKey: string,
-    taskIds: string[] = [],
-    mode: 'any' | 'all' = 'any',
-    yieldTimeMs?: number,
-  ): Promise<{ results: SettledAgentGuidance[]; wakeReason?: TurnWakeReason }> {
-    const pending = this.#undeliveredAgentGuidance(turnKey);
-    const joining = taskIds.length > 0
-      ? taskIds.map((taskId) => {
-          const entry = pending.find((candidate) => candidate.taskId === taskId);
-          if (!entry) throw new Error(`Subagent task ${taskId} is not outstanding in this parent Turn.`);
-          return entry;
-        })
-      : [...pending];
-    if (joining.length === 0) return { results: [] };
+    joining: PendingAgentGuidance[],
+  ): Promise<{ results: SettledAgentGuidance[]; wakeReason: TurnWakeReason }> {
     const [sessionId, turnId] = JSON.parse(turnKey) as [string, string];
-    const wakeReason = await this.#turnSignals.wait(sessionId, turnId, joining.map(entry => entry.promise), mode,
-      this.#activeTurnControllers.get(turnKey)?.signal, yieldTimeMs);
+    const wakeReason = await this.#turnSignals.wait(sessionId, turnId, joining.map(entry => entry.promise), 'any',
+      this.#activeTurnControllers.get(turnKey)?.signal);
     const ready = joining.filter(entry => entry.settled && entry.message);
     const joiningSet = new Set(ready);
     const remaining = (this.#pendingAgentGuidance.get(turnKey) ?? [])

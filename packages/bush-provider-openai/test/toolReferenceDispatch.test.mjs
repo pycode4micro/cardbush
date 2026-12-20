@@ -137,7 +137,7 @@ for (const mode of ['messages', 'chat', 'responses-stream', 'responses-terminal'
       const record = journal.get('s', 't', `call-${index}`);
       assert.ok(record, operation[0]);
       if (operation[0] === 'exec') {
-        assert.equal(record.toolCall.name, 'run_tools');
+        assert.equal(record.toolCall.name, 'exec');
         assert.equal(record.result.calls, 1);
         assert.ok(!('task_id' in record.result));
       }

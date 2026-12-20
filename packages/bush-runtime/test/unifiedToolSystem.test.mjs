@@ -47,7 +47,7 @@ function fixture(t, coordinatorOptions = {}) {
   };
   const add = (name, execute, extra = {}) => registry.register({ definition: { name, description: 'Fixture', inputSchema: { type: 'object' } }, manifest, decodeInput: x => x, execute, ...extra });
   const script = async code => {
-    const start = await run('run_tools', { code }); assert.equal(start.kind, 'returned', JSON.stringify(start));
+    const start = await run('exec', { background: true, code }); assert.equal(start.kind, 'returned', JSON.stringify(start));
     assert.deepEqual(start.result, { task_id: start.result.task_id, status: 'running' });
     const completion = JSON.parse((await deliveries.find(item => item.id === start.result.task_id).message).content);
     return { start, completion };
@@ -70,7 +70,7 @@ test('retired guidance cannot be loaded through tools, host commands or script j
     await assert.rejects(host.sendCommand({ kind, payload: { sessionId: 's' } }), /Unsupported Runtime command/);
   }
   for (const input of [{ usage: { recipe_id: 'old-method' } }, { code: 'return 1', usage: { recipe_id: 'old-method' } }]) {
-    const result = await f.run('run_tools', input);
+    const result = await f.run('exec', input);
     assert.equal(result.kind, 'failed');
     assert.equal(result.execution.dispatch, 'not_started');
   }
@@ -219,7 +219,7 @@ test('pre-dispatch facts propagate through delegation and cannot erase earlier c
   assert.ok(localEffect);
 });
 
-test('run_tools preserves real writes and failure stages across long, caught and rewritten errors', async t => {
+test('exec preserves real writes and failure stages across long, caught and rewritten errors', async t => {
   const f = fixture(t), log = 'FIRST' + 'x'.repeat(12000) + 'LAST';
   let calls = 0;
   f.add('flush_index', () => {
@@ -305,7 +305,7 @@ test('stopped scripts keep cancelled receipts and completed children remain reco
     context.signal.addEventListener('abort', cancel, { once: true });
     waiting.resolve();
   }));
-  const start = await f.run('run_tools', { code: 'await tools.write_file({path:"before-stop.md",content:"saved"}); return await tools.wait_for_stop({});' });
+  const start = await f.run('exec', { background: true, code: 'await tools.write_file({path:"before-stop.md",content:"saved"}); return await tools.wait_for_stop({});' });
   const delivery = f.deliveries.find(item => item.id === start.result.task_id).message;
   await Promise.race([waiting.promise, delivery.then(message => {
     throw Error(`Script finished before reaching wait_for_stop: ${message.content}`);
@@ -460,7 +460,7 @@ test('async question yields immediately, independent tools run, answer arrives o
   assert.equal(start.kind, 'returned'); const id = start.result.task_id;
   assert.equal(f.broker.list('s')[0].blocking, false);
   assert.equal((await f.run('independent', {})).result.done, true);
-  const waiting = await f.run('await', { task_ids: [id], yield_time_ms: 5 });
+  const waiting = await f.run('tasks', { action: 'inspect', task_ids: [id] });
   assert.equal(waiting.kind, 'returned', JSON.stringify(waiting)); assert.equal(waiting.result.tasks[0].status, 'waiting_user');
   assert.equal((await f.run('tasks', { action: 'inspect', task_ids: [id] }, undefined, 'other')).kind, 'failed');
   const request = f.broker.list('s')[0]; f.broker.answer({ selectionId: request.selectionId, sessionId: 's', turnId: 't', kind: 'answers', answers: [{ questionId: 'choice', kind: 'option', optionIndex: 1 }] });
@@ -499,8 +499,8 @@ test('task waits yield and abort without stopping work; stopping and cancelling 
   const f = fixture(t), gate = Promise.withResolvers(); let status = 'running', stopped = 0, unwatched = 0;
   f.tasks.addSource(() => [{ task_id: 'manual', kind: 'terminal', status, revision: status, wait: () => gate.promise,
     stop: async () => { stopped++; status = 'stopped'; gate.resolve(); return { stopped: true }; }, cancelObservation: () => { unwatched++; } }]);
-  assert.equal((await f.run('await', { yield_time_ms: 5 })).result.wake_reason, 'yield_timeout');
-  const controller = new AbortController(), pending = f.run('await', { yield_time_ms: 30000 }, controller.signal);
+  assert.equal((await f.run('wait', { task_ids: ['manual'], yield_time_ms: 5 })).kind, 'failed');
+  const controller = new AbortController(), pending = f.run('wait', { task_ids: ['manual'] }, controller.signal);
   await delay(5); controller.abort(); assert.equal((await pending).kind, 'cancelled'); assert.equal(stopped, 0);
   await f.run('tasks', { action: 'cancel_observation', task_ids: ['manual'] }); assert.equal(unwatched, 1); assert.equal(stopped, 0);
   await f.run('tasks', { action: 'stop', task_ids: ['manual'] }); assert.equal(stopped, 1);
@@ -548,7 +548,7 @@ test('script requests do not bypass exposure, permissions or non-nestable tools'
   const f = fixture(t); let writes = 0;
   f.add('denied', () => { writes++; return {}; }, { manifest: { ...manifest, mutating: true }, authorize: () => ({ kind: 'deny', code: 'fixture_denied', message: 'Denied' }) });
   const denied = await f.script('return await tools.denied({});'); assert.equal(denied.completion.status, 'failed'); assert.equal(writes, 0);
-  const nested = await f.script('return await tools.run_tools({code:"return 1"});'); assert.equal(nested.completion.status, 'failed');
+  const nested = await f.script('return await tools.exec({code:"return 1"});'); assert.equal(nested.completion.status, 'failed');
   const scope = await f.script('return await tools.does_not_exist({});'); assert.equal(scope.completion.status, 'failed');
 });
 
@@ -560,10 +560,10 @@ test('scripts aggregate parallel delegated permission waits and resume only afte
   f.add('approval_target', async context => { entered[context.input.index].resolve(); return finish.promise; }, { parallelSafe: true,
     authorize: context => ({ kind: 'ask', request: { reason: 'Fixture approval', actions: ['observe'], targets: [{ kind: 'opaque', value: String(context.input.index) }], capabilityIds: ['fixture:observe'] } }) });
   f.add('approval_delegate', context => context.invokeTool('approval_target', context.input), { parallelSafe: true, delegatesToolExecution: true });
-  const started = await f.run('run_tools', { code: 'return await Promise.all([tools.approval_delegate({index:0}), tools.approval_delegate({index:1})]);' });
+  const started = await f.run('exec', { background: true, code: 'return await Promise.all([tools.approval_delegate({index:0}), tools.approval_delegate({index:1})]);' });
   assert.equal(started.kind, 'returned');
   const id = started.result.task_id;
-  const snapshot = async () => (await f.run('await', { task_ids: [id], yield_time_ms: 0 })).result.tasks[0];
+  const snapshot = async () => (await f.run('tasks', { action: 'inspect', task_ids: [id] })).result.tasks[0];
   await asked.promise;
   const waiting = await snapshot(); assert.equal(waiting.status, 'waiting_user'); assert.match(waiting.summary, /2 pending/);
   const approve = request => permissions.answer({ protocol: 'bush.runtime_permission_answer.v1', answerId: `answer-${request.permissionId}`, permissionId: request.permissionId, decision: 'allow_once', grantedCapabilityIds: request.capabilityIds });
@@ -590,7 +590,7 @@ for (const route of ['authorization', 'forwarded', 'hook']) test(`script ${route
     authorize: () => ({ kind: 'ask', request: { reason: 'Confirm action', actions: ['observe'], targets: [{ kind: 'opaque', value: 'fixture' }], capabilityIds: ['fixture:observe'] } }),
   } : {}) });
   f.add('approval_forward', () => { throw Error('Forwarder must not execute'); }, { delegatesToolExecution: true, forwardToolCall: ({ input }) => ({ name: 'approval_target', input }) });
-  const started = await f.run('run_tools', { code: `await tools.write_file({path:"before-approval.txt",content:"kept"}); return await tools.${route === 'forwarded' ? 'approval_forward' : 'approval_target'}({});` });
+  const started = await f.run('exec', { background: true, code: `await tools.write_file({path:"before-approval.txt",content:"kept"}); return await tools.${route === 'forwarded' ? 'approval_forward' : 'approval_target'}({});` });
   const request = await asked.promise;
   const observed = (await f.run('tasks', { action: 'inspect', task_ids: [started.result.task_id] })).result.tasks[0];
   assert.equal(observed.status, 'waiting_user');
@@ -611,7 +611,7 @@ test('stopping a script waiting for permission cancels its approval and cannot r
   f.add('approval_target', () => { executions++; return {}; }, {
     authorize: () => ({ kind: 'ask', request: { reason: 'Confirm action', actions: ['observe'], targets: [{ kind: 'opaque', value: 'fixture' }], capabilityIds: ['fixture:observe'] } }),
   });
-  const started = await f.run('run_tools', { code: 'return await tools.approval_target({});' });
+  const started = await f.run('exec', { background: true, code: 'return await tools.approval_target({});' });
   const request = await asked.promise;
   await f.run('tasks', { action: 'stop', task_ids: [started.result.task_id] });
   const completed = JSON.parse((await f.deliveries.find(item => item.id === started.result.task_id).message).content);
@@ -631,7 +631,7 @@ test('incident replay: approval waits longer than five minutes do not expire a s
     parallelSafe: true, authorize: context => ({ kind: 'ask', request: { reason: 'Replay approval wait', actions: ['observe'],
       targets: [{ kind: 'opaque', value: String(context.input.index) }], capabilityIds: ['fixture:observe'] } }),
   });
-  const started = await f.run('run_tools', { code: 'return await Promise.all([tools.approval_target({index:0}), tools.approval_target({index:1})]);' });
+  const started = await f.run('exec', { background: true, code: 'return await Promise.all([tools.approval_target({index:0}), tools.approval_target({index:1})]);' });
   await asked.promise; now += 20 * 60_000;
   const approve = request => permissions.answer({ protocol: 'bush.runtime_permission_answer.v1', answerId: `answer-${request.permissionId}`,
     permissionId: request.permissionId, decision: 'allow_once', grantedCapabilityIds: request.capabilityIds });
@@ -659,7 +659,7 @@ test('approval waits do not reset execution budget or remove the script CPU limi
     authorize: () => ({ kind: 'ask', request: { reason: 'Replay approval wait', actions: ['observe'],
       targets: [{ kind: 'opaque', value: 'fixture' }], capabilityIds: ['fixture:observe'] } }),
   });
-  const started = await f.run('run_tools', { code: 'await tools.before_approval({}); return await tools.approval_target({});' });
+  const started = await f.run('exec', { background: true, code: 'await tools.before_approval({}); return await tools.approval_target({});' });
   const request = await asked.promise; now += 20 * 60_000;
   permissions.answer({ protocol: 'bush.runtime_permission_answer.v1', answerId: 'answer', permissionId: request.permissionId,
     decision: 'allow_once', grantedCapabilityIds: request.capabilityIds });
@@ -675,8 +675,8 @@ test('script CPU and promise limits fail promptly; independent work proceeds dur
   const before = Date.now(), infinite = await f.script('for (;;) {}');
   assert.equal(infinite.completion.status, 'failed'); assert.ok(Date.now() - before < 2000);
   const stalled = await f.script('await new Promise(() => {});'); assert.equal(stalled.completion.status, 'failed');
-  const start = await f.run('run_tools', { code: 'return await tools.slow({});' });
-  const snapshot = await f.run('await', { task_ids: [start.result.task_id], yield_time_ms: 0 });
+  const start = await f.run('exec', { background: true, code: 'return await tools.slow({});' });
+  const snapshot = await f.run('tasks', { action: 'inspect', task_ids: [start.result.task_id] });
   assert.equal(snapshot.result.tasks[0].status, 'running');
   gate.resolve({ ready: true }); await f.deliveries.at(-1).message;
 });
@@ -698,8 +698,8 @@ test('unavailable task sources do not prevent inspecting independent tasks, and 
   const store = new SubagentTaskStore(); store.start({ taskId: 'a', parentSessionId: 's', parentTurnId: 't', childSessionId: 'c', childTurnId: 'u', prompt: 'work', inheritContext: false, inheritedMessageCount: 0 });
   const immediateGuidance = new RuntimeTaskTools(async () => 'user_message');
   const registry = new ToolRegistry(); immediateGuidance.addSource(() => [{ task_id: 'a', kind: 'subagent', status: 'running', revision: '1', wait: signal => store.waitForCompletion('s', 'a', signal) }]); immediateGuidance.register(registry);
-  const tool = registry.resolve('await');
-  assert.equal((await tool.execute({ input: tool.decodeInput({ mode: 'any' }) })).wake_reason, 'user_message');
+  const tool = registry.resolve('wait');
+  assert.equal((await tool.execute({ input: tool.decodeInput({ task_ids: ['a'] }) })).wake_reason, 'user_message');
   await delay(5); // No unhandled rejection from the abandoned completion subscription.
 });
 

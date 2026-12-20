@@ -94,8 +94,8 @@ assert.match(interactionBridge, /runtimeInteractionBridge\.subagent_permission/)
 assert.match(subagentTool, /childConversationPage/);
 const taskTools = read('packages', 'bush-runtime', 'src', 'taskTools.ts');
 assert.match(taskTools, /excluding private reasoning and tool logs/);
-assert.match(taskTools, /name: 'await'/);
-assert.match(taskTools, /input\.action === 'await'/);
+assert.match(taskTools, /name: 'wait'/);
+assert.match(taskTools, /input\.action === 'wait'/);
 assert.match(productAgent, /subagentPermissionRouting: input\.subagentPermissionRouting \?\? "user"/);
 assert.match(runtimeChat, /kind: 'subagents\.get'/);
 assert.match(runtimeChat, /subagentConfig\.model\.mode === 'fixed'/);

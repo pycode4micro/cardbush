@@ -4,7 +4,7 @@ import { nestedToolParentId } from '../../backend/historyToolAssociation';
 import { uiText } from '../../i18n';
 import type { AppLanguage, ChatToolExecution } from '../../types';
 import { preserveScrollPositionForToggle } from '../preserveScrollPosition';
-import { activeToolStatusLabel, selectToolActivityExecution, toolActionTitle, toolTerminalOutcome } from './toolExecutionState';
+import { activeToolStatusLabel, selectToolActivityExecution, toolActionTitle } from './toolExecutionState';
 import { ToolLogo } from './ToolLogo';
 
 type Branch = { root: ChatToolExecution; steps: ChatToolExecution[] };
@@ -14,11 +14,11 @@ type Branch = { root: ChatToolExecution; steps: ChatToolExecution[] };
 export function executionBranches(executions: ChatToolExecution[]): Branch[] {
   const scripts = new Map<string, Branch>();
   for (const root of executions) {
-    if (root.name === 'run_tools') scripts.set(root.id, { root, steps: [] });
+    if (root.name === 'exec') scripts.set(root.id, { root, steps: [] });
   }
   const branches: Branch[] = [];
   for (const execution of executions) {
-    const parentId = execution.metadata?.explicitToolCall || execution.name === 'run_tools'
+    const parentId = execution.metadata?.explicitToolCall || execution.name === 'exec'
       ? undefined : nestedToolParentId(execution.id);
     const parent = parentId ? scripts.get(parentId) : undefined;
     if (parent && parent.root.turnId === execution.turnId &&
@@ -32,13 +32,8 @@ export function executionBranches(executions: ChatToolExecution[]): Branch[] {
   return branches;
 }
 
-export function executionFailed(step: ChatToolExecution) {
-  return step.state === 'failed' || toolTerminalOutcome(step) === 'failed';
-}
-
-export function batchStepsLabel({ root, steps }: Branch, language: AppLanguage) {
-  return uiText(language)(executionFailed(root) || steps.some(executionFailed)
-    ? 'toolExecutionBlock.batchStepsWithFailure' : 'toolExecutionBlock.batchSteps', { count: steps.length });
+export function batchStepsLabel({ steps }: Branch, language: AppLanguage) {
+  return uiText(language)('toolExecutionBlock.batchSteps', { count: steps.length });
 }
 
 export type ToolRowKind = 'direct' | 'step' | 'dispatch';
@@ -87,8 +82,8 @@ export function ToolExecutionTree({ branches, ...props }: TreeProps & { branches
   // A sole batch is already open. Preserve that disclosure when a later
   // tool-only round adds a sibling and gives this batch its own toggle.
   const [initialBatch] = useState(() =>
-    branches.length === 1 && first?.root.name === 'run_tools' ? first.root.id : undefined);
-  if (branches.length === 1 && first?.root.name === 'run_tools') {
+    branches.length === 1 && first?.root.name === 'exec' ? first.root.id : undefined);
+  if (branches.length === 1 && first?.root.name === 'exec') {
     return <BatchRows branch={first} renderRow={props.renderRow} />;
   }
   return <ul className="tool-call-tree">

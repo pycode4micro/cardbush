@@ -16,14 +16,14 @@ test('tool art tracks execution, handles overlapping calls and briefly retains f
   event('tool_returned', 'b', 'edit_file'); assert.deepEqual(task.toolPresentation.current(now + 1000), { name: 'edit_file', running: false });
   assert.equal(task.toolPresentation.current(now + 3000), undefined);
 });
-test('a legacy task wait survives many timeout windows and remains interruptible without stopping work', async t => {
+test('a task wait survives many timeout windows and remains interruptible without stopping work', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const signals = new RuntimeTurnSignals(), work = Promise.withResolvers(), registry = new ToolRegistry();
   let done = false, settled = false, duration;
   const tasks = new RuntimeTaskTools((ctx, promises, mode, signal, ms) => { duration = ms; return signals.wait(ctx.sessionId, ctx.turnId, promises, mode, signal, ms); });
   tasks.addSource(() => [{ task_id: 'child', kind: 'subagent', status: done ? 'completed' : 'running', revision: done ? '2' : '1', wait: () => work.promise }]);
   tasks.register(registry);
-  const tool = registry.resolve('await'), context = { sessionId: 'parent', turnId: 'turn', input: tool.decodeInput({ task_ids: ['child'], mode: 'any' }) };
+  const tool = registry.resolve('wait'), context = { sessionId: 'parent', turnId: 'turn', input: tool.decodeInput({ task_ids: ['child'] }) };
   const waiting = tool.execute(context).then(result => { settled = true; return result; });
   await flush();
   assert.equal(duration, undefined);
@@ -39,12 +39,12 @@ test('explicit timeouts, cancellation, snapshots and progress retain the task li
   const tasks = new RuntimeTaskTools((c, p, m, s, ms) => signals.wait(c.sessionId, c.turnId, p, m, s, ms));
   const progress = { phase: 'tools', model_requests: 2, completed_tool_calls: 8, failed_tool_calls: 1, active_tool_calls: 1 };
   tasks.addSource(() => [{ task_id: 'child', kind: 'subagent', status: 'running', revision: '1', progress, result: 'private result', wait: () => work.promise }]);
-  tasks.register(registry); const tool = registry.resolve('await');
+  tasks.register(registry); const tool = registry.resolve('wait');
   const run = (input, signal) => tool.execute({ sessionId: 'p', turnId: 't', signal, input: tool.decodeInput(input) });
-  const snapshot = await run({ task_ids: ['child'], yield_time_ms: 0, after: { child: '1' } });
-  assert.equal(snapshot.wake_reason, 'snapshot'); assert.deepEqual(snapshot.tasks[0].progress, progress); assert.equal(snapshot.tasks[0].result, undefined);
-  assert.equal((await run({ yield_time_ms: 1 })).wake_reason, 'yield_timeout');
-  const controller = new AbortController(); const waiting = run({ mode: 'any' }, controller.signal);
+  const snapshot = await registry.resolve('tasks').execute({ input: { action: 'inspect', task_ids: ['child'], after: { child: '1' } } });
+  assert.equal(snapshot.tasks[0].unchanged, true); assert.deepEqual(snapshot.tasks[0].progress, progress); assert.equal(snapshot.tasks[0].result, undefined);
+  assert.throws(() => run({ task_ids: ['child'], yield_time_ms: 1 }), /yield_time_ms/);
+  const controller = new AbortController(); const waiting = run({ task_ids: ['child'] }, controller.signal);
   await flush(); controller.abort(); await assert.rejects(waiting, /abort/i);
   work.resolve('still runs'); assert.equal(await work.promise, 'still runs');
 });
@@ -140,19 +140,20 @@ test('running snapshots stay factual and a later completion returns the new revi
   const listed = await invoke('tasks', { action: 'list' });
   assert.equal(listed.next_step, undefined);
   assert.equal(listed.tasks[0].status, 'running');
-  const waiting = invoke('await', { task_ids: ['check'], after: running.after });
+  const waiting = invoke('wait', { task_ids: ['check'] });
   await flush();
   setTimeout(() => { completed = true; work.resolve(); }, 1000);
   t.mock.timers.tick(1000);
   const finished = await waiting;
   assert.deepEqual(finished, { wake_reason: 'task_completed', tasks: [{ task_id: 'check', kind: 'subagent',
-    status: 'completed', revision: '2', result, controls: { stop: false, cancel_observation: false } }], after: { check: '2' } });
+    status: 'completed', revision: '2', result_delivery: 'manual' }] });
   assert.equal(running.tasks[0].status, 'running', 'a previously observed snapshot is not rewritten');
   assert.equal(running.tasks[0].revision, '1');
   const inspected = await invoke('tasks', { action: 'inspect', task_ids: ['check'], after: running.after });
-  assert.deepEqual(inspected.tasks, finished.tasks);
+  assert.deepEqual(inspected.tasks[0].result, result);
+  assert.equal(inspected.tasks[0].revision, finished.tasks[0].revision);
   assert.equal(inspected.next_step, undefined);
-  const unchanged = await invoke('tasks', { action: 'inspect', task_ids: ['check'], after: finished.after });
+  const unchanged = await invoke('tasks', { action: 'inspect', task_ids: ['check'], after: inspected.after });
   assert.equal(unchanged.tasks[0].unchanged, true);
   assert.equal(unchanged.tasks[0].result, undefined);
 });

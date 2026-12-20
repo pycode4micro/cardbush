@@ -1,7 +1,7 @@
 import { approvalMode, type ModelMessage, type ModelRequest, type RuntimeAgentFact, type RuntimeEnvironmentSnapshot } from '@cardbush/bush-protocol';
 import type { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
-import { canonical } from './environmentEncoding.js';
+import { canonical, internalObservations } from './environmentEncoding.js';
 import { projectProcesses, type ProcessFact } from './processObservation.js';
 import type { schemaReloadDelta } from './mcpToolDiscovery.js';
 
@@ -126,9 +126,8 @@ export class RuntimeEnvironment {
     const sessionFacts: ProcessFact[] = [];
     let hasSnapshot = false;
     let hasObservation = false;
-    for (let index = history.length - 1; index >= 0; index--) {
-      const message = history[index]!;
-      if (message.role !== 'user' || message.name !== 'runtime_environment' || message.visibility !== 'internal') continue;
+    for (const message of internalObservations(history)) {
+      if (message.name !== 'runtime_environment') continue;
       try {
         const fact = JSON.parse(message.content);
         if (fact.protocol !== snapshot.protocol || !fact.sections || !['snapshot', 'update'].includes(fact.kind)) continue;

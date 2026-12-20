@@ -441,7 +441,7 @@ test('keeps nested failures, denials, running jobs and nonzero terminal exits wi
     { isError: true, content: [{ type: 'text', text: log + 'Do not retry token-8' + log }] },
   ];
   for (const [index, value] of values.entries()) {
-    const retained = entries(projected([user('Inspect only'), call('x', 'run_tools'), receipt('x', value), assistant(final)]))[0].receipt;
+    const retained = entries(projected([user('Inspect only'), call('x', 'exec'), receipt('x', value), assistant(final)]))[0].receipt;
     if (index === 1) assert.equal(retained.content[0].text.encoded_json.isError, true);
     else assert.deepEqual(retained, value);
   }

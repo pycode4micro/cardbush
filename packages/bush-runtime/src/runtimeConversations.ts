@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ModelMessage, RuntimeSessionTurnRequest } from '@cardbush/bush-protocol';
 import { AgentExecutionRegistry } from './agentExecutionRegistry.js';
 import { AgentMailbox } from './agentMailbox.js';
+import { latestPreferences } from './conversationPreferences.js';
 import { taskResultKey, type TaskResultReference } from './taskResultDelivery.js';
 
 /** Host facts only. Plugins never need another conversation's prompt or transcript. */
@@ -183,7 +184,15 @@ export class RuntimeConversations {
       request.turnId = `peer_turn_${randomUUID()}`;
       delete request.supersession;
       request.metadata = { ...request.metadata, peerMessageWake: true };
-      request.inputMessages = [{ messageId: `peer_wake_${randomUUID()}`, message: { role: 'user', name: 'agent_peer_wake', visibility: 'internal',
+      // Re-offer current settings through ordinary admission. Only missing deltas
+      // survive. Never replay the user's input, attachment metadata or old IDs.
+      const preferences = latestPreferences(request.inputMessages
+        .filter(item => !item.metadata?.attachments && !item.metadata?.promptContext)
+        .map(item => item.message), 'session');
+      request.inputMessages = [...preferences.map(({ name, content }) => ({
+        messageId: `${request.turnId}:${name}`,
+        message: { role: 'user' as const, visibility: 'internal' as const, name, content },
+      })), { messageId: `peer_wake_${randomUUID()}`, message: { role: 'user', name: 'agent_peer_wake', visibility: 'internal',
         content: 'A background task, owned child or joined collaboration room has a pending result or message. Read the supplied observations and respond only as needed for your existing assignment. This bounded wake does not authorize new work or permission escalation. Ask the user when the decision belongs to them. Finish when coordination is complete; do not keep the exchange alive with acknowledgements.' } }];
       void this.host.run(request).catch(error => {
         const current = this.entries.get(entry.request.sessionId);

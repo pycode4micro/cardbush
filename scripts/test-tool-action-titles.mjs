@@ -154,13 +154,8 @@ test('fallbacks avoid raw command/error text and never describe tool counts', ()
   assert.equal(api.toolActionTitle(row, 'en'), 'Run command');
 });
 
-test('waiting for child tasks has a localized action in live and archived receipts', () => {
-  const row = api.runtimeHistoryToolExecution({ ...record, display: undefined, toolCall: { ...record.toolCall, name: 'await_subagents' } });
-  for (const language of ['zh', 'en', 'zh']) assert.equal(api.toolActionTitle(row, language), uiText(language)('toolExecutionState.wait_task_results'));
-});
-
-test('await uses the localized action for a background task status receipt', () => {
-  const row = api.runtimeHistoryToolExecution({ ...record, display: undefined, toolCall: { ...record.toolCall, name: 'await' } });
+test('wait uses the localized action for live and archived background task receipts', () => {
+  const row = api.runtimeHistoryToolExecution({ ...record, display: undefined, toolCall: { ...record.toolCall, name: 'wait' } });
   for (const language of ['zh', 'en', 'zh']) assert.equal(api.toolActionTitle(row, language), uiText(language)('toolExecutionState.confirm_background_task_status'));
 });
 
@@ -219,7 +214,7 @@ test('opaque IDs never reorder calls with equal ordering facts', () => {
 
 test('reloaded tool-only rounds sort by round before ordinal and respect explicit top-level calls', () => {
   const call = (id, name = 'read_file') => ({ ...record.toolCall, id, name });
-  const first = [call('a'), call('batch', 'run_tools'), call('batch:child:10')];
+  const first = [call('a'), call('batch', 'exec'), call('batch:child:10')];
   const second = [call('later')];
   const messages = [first, second].map((toolCalls, i) => ({
     id: 'message-' + i, role: 'assistant', content: '', turnId: 't', metadata: { toolCalls },
@@ -238,7 +233,7 @@ test('shuffled parallel batches keep their own ordered steps even with incomplet
   const row = (id, sequence, extra = {}) => ({
     ...api.toolLifecycle(event(sequence, 'tool_returned', 'Same purpose')), id, ...extra,
   });
-  const rows = [row('a', 1, { name: 'run_tools' }), row('b', 2, { name: 'run_tools' }),
+  const rows = [row('a', 1, { name: 'exec' }), row('b', 2, { name: 'exec' }),
     row('direct'), row('orphan:child:0'), row('a:child:98', undefined, { assistantMessageId: 'elsewhere' }),
     row('a:child:99', undefined, { turnId: 'other' })];
   for (let i = 0; i < 32; i++) {
@@ -266,11 +261,11 @@ test('shuffled parallel batches keep their own ordered steps even with incomplet
 
 test('a late script step attaches to its issuing message across a cold history load', () => {
   const message = (id, turnId, toolCalls = []) => ({ id, turnId, role: 'assistant', metadata: { toolCalls } });
-  const script = { id: 'batch', name: 'run_tools' };
+  const script = { id: 'batch', name: 'exec' };
   const messages = [message('other', 'other', [script]), message('dispatch', 't', [script]), message('later', 't')];
   const row = (id, name) => api.runtimeHistoryToolExecution({ ...record, toolCall: { ...record.toolCall, id, name } });
   const step = row('batch:child:0', 'read_file');
-  const result = api.attachHistoryToolExecutions(messages, [step, row('batch', 'run_tools'), row('unrelated', 'read_file')]);
+  const result = api.attachHistoryToolExecutions(messages, [step, row('batch', 'exec'), row('unrelated', 'read_file')]);
   assert.equal(result[0].toolExecutions, undefined);
   assert.equal(result[1].toolExecutions.length, 2);
   assert.equal(result[1].toolExecutions[0].id, step.id);

@@ -91,8 +91,8 @@ test('plugin Agent startup and restart do not load private notes or inject memor
             argumentsDelta: JSON.stringify({ agent_id: 'plugin:' + profile.id, prompt: 'Review the assigned evidence.' }) };
           yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'tool_calls' };
         } else if (!child && round === 2) {
-          yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: `observe-${iteration}`, nameDelta: 'await',
-            argumentsDelta: JSON.stringify({ yield_time_ms: 3000 }) };
+          yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: `observe-${iteration}`, nameDelta: 'wait',
+            argumentsDelta: JSON.stringify({ task_ids: [JSON.parse(request.messages.findLast(m => m.role === 'tool').content).taskId] }) };
           yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'tool_calls' };
         } else {
           yield { ...base, sequence: 0, kind: 'text_delta', delta: 'Reviewed the assigned evidence.' };

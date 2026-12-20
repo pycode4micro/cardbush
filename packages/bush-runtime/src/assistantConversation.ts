@@ -1,4 +1,5 @@
 import { AssistantResultBatch } from './assistantResultBatch.js';
+import { isPreference, preferenceDelta } from './conversationPreferences.js';
 import { assistantAssignmentScope, delegatedRequestContext, assignmentKey, sameAssignment, taskOrigins, isAuthoredInput } from './assistantDelegationOrigins.js';
 import { reportDelegationPrefix } from './childTurn.js';
 import { assistantReplyReference } from './assistantReplyReference.js';
@@ -531,7 +532,7 @@ export class AssistantConversation {
     for (let index = history.messages.length - 1; index >= 0; index--) {
       const message = history.messages[index];
       if (message.role === 'user') {
-        if (message.visibility === 'internal' && ['memory_state_updates', 'individuation_preference'].includes(message.name ?? '')) continue;
+        if (isPreference(message, 'assistant') || (message.visibility === 'internal' && message.name === 'memory_state_updates')) continue;
         return;
       }
       if (message.role === 'tool') {
@@ -696,11 +697,8 @@ export class AssistantConversation {
         : { proactive: false, report: preferences?.report, notificationSourceRef: preferences?.notificationSourceRef },
       registered_user_profile: { preferredName },
     }).map(([name, data]) => ({ role: 'user' as const, visibility: 'internal' as const, name, content: JSON.stringify(data) }));
-    const changedPreferences = (messages: ModelMessage[]) => {
-      const latest = [...messages].reverse();
-      return preferenceMessages.filter(preference =>
-        latest.find(message => message.role === 'user' && message.visibility === 'internal' && message.name === preference.name)?.content !== preference.content);
-    };
+    const changedPreferences = (messages: ModelMessage[]) =>
+      preferenceMessages.filter(preferenceDelta(messages, 'assistant'));
     const botContexts = new Map<string | undefined, BotContext>();
     const contextInputs = pendingReport && !prior.length ? handledInputs : remaining;
     if (!this.deps.environment && this.deps.botContext) for (const ref of new Set(contextInputs.filter(item => item.role === 'user').flatMap(sourceRefs))) {

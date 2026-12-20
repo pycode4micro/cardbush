@@ -423,7 +423,7 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
     prefixMessages: [{ role: 'system', content: userMarker }], inputMessages: [{ messageId: turnId, message: { role: 'user', content: turnId } }],
     permissionMode: 'all_free', tools, metadata: { desktopConversation: true, workspaceDir: workspace, individuation: { habits: false, predictions: false } },
   });
-  const waiter = registry.resolve('await'), execute = waiter.execute;
+  const waiter = registry.resolve('wait'), execute = waiter.execute;
   waiter.execute = context => {
     const pending = execute(context);
     releaseChild.resolve();
@@ -448,7 +448,7 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
   assert.equal(await readFile(join(workspace, 'source.txt'), 'utf8'), 'original asset');
 });
 
-for (const legacy of [false, true]) test(`Assistant ${legacy ? 'legacy' : 'current'} await resumes for a child approval and receives the result in the same turn`, async t => {
+test(`Assistant wait resumes for a child approval and receives the result in the same turn`, async t => {
   const waiting = Promise.withResolvers();
   let writes = 0;
   t.after(() => waiting.resolve());
@@ -464,17 +464,17 @@ for (const legacy of [false, true]) test(`Assistant ${legacy ? 'legacy' : 'curre
     decodeInput: value => value, authorize: () => ({ kind: 'ask', request: { reason: 'Fixture edit', actions: ['fixture.edit'],
       targets: [{ kind: 'filesystem_path', value: f.root }], capabilityIds: ['fixture.edit'] } }), execute: () => { writes++; return { saved: true }; },
   });
-  const observation = f.registry.resolve('await'), execute = observation.execute;
+  const observation = f.registry.resolve('wait'), execute = observation.execute;
   observation.execute = context => { waiting.resolve(); return execute(context); };
-  const wait = id => call(id, legacy ? 'await' : 'wait', { task_ids: [f.results.get('dispatch-and-wait').taskId], ...(legacy && { yield_time_ms: 3000 }) });
+  const wait = id => call(id, 'wait', { task_ids: [f.results.get('dispatch-and-wait').taskId] });
   const seen = await f.run([request => {
     assert.equal(request.tools.find(tool => tool.name === 'subagent').inputSchema.properties.wait_in_turn, undefined);
     return [call('dispatch-and-wait', 'subagent', { prompt: 'Save the fixture after approval.' })];
   },
     () => [wait('await-approval')], request => {
       const notice = request.messages.find(message => message.name === 'child_interaction');
-      const interaction = notice ? JSON.parse(notice.content.split('\n').at(-1))
-        : f.results.get('await-approval')?.tasks[0]?.result?.observation?.interactions[0];
+      assert.ok(notice);
+      const interaction = JSON.parse(notice.content.split('\n').at(-1));
       assert.ok(interaction);
       assert.equal(interaction.taskId, f.results.get('dispatch-and-wait').taskId);
       assert.equal(writes, 0);
@@ -485,13 +485,10 @@ for (const legacy of [false, true]) test(`Assistant ${legacy ? 'legacy' : 'curre
   assert.equal(writes, 1);
   assert.deepEqual((await f.read()).management.permissions, []);
   const deliveries = seen.at(-1).messages.filter(message => message.name === 'background_task_result');
-  assert.equal(deliveries.length, legacy ? 0 : 1);
-  if (legacy) assert.match(JSON.stringify(f.results.get('await-output')), /Saved with parent approval/);
-  else {
-    assert.equal(f.results.get('await-output').wake_reason, 'task_completed');
-    assert.equal(f.results.get('await-output').tasks[0].result, undefined);
-    assert.match(deliveries[0].content, /Saved with parent approval/);
-  }
+  assert.equal(deliveries.length, 1);
+  assert.equal(f.results.get('await-output').wake_reason, 'task_completed');
+  assert.equal(f.results.get('await-output').tasks[0].result, undefined);
+  assert.match(deliveries[0].content, /Saved with parent approval/);
 });
 
 for (const arrival of ['at the limit', 'before the limit']) test(`Assistant wakes in the original conversation for the third approval arriving ${arrival}`, async t => {
@@ -513,7 +510,7 @@ for (const arrival of ['at the limit', 'before the limit']) test(`Assistant wake
       targets: [{ kind: 'filesystem_path', value: f.root }], capabilityIds: [`fixture.check:${input.check}`] } }),
     execute: ({ input, turnId }) => { executed.push({ check: input.check, turnId }); return { checked: input.check }; },
   });
-  const observation = f.registry.resolve('await'), wait = observation.execute;
+  const observation = f.registry.resolve('wait'), wait = observation.execute;
   let waits = 0;
   observation.execute = async context => {
     const check = ++waits;
@@ -522,7 +519,7 @@ for (const arrival of ['at the limit', 'before the limit']) test(`Assistant wake
     await until(() => f.tasks.list(sessionId)[0]?.observation?.interactions.some(item => item.text === `Regression check ${check}`));
     return wait(context);
   };
-  const waitFor = number => [call(`wait-check-${number}`, 'await', { task_ids: [f.results.get('dispatch-checks').taskId], yield_time_ms: 3000 })];
+  const waitFor = number => [call(`wait-check-${number}`, 'wait', { task_ids: [f.results.get('dispatch-checks').taskId] })];
   const approve = (request, number) => {
     const notice = request.messages.filter(message => message.name === 'child_interaction').at(-1);
     assert.ok(notice, `check ${number} reached Assistant as a pending interaction`);
@@ -598,7 +595,7 @@ test('three asynchronous children reconcile approval, completion and new user gu
     if (ctx.input.prompt === 'C') { admitted.resolve(); await release.promise; }
     return receipt;
   };
-  const observation = f.registry.resolve('await'), wait = observation.execute;
+  const observation = f.registry.resolve('wait'), wait = observation.execute;
   observation.execute = context => { finishA.resolve(); return wait(context); };
   const running = f.run([['A','B','C'].map(name => call(name,'subagent',{ prompt: name })), request => {
     assert.ok(request.messages.some(m => m.content === 'Only show final files.'));
@@ -606,7 +603,7 @@ test('three asynchronous children reconcile approval, completion and new user gu
     const {taskId,interactionId,actionDigest} = JSON.parse(notice.content.split('\n').at(-1));
     assert.equal(taskId, f.results.get('A').taskId);
     return [call('approve-A','subagent',{task_id:taskId,response:{kind:'permission',interactionId,actionDigest,decision:'allow_once'}})];
-  }, () => [call('observe-A', 'await', { task_ids: [f.results.get('A').taskId], yield_time_ms: 3000 })], []], {metadata:{...f.parent().metadata,subagentPermissionRouting:'parent'}});
+  }, () => [call('observe-A', 'wait', { task_ids: [f.results.get('A').taskId] })], []], {metadata:{...f.parent().metadata,subagentPermissionRouting:'parent'}});
   await Promise.race([admitted.promise, running.then(() => assert.fail('Missing dispatch'))]);
   try {
     await until(() => {
@@ -625,10 +622,11 @@ test('three asynchronous children reconcile approval, completion and new user gu
   assert.equal(seen.length, 4);
   assert.equal(writes, 1);
   assert.deepEqual(replies(seen[1]), [ids.B]);
-  assert.deepEqual(replies(seen[3]), [ids.B]);
+  assert.deepEqual(replies(seen[3]), [ids.B, ids.A]);
   assert.equal(f.results.get('observe-A').wake_reason, 'task_completed');
   assert.deepEqual(f.results.get('observe-A').tasks.map(task => task.task_id), [ids.A]);
-  assert.match(JSON.stringify(f.results.get('observe-A')), /A saved\./);
+  assert.equal(f.results.get('observe-A').tasks[0].result, undefined);
+  assert.match(seen[3].messages.find(m => m.name === 'background_task_result' && JSON.parse(m.content).taskId === ids.A).content, /A saved\./);
   assert.equal(f.tasks.get(sessionId,ids.C).status,'running');
   const published = (await f.read()).entries.filter(e => e.role === 'assistant' && e.visibility === 'conversation');
   assert.equal(published.length,1);
@@ -675,7 +673,7 @@ for (const location of ['local', 'remote']) test(`ordinary turns can wait for a 
       if (rounds === 2) {
         assert.equal(receipt.status, 'running');
         assert.ok(!request.messages.some(message => message.name === 'subagent_result'));
-        yield* response(request, [call('wait-selected', 'await', { task_ids: [receipt.taskId], yield_time_ms: 4000 })]);
+        yield* response(request, [call('wait-selected', 'wait', { task_ids: [receipt.taskId] })]);
         return;
       }
       assert.equal(rounds, 3);
@@ -683,14 +681,16 @@ for (const location of ['local', 'remote']) test(`ordinary turns can wait for a 
       assert.equal(result.wake_reason, 'task_completed');
       assert.equal(result.tasks.length, 1);
       assert.equal(result.tasks[0].task_id, receipt.taskId);
-      assert.match(JSON.stringify(result.tasks[0]), /Selected result\./);
-      assert.ok(!request.messages.some(message => message.name === 'subagent_result'), 'await owns the completion receipt');
+      assert.equal(result.tasks[0].result, undefined);
+      const delivered = request.messages.filter(message => message.name === 'subagent_result');
+      assert.equal(delivered.length, 1);
+      assert.match(delivered[0].content, /Selected result\./);
       assert.equal(tasks.list(session).find(task => task.prompt === 'Detached work.').status, 'running');
       yield* response(request, [], 'Observed the selected result.');
     } },
   });
-  const awaitTool = registry.resolve('await'), wait = awaitTool.execute;
-  awaitTool.execute = context => { observing.resolve(); return wait(context); };
+  const waitTool = registry.resolve('wait'), wait = waitTool.execute;
+  waitTool.execute = context => { observing.resolve(); return wait(context); };
   const running = host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: turn, sessionId: session, turnId: turn, model: 'fixture',
     prefixMessages: [], inputMessages: [{ messageId: turn, message: { role: 'user', content: 'Wait for the selected work.' } }],
     tools: registry.definitions(), metadata: { individuation: { habits: false, predictions: false } } }, { signal: AbortSignal.timeout(5500) });
@@ -746,13 +746,13 @@ test('two completed child handoffs leave the tenth execution round available for
   t.after(() => { for (const gate of gates) gate.resolve('Released.'); });
   let started = 0, waiting = 0;
   const f = await fixture(t, { child: () => gates[started++].promise });
-  const observation = f.registry.resolve('await'), execute = observation.execute;
+  const observation = f.registry.resolve('wait'), execute = observation.execute;
   observation.execute = context => { gates[waiting++].resolve('Delivered.'); return execute(context); };
   const seen = await f.run([
     [load('contract', 'subagent', 'save')],
     ...gates.flatMap((_, i) => [
       [call('dispatch-' + i, 'subagent', { prompt: 'Inspect item ' + i })],
-      () => [call('observe-' + i, 'await', { task_ids: [f.results.get('dispatch-' + i).taskId], yield_time_ms: 3000 })],
+      () => [call('observe-' + i, 'wait', { task_ids: [f.results.get('dispatch-' + i).taskId] })],
     ]),
     ...Array.from({ length: 7 }, (_, i) => [call('progress-' + i, 'tasks', { action: 'list' })]),
     [invoke('register', 'subagent', { action: 'save', expected_revision: 0, agent })],
@@ -771,40 +771,36 @@ test('two completed child handoffs leave the tenth execution round available for
   assert.equal(f.tasks.list(sessionId).length, 2);
 });
 
-test('Assistant returns at the requested wait deadline and can inspect the still-running task without redispatch', async t => {
+test('Assistant can directly inspect the still-running task without redispatch', async t => {
   const finish = Promise.withResolvers();
   t.after(() => finish.resolve('Late result.'));
   const f = await fixture(t, { child: () => finish.promise });
   let id;
   await f.run([[call('dispatch', 'subagent', { prompt: 'Wait for the test gate.' })], () => {
       id = f.results.get('dispatch').taskId;
-      return [call('short-wait', 'await', { task_ids: [id], yield_time_ms: 25 })];
-    }, () => {
-      assert.equal(f.results.get('short-wait').wake_reason, 'yield_timeout');
-      assert.deepEqual(f.results.get('short-wait').tasks.map(row => [row.task_id, row.status]), [[id, 'running']]);
       return [call('check-progress', 'tasks', { action: 'inspect', task_ids: [id] })];
     }, () => {
       const rows = f.results.get('check-progress').tasks;
       assert.deepEqual(rows.map(row => [row.task_id, row.status]), [[id, 'running']]);
       return [];
     }]);
-  assert.equal(f.requests.length, 4);
+  assert.equal(f.requests.length, 3);
   assert.equal(f.tasks.list(sessionId).length, 1);
   finish.resolve('Late result.');
-  await until(async () => f.requests.length === 5 && !(await f.read()).busy);
+  await until(async () => f.requests.length === 4 && !(await f.read()).busy);
   assert.equal(f.requests.at(-1).messages.filter(m => m.name === 'background_task_result' && JSON.parse(m.content).taskId === id).length, 1);
   assert.equal(f.executed.filter(e => e.name === 'tasks').length, 1);
   assert.equal(f.tasks.get(sessionId, id).status, 'completed');
 });
 
-for (const legacy of [false, true]) test(`new Assistant input wakes ${legacy ? 'legacy' : 'current'} await without cancelling the owned child`, async t => {
+test(`new Assistant input wakes wait without cancelling the owned child`, async t => {
   const gate = Promise.withResolvers(), waiting = Promise.withResolvers();
   t.after(() => gate.resolve('Child finished separately.'));
   const f = await fixture(t, { child: () => gate.promise });
-  const observation = f.registry.resolve('await'), execute = observation.execute;
+  const observation = f.registry.resolve('wait'), execute = observation.execute;
   observation.execute = context => { waiting.resolve(); return execute(context); };
   const running = f.run([[call('dispatch-for-interrupt', 'subagent', { prompt: 'Work independently.' })], () => [
-    call('await-guidance', 'await', { task_ids: [f.results.get('dispatch-for-interrupt').taskId], ...(legacy && { mode: 'any' }) }),
+    call('await-guidance', 'wait', { task_ids: [f.results.get('dispatch-for-interrupt').taskId] }),
   ]]);
   await waiting.promise;
   await f.command({ action: 'turn', entry: { id: 'guidance-during-await', role: 'user', source: 'text', visibility: 'conversation',

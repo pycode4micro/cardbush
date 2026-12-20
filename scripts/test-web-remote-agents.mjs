@@ -305,7 +305,7 @@ test('real restricted tenant uses the private gateway and native HTTP delegation
     } else if (parentRound === 4) {
       const match = JSON.stringify(body).replaceAll('\\"', '"').match(/"taskId"\s*:\s*"([^"]+)"/);
       assert.ok(match, 'A native asynchronous task receipt must be returned');
-      item = { type: 'function_call', name: 'await', arguments: JSON.stringify({ mode: 'all' }), call_id: 'wait', id: 'wait' };
+      item = { type: 'function_call', name: 'wait', arguments: JSON.stringify({ task_ids: [match[1]] }), call_id: 'wait', id: 'wait' };
     } else {
       assert.match(JSON.stringify(body), /REMOTE_OK/);
       assert.ok(parentRound < 8);

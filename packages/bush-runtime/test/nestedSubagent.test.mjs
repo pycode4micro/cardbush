@@ -106,9 +106,8 @@ for (const { mode, decision, assistant, firstMode = 'fork', recover = false } of
             decision: decision === 'stop' ? 'allow_once' : decision } } });
         return;
       }
-      if (!assistant && tasks.list(root).some(task => task.status === 'running') &&
-          !request.messages.some(message => message.role === 'tool' && message.content.includes('"wake_reason":"yield_timeout"'))) {
-        yield* answer(request, { name: 'await', arguments: { mode: 'all', yield_time_ms: 4000 } });
+      if (!assistant && tasks.list(root).some(task => task.status === 'running')) {
+        yield* answer(request, { name: 'wait', arguments: { task_ids: tasks.list(root).map(task => task.taskId) } });
         return;
       }
       yield* answer(request, 'Root reply.');
@@ -352,7 +351,7 @@ test('three sibling branches race for two nested slots without mixing context or
           response: { kind: 'permission', interactionId: pending.interactionId, actionDigest: pending.actionDigest, decision: 'allow_once' } }));
         return;
       }
-      if (approvals.size < branches.length && runtimeScopes++ < 4) yield* answer(request, start('await', { mode: 'all' }));
+      if (approvals.size < branches.length && runtimeScopes++ < 4) yield* answer(request, start('wait', { task_ids: request.messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content).taskId).filter(Boolean) }));
       else yield* answer(request, 'Root result.');
     } };
   const running = new Set();

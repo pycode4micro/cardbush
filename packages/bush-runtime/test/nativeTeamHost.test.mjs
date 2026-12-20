@@ -197,16 +197,18 @@ for (const finishBeforeWait of [false, true]) test(`Team reads a real file and d
             assert.ok(attempt < 399, 'Team completion timed out');
           }
         }
-        yield call('await', { task_ids: [receipt.task_id], yield_time_ms: 10000 });
+        yield call('wait', { task_ids: [receipt.task_id] });
         yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'tool_calls' }; return;
       }
       assert.equal(receipt.tasks[0].status, 'completed', JSON.stringify(receipt));
-      assert.equal(receipt.tasks[0].result.nodes[0].output, undefined);
-      assert.match(receipt.tasks[0].result.nodes[1].output, /FINAL_DELIVERABLE/);
+      assert.equal(receipt.tasks[0].result, undefined);
+      const notices = request.messages.filter(message => message.name === 'subagent_result');
+      assert.equal(notices.length, 1);
+      const delivered = JSON.parse(notices[0].content);
+      assert.equal(delivered.nodes[0].output, undefined);
+      assert.match(delivered.nodes[1].output, /FINAL_DELIVERABLE/);
       assert.equal(request.messages.filter(message => message.content.includes('FINAL_DELIVERABLE')).length, 1);
       assert.doesNotMatch(JSON.stringify(request.messages), /INVENTORY_EVIDENCE/);
-      assert.equal(request.messages.filter(message => message.name === 'subagent_result').length, 0,
-        'a wait receipt consumes the simultaneous completion notification');
       text = 'Order checked from inventory.';
     }
     if (request.metadata.registeredAgentId && !request.messages.some(message => message.role === 'tool' && message.content.includes('bush.team_submission.v1'))) {
@@ -236,7 +238,7 @@ for (const finishBeforeWait of [false, true]) test(`Team reads a real file and d
   assert.equal(parents.length, 3, 'run, wait, final reply; no redundant model round');
   const session = await host.sendCommand({ kind: GET_RUNTIME_SESSION_COMMAND, payload: { sessionId: 'parent' } });
   const references = session.turns[0].messages.flatMap(message => message.metadata?.taskResultReferences ?? []);
-  const receipt = JSON.parse(parents[2].messages.filter(message => message.role === 'tool').at(-1).content).tasks[0].result;
+  const receipt = JSON.parse(parents[2].messages.find(message => message.name === 'subagent_result').content);
   assert.deepEqual(references, [{ sessionId: 'parent', taskId: receipt.run_id, attempt: receipt.result_version }]);
   assert.equal(children.length, 5, 'stock reads, both children submit explicitly, then end their turns');
   assert.doesNotMatch(JSON.stringify(children), /PRIVATE PARENT CONTEXT/);

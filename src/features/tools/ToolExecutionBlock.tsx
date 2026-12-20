@@ -46,7 +46,7 @@ import {
   toolActivityStatus,
   toolTerminalOutcome,
 } from './toolExecutionState';
-import { batchStepsLabel, executionBranches, executionFailed, ToolExecutionTree, type ToolRowKind } from './ToolExecutionTree';
+import { batchStepsLabel, executionBranches, ToolExecutionTree, type ToolRowKind } from './ToolExecutionTree';
 import { useToolActivity } from './useToolActivity';
 import { ToolExecutionDetails } from './ToolExecutionDetails';
 import {
@@ -262,10 +262,9 @@ function ExecutionDisclosure({
     />
   ) : null;
 
-  const batch = activity && branches.find(branch => branch.root.name === 'run_tools' &&
+  const batch = activity && branches.find(branch => branch.root.name === 'exec' &&
     (branch.root === activity || branch.steps.includes(activity)));
   const mixedTree = branches.length > 1 && branches.some(branch => branch.steps.length);
-  const failed = (batch || mixedTree) && renderedExecutions.some(executionFailed);
   const logoExecution = batch?.root ?? activity;
   const runSummary = logoExecution
     ? toolActionTitle(logoExecution, language) : uiText(language)('toolExecutionBlock.activity');
@@ -273,11 +272,8 @@ function ExecutionDisclosure({
   const activityStatus = activity ? toolActivityStatus(activity, language, active) : '';
   const showStatus = active &&
     (activity?.state === 'awaiting_permission' || activity?.state === 'awaiting_solution');
-  const note = mixedTree && failed
-    ? t('toolExecutionBlock.includesFailures')
-    : batch?.steps.length && !(mixedTree && expanded) ? batchStepsLabel(batch, language) : '';
-  const status = !note ? activityStatus : failed && !running ? note
-    : t('toolExecutionBlock.stepStatus', { steps: note, status: activityStatus });
+  const note = batch?.steps.length && !(mixedTree && expanded) ? batchStepsLabel(batch, language) : '';
+  const status = note ? t('toolExecutionBlock.stepStatus', { steps: note, status: activityStatus }) : activityStatus;
   const historySummary = historyLabel && !running
     ? uiText(language)('toolExecutionBlock.executionHistory', { runSummary, status })
     : `${runSummary} · ${status}`;
@@ -867,7 +863,6 @@ type WorkerDispatchRecommendation = {
   parentAutoDispatchExpected?: boolean;
   parentAutoDispatchPolicy: string;
   whyNotParentDirect: string;
-  whyNotRunTools: string;
   whyNotSubagent: string;
   writeScopeConfidence: string;
   dispatchGroupId: string;
@@ -1018,7 +1013,6 @@ function WorkerDispatchRecommendationCard({
     ],
     [
       uiText(language)('toolExecutionBlock.notTools'),
-      dispatch.whyNotRunTools,
     ],
     [
       uiText(language)('toolExecutionBlock.notSubagent'),
@@ -1443,9 +1437,6 @@ function normalizeWorkerDispatchRecord(
   const whyNotParentDirect = nonEmptyString(
     value.why_not_parent_direct ?? value.whyNotParentDirect,
   ) ?? '';
-  const whyNotRunTools = nonEmptyString(
-    value.why_not_run_tools ?? value.whyNotRunTools,
-  ) ?? '';
   const whyNotSubagent = nonEmptyString(
     value.why_not_subagent ?? value.whyNotSubagent,
   ) ?? '';
@@ -1508,7 +1499,6 @@ function normalizeWorkerDispatchRecord(
     parentAutoDispatchExpected,
     parentAutoDispatchPolicy,
     whyNotParentDirect,
-    whyNotRunTools,
     whyNotSubagent,
     writeScopeConfidence,
     dispatchGroupId,

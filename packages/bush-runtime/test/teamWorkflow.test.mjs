@@ -52,7 +52,13 @@ async function setup(t, run, options = {}) {
   };
   t.after(() => manager.close());
   const observe = (input, overrides, signal) => observeWith('tasks', input, overrides, signal);
-  const waitFor = (input, overrides, signal) => observeWith('await', { yield_time_ms: 10000, ...input }, overrides, signal);
+  const waitFor = async (input, overrides, signal) => {
+    await observeWith('wait', input, overrides, signal);
+    const task_ids = input.task_ids;
+    const summary = await observe({ action: 'inspect', task_ids }, overrides, signal);
+    return summary?.result_node_ids?.length
+      ? observe({ action: 'inspect', task_ids, node_ids: summary.result_node_ids }, overrides, signal) : summary;
+  };
   return { root, manager, call, observe, waitFor, agents, parent, tasks, subagents, registry };
 }
 const flow = { id: 'fulfil', name: 'Fulfilment', max_parallel: 2, nodes: [
@@ -384,7 +390,7 @@ test('Team canvas runs give clean members persistent assignments and let them in
   const inspect = async (name, input) => { assert.equal(name, 'design'); assert.deepEqual(input, { action: 'inspect', path }); reads++; return { path, revision: String(reads), document: canvas }; };
   await f.call({ action: 'save', definition: flow, expected_revision: 0 });
   const started = await f.call({ action: 'run', team_id: flow.id, input: 'Update the desk', canvas_path: path }, {}, undefined, inspect);
-  const finished = await f.waitFor({ task_ids: [started.run_id], yield_time_ms: 10000 });
+  const finished = await f.waitFor({ task_ids: [started.run_id] });
   assert.equal(finished.status, 'completed'); assert.equal(reads, 1, 'background members must not reuse the finished parent tool invocation');
   const expectedCanvas = { path, assignments: { stock: ['changes'], shipping: ['release'], review: [] } };
   assert.deepEqual(finished.canvas, expectedCanvas);
@@ -412,7 +418,7 @@ test('bush-it presentation survives execution-only edits and persistence without
   t.after(() => reopened.close());
   assert.equal((await reopened.configure({ action: 'get', team_id: flow.id })).definition.presentation.markdown, markdown);
   const run = await f.call({ action: 'run', team_id: flow.id, input: 'Check order 42' });
-  const finished = await f.waitFor({ task_ids: [run.run_id], yield_time_ms: 10000 });
+  const finished = await f.waitFor({ task_ids: [run.run_id] });
   assert.equal(finished.status, 'completed');
   assert.equal(requests.length, 3);
   assert.doesNotMatch(JSON.stringify(requests), /PRESENTATION_ONLY_REASON/, 'article prose is not an instruction or inherited context');
@@ -428,7 +434,7 @@ test('Team completion notices deliver final outputs and deduplicate only complet
   const legacy = teamRunResult(run, ['final'], 'summary');
   assert.equal(legacy.nodes[0].delivery.status, 'legacy_unconfirmed');
   assert.equal(legacy.nodes[0].output, 'PRIVATE NODE OUTPUT');
-  const call = { role: 'assistant', content: '', toolCalls: [{ id: 'wait', name: 'await', argumentsText: JSON.stringify({ task_ids: [run.id] }) }] };
+  const call = { role: 'assistant', content: '', toolCalls: [{ id: 'wait', name: 'tasks', argumentsText: JSON.stringify({ action: 'inspect', task_ids: [run.id] }) }] };
   const receipt = { role: 'tool', toolCallId: 'wait', content: JSON.stringify({ tasks: [{ task_id: run.id, kind: 'team', result: teamRunResult(run, ['final']) }] }) };
   assert.equal(teamCompletionAlreadyRead(content, [call, receipt]), true);
   const forwarded = { ...call, toolCalls: [{ ...call.toolCalls[0], name: 'call_tool',
@@ -620,7 +626,7 @@ test('Team wait returns final outputs by default, selected evidence on demand, a
   assert.deepEqual(native.nodes.map(node => node.output), ['Evidence stock', 'Evidence shipping', 'Evidence review']);
   assert.deepEqual(teamCompletionNotice(native).nodes.map(node => node.output), [undefined, undefined, 'Evidence review']);
   for (const node_ids of [[], ['stock', 'stock'], 'stock', [null], ['unknown']]) {
-    await assert.rejects(f.waitFor({ task_ids: [run.run_id], node_ids }), /node/i);
+    await assert.rejects(f.observe({ action: 'inspect', task_ids: [run.run_id], node_ids }), /node/i);
   }
   assert.ok((await f.observe({ action: 'inspect', task_ids: [run.run_id], node_ids: ['stock'] })).nodes.find(node => node.id === 'stock').output);
 });

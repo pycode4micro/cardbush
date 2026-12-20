@@ -5,21 +5,14 @@ import type { ToolRegistry, ToolHandlerContext, ToolPermissionWaitObserver } fro
 import type { RuntimeAsyncJobs } from './runtimeAsyncJobs.js';
 import { scriptRecoverySteps, stepReceipt, type ScriptReceiptObserver } from './toolResultProjection.js';
 import { ToolResourceScheduler } from './toolResourceScheduler.js';
-import { resolveToolReferenceName, unknownToolReferenceError, type ToolNameScope } from './toolReferenceNames.js';
+import { resolveToolReferenceName, unknownToolReferenceError } from './toolReferenceNames.js';
 import { toolScriptInputSchema as schema } from './toolScriptSchema.js';
 import { scheduledToolName, TOOL_CONCURRENCY_LIMIT, TOOL_SCRIPT_CALL_LIMIT } from './toolScheduling.js';
 import { commandNotStarted, toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
 
-// Only an advertised exec declaration opts into the new script contract. A recalled
-// schema or an old response in the conversation cannot change the delivery mode.
-export function usesLegacyScriptDelivery(scope?: ToolNameScope) {
-  return scope?.corrections?.get('exec') !== 'run_tools';
-}
-
 export function registerToolScript(registry: ToolRegistry, jobs: RuntimeAsyncJobs) {
   registry.register({
-    modelName: 'exec',
-    definition: { name: 'run_tools',
+    definition: { name: 'exec',
       description: 'Use a JavaScript async body in code for known read sequences, such as opening a known page then reading it, or following pagination cursors. Use JavaScript await between dependent steps. Batch independent reads with Promise.allSettled and keep partial results. Load required schemas first. Call tools.NAME(args) or tools.call("NAME", args) and return compact JSON. For one action use its direct call or call_tool. By default returns the final result once all steps settle. Only background:true returns a task_id for separate delivery. Use wait once if you need that pending result. Max 32 calls, up to 8 active within existing locks and limits. Tool permissions and receipts still apply. Use registered tools only. After failure or cancellation, check receipts before retrying.',
       inputSchema: z.toJSONSchema(schema, { io: 'input' }) },
     manifest: { effect_kind: 'delegation', operation: 'tools.script', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: true },
@@ -27,7 +20,7 @@ export function registerToolScript(registry: ToolRegistry, jobs: RuntimeAsyncJob
     decodeInput: value => schema.parse(value),
     execute: async context => {
       const { code, background } = context.input;
-      if (background || usesLegacyScriptDelivery(context.turn?.toolNameScope)) {
+      if (background) {
         return jobs.start(context, 'script', (signal, ...observers) =>
           executeToolScript(code, context, registry, signal, ...observers));
       }

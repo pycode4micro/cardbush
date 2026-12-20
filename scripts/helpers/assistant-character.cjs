@@ -120,7 +120,7 @@ module.exports = async ({read,until,fill,click,pause,win,directory}) => {
       ['read_file','page','scan'],['edit_file','pencil','write'],['search_plugins','lens','scan'],['terminal_exec','terminal','type'],
       ['linux_computer_use','screen','type'],['web_search','globe','tap'],['check_habit','book','tap'],['view_image','picture','tap'],
       ['assistant_event','clock','tap'],['subagent','team','tap'],['update_task_plan','checklist','tap'],['summary_for_user','bubble','tap'],
-      ['await_subagents','hourglass','tap'],['call_tool','plug','tap'],['design','brush','write'],['unknown_tool','wrench','tap'],
+      ['wait','hourglass','tap'],['call_tool','plug','tap'],['design','brush','write'],['unknown_tool','wrench','tap'],
     ]) {
       await read(`fixture.toolName='${tool}';void 0`);
       await until(`document.querySelector('${stage} .assistant-tool-prop[data-gesture=${gesture}] [data-tool-prop=${prop}] path')`);

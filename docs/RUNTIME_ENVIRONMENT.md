@@ -2,6 +2,14 @@
 
 `RuntimeEnvironment` is a read-only projection. `AgentExecutionRegistry` owns local execution lifetimes; resource managers own connections, processes and authorization scopes. Tools perform actions against those same owners. An environment read must never connect, select a browser, execute a tool, install a plugin, dispatch a task or grant permission.
 
+## Persistent conversation settings
+
+The Runtime compares internal text settings with the latest visible value in the current conversation. Ordinary sessions, registered agents and Team nodes use this check for style, source preferences, individuation and delivery guidance. Assistant uses it for its own profile, confirmed preferences, registered user profile and individuation. Each setting keeps its existing message name. The checks use projected history after edits and compaction, so a restart needs no separate cache of sent settings.
+
+Only the incoming suffix is filtered. Each change is recorded, including a switch back to an earlier value. A checkpoint budgets and restores missing settings before the next generation. Summary text cannot replace a structured setting. Time, attachments, assignments, user messages and tool receipts keep their original delivery rules. These observations never grant permissions.
+
+An idle wake submits the latest internal settings from the active turn template to the same comparison, with fresh IDs and no attachment or selection metadata. The bound product policy determines the report prefix even on turns without delivery guidance. A fork reuses the source instructions contained in the exact product guidance template. User quotations and summaries do not count as that template.
+
 ## Ownership and delivery
 
 The host injects a read interface into the environment instead of exposing the registry for mutation. Closing observation sources does not close agents. Ordinary parents, children, Shadow, Team, Assistant, Webhook, automation and internal model tasks use the shared execution registry. Real-time voice reports its call lifetime through the private host command `runtime.observe_agent`; voice compaction and spoken summaries register their independent execution IDs. Concurrent text and voice work in one conversation remain separate leases; an old call closing cannot stop a newer call or text turn. Voice host commands are not model tools and are rejected by the public Agent `runtime.command` endpoint.

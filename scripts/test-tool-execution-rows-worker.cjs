@@ -287,7 +287,7 @@ app.whenReady().then(async () => {
     await run(`language='zh';theme='theme-dark';active=true;messageId='script-tree';
       window.step=(id,name,state='completed')=>({...savedExecutions[0],id,name,state,
         summary:'核对项目配置',metadata:{displayTitle:'核对项目配置'},output:'result-'+id});
-      window.batch=[step('batch','run_tools'),step('batch:child:0','list_directory'),
+      window.batch=[step('batch','exec'),step('batch:child:0','list_directory'),
         step('batch:child:1','read_file'),step('batch:child:2','terminal_exec','running')];
       executions=batch.map(e=>({...e,output:'',metadata:{...e.metadata,nativeResultDeferred:true}}));renderFixture();`);
     await until('document.querySelector(".tool-batch-count")?.textContent==="3 步"');
@@ -314,7 +314,11 @@ app.whenReady().then(async () => {
     assert.equal(await run('document.querySelector(".tool-execution-input")'),null);
     await run(`executions=batch.map(e=>e.state==='running'?{...e,state:'failed'}:e);
       language='en';theme='theme-bright';document.querySelector('.message-list').style.width='220px';renderFixture();`);
-    await until('document.querySelector(".tool-batch-count")?.textContent.includes("fail")');
+    const {uiText}=await import('@cardbush/platform/i18n');
+    const english=uiText('en');
+    await until(`document.querySelector(".tool-batch-count")?.textContent===${JSON.stringify(english('toolExecutionBlock.batchSteps',{count:3}))}`);
+    assert.equal(await run(`document.querySelector('[data-execution-id="batch:child:2"] .tool-execution-row-status').textContent`),
+      english('automationPanel.failed'),'failure stays on the affected step');
     assert.equal(await run('document.querySelector(".tool-execution-output").textContent'),'result-batch:child:1');
     assert.equal(await run('document.querySelector(".tool-batch-dispatch .tool-execution-row-label").textContent'),
       require('../src/i18n/locales/en.json').messages['toolExecutionBlock.dispatchReceipt']);
@@ -322,7 +326,7 @@ app.whenReady().then(async () => {
     await run('document.querySelector(".tool-batch-dispatch button").click()'); await pause();
     assert.equal(await run('document.querySelector(".tool-execution-output").textContent'),'result-batch');
     await run(`messageId='mixed-tree';language='zh';theme='theme-dark';document.querySelector('.message-list').style.width='100%';
-      executions=[batch[1],step('unrelated','read_file'),batch[0],step('second','run_tools'),
+      executions=[batch[1],step('unrelated','read_file'),batch[0],step('second','exec'),
         step('second:child:0','read_file','awaiting_permission'),batch[2],step('orphan:child:0','read_file')];renderFixture();`);
     await until('document.querySelector(".tool-execution-summary").getAttribute("aria-expanded")==="false"');
     await run('document.querySelector(".tool-execution-summary").click()'); await pause();
@@ -382,27 +386,29 @@ app.whenReady().then(async () => {
     await run(`requests.at(-2).resolve([{...step('batch:child:8','read_file'),output:'stale session'}])`); await pause();
     assert.equal(await run('document.querySelector(".tool-execution-output").textContent'),'current session');
 
-    const {uiText}=await import('@cardbush/platform/i18n');
     for(const locale of ['zh','en']){
       const t=uiText(locale);
-      const failure=t('toolExecutionBlock.includesFailures');
       await run(`language=${JSON.stringify(locale)};messageId='partial-failure-'+language;
         theme=language==='en'?'theme-bright':'theme-dark';active=false;
         document.querySelector('.message-list').style.width='220px';
         executions=[batch[0],{...batch[1],state:'failed',success:false},batch[2]];renderFixture()`); await pause();
-      const stepCount=t('toolExecutionBlock.batchStepsWithFailure',{count:2});
+      const stepCount=t('toolExecutionBlock.batchSteps',{count:2});
       assert.equal(await run('document.querySelector(".tool-batch-count").textContent'),stepCount);
       assert.ok((await run('document.querySelector(".tool-execution-summary").getAttribute("aria-label")')).includes(stepCount),
-        'the accessible history name must include the visible failure');
-      await run(`executions=[...executions,step('other','list_directory')];renderFixture()`); await pause();
-      assert.equal(await run('document.querySelector(".tool-batch-count").textContent'),failure);
-      assert.ok((await run('document.querySelector(".tool-execution-summary").getAttribute("aria-label")')).includes(failure));
-      await run(`active=true;executions=[...executions,step('batch:child:2','terminal_exec','awaiting_permission')];renderFixture()`); await pause();
+        'the accessible history name includes the plain step count');
+      await run(`executions=[...executions,step('other','wait')];renderFixture()`); await pause();
+      assert.equal(await run('document.querySelector(".tool-execution-summary .tool-batch-count")'),null,
+        'a later wait must not inherit an earlier batch failure or count');
+      const mixedLabel=await run('document.querySelector(".tool-execution-summary").getAttribute("aria-label")');
+      await run(`executions=[batch[0],batch[1],batch[2],step('other','wait')];renderFixture()`); await pause();
+      assert.equal(await run('document.querySelector(".tool-execution-summary").getAttribute("aria-label")'),mixedLabel);
+      await run(`active=true;executions=[batch[0],{...batch[1],state:'failed',success:false},batch[2],
+        step('other','wait'),step('batch:child:2','terminal_exec','awaiting_permission')];renderFixture()`); await pause();
       await run('document.querySelector(".tool-execution-summary").click()'); await pause();
       assert.equal(await run('document.querySelector(".tool-batch-toggle .tool-execution-row-status").innerText'),
         t('toolExecutionState.awaitingPermission'));
       assert.equal(await run('document.querySelector(".tool-batch-toggle .tool-batch-count").innerText'),
-        t('toolExecutionBlock.batchStepsWithFailure',{count:3}));
+        t('toolExecutionBlock.batchSteps',{count:3}));
       assert.ok(await run(`[...document.querySelectorAll('.tool-batch-count,.tool-batch-toggle,.tool-execution-summary,.tool-execution-status,.tool-execution-row-status')]
         .every(el=>el.clientWidth>0&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1)`),
         'narrow batch labels and permission states fit without clipping');

@@ -1,5 +1,5 @@
-import { subagentControlSchema, remoteObservationSchema, subagentExecutionQueued, type SubagentControl,
-  type SubagentTask, type SubagentInteractionCapabilities } from '@cardbush/bush-protocol';
+import { runtimePermissionAnswerSchema, runtimeSolutionAnswerSchema, subagentControlSchema, remoteObservationSchema, subagentExecutionQueued, type SubagentControl,
+  type RemoteInteraction, type RemoteResponse, type SubagentTask, type SubagentInteractionCapabilities } from '@cardbush/bush-protocol';
 import type { ToolHandlerContext } from './toolRegistry.js';
 import type { SubagentTaskStore } from './subagentTaskStore.js';
 import { assertParentAgent } from './childAgentPolicy.js';
@@ -12,6 +12,37 @@ export interface SubagentInteractionAdapter {
 /** One ownership/admission boundary. Each adapter retains its own execution and authority. */
 export class SubagentInteractions {
   readonly #receipts = new Map<string, { input: string; result: Promise<unknown> }>();
+  // Bound by the same admission limit as receipts. A worker's in-flight observation can predate its reply.
+  readonly #answered = new Set<string>();
+
+  #decisionKey(task: SubagentTask, item: RemoteInteraction | RemoteResponse) {
+    return JSON.stringify([task.parentSessionId, task.taskId, item.interactionId,
+      item.kind === 'permission' ? item.actionDigest : null]);
+  }
+
+  #pending(task: SubagentTask, items: RemoteInteraction[]) {
+    return items.filter(item => !this.#answered.has(this.#decisionKey(task, item)));
+  }
+
+  #acknowledge(task: SubagentTask, control: Extract<SubagentControl, { operation: 'respond' }>, receipt: unknown) {
+    const { response } = control;
+    if (response.kind === 'permission') {
+      const answer = runtimePermissionAnswerSchema.safeParse(receipt);
+      if (!answer.success || answer.data.permissionId !== response.interactionId ||
+          answer.data.decision !== response.decision || answer.data.answerId !== control.messageId) return;
+    } else {
+      const answer = runtimeSolutionAnswerSchema.safeParse(receipt);
+      if (!answer.success || answer.data.selectionId !== response.interactionId ||
+          answer.data.kind !== 'text' || answer.data.text !== response.text) return;
+    }
+    this.#answered.add(this.#decisionKey(task, response));
+    const current = this.tasks.get(task.parentSessionId, task.taskId);
+    if (!current?.observation || current.status !== 'running') return;
+    const interactions = this.#pending(task, current.observation.interactions);
+    if (interactions.length !== current.observation.interactions.length)
+      this.tasks.observe(task.parentSessionId, task.taskId, { ...current.observation, interactions }, current.observationError);
+  }
+
   constructor(private readonly tasks: SubagentTaskStore,
     private readonly adapter: (task: SubagentTask) => SubagentInteractionAdapter,
     private readonly queue: (task: SubagentTask, text: string, context: ToolHandlerContext<unknown>) => Promise<unknown>) {}
@@ -33,6 +64,7 @@ export class SubagentInteractions {
       const observation = remoteObservationSchema.parse(await invoke());
       context.signal?.throwIfAborted();
       if (observation.contextId !== task.childSessionId || observation.taskId !== task.taskId) throw new Error('Child observation identity mismatch.');
+      if (task.remote) observation.interactions = this.#pending(task, observation.interactions);
       this.tasks.observe(context.sessionId, task.taskId, observation);
       return observation;
     }
@@ -47,7 +79,10 @@ export class SubagentInteractions {
     }
     if (previous) return previous.result;
     if (this.#receipts.size >= 10_000) throw new Error('Child interaction receipt capacity reached. Observe and stop remain available.');
-    const result = Promise.resolve().then(invoke);
+    const result = Promise.resolve().then(invoke).then(receipt => {
+      if (task.remote && control.operation === 'respond') this.#acknowledge(task, control, receipt);
+      return receipt;
+    });
     this.#receipts.set(key, { input, result });
     return result;
   }

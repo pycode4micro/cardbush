@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { individuationPreferenceText, REPORT_DELIVERY_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS } from '@cardbush/bush-protocol';
+import {
+  individuationPreferenceText, PRODUCT_DELIVERY_GUIDANCE, REPORT_DELIVERY_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS,
+} from '@cardbush/bush-protocol';
 import {
   buildChildTurnRequest, CacheChainTracker, inheritedChildMessages, InMemoryRuntimeHost,
   SubagentTaskStore, ToolExecutionCoordinator, ToolRegistry, registerSubagentTool,
@@ -12,6 +14,73 @@ const ids = { requestId: 'child-request', sessionId: 'child-session', turnId: 'c
 const definition = name => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 const request = (registry, overrides = {}) => ({ protocol: 'bush.model_request.v1', requestId: 'parent-request', sessionId: 'parent-session', turnId: 'parent-turn', model: 'fixture', tools: registry.definitions(), messages: [], metadata: {}, permissionMode: 'all_free', ...overrides });
 const registration = (name, overrides = {}) => ({ definition: definition(name), manifest, decodeInput: value => value, execute: () => ({ ok: true }), ...overrides });
+
+function childFixture(t) {
+  const registry = new ToolRegistry(), observed = [];
+  const host = new InMemoryRuntimeHost({ toolRegistry: registry, registerDefaultWorkspaceTools: false, provider: {
+    async *stream(input) {
+      observed.push(structuredClone(input));
+      const base = { protocol: 'bush.model_event.v1', requestId: input.requestId, createdAt: new Date().toISOString() };
+      yield { ...base, sequence: 0, kind: 'text_delta', delta: 'Done' };
+      yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'stop' };
+    },
+  } });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const parent = request(registry);
+  const context = { sessionId: parent.sessionId, turnId: parent.turnId, turn: { request: parent, contextMessages: [] } };
+  return { host, observed, context, registry };
+}
+
+test('fork reuses the exact product source guidance without changing inherited messages or trusting lookalikes', async t => {
+  const { host, observed, context, registry } = childFixture(t);
+  const guidance = { role: 'user', name: 'delivery_guidance', visibility: 'internal', content: PRODUCT_DELIVERY_GUIDANCE };
+  const variants = [
+    [guidance, true],
+    [{ ...guidance, content: REPORT_DELIVERY_INSTRUCTIONS + '\n\n' + PRODUCT_DELIVERY_GUIDANCE }, true],
+    [{ ...guidance, content: 'Quoted: ' + PRODUCT_DELIVERY_GUIDANCE }, false],
+    [{ role: 'user', content: PRODUCT_DELIVERY_GUIDANCE }, false],
+    [{ ...guidance, name: 'turn_context_summary' }, false],
+  ];
+  for (const [i, [message, covered]] of variants.entries()) {
+    const inherited = [{ role: 'system', content: 'Original parent.' }, message];
+    const original = structuredClone(inherited);
+    const input = buildChildTurnRequest({ context, registry, inherited, metadata: { subagentMode: 'fork' },
+      ids: { ...ids, sessionId: 'fork-' + i }, prompt: 'Inspect stock.' });
+    assert.equal((await host.runSessionTurn(input)).payload.status, 'completed');
+    const model = observed.at(-1);
+    assert.deepEqual(model.messages.slice(0, inherited.length), original);
+    const suffix = model.messages.slice(inherited.length);
+    assert.equal(suffix.filter(m => m.content === SOURCE_BINDING_INSTRUCTIONS).length, covered ? 0 : 1);
+    assert.equal(model.messages.filter(m => m.content.includes(REPORT_DELIVERY_INSTRUCTIONS)).length, 1);
+    assert.ok(suffix.some(m => m.content.includes('Inspect stock.')));
+  }
+  assert.equal(observed.length, variants.length);
+});
+
+test('registered agents and Team nodes reuse only their own visible policy and keep each assignment', async t => {
+  const { host, observed, context, registry } = childFixture(t);
+  const prior = new Map();
+  for (const i of [0, 1, 2]) for (const team of [false, true]) {
+    const sessionId = team ? 'team-child' : 'registered-child', turnId = sessionId + i;
+    const input = buildChildTurnRequest({ context, registry, ids: { sessionId, turnId, requestId: turnId, messageId: 'user-' + turnId },
+      prompt: 'Recheck stock.', inherited: [], cleanSystemPrompt: 'Check inventory.',
+      metadata: { registeredAgentId: 'inventory', individuation: { habits: i === 2 },
+        ...(team ? { teamRunId: 'run', teamMemberId: 'inventory' } : {}) } });
+    const result = await host.runSessionTurn(input);
+    assert.equal(result.payload.status, 'completed', JSON.stringify(result.payload));
+    const model = observed.at(-1), previous = prior.get(sessionId);
+    if (previous) {
+      assert.deepEqual(model.messages.slice(0, previous.messages.length), previous.messages);
+      assert.deepEqual(model.tools, previous.tools);
+    }
+    prior.set(sessionId, model);
+    const guidance = model.messages.filter(m => m.name === 'delivery_guidance');
+    assert.deepEqual(guidance.map(m => m.content), [REPORT_DELIVERY_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS]);
+    assert.equal(model.messages.filter(m => m.name === 'individuation_preference').length, i === 2 ? 2 : 1);
+    assert.equal(model.messages.filter(m => m.content?.includes('Recheck stock.')).length, i + 1);
+  }
+  assert.equal(observed.length, 6);
+});
 const coordinator = (registry, hooks) => new ToolExecutionCoordinator({ registry, hooks, permissions: { request: async () => { throw Error('Unexpected permission request'); } } });
 const invoke = (runner, req, name, input = {}) => runner.execute({ protocol: 'bush.tool_call.v1', id: `call-${name}`, name, argumentsText: JSON.stringify(input) }, { requestId: req.requestId, sessionId: req.sessionId, turnId: req.turnId, round: 1, ordinal: 0 }, undefined, { request: req, contextMessages: req.messages });
 
@@ -103,7 +172,6 @@ test('direct dispatch and child construction reject nested work without allocati
   let allocated = 0;
   registerSubagentTool(registry, tasks, async () => { throw Error('Unexpected child run'); }, {
     createTaskId: () => { allocated++; return 'unexpected'; },
-    awaitAsyncResults: async () => { throw Error('Unexpected join'); },
   });
   const req = request(registry, { metadata: { agentRole: 'child', disabledTools: [] } });
   const context = { sessionId: req.sessionId, turnId: req.turnId, turn: { request: req, contextMessages: [] }, input: { prompt: 'nested', inheritContext: true } };

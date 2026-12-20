@@ -227,6 +227,7 @@ export class ToolRegistry {
     }
     const alias = registration.modelName;
     if (alias) {
+      if (isRetiredExecutionName(alias)) throw new Error('Retired execution tool name.');
       if (alias === definition.name || this.#registrations.has(alias) || this.#publicNames.has(alias)) {
         throw new Error("Duplicate public tool name: " + alias);
       }
@@ -350,7 +351,12 @@ export class ToolRegistry {
   }
 }
 
+export function isRetiredExecutionName(name: string) {
+  return name === 'run_tools' || name === 'await';
+}
+
 function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): AnyToolRegistration {
+  if (isRetiredExecutionName(candidate.definition.name)) throw new Error('Retired execution tool name.');
   const trustedBuiltin = !candidate.registrationOwner && !candidate.mcpHook && !candidate.mcpApp &&
     !candidate.sessionScope && !candidate.forwardToolCall;
   return {

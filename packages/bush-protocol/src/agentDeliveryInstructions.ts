@@ -24,3 +24,5 @@ export function withoutReportDeliveryPreface(text: string): string {
 export const TASK_CONTINUATION_INSTRUCTIONS = renderPromptTemplate('task-continuation-instructions');
 
 export const SOURCE_BINDING_INSTRUCTIONS = renderPromptTemplate('source-binding-instructions');
+
+export const PRODUCT_DELIVERY_GUIDANCE = [TASK_CONTINUATION_INSTRUCTIONS, SOURCE_BINDING_INSTRUCTIONS].join('\n\n');

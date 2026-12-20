@@ -9,7 +9,7 @@ import { RuntimeTurnSignals } from '../dist/turnSignals.js';
 
 const now = '2026-12-03T00:00:00.000Z';
 const sessionId = 'script-window-session', turnId = 'script-window-turn';
-const script = { name: 'run_tools', args: { code: 'return await tools.read_source({});' } };
+const script = { name: 'exec', args: { background: true, code: 'return await tools.read_source({});' } };
 const manifest = { effect_kind: 'observation', operation: 'fixture.read', owner: 'test', risk: 'low', dispatch_scope: 'session', mutating: false };
 const outcomes = (request, id) => request.messages.flatMap(message => {
   if (message.name === 'background_tool_result') {
@@ -22,7 +22,7 @@ const outcomes = (request, id) => request.messages.flatMap(message => {
   return [];
 });
 const taskId = request => JSON.parse(request.messages.find(message => message.role === 'tool' && message.toolCallId === 'call-1-0').content).task_id;
-const awaitTask = (id, legacy = false) => ({ name: 'await', args: { task_ids: [id], ...(legacy ? { mode: 'any' } : {}) } });
+const waitTask = id => ({ name: 'wait', args: { task_ids: [id] } });
 
 async function fixture(t, { execute, authorize, permissionMode = 'all_free', subsequent, initial = [script], failureFeedback, register }) {
   await getQuickJS();
@@ -33,8 +33,8 @@ async function fixture(t, { execute, authorize, permissionMode = 'all_free', sub
   let windows = 0, executions = 0;
   t.mock.method(RuntimeTurnSignals.prototype, 'wait', function (session, turn, work, mode, signal, duration) {
     const waiting = wait.call(this, session, turn, work, mode, signal, duration);
-    if (duration === 100) {
-      windows++;
+    if (duration === 100) windows++;
+    if (mode === 'all' && duration === undefined) {
       observed.resolve();
       void waiting.then(wake.resolve, wake.reject);
     }
@@ -76,31 +76,22 @@ async function fixture(t, { execute, authorize, permissionMode = 'all_free', sub
     await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
     await rm(root, { recursive: true, force: true });
   });
-  // Model the frozen, pre-exec catalog for the legacy 100ms delivery-window regressions.
-  if (initial.some(call => call.name === 'run_tools')) t.mock.method(registry, 'modelToolName', name => name);
   const run = () => host.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: 'request', sessionId, turnId, model: 'fixture',
     prefixMessages: [{ role: 'system', content: 'Read the source.' }], inputMessages: [{ messageId: 'user', createdAt: now,
       message: { role: 'user', content: 'Get the result.' } }], tools: registry.definitions(), permissionMode, metadata: { workspaceDir: root } });
   return { host, run, requests, observed: observed.promise, wake: wake.promise, windows: () => windows, executions: () => executions };
 }
 
-test('a fast sole script reaches the next request with one completion and no await', { timeout: 5000 }, async t => {
-  const finish = Promise.withResolvers();
-  const f = await fixture(t, { execute: () => finish.promise, subsequent(request, round) {
-    assert.equal(round, 2);
-    assert.deepEqual(outcomes(request, taskId(request)).map(row => row.result.value.result), [{ value: 'fast' }]);
-  } });
-  const running = f.run();
-  await f.observed;
-  finish.resolve({ value: 'fast' });
-  assert.equal((await running).payload.status, 'completed');
-  assert.equal(await f.wake, 'task_completed');
-  assert.equal(f.requests.length, 2);
-  assert.equal(f.executions(), 1);
-  assert.equal(f.windows(), 1);
+test('retired execution names cannot dispatch or enqueue work', async t => {
+  const f = await fixture(t, { initial: [{ name: 'run_tools', args: script.args }, { name: 'await', args: { task_ids: ['x'] } }],
+    execute: () => assert.fail('retired tool executed'), subsequent() {} });
+  assert.equal((await f.run()).payload.status, 'completed');
+  assert.equal(f.executions(), 0);
+  assert.equal(f.windows(), 0);
+  for (const id of ['call-1-0', 'call-1-1']) assert.equal(receipt(f.requests[1], id).runtimeError.code, 'tool_not_exposed');
 });
 
-test('a slow navigation times out in the background and its failure is delivered only once across two awaits', { timeout: 5000 }, async t => {
+test('a slow navigation times out in the background and its failure is delivered only once across two waits', { timeout: 5000 }, async t => {
   const finish = Promise.withResolvers();
   const failureFeedback = 'Inspect the existing page before retrying.';
   const f = await fixture(t, { execute: () => finish.promise, failureFeedback, subsequent(request, round) {
@@ -108,50 +99,52 @@ test('a slow navigation times out in the background and its failure is delivered
     if (round === 2) {
       assert.deepEqual(outcomes(request, id), []);
       finish.reject(Object.assign(new Error('Navigation timed out.'), { code: 'cardbush_browser_timeout' }));
-      return [awaitTask(id, true), awaitTask(id, true)];
+      return [waitTask(id), waitTask(id)];
     }
     assert.equal(round, 3);
     const receipts = outcomes(request, id);
-    assert.equal(receipts.length, 1, 'the second await and the automatic queue do not repeat the receipt');
+    assert.equal(receipts.length, 1, 'the second wait and the automatic queue do not repeat the receipt');
     assert.equal(receipts[0].result.value.error.code, 'cardbush_browser_timeout');
     assert.equal(receipts[0].result.value.recovery, 'inspect_existing');
-    assert.ok(receipts[0].result.host_hook_feedback.some(message => message.includes(failureFeedback)));
+    assert.ok(receipts[0].host_hook_feedback.some(message => message.includes(failureFeedback)));
   } });
-  assert.equal((await f.run()).payload.status, 'completed');
-  assert.equal(await f.wake, 'yield_timeout');
+  const terminal = await f.run();
+  assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
+  assert.equal(f.windows(), 0);
   assert.equal(f.requests.length, 3);
   assert.equal(f.executions(), 1);
 });
 
-test('await after automatic delivery reports status without copying the result', { timeout: 5000 }, async t => {
+test('repeated wait after delivery reports status without copying the result', { timeout: 5000 }, async t => {
   const finish = Promise.withResolvers();
   const f = await fixture(t, { execute: () => finish.promise, subsequent(request, round) {
     const id = taskId(request);
+    if (round === 2) {
+      finish.resolve({ value: 'fast' });
+      return [waitTask(id)];
+    }
     assert.deepEqual(outcomes(request, id).map(row => row.result.value.result), [{ value: 'fast' }]);
-    if (round === 2) return [awaitTask(id)];
-    const receipt = request.messages.find(message => message.role === 'tool' && message.toolCallId === 'call-2-0');
-    const [task] = JSON.parse(receipt.content).tasks;
+    const [task] = receipt(request, 'call-' + (round - 1) + '-0').tasks;
     assert.equal(task.status, 'completed');
     assert.ok(!('result' in task));
+    if (round === 3) return [waitTask(id)];
   } });
-  const running = f.run();
-  await f.observed;
-  finish.resolve({ value: 'fast' });
-  assert.equal((await running).payload.status, 'completed');
-  assert.equal(f.requests.length, 3);
+  assert.equal((await f.run()).payload.status, 'completed');
+  assert.equal(f.requests.length, 4);
   assert.equal(f.executions(), 1);
-  assert.equal(f.windows(), 1);
+  assert.equal(f.windows(), 0);
 });
 
-test('approval ends the short wait before the action is dispatched', { timeout: 5000 }, async t => {
+test('background execution still requires approval before dispatch', { timeout: 5000 }, async t => {
   const permission = { reason: 'Approve the source read.', actions: ['observe'],
     targets: [{ kind: 'opaque', value: 'source' }], capabilityIds: ['fixture:source'] };
   const f = await fixture(t, { permissionMode: 'ask_for_approval', execute: () => ({ value: 'approved' }),
-    authorize: async () => { await f.observed; return { kind: 'ask', request: permission }; },
+    authorize: () => ({ kind: 'ask', request: permission }),
     async subsequent(request, round, host) {
       const id = taskId(request);
       if (round === 2) {
-        assert.equal(await f.wake, 'task_completed', 'the approval signal wins over the 100 ms timer');
+        for (let i = 0; i < 250 && !host.events(sessionId, turnId).some(e => e.kind === 'permission_requested'); i++)
+          await new Promise(resolve => setTimeout(resolve, 10));
         assert.equal(f.executions(), 0);
         const pending = host.events(sessionId, turnId).find(event => event.kind === 'permission_requested');
         assert.ok(pending, 'the existing approval request has already been published');
@@ -159,7 +152,7 @@ test('approval ends the short wait before the action is dispatched', { timeout: 
           protocol: 'bush.runtime_permission_answer.v1', permissionId: pending.payload.permissionId, answerId: 'answer',
           decision: 'allow_once', grantedCapabilityIds: permission.capabilityIds,
         } });
-        return [awaitTask(id, true)];
+        return [waitTask(id)];
       }
       assert.equal(round, 3);
       assert.deepEqual(outcomes(request, id).map(row => row.result.value.result), [{ value: 'approved' }]);
@@ -168,18 +161,19 @@ test('approval ends the short wait before the action is dispatched', { timeout: 
   assert.equal(f.executions(), 1);
 });
 
-test('incoming guidance wakes the short wait without cancelling or repeating the script', { timeout: 5000 }, async t => {
+test('incoming guidance wakes an explicit wait without cancelling or repeating the script', { timeout: 5000 }, async t => {
   const finish = Promise.withResolvers(); let nestedSignal;
   const f = await fixture(t, { execute: context => { nestedSignal = context.signal; return finish.promise; }, subsequent(request, round) {
     const id = taskId(request);
-    if (round === 2) {
+    if (round === 2) return [waitTask(id)];
+    if (round === 3) {
       assert.equal(request.messages.filter(message => message.name === 'turn_guidance').length, 1);
       assert.equal(request.messages.find(message => message.name === 'turn_guidance').content, 'Use the revised source criteria.');
       assert.ok(!nestedSignal?.aborted);
       finish.resolve({ value: 'guided' });
-      return [awaitTask(id, true)];
+      return [waitTask(id)];
     }
-    assert.equal(round, 3);
+    assert.equal(round, 4);
     assert.deepEqual(outcomes(request, id).map(row => row.result.value.result), [{ value: 'guided' }]);
   } });
   const running = f.run();
@@ -191,29 +185,29 @@ test('incoming guidance wakes the short wait without cancelling or repeating the
   assert.equal(f.executions(), 1);
 });
 
-test('stopping during the short wait does not send another model request', { timeout: 5000 }, async t => {
+test('stopping during an explicit wait does not send another model request', { timeout: 5000 }, async t => {
   const dispatched = Promise.withResolvers();
   const f = await fixture(t, { execute: ({ signal }) => {
     dispatched.resolve(signal);
     return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
-  }, subsequent() { assert.fail('no model request may run after stop'); } });
+  }, subsequent(request, round) { assert.equal(round, 2); return [waitTask(taskId(request))]; } });
   const running = f.run();
   const [signal] = await Promise.all([dispatched.promise, f.observed]);
   await f.host.sendCommand({ kind: 'runtime.stop_turn', payload: { sessionId, turnId } });
   assert.equal((await running).payload.status, 'stopped');
   assert.ok(signal.aborted);
-  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests.length, 2);
   assert.equal(f.host.events(sessionId, turnId).filter(event => event.kind === 'turn_terminal').length, 1);
 });
 
-test('a tool batch containing run_tools and another call does not arm the short wait', { timeout: 5000 }, async t => {
+test('background exec in a batch has no implicit waiting window', { timeout: 5000 }, async t => {
   const finish = Promise.withResolvers();
   const f = await fixture(t, { initial: [script, { name: 'independent', args: {} }], execute: () => finish.promise, subsequent(request, round) {
     const id = taskId(request);
     if (round === 2) {
       assert.deepEqual(outcomes(request, id), []);
       finish.resolve({ value: 'background' });
-      return [awaitTask(id, true)];
+      return [waitTask(id)];
     }
     assert.deepEqual(outcomes(request, id).map(row => row.result.value.result), [{ value: 'background' }]);
   } });

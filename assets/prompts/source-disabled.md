@@ -1,1 +1,1 @@
-Source is disabled for this turn. Skip supplemental Source footnotes. Ordinary citations, file links and media references remain available.
+Source is disabled until changed. Skip supplemental Source footnotes. Ordinary citations, file links and media references remain available.

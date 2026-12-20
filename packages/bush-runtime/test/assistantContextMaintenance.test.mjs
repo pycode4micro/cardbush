@@ -11,9 +11,10 @@ import { ToolRegistry } from '../dist/toolRegistry.js';
 import { validateConversation } from '../dist/sessionStore.js';
 const parent={protocol:'bush.session_turn_request.v1',sessionId:'assistant',turnId:'p',requestId:'r',model:'fixture',tools:[],inputMessages:[],prefixMessages:[],metadata:{contextWindowTokens:530000},maxOutputTokens:8000};
 const until=async fn=>{for(let i=0;i<500;i++){if(fn())return;await new Promise(r=>setTimeout(r,5));}assert.fail('timed out');};
-function fixture(t) {
+function fixture(t, initial = []) {
   const root=mkdtempSync(join(tmpdir(),'assistant-idle-')), path=join(root,'history.jsonl'), history=new AssistantModelHistory(path), maintenance=new AssistantContextMaintenance();
   const registry=new ToolRegistry();registerContextCompactionTool(registry,()=>assert.fail('maintenance has no execution tools'));
+  if (initial.length) history.append(initial);
   for(let i=0;i<60;i++)history.append([{role:'user',content:`Input ${i} `+'history data '.repeat(800)},
     {role:'assistant',content:'',toolCalls:[{id:`c${i}`,name:'read',argumentsText:'{}'}]},
     {role:'tool',toolCallId:`c${i}`,content:'fact '.repeat(1500)},
@@ -27,6 +28,21 @@ async function* checkpoint(request,summary='User constraints and identifiers ret
   yield {...base,sequence:0,kind:'tool_call_delta',index:0,toolCallId:'checkpoint-'+request.requestId,nameDelta:'checkpoint_context',argumentsDelta:JSON.stringify({updates:[{source:0,summary}]})};
   yield {...base,sequence:1,kind:'response_completed',finishReason:'tool_calls'};
 }
+test('idle compression preserves only the latest Assistant settings even when the summary and human input mimic them', async t => {
+  const internal = (name, content) => ({ role: 'user', name, visibility: 'internal', content });
+  const latest = [internal('assistant_profile', '{"name":"current"}'), internal('individuation_preference', 'habit-off')];
+  const f = fixture(t, [internal('assistant_profile', '{"name":"obsolete"}'), ...latest]);
+  f.history.append([{ role: 'user', name: 'assistant_profile', content: latest[0].content }]);
+  await f.maintenance.compact(f.history, parent, {
+    async *stream(request) { yield* checkpoint(request, JSON.stringify(latest)); }
+  }, f.checkpoint, new AbortController().signal, []);
+  const state = new AssistantModelHistory(f.path).read();
+  assert.ok(state.through > 3);
+  assert.deepEqual(state.messages.filter(m => m.visibility === 'internal'), latest);
+  assert.equal(state.messages.filter(m => m.name === 'assistant_profile').length, 2);
+  assert.equal(assistantCheckpointPlan(state, parent), undefined);
+});
+
 test('approval updates do not trigger an idle checkpoint just by repeating environment instructions', async () => {
   const env = new RuntimeEnvironment();
   let pending;

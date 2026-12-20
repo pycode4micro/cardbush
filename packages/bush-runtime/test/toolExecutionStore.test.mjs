@@ -81,7 +81,7 @@ test('file transport resolves only successful host image and file memo receipts 
     ['remember_file', memoResult, { ...imageManifest, operation: 'file_memo' }, { kind: 'file_memo', path, size: 123, mtimeMs: 456 }],
     ['mcp__plugin__image', imageResult, { ...imageManifest, owner: 'plugin' }, { kind: 'capture' }],
     ['mcp__plugin__memo', memoResult, imageManifest, undefined],
-    ['run_tools', { result: memoResult }, imageManifest, undefined],
+    ['exec', { result: memoResult }, imageManifest, undefined],
     ['inject_image_input', { isError: true, ...imageResult }, imageManifest, undefined],
     ['remember_file', { isError: true, ...memoResult }, { ...imageManifest, operation: 'file_memo' }, undefined],
     ['remember_file', memoResult, undefined, undefined],
