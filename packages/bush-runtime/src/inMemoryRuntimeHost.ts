@@ -189,7 +189,7 @@ import { registerCoordinationTools } from "./coordinationTools.js";
 import { registerAsyncInteraction } from "./interactionTools.js";
 import { RuntimeTaskTools } from './taskTools.js';
 import { RuntimeAsyncJobs } from './runtimeAsyncJobs.js';
-import { registerToolScript } from './toolScript.js';
+import { registerToolScript, usesLegacyScriptDelivery } from './toolScript.js';
 import { RuntimeSolutionBroker } from './runtimeSolutionBroker.js';
 import { registerExtendedBuiltins } from "./extendedBuiltins.js";
 import type { AutomationScheduler } from './automationScheduler.js';
@@ -372,6 +372,7 @@ export interface RuntimeHostCommand {
 
 interface PendingAgentGuidance {
   joinOnFinal: boolean;
+  afterReply?: boolean;
   taskId: string;
   reference?: TaskResultReference;
   promise: Promise<JoinedSubagentResult["message"]>;
@@ -780,13 +781,15 @@ export class InMemoryRuntimeHost {
           : undefined,
       });
     this.#terminalNotifications = new TerminalCompletionNotifications(this.#workspaceTerminals, this.#toolExecutions, options.remoteWorkspace,
-      (session, turn, id, result, reference) => this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result, reference));
+      (session, turn, id, result, reference) => this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result, reference,
+        { afterReply: this.#agentExecutions.get(session, turn)?.canWake }));
     if (options.registerDefaultWorkspaceTools !== false) {
       registerDesignTool(this.#toolRegistry);
       registerAssetTools(this.#toolRegistry, new AssetLibrary(join(runtimeDataRoot, 'asset-library')), this.#toolExecutions);
       registerWorkspaceTools(this.#toolRegistry, this.#workspaceObservations, { terminals: this.#workspaceTerminals, remote: options.remoteWorkspace, commandSandbox: options.commandSandbox, loadCommandSandbox: options.loadCommandSandbox,
         activeWorkspaces: sessionId => this.#agentExecutions.activeWritableWorkspaces(sessionId).filter(path => !path.startsWith('ssh:')),
         onTerminalStarted: (context, result) => this.#terminalNotifications.watch(context, result),
+        terminalDelivery: (session, turn) => this.#terminalDelivery(session, turn),
         terminalObservation: (session, turn, id) => {
           const job = this.#terminalNotifications.find(session, turn, id);
           return job?.active ? job.id : undefined;
@@ -869,7 +872,7 @@ export class InMemoryRuntimeHost {
         onAsyncResult: ({ parentSessionId, parentTurnId, taskId, result }) => {
           const key = JSON.stringify([parentSessionId, parentTurnId]);
           const automatic = automaticDelivery(parentSessionId, parentTurnId);
-          this.#trackAgentGuidance(key, taskId, result, undefined, ordinary(parentSessionId) && automatic);
+          this.#trackAgentGuidance(key, taskId, result, undefined, { wakeParent: ordinary(parentSessionId) && automatic });
           if (!this.#activeTurns.has(key)) return false;
           return automatic ? true : 'active_turn';
         },
@@ -1011,7 +1014,7 @@ export class InMemoryRuntimeHost {
           ...(notification ? { observation_status: notification.status, ...(notification.locator ? { completion_reference: notification.locator } : {}) } : {}) };
         return { task_id: id, ...(notification ? { aliases: [notification.id], cancelObservation: () => notification.controller.abort() } : {}),
           kind: 'terminal' as const, status: taskStatus,
-          ...(observing || completion ? { resultDelivery: 'active_turn' as const } : {}),
+          ...(observing || completion ? { resultDelivery: this.#terminalDelivery(context.sessionId, context.turnId) } : {}),
           revision: `${taskStatus}:${status.exitCode}:${notification?.status ?? ''}`, summary: String(terminal.command ?? id).slice(0, 160),
           readResult: async (_nodeIds: string[] | undefined, action: string) => {
             // The notification is an internal event. An explicit inspect can
@@ -1939,7 +1942,7 @@ export class InMemoryRuntimeHost {
           teams: () => this.#teams.close(),
           assistant: () => this.#assistant.close(),
           memory: () => this.#memory.close(),
-          terminals: () => this.#workspaceTerminals.close(),
+          terminals: () => { this.#terminalNotifications.close(); return this.#workspaceTerminals.close(); },
           extensions: () => this.#extensions.close(),
           mcpApps: () => this.#mcpApps.close(),
           pluginSessions: async () => {
@@ -1955,6 +1958,7 @@ export class InMemoryRuntimeHost {
         const key = JSON.stringify([identity.sessionId, identity.turnId]);
         const terminal = this.#eventLog.replay(identity.sessionId, identity.turnId).at(-1);
         if (terminal?.kind === 'turn_terminal') {
+          this.#terminalNotifications.endTurn(identity.sessionId, identity.turnId);
           const running = this.#workspaceTerminals.runningForTurn(identity.sessionId, identity.turnId);
           if (running.length) {
             const terminals = await this.#workspaceTerminals.settleTurn(identity.sessionId, identity.turnId, true);
@@ -2275,7 +2279,7 @@ export class InMemoryRuntimeHost {
       });
       const remote = parseSshWorkspace(workspace.workspaceDir);
       if (remote) candidate.prefixMessages.push({ role: 'developer', name: 'ssh_workspace_binding', content:
-        `The user selected an SSH workspace. Saved connection ID: ${remote.connectionId}. Remote project directory: ${remote.path}. Only terminal_exec, terminal_poll, terminal_write, terminal_stop and terminal_list are available for work. All terminal operations run on this SSH host, including file inspection and editing through shell commands. Local files, skills, plugins and other hosts are unavailable. Only the user can switch the conversation workspace to change hosts. Omit shell for the detected remote default, or explicitly use powershell/cmd on Windows and posix on Linux. Windows paths accept C:\\Users\\name or /C:/Users/name; / is only its SFTP browsing root. Match command syntax to the returned platform and shell. Terminal handles and terminal_list are restricted to this host. Connection failures never fall back to local execution. Read the remote project's AGENTS.md through the terminal before editing.` });
+        `The user selected an SSH workspace. Saved connection ID: ${remote.connectionId}. Remote project directory: ${remote.path}. Only exec_command, terminal_poll, write_stdin, terminal_stop and terminal_list are available for work. All terminal operations run on this SSH host, including file inspection and editing through shell commands. Local files, skills, plugins and other hosts are unavailable. Only the user can switch the conversation workspace to change hosts. Omit shell for the detected remote default, or explicitly use powershell/cmd on Windows and posix on Linux. Windows paths accept C:\\Users\\name or /C:/Users/name; / is only its SFTP browsing root. Match command syntax to the returned platform and shell. Terminal handles and terminal_list are restricted to this host. Connection failures never fall back to local execution. Read the remote project's AGENTS.md through the terminal before editing.` });
     }
     if (isSshExecution(candidate.metadata)) candidate.tools = sshExecutionTools(candidate.tools);
     if (candidate.inputMessages.some(entry => entry.message.role === 'user' && hasAssetSelection(entry.metadata?.promptContext))) {
@@ -2973,6 +2977,7 @@ export class InMemoryRuntimeHost {
       const inputs = generatedMessages.filter(({ messageId }) => messageId.startsWith(`msg_subagent_result_${request.turnId}_`));
       return inputs.map(({ message }) => message.role === 'user' && message.name === 'child_interaction' ? childApprovalNoticeId(message.content) : undefined);
     };
+    let replyCommitted = false;
     const finalize = async (payload: TurnTerminalPayload): Promise<RuntimeEvent> => {
       this.#finalizingTurns.add(turnKey);
       this.#conversations.mailbox.end(request.sessionId, request.turnId);
@@ -3018,7 +3023,9 @@ export class InMemoryRuntimeHost {
           finally { if (this.#shuttingDown) await this.#pluginHooks.closeSession(sessionId); }
         },
         publishTerminal: terminalPayload => {
-          return this.#finishTurn(identity, terminalPayload);
+          const terminal = this.#finishTurn(identity, terminalPayload);
+          replyCommitted = terminalPayload.status === 'completed' && !!this.#agentExecutions.get(sessionId, turnId)?.canWake;
+          return terminal;
         },
         background: {
           stop: () => this.#pluginBackground.stop(sessionId, turnId),
@@ -3638,7 +3645,7 @@ export class InMemoryRuntimeHost {
             maxOutputTokens: dispatchOutputTokens,
             providerState: dispatchProviderState,
           });
-          const roundToolNameScope = createToolNameScope(roundRequest, name => !!this.#toolRegistry.resolve(name));
+          const roundToolNameScope = createToolNameScope(roundRequest, name => !!this.#toolRegistry.resolve(name), this.#toolRegistry);
           if (
             contextCompactionRequired &&
             (!roundRequest.tools.some((tool) => tool.name === CHECKPOINT_CONTEXT_TOOL) ||
@@ -4337,13 +4344,14 @@ export class InMemoryRuntimeHost {
             });
             continue;
           }
-          const readyAgentResults = this.#takeSettledAgentGuidance(turnKey);
+          const closingReply = !!completedRound.text.trim();
+          const readyAgentResults = this.#takeSettledAgentGuidance(turnKey, false, closingReply);
           const withReadyResults = this.#appendAgentGuidance(request.sessionId, request.turnId, messages, generatedMessages, readyAgentResults);
           if (withReadyResults.length > messages.length) {
             messages = withReadyResults;
             continue;
           }
-          const joins = this.#undeliveredAgentGuidance(turnKey).filter(entry => entry.joinOnFinal);
+          const joins = this.#undeliveredAgentGuidance(turnKey).filter(entry => entry.joinOnFinal && !(closingReply && entry.afterReply));
           if (joins.length) {
             const { results, wakeReason } = await this.#joinPendingAgentGuidance(turnKey, joins.map(entry => entry.taskId));
             if (input.signal?.aborted) return await stop(completedProjector.finalMessageId);
@@ -4541,6 +4549,7 @@ export class InMemoryRuntimeHost {
         if (toolRound.successfulTools.some(name => name !== 'send_message' && name !== 'await'))
           this.#conversations.mailbox.progress(request.sessionId, request.turnId);
         if (!appliedGuidance.count && completedRound.toolCalls.length === 1 &&
+            usesLegacyScriptDelivery(completedToolNameScope) &&
             executionToolCall(completedRound.toolCalls[0]!, completedToolNameScope?.corrections).name === 'run_tools') {
           scriptBeforeNextRequest = completedRound.toolCalls[0].id;
         }
@@ -4585,7 +4594,7 @@ export class InMemoryRuntimeHost {
       this.#backgroundTools.endTurn(request.sessionId, request.turnId);
       await this.#toolTurnResources.release(request.sessionId, request.turnId);
       this.#asyncJobs.endTurn(request.sessionId, request.turnId);
-      this.#terminalNotifications.endTurn(request.sessionId, request.turnId);
+      this.#finishTerminalObservers(request.sessionId, request.turnId, replyCommitted && !input.signal?.aborted);
       clearMcpDiscovery(this.#toolRegistry, request);
       this.#guidanceQueues.delete(turnKey);
       this.#pendingAgentGuidance.delete(turnKey);
@@ -4624,7 +4633,8 @@ export class InMemoryRuntimeHost {
       if (request.metadata.toolExecutionPolicy === 'none') return [];
       const maintenance = this.#contextCompactionAuthorizations.has(JSON.stringify([request.sessionId, request.turnId]));
       const tools = maintenance ? this.#sessions.modelContract(request.sessionId)?.tools ?? request.tools : request.tools;
-      return tools.filter(tool => maintenance ? tool.name === CHECKPOINT_CONTEXT_TOOL : sshTerminalTools.has(tool.name)).map(withToolDisplayTitle);
+      return tools.filter(tool => maintenance ? tool.name === CHECKPOINT_CONTEXT_TOOL : sshTerminalTools.has(tool.name))
+        .map(tool => ({ ...withToolDisplayTitle(tool), name: this.#toolRegistry.modelToolName(tool.name) }));
     }
     const policy = systemPolicyIdentity(request.metadata.systemPolicy);
     if (!policy || hasFixedChildCatalog(request) || request.metadata.runtimeTask === 'internal' || request.metadata.toolExecutionPolicy === 'none' || !this.#sessions.hasSession(request.sessionId)) {
@@ -4875,12 +4885,26 @@ export class InMemoryRuntimeHost {
     }
   }
 
+  #terminalDelivery(session: string, turn: string): 'active_turn' | 'automatic' | 'next_turn' {
+    if (!this.#conversations.canWatch(session, turn)) return 'active_turn';
+    return this.#conversations.canWake(session, turn) ? 'automatic' : 'next_turn';
+  }
+
+  #finishTerminalObservers(session: string, turn: string, completed: boolean) {
+    if (!completed || this.#shuttingDown) return this.#terminalNotifications.endTurn(session, turn);
+    const delivery = this.#terminalDelivery(session, turn);
+    this.#terminalNotifications.endTurn(session, turn, completion => {
+      // Standalone model requests retain their journal without borrowing a conversation's wake authority.
+      if (delivery !== 'active_turn') this.#conversations.complete({ ...completion, passive: delivery === 'next_turn' });
+    });
+  }
+
   #trackAgentGuidance(
     turnKey: string,
     taskId: string,
     result: Promise<JoinedSubagentResult["message"] | null>,
     reference?: TaskResultReference,
-    wakeParent = false,
+    { wakeParent, afterReply }: { wakeParent?: boolean; afterReply?: boolean } = {},
   ): void {
     const [sessionId, turnId] = JSON.parse(turnKey) as [string, string];
     if (reference && this.#subagentTasks.delivery.isDelivered(reference)) return;
@@ -4890,6 +4914,7 @@ export class InMemoryRuntimeHost {
       // Conversation dispatches can outlive the parent reply. Nested work still belongs
       // to its owning child turn, as do results grouped behind other tool barriers.
       joinOnFinal: !task || task.origin === 'team' || this.#agentExecutions.get(sessionId, turnId)?.role === 'child',
+      afterReply,
       taskId,
       reference,
       settled: false,
@@ -4914,14 +4939,14 @@ export class InMemoryRuntimeHost {
     this.#pendingAgentGuidance.set(turnKey, pending);
   }
 
-  #takeSettledAgentGuidance(turnKey: string, includePassive = false): SettledAgentGuidance[] {
+  #takeSettledAgentGuidance(turnKey: string, includePassive = false, closingReply = false): SettledAgentGuidance[] {
     const [sessionId, turnId] = JSON.parse(turnKey) as [string, string];
-    const peers = this.#conversations.take(sessionId, turnId, includePassive);
+    const peers = this.#conversations.take(sessionId, turnId, includePassive, closingReply);
     const pending = this.#undeliveredAgentGuidance(turnKey);
     if (pending.length === 0) return peers;
     const settled = pending.filter(
       (entry): entry is PendingAgentGuidance & { message: JoinedSubagentResult["message"] } =>
-        entry.settled && entry.message !== undefined,
+        entry.settled && entry.message !== undefined && !(closingReply && entry.afterReply),
     );
     if (settled.length === 0) return peers;
     const settledSet = new Set<PendingAgentGuidance>(settled);
@@ -5274,6 +5299,7 @@ export class InMemoryRuntimeHost {
     return this.#admissions.runAction({ kind: 'switch', scope, sessionId }, async () => {
       const result = await operation();
       // Old project membership cannot wake a conversation into a workspace it has left.
+      this.#terminalNotifications.close(sessionId);
       this.#conversations.forget(sessionId);
       return result;
     });
@@ -5312,6 +5338,7 @@ export class InMemoryRuntimeHost {
     if (sessionId === FRIENDS_SESSION) await this.#assistantEvents.disconnect();
     this.#agentThreads.revokeOwner(sessionId);
     this.#assistant.forget(sessionId);
+    this.#terminalNotifications.close(sessionId);
     this.#subagentTasks.delivery.forget(sessionId);
     this.#conversations.forget(sessionId);
     this.#toolTurnResources.desktopControl.forgetSession(sessionId);

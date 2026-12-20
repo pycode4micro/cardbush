@@ -6,8 +6,9 @@ import { gfmStrikethroughFromMarkdown, gfmStrikethroughToMarkdown } from 'mdast-
 import { toMarkdown } from 'mdast-util-to-markdown';
 import type { Root, RootContent, Table, PhrasingContent, TableCell } from 'mdast';
 import { pastedTextCharacterThreshold } from './pastedText';
+import { markdownGfmOptions } from '../mdPresentation/markdownGfmOptions';
 
-const parseOptions = { extensions: [gfmTable(), gfmStrikethrough()], mdastExtensions: [gfmTableFromMarkdown(), gfmStrikethroughFromMarkdown()] };
+const parseOptions = { extensions: [gfmTable(), gfmStrikethrough(markdownGfmOptions)], mdastExtensions: [gfmTableFromMarkdown(), gfmStrikethroughFromMarkdown()] };
 const writeOptions = { extensions: [gfmTableToMarkdown({ tablePipeAlign: false }), gfmStrikethroughToMarkdown()] };
 const maxSource = 128_000;
 

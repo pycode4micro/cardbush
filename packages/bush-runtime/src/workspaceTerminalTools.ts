@@ -45,6 +45,7 @@ const terminalOutputResources = ({ sessionId, input }: ToolAdmissionContext<Term
 export interface WorkspaceTerminalToolOptions {
   terminals: TerminalSessionManager;
   terminalObservation?: (session: string, turn: string, terminalId: string) => string | undefined;
+  terminalDelivery?: (session: string, turn: string) => 'automatic' | 'active_turn' | 'next_turn';
   onTerminalStarted?: (context: ToolHandlerContext<TerminalInput>, result: Record<string, unknown>) => string | undefined;
   remote?: RemoteWorkspaceBridge;
   commandSandbox: CommandSandboxConfiguration;
@@ -107,9 +108,10 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
     return { plan, workspace, files };
   };
 
-  function delivery(result: Record<string, unknown>, taskId?: string) {
+  function delivery(context: ToolHandlerContext<unknown>, result: Record<string, unknown>, taskId?: string) {
     return { ...result, task_id: result.terminalSessionId, completion_notification: Boolean(taskId),
-      result_delivery: taskId ? 'active_turn' : 'manual', ...(taskId ? { completion_task_id: taskId } : {}) };
+      result_delivery: taskId ? options.terminalDelivery?.(context.sessionId, context.turnId) ?? 'active_turn' : 'manual',
+      ...(taskId ? { completion_task_id: taskId } : {}) };
   }
 
   function registerTerminal<T>(registration: ToolRegistration<T>,
@@ -126,6 +128,7 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
   const localShells = commandShells(process.platform);
   const terminalShells = options.remote ? [...new Set([...localShells, ...sshShellOptions])] : localShells;
   registerTerminal({
+    modelName: 'exec_command',
     definition: {
       name: "terminal_exec",
       description: terminalToolDescription() + (options.remote ? ' SSH detects the remote OS: omit shell for its default, or use powershell/cmd on Windows and posix on Linux. Windows remote paths accept C:\\Users\\name or /C:/Users/name. All commands use the conversation\'s selected host.' : ''),
@@ -159,7 +162,7 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
           enum: localShells,
           description: "Choose the interpreter matching the command and environment. powershell is PowerShell 7 (pwsh), powershell5 is Windows PowerShell 5.1 on the local host, cmd is Command Prompt, and posix uses /bin/sh. When omitted, uses the selected environment's default.",
         },
-        notify_on_exit: { type: 'boolean', default: true, description: 'After yielding a running command, Runtime delivers one completion notification during this turn and waits before ending it. Do other independent work; do not repeatedly poll. Set false for persistent servers or interactive processes that should outlive the task. Notifications stop when the turn is stopped; the command is not restarted.' },
+        notify_on_exit: { type: 'boolean', default: true, description: 'Subscribe to one exit notification. With automatic delivery you can finish your reply and receive the result later. Use wait with completion_task_id if the reply depends on it. Do not repeatedly poll. Set false for persistent servers or interactive processes.' },
         additional_permissions: {
           type: 'object', additionalProperties: false,
           description: 'Request extra sandbox access for this command and its descendants only. Requires approval; does not disable isolation. Check partial results before retrying a denied operation; never repeat completed side effects. Direct SSH does not support sandbox extensions.',
@@ -248,7 +251,7 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
     },
   }, onTerminalStarted && ((context, result) => {
     if (result.state !== 'running' || !context.input.notifyOnExit || !context.turn) return result;
-    return delivery(result, onTerminalStarted(context, result));
+    return delivery(context, result, onTerminalStarted(context, result));
   }));
 
   registerTerminal({
@@ -276,10 +279,11 @@ export function registerWorkspaceTerminalTools(registry: ToolRegistry, observati
       terminals.poll(context.sessionId, context.input, context.signal),
   }, (context, result) => {
     if (result.state !== 'running' || !context.turn || !options.terminalObservation) return result;
-    return delivery(result, options.terminalObservation(context.sessionId, context.turnId, context.input.sessionId));
+    return delivery(context, result, options.terminalObservation(context.sessionId, context.turnId, context.input.sessionId));
   });
 
   registerTerminal({
+    modelName: 'write_stdin',
     definition: {
       name: "terminal_write",
       description: "Write exact characters to the stdin of one running terminal session, then return newly produced output and its current state.",
@@ -370,7 +374,7 @@ function terminalWorkingDirectory(context: ToolAdmissionContext<TerminalInput>):
   if (!candidate) {
     throw codedError(
       "terminal_cwd_required",
-      "terminal_exec requires an absolute cwd when the Turn has no workspaceDir.",
+      "The command requires an absolute cwd when the Turn has no workspaceDir.",
     );
   }
   return candidate;

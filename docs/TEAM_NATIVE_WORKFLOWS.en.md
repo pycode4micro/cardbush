@@ -40,7 +40,7 @@ Hooks reference installed, already trusted Hook IDs. Registration cannot install
 
 ## Team tools
 
-`team` supports `list`, `get`, `save`, `delete`, `run` and `resume`. Use `tasks` for progress, results and stopping. `await` waits asynchronously for the run to settle or for guidance. `list` returns workflow summaries, or current-conversation execution summaries with `section: "runs"`. `get` reads a full definition. `save` returns a short ID/revision receipt.
+`team` supports `list`, `get`, `save`, `delete`, `run` and `resume`. Use `tasks` for progress, results and stopping. `wait` waits asynchronously for the run to settle or for guidance. `list` returns workflow summaries, or current-conversation execution summaries with `section: "runs"`. `get` reads a full definition. `save` returns a short ID/revision receipt.
 
 Copy the `reference` field directly into a Markdown reply. Team save, get and definition lists return it, as do registered Agent saves and `list_subagent_options` lists and lookups by `agent_id`. The built-in CardBush Agent also has a reference when available. Clicking opens the current definition by ID in the conversation host's side panel without starting work. Use `run_id` to inspect an execution.
 
@@ -54,7 +54,7 @@ All nodes reference registered, enabled employees. Independent nodes can run con
 {"action":"run","team_id":"order-check","input":"Check whether order 42 is ready to ship."}
 ```
 
-The launch receipt includes `run_id` and `task_id` for the same execution. Team cancellation is independent. Use that handle in `task_ids` to inspect or stop the run with `tasks`, or to wait for it with `await`. Runtime delivers the completion separately.
+The launch receipt includes `run_id` and `task_id` for the same execution. Team cancellation is independent. Use that handle in `task_ids` to inspect or stop the run with `tasks`, or to wait for it with `wait`. Runtime delivers the completion separately.
 
 `tasks inspect` returns full outputs for final nodes (nodes without dependents), plus all node statuses, identities and `has_output`. `result_node_ids` identifies the final nodes. To trace intermediate evidence, use `tasks({"action":"inspect","task_ids":["returned-run-handle"],"node_ids":["stock"]})`. Full results remain in storage and management views.
 

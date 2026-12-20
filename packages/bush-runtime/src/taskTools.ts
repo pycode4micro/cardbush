@@ -97,6 +97,7 @@ export class RuntimeTaskTools {
   register(registry: ToolRegistry) {
     registry.register({
       directInvocation: true,
+      modelName: 'wait',
       definition: { name: 'await', description: 'Asynchronously wait for all selected tasks already started. The model pauses until completion, new guidance or a required decision. Call once with all outstanding task_ids instead of polling. Results arrive separately: automatic can wake the conversation, active_turn delivers within the turn, and next_turn delivers when the conversation runs again. Use tasks inspect for manual delivery or requested progress. For synchronous steps call the original tool with its supported wait or timeout.', inputSchema: z.toJSONSchema(awaitSchema, { io: 'input' }) },
       manifest: { effect_kind: 'observation', operation: 'tasks.await', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
       nestedCallable: false, executionChannel: 'runtime:await',

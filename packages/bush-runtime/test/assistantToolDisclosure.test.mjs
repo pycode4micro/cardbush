@@ -234,7 +234,7 @@ test('local Assistant uses unassigned assets and moves selected immutable versio
     assert.equal(request.metadata.registeredAgentId, cardBush);
     assert.equal(request.metadata.subagentMode, 'clean');
     assert.ok(!request.messages.some(message => message.content === 'Stable fixture policy.'));
-    assert.ok(request.tools.every(tool => !['subagent', 'terminal_exec', 'assistant_event', 'get_tool_schema', 'call_tool'].includes(tool.name)));
+    assert.ok(request.tools.every(tool => !['subagent', 'terminal_exec', 'exec_command', 'assistant_event', 'get_tool_schema', 'call_tool'].includes(tool.name)));
     assert.ok(request.tools.some(tool => tool.name === 'search_plugins'));
     assert.deepEqual(request.metadata.allowedSkills, ['cardbush-docs']);
     assert.match(request.messages[0].content, /cardbush-docs.*Skill/);
@@ -398,7 +398,7 @@ test('a desktop ordinary conversation delegates asset writes and can still read 
         else if (!captured.has('desktop-dispatch')) yield* response(request, [call('desktop-dispatch', 'subagent', {
           agent_id: 'builtin.cardbush', prompt: 'Publish source.txt and move the result into new-project.',
         })]);
-        else if (!captured.has('desktop-await')) yield* response(request, [call('desktop-await', 'await', {
+        else if (!captured.has('desktop-await')) yield* response(request, [call('desktop-await', 'wait', {
           task_ids: [captured.get('desktop-dispatch').taskId],
         })]);
         else yield* response(request, [], 'Desktop request handled.');
@@ -466,7 +466,7 @@ for (const legacy of [false, true]) test(`Assistant ${legacy ? 'legacy' : 'curre
   });
   const observation = f.registry.resolve('await'), execute = observation.execute;
   observation.execute = context => { waiting.resolve(); return execute(context); };
-  const wait = id => call(id, 'await', { task_ids: [f.results.get('dispatch-and-wait').taskId], ...(legacy && { yield_time_ms: 3000 }) });
+  const wait = id => call(id, legacy ? 'await' : 'wait', { task_ids: [f.results.get('dispatch-and-wait').taskId], ...(legacy && { yield_time_ms: 3000 }) });
   const seen = await f.run([request => {
     assert.equal(request.tools.find(tool => tool.name === 'subagent').inputSchema.properties.wait_in_turn, undefined);
     return [call('dispatch-and-wait', 'subagent', { prompt: 'Save the fixture after approval.' })];
@@ -881,7 +881,7 @@ test('Assistant projects the ordinary native definitions without changing memory
   assert.match(tools.find(tool => tool.name === 'subagent').description, /Omitted delivery guides an active task or resumes a finished task on its original host/);
   assert.match(tools.find(tool => tool.name === 'subagent').description, /Automatic results arrive separately without polling/);
   assert.doesNotMatch(tools.find(tool => tool.name === 'subagent').description, /\bawait\b/i);
-  assert.match(tools.find(tool => tool.name === 'await').description, /Asynchronously wait for all selected tasks/);
+  assert.match(tools.find(tool => tool.name === 'wait').description, /Asynchronously wait for all selected tasks/);
   assert.equal(tools.find(tool => tool.name === 'team').inputSchema.properties.definition, undefined);
   assert.deepEqual(tools.find(tool => tool.name === 'team').inputSchema.properties.action.enum, ['list', 'get', 'run', 'resume', 'rerun', 'diagnostics']);
   for (const name of ['get_tool_schema', 'call_tool']) {
@@ -1241,7 +1241,7 @@ test('recalled schemas survive restart in the journal and reject changed definit
 
 test('Assistant recall cannot expose execution tools, memory, invocation envelopes or disabled targets', async t => {
   const f = await fixture(t);
-  const forbidden = ['read_file', 'terminal_exec', 'mcp__fixture__secret', 'summary_for_user', 'call_tool', 'get_tool_schema'];
+  const forbidden = ['read_file', 'terminal_exec', 'exec_command', 'mcp__fixture__secret', 'summary_for_user', 'call_tool', 'get_tool_schema'];
   await f.run([[load('forbidden-schemas', forbidden)], forbidden.map((name, index) => invoke(`blocked-${index}`, name, {}))]);
   assert.deepEqual(f.results.get('forbidden-schemas').matches.map(match => match.name), ['call_tool', 'get_tool_schema']);
   for (let index = 0; index < forbidden.length; index++) assert.equal(f.results.get(`blocked-${index}`).status, 'failed');

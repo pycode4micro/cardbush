@@ -113,6 +113,8 @@ export interface ToolRegistration<TInput = unknown> {
   childDispatchRecovery?: (request: ModelRequest, identity: Pick<ModelRequest, 'sessionId' | 'turnId'>) => string;
   /** History-bound maintenance/discovery calls cannot be wrapped by call_tool. */
   directInvocation?: boolean;
+  /** Public spelling for newly bound model catalogs only. Host identity stays stable. */
+  modelName?: string;
   /** Independent from mutation and parallel safety. Dispatchers cannot recursively nest. */
   nestedCallable?: boolean;
   /** Canonical resources touched by this invocation. Admission still runs before locking. */
@@ -196,6 +198,7 @@ export type ToolResource = {
 };
 
 export class ToolRegistry {
+  readonly #publicNames = new Map<string, string>();
   readonly #registrations = new Map<string, AnyToolRegistration>();
   readonly #pathGuards = new Set<NonNullable<ToolAdmissionContext['checkWorkspacePath']>>();
   protectStorage(guard: NonNullable<ToolAdmissionContext['checkWorkspacePath']>) {
@@ -219,8 +222,15 @@ export class ToolRegistry {
   register<TInput>(candidate: ToolRegistration<TInput>): this {
     const registration = normalizeRegistration(candidate);
     const definition = registration.definition;
-    if (this.#registrations.has(definition.name)) {
+    if (this.#registrations.has(definition.name) || this.#publicNames.has(definition.name)) {
       throw new Error(`Tool ${definition.name} is already registered.`);
+    }
+    const alias = registration.modelName;
+    if (alias) {
+      if (alias === definition.name || this.#registrations.has(alias) || this.#publicNames.has(alias)) {
+        throw new Error("Duplicate public tool name: " + alias);
+      }
+      this.#publicNames.set(alias, definition.name);
     }
     this.#registrations.set(definition.name, registration);
     return this;
@@ -241,7 +251,7 @@ export class ToolRegistry {
       }
       names.add(replacement.definition.name);
       const existing = this.#registrations.get(replacement.definition.name);
-      if (existing && existing.registrationOwner !== normalizedOwner) {
+      if (this.#publicNames.has(replacement.definition.name) || existing && existing.registrationOwner !== normalizedOwner) {
         throw new Error(`Tool ${replacement.definition.name} is owned by another registration source.`);
       }
     }
@@ -262,6 +272,9 @@ export class ToolRegistry {
     }
     return this;
   }
+
+  hostToolName(name: string) { return this.#publicNames.get(name) ?? name; }
+  modelToolName(name: string) { return this.resolve(name)?.modelName ?? name; }
 
   resolve(name: string): AnyToolRegistration | undefined {
     return this.#registrations.get(name);
@@ -353,6 +366,7 @@ function normalizeRegistration<TInput>(candidate: ToolRegistration<TInput>): Any
       ? request => presetAllows(request, candidate) && candidate.modelAvailable?.(request) !== false
       : candidate.modelAvailable,
     directInvocation: candidate.directInvocation,
+    modelName: trustedBuiltin ? candidate.modelName : undefined,
     definition: toolDefinitionSchema.parse(candidate.definition),
     manifest: actionManifestTemplateSchema.parse(candidate.manifest),
     decodeInput: candidate.decodeInput as (input: unknown) => unknown,

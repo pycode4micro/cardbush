@@ -1,3 +1,4 @@
+import { resolveToolReferenceName } from './toolReferenceNames.js';
 import { definitionActivity } from './toolActivity.js';
 import { projectScope } from './eventOwner.js';
 import { decodeRecoveryMode, freshChildInput, recoveryModeField } from './taskRecovery.js';
@@ -459,6 +460,8 @@ export function registerSubagentTool(
       eventWork?.throwIfAborted();
       let context = { ...caller, signal: eventWork && caller.signal ? AbortSignal.any([caller.signal, eventWork]) : eventWork ?? caller.signal };
       if (!context.turn) throw new Error("Subagent dispatch requires the parent Turn context.");
+      if (context.input.allowedTools) context.input = { ...context.input,
+        allowedTools: context.input.allowedTools.map(name => registry.hostToolName(resolveToolReferenceName(name, context.turn))) };
       if (nested) assertNestedOwner(context);
       else assertParentAgent(context.turn.request);
       reconcile(context.sessionId);
@@ -637,18 +640,19 @@ export function registerSubagentTool(
         const current = await activeRegistration(options.agents, registered.definition.id, registered.revision);
         if (!registered.definition.enabled) throw new Error('The registered Agent is unavailable or disabled.');
         if (!execution.serviceThread && registered.definition.hooks.length) validateRegisteredHooks(registered.definition, await options.loadHooks?.() ?? []);
-        const allowedTools = registered.definition.allowed_tools;
+        const allowedTools = registered.definition.allowed_tools?.map(name => registry.hostToolName(name));
+        const currentTools = current.definition.allowed_tools?.map(name => registry.hostToolName(name));
         const availableTools = hostRole && allowedTools
           ? allowedTools.filter(name => {
               const tool = registry.resolve(name);
-              return tool?.visibleToChild && !tool.sessionScope && current.definition.allowed_tools?.includes(name) &&
+              return tool?.visibleToChild && !tool.sessionScope && currentTools?.includes(name) &&
                 context.turn!.request.tools.some(definition => definition.name === name);
             })
           : allowedTools;
         context = { ...context, input: { ...context.input, mode: 'clean', systemPrompt: registered.definition.system_prompt,
           allowedTools: eventTools?.filter(name => !availableTools || availableTools.includes(name)) ??
             (execution.serviceThread ? context.input.allowedTools?.filter(name =>
-            !current.definition.allowed_tools || current.definition.allowed_tools.includes(name)) : availableTools), settings: decodeCleanAgentSettings((hostRole
+            !currentTools || currentTools.includes(name)) : availableTools), settings: decodeCleanAgentSettings((hostRole
             ? current.definition.settings : registered.definition.settings) ?? {}) } };
       }
       const inheritContext = previous?.inheritContext ?? context.input.mode === 'fork';

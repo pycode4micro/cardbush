@@ -65,6 +65,12 @@ export function stepReceipt(tool: string, callId: string, execution: ToolExecuti
 
 type Step = ReturnType<typeof stepReceipt>;
 
+/** Include failed steps and any effects that have to be inspected before a retry. */
+export function scriptRecoverySteps(observed: Step[], failed: boolean) {
+  return failed || observed.some(step => step.code)
+    ? observed.filter(step => step.code || step.execution.effects !== 'none') : [];
+}
+
 /** Share repeated facts only. Each differing field remains attached to its
  * call ID, even when a batch has 32 identical execution dispositions. */
 function groupSteps(steps: Step[]) {

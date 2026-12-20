@@ -12,6 +12,7 @@ type Selection = Plan['exchanges'][number];
 type Fact = { messageId: string; message: ModelMessage };
 type Lookup = (callId: string) => ToolExecutionRecord | undefined;
 const stdoutBudget = 1200;
+const executionName = (name: string) => name === 'exec_command' ? 'terminal_exec' : name;
 const operations = new Map([
   ['terminal_exec', 'terminal.execute'], ['write_file', 'filesystem.write'], ['edit_file', 'filesystem.edit'],
 ]);
@@ -48,21 +49,22 @@ function select({ facts, lookup, archiveAvailable, sessionId, turnId }: PlannerI
   const calls: Selection['calls'] = [];
   for (const [offset, call] of message.toolCalls.entries()) {
     const receipt = facts[index + offset + 1]?.message;
-    const operation = operations.get(call.name);
+    const hostName = executionName(call.name);
+    const operation = operations.get(hostName);
     if (!operation || receipt?.role !== 'tool' || receipt.toolCallId !== call.id || receipt.images?.length) return;
     const record = lookup(call.id);
     const execution = record?.execution;
     if (!record || record.sessionId !== sessionId || record.turnId !== turnId || record.toolCall.id !== call.id ||
         record.outcome !== 'returned' || record.error || record.resultError || record.resultWithheld ||
         record.actionManifest?.owner !== 'runtime_workspace' || record.actionManifest.operation !== operation ||
-        record.toolCall.name !== call.name ||
+        record.toolCall.name !== hostName ||
         execution?.dispatch !== 'returned' || execution.result !== 'known' || execution.recovery !== 'none') return;
     const { input, reason } = recordedToolInvocation(call);
     if (!reason?.trim() || !input) return;
     const { display_title, _display_title, ...args } = input;
     if (!isDeepStrictEqual(args, object(record.toolCall.argumentsText))) return;
     let archiveStdout = false;
-    if (call.name === 'terminal_exec') {
+    if (hostName === 'terminal_exec') {
       const output = terminalOutput(receipt.content);
       if (!output || record.modelText !== receipt.content ||
           !isDeepStrictEqual(record.result, { ...output.metadata, stdout: output.stdout, stderr: '' })) return;
@@ -85,13 +87,13 @@ function render(facts: Fact[], index: number, selection: Selection, sessionId: s
     const saved = selection.calls[offset]!;
     const receipt = facts[index + offset + 1];
     const { input, reason } = recordedToolInvocation(call);
-    if (!operations.has(call.name) || call.id !== saved.callId || receipt?.message.role !== 'tool' ||
+    if (!operations.has(executionName(call.name)) || call.id !== saved.callId || receipt?.message.role !== 'tool' ||
         receipt.message.toolCallId !== call.id || receipt.message.images?.length || !input || !reason ||
         saved.execution.dispatch !== 'returned' || saved.execution.result !== 'known' || saved.execution.recovery !== 'none')
       throw new Error('Invalid active Tool handoff reference.');
     const { display_title, _display_title, ...args } = input;
     const raw = receipt.message.content;
-    const output = saved.archiveStdout && call.name === 'terminal_exec' ? terminalOutput(raw) : undefined;
+    const output = saved.archiveStdout && executionName(call.name) === 'terminal_exec' ? terminalOutput(raw) : undefined;
     const locator = output && archiveLocator(sessionId, turnId, call.id);
     if (saved.archiveStdout && !locator) throw new Error('Invalid active Tool archive reference.');
     return { tool: call.name, call_id: call.id, reason, arguments: args, execution: saved.execution,

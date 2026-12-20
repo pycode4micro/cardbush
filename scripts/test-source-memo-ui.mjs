@@ -158,6 +158,7 @@ window.showWebLinks=(theme='dark',documentMode=false)=>{
     '| 入口 | 说明 |\\n| --- | --- |\\n| [表格链接](https://example.org/table) | 可访问 |',
     '[邮件](mailto:hello@example.org) · [回到标题](#heading)',
     '[![链接内的图片](https://example.org/favicon.ico)](https://example.org/image)',
+    '0.3~0.5 秒，13~20 KB，~~已删除~~，~原文~',
   ].join('\\n\\n');
   root.render(<div className={'app theme-'+theme} style={{height:'100vh',padding:24,overflow:'auto'}}><ConversationHostContext.Provider value={host}>
     <section className="assistant-message-user"><div className="assistant-text-bubble">

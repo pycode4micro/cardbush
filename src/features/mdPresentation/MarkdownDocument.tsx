@@ -3,6 +3,7 @@ import { uiText } from '../../i18n';
 import { useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { markdownGfmOptions } from './markdownGfmOptions';
 import { mapWikiLinks } from './markdownGraph';
 import { decodeFragment, scrollMarkdownAnchor } from './markdownAnchors';
 import { openMarkdownExternalLink } from './markdownLinkNavigation';
@@ -17,7 +18,7 @@ export function MarkdownDocument({ source, scope, onNavigate, language: selected
   const root = useRef<HTMLDivElement>(null), [missing, setMissing] = useState('');
   const heading = ({ node, children, ...props }: React.ComponentProps<'h1'> & { node?: { position?: { start: { line: number } } } }) =>
     ({ ...props, id: `${scope}-${node?.position?.start.line}`, children });
-  return <div ref={root} className="markdown-document"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+  return <div ref={root} className="markdown-document"><ReactMarkdown remarkPlugins={[[remarkGfm, markdownGfmOptions]]} components={{
     h1: props => <h1 {...heading(props)}/>, h2: props => <h2 {...heading(props)}/>, h3: props => <h3 {...heading(props)}/>,
     h4: props => <h4 {...heading(props)}/>, h5: props => <h5 {...heading(props)}/>, h6: props => <h6 {...heading(props)}/>,
     a: ({ href, children, title }) => {

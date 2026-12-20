@@ -201,7 +201,7 @@ for (const sessionId of [id, 'ordinary-parent']) for (const kind of ['background
           const launch = JSON.parse(request.messages.find(message => message.toolCallId === 'start').content);
           taskId = team ? launch.run_id : launch.taskId;
           if (idle) yield* response(request, 'Started.');
-          else yield* response(request, '', [{ id: 'wait', name: 'await', args: { task_ids: [taskId] } }]);
+          else yield* response(request, '', [{ id: 'wait', name: 'wait', args: { task_ids: [taskId] } }]);
         } else yield* response(request, 'Done.');
       } } });
     const wait = registry.resolve('await'), execute = wait.execute;
@@ -305,7 +305,7 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
         if (assistant) {
           const system = request.messages.find(message => message.role === 'system').content;
           assert.match(system, /For a background handoff, acknowledge dispatch in one sentence and end the turn/);
-          assert.match(system, /use `await` once with their IDs/);
+          assert.match(system, /use `wait` once with their IDs/);
           assert.match(system, /For serial work.*call the original tool with its supported wait or timeout/);
           assert.match(system, /On wake-up, report only the new result or decision needed/);
         }
@@ -320,7 +320,7 @@ for (const sessionId of [id, 'ordinary-parent']) test(`${sessionId} delivers one
           assert.match(receipt.instructions, /acknowledge dispatch in one sentence and end the turn/);
         } else {
           assert.match(receipt.instructions, /delivers the completed result/);
-          assert.match(receipt.instructions, /Continue independent work.*call await once/);
+          assert.match(receipt.instructions, /Continue independent work.*call wait once/);
         }
         yield* response(request, 'Started.');
       } else {

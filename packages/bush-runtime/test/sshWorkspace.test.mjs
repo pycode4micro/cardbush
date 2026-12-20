@@ -50,7 +50,7 @@ for (const [platform, next] of [
     modelRequests.push(request);
     const base={protocol:'bush.model_event.v1',requestId:request.requestId,createdAt:new Date().toISOString()};
     if(round++===0){
-      yield {...base,sequence:0,kind:'tool_call_delta',index:0,toolCallId:'read-new-project',nameDelta:'terminal_exec',argumentsDelta:'{"command":"pwd","cwd":".","yield_time_ms":1}'};
+      yield {...base,sequence:0,kind:'tool_call_delta',index:0,toolCallId:'read-new-project',nameDelta:'exec_command',argumentsDelta:'{"command":"pwd","cwd":".","yield_time_ms":1}'};
       yield {...base,sequence:1,kind:'response_completed',finishReason:'tool_calls'};
     }else{
       yield {...base,sequence:0,kind:'text_delta',delta:'Read the new project.'};
@@ -76,7 +76,7 @@ for (const [platform, next] of [
   assert.equal(reads.length,1);assert.equal(reads[0].uri,next);
   assert.ok(modelRequests.length>0);assert.ok(modelRequests.every(request=>request.metadata.workspaceDir===next&&request.metadata.projectDir===next));
   for (const request of modelRequests) {
-    assert.deepEqual(request.tools.map(tool=>tool.name).sort(), ['terminal_exec','terminal_list','terminal_poll','terminal_stop','terminal_write']);
+    assert.deepEqual(request.tools.map(tool=>tool.name).sort(), ['exec_command','terminal_list','terminal_poll','terminal_stop','write_stdin']);
     assert.ok(request.tools.every(tool=>!Object.hasOwn(tool.inputSchema.properties,'environment')));
     assert.ok(request.tools.every(tool=>Object.hasOwn(tool.inputSchema.properties,'display_title')), 'terminal actions retain localized UI titles');
   }
@@ -283,8 +283,8 @@ test('local to SSH to local changes actual provider schemas, blocks stale tools 
   const sshRequests=seen.filter(request=>request.turnId==='ssh');
   assert.equal(sshRequests.length,2);
   for(const request of sshRequests){
-    assert.deepEqual(request.tools.map(tool=>tool.name).sort(), ['terminal_exec','terminal_list','terminal_poll','terminal_stop','terminal_write']);
-    assert.deepEqual(request.tools.find(tool=>tool.name==='terminal_exec').inputSchema.properties.shell.enum, ['powershell','cmd','posix']);
+    assert.deepEqual(request.tools.map(tool=>tool.name).sort(), ['exec_command','terminal_list','terminal_poll','terminal_stop','write_stdin']);
+    assert.deepEqual(request.tools.find(tool=>tool.name==='exec_command').inputSchema.properties.shell.enum, ['powershell','cmd','posix']);
     const snapshot=request.messages.findLast(message=>message.name==='runtime_environment' && Object.hasOwn(JSON.parse(message.content).sections,'terminal'));
     assert.equal(JSON.parse(snapshot.content).sections.terminal,null);
   }
@@ -313,7 +313,7 @@ test('direct model requests use the saved SSH binding and respect no-tool polici
     assert.equal(result.payload.status,'completed');
     assert.equal(seen.at(-1).metadata.workspaceDir,remote);
     assert.deepEqual(seen.at(-1).tools.map(tool=>tool.name).sort(),policy==='none'?[]:
-      ['terminal_exec','terminal_list','terminal_poll','terminal_stop','terminal_write']);
+      ['exec_command','terminal_list','terminal_poll','terminal_stop','write_stdin']);
   }
 });
 

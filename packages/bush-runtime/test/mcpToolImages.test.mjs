@@ -26,6 +26,8 @@ async function fixture(t, native, settings = {}) {
     registry, executionStore, modelImages: new ModelImageStore(root) });
   const run = options => loop.execute([{ ...call, name: settings.name ?? call.name }], {
     round: 1, assistantMessageId: 'assistant', ...options,
+    ...(options?.request && { request: { requestId: 'request', sessionId: 'session', turnId: 'turn',
+      tools: registry.definitions(), messages: [], metadata: {}, ...options.request } }),
   });
   return { root, run, executionStore, registry, loop };
 }

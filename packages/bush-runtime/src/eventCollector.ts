@@ -54,6 +54,7 @@ export class EventCollector {
     if ([parent, saved].some(context => context.metadata.toolExecutionPolicy === 'none' ||
       context.metadata.toolExecutionPolicy === 'web_restricted' || isSshExecution(context.metadata)))
       throw Error('Collector requires a locally permitted execution context.');
+    rule = { ...rule, tool: this.deps.registry.hostToolName(rule.tool) };
     let registration = this.deps.registry.resolve(rule.tool);
     if (!registration && rule.tool.startsWith('mcp__') && this.deps.prepareToolCatalog &&
         saved.tools.some(tool => tool.name === rule.tool) && parent.tools.some(tool => tool.name === rule.tool)) {
@@ -62,7 +63,7 @@ export class EventCollector {
     }
     if (!registration || registration.forwardToolCall || registration.delegatesToolExecution || registration.registrationOwner?.startsWith('bridge:') ||
       (registration.mcpHook ? registration.mcpHook.readOnly !== true : registration.manifest.mutating && rule.tool !== 'terminal_exec'))
-      throw Error('Choose an available read-only tool or a verified terminal_exec collector.');
+      throw Error('Choose an available read-only tool or a verified exec_command collector.');
     const continuation = continueChildConversation({ ...parent, sessionId: saved.sessionId, requestId: randomUUID(), turnId: randomUUID(), inputMessages: [] }, saved);
     const request: ModelRequest = { ...continuation, protocol: 'bush.model_request.v1', messages: [],
       metadata: { ...continuation.metadata, eventCollector: true, botDeliveryLocalOnly: true, pluginAgentDontAsk: true } };

@@ -159,7 +159,7 @@ test('local terminal choices are delivered in the first request only to a turn w
   assert.deepEqual(shells, discoverCommandShells());
   for (const kind of ['node', 'python']) assert.equal(managedRuntimes[kind]?.executable, activePluginRuntime(kind)?.executable);
   assert.ok(section(requests[0]).availableShells.every(shell =>
-    requests[0].tools.find(tool => tool.name === 'terminal_exec').inputSchema.properties.shell.enum.includes(shell)));
+    requests[0].tools.find(tool => tool.name === 'exec_command').inputSchema.properties.shell.enum.includes(shell)));
   assert.equal(section(requests[1]), null);
   assert.deepEqual(section(requests[2]), section(requests[0]));
 });

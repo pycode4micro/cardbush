@@ -10,7 +10,7 @@ Discovery returns available object IDs, short purposes and necessary state. Regi
 | `list_plugin_commands` | Purpose, argument hints and eligibility | `command` reads one command's full description/hints; `run_plugin_command` executes it. |
 | `team` | `list` returns workflow summaries. `tasks` reports execution state. | `get` reads configuration, `list` with `section: "runs"` lists session runs, and `tasks inspect` with `node_ids` reads selected node outputs. |
 | `tasks` | `list` returns this session's background states and result availability | `inspect` with `task_ids` reads selected results. |
-| `await` | Wait for all selected `task_ids`, new guidance or a decision | Runtime delivers subscribed results separately. |
+| `wait` | Wait for all selected `task_ids`, new guidance or a decision | Runtime delivers subscribed results separately. |
 | `schedule_task` | `list` returns names, triggers, state and the latest run state | `get` with `job_id` reads editable configuration; `scheduled_results` reads outputs. |
 | `scheduled_results` | Short execution summaries | `run_ids` reads selected saved results in full. |
 

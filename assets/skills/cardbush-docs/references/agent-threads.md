@@ -69,7 +69,7 @@
 {"action":"subscribe","service":{"id":"6bf57736-3369-42aa-8bb4-bb7eda48fa9a","routes":[{"target":"agent","agent_id":"inventory","arguments":{"shop":"A"}}]}}
 ```
 
-4. 用户审批后核对 `added`、`declined`。结果不明确时用 `list` 和 `service={id}` 核对连接、目标、过滤条件和对应路由的 `status`。只报告已批准且处于 `active` 的规则，区分监控已开通和员工已执行。等待未来事件由 Runtime 负责，无需调用 `await` 或循环查询。按时间或本机条件执行时改用 [event_target](automations.md#主动事件的执行目标)。
+4. 用户审批后核对 `added`、`declined`。结果不明确时用 `list` 和 `service={id}` 核对连接、目标、过滤条件和对应路由的 `status`。只报告已批准且处于 `active` 的规则，区分监控已开通和员工已执行。等待未来事件由 Runtime 负责，无需调用 `wait` 或循环查询。按时间或本机条件执行时改用 [event_target](automations.md#主动事件的执行目标)。
 
 - 用 `target=assistant` 通知当前 Assistant。普通桌面会话用 `target=conversation`，在该项目独立执行且不开放工作工具，通过 `results` 查看结果。两个入口都可以直接选用已授权的注册岗位。
 - 同一服务在各项目会话下单独授权和撤销。切换项目后须重新授权。普通会话不能用订阅接收外部写操作权限。只读工具须在审批范围和注册配置内，省略 `allowed_tools` 时不开放工作工具。

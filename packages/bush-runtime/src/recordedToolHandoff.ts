@@ -167,7 +167,7 @@ function recordedArguments(name: string, args: Record<string, unknown> | undefin
   const execution = toolExecutionFactsSchema.safeParse(facts).data;
   if (!execution?.action || execution.dispatch !== 'returned' || execution.result !== 'known' || execution.recovery !== 'none') return original;
   const { kind } = execution.action;
-  const fields = name === 'terminal_exec' && kind === 'command' ? ['command']
+  const fields = (name === 'terminal_exec' || name === 'exec_command') && kind === 'command' ? ['command']
     : execution.effects !== 'recorded' ? []
     : name === 'apply_patch' && kind === 'patch' ? ['patch']
     : name === 'write_file' && kind === 'file' ? ['content']

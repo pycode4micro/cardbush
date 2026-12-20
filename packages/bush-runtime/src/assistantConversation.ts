@@ -987,8 +987,7 @@ export class AssistantConversation {
       }
       if (!result.toolCalls.length && outputLimited) throw new RuntimeUiError('assistantRuntime.outputLimit');
       if (!result.toolCalls.length && !result.text.trim() && !published) throw new RuntimeUiError('assistantRuntime.emptyReply');
-      const corrections = result.toolCalls.some(call => call.name.startsWith('_'))
-        ? toolNameCorrections(request.tools, name => !!this.deps.management?.hasRegistration(name)) : undefined;
+      const corrections = this.deps.management?.toolNameScope(request).corrections ?? toolNameCorrections(request.tools);
       const toolCalls = result.toolCalls.map(call => executionToolCall(call, corrections));
       append([{ role: 'assistant', content: result.text, toolCalls: result.toolCalls,
         ...(result.reasoning ? { reasoningContent: result.reasoning } : {}), ...(result.providerReplay ? { providerReplay: result.providerReplay } : {}) }]);

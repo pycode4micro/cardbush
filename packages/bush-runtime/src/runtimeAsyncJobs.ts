@@ -6,7 +6,7 @@ import type { ToolExecutionStore } from './toolExecutionStore.js';
 import type { JoinedSubagentResult } from './subagentTool.js';
 import type { TaskResultDelivery, TaskResultReference } from './taskResultDelivery.js';
 import { toolFailureFacts } from './toolFailureFacts.js';
-import { projectJobReceipt, stepReceipt, type ScriptReceiptObserver } from './toolResultProjection.js';
+import { scriptRecoverySteps, projectJobReceipt, stepReceipt, type ScriptReceiptObserver } from './toolResultProjection.js';
 
 type Job = RuntimeTaskHandle & { session: string; turn: string; toolCallId: string; controller: AbortController;
   completion: Promise<void>; permissionRequested: Promise<void>; hookStop?: string };
@@ -86,8 +86,7 @@ export class RuntimeAsyncJobs {
         result = { error: failure, recovery };
       } finally { outer?.removeEventListener('abort', cancel); permissionWaits.clear(); job.summary = undefined; }
       revise();
-      const steps = failure || observed.some(step => step.code)
-        ? observed.filter(step => step.code || step.execution.effects !== 'none') : [];
+      const steps = scriptRecoverySteps(observed, !!failure);
       if (steps.length) {
         if (failure) failure.details.steps = steps;
         else result = { ...result as object, steps };

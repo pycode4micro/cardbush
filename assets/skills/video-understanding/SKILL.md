@@ -22,7 +22,7 @@ cuts, gestures, flashes, and overlays are not discarded by a fixed sample count.
 For a specific timestamp or interval, inspect that range directly.
 
 Resolve `scripts/video_storyboard.py` relative to this `SKILL.md`, then pass its
-absolute path to `terminal_exec`. Replace `SKILL_DIR`, `VIDEO`, `SCRATCH`, and
+absolute path to `exec_command`. Replace `SKILL_DIR`, `VIDEO`, `SCRATCH`, and
 `MANIFEST` below with actual absolute paths. Keep generated sheets in the task
 workspace and leave the source video unchanged.
 

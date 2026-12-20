@@ -436,7 +436,9 @@ test('terminal shutdown drains pending startup and exposes execution phases befo
   for(let i=0;i<100 && terminals.status('test',running.terminalSessionId).phase!=='executing';i++) await new Promise(r=>setTimeout(r,20));
   assert.equal(terminals.status('test',running.terminalSessionId).phase,'executing');
   const pending=terminals.start({ownerSessionId:'test',cwd:f.work,shell:'cmd',command:'echo pending-start',yieldTimeMs:30000,sandbox:{writableRoots:[f.work],network:'disabled'}});
-  await terminals.close(); await pending;
+  // Admission yields before spawn. Closing the host must reject a still-pending start and release its lease.
+  const cancelled = assert.rejects(pending, { code: 'terminal_manager_closed' });
+  await terminals.close(); await cancelled;
   assert.equal(f.acl(f.work),original);
   await assert.rejects(terminals.start({ownerSessionId:'test',cwd:f.work,shell:'cmd',command:'echo after-close',yieldTimeMs:1}),{code:'terminal_manager_closed'});
 });

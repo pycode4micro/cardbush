@@ -1,1 +1,1 @@
-The Runtime delivers the completed result to this conversation automatically. Continue independent work, then call await once with all outstanding task IDs if your answer depends on them. Do not poll. Use tasks inspect for requested progress.
+The Runtime delivers the completed result to this conversation automatically. Continue independent work, then call wait once with all outstanding task IDs if your answer depends on them. Do not poll. Use tasks inspect for requested progress.

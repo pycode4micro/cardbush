@@ -71,7 +71,7 @@ test('all recalled event schemas expand exactly to the original scoped fields an
 
 test('only exact delivered event schemas unlock invocation, including previously saved full receipts', () => {
   const definition = assistantEventDefinition;
-  const registry = { resolve: name => name === definition.name ? { definition, disclosureActions: assistantEventDisclosure } : undefined };
+  const registry = { hostToolName: name => name, resolve: name => name === definition.name ? { definition, disclosureActions: assistantEventDisclosure } : undefined };
   const revision = createHash('sha256').update(JSON.stringify(definition)).digest('hex');
   const loaded = (schema, { sessionId = PERSONAL_ASSISTANT_SESSION, digest = revision, paired = true } = {}) => {
     const request = { sessionId, tools: [definition], metadata: {} };

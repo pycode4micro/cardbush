@@ -166,6 +166,23 @@ test('completion wakes cannot create unbounded redispatch, but already accepted 
   f.bus.close();
 });
 
+test('late terminal results respect the wake limit and survive an overlapping final reply', async () => {
+  const { bus, runs } = fixture();
+  bus.begin(request());
+  const result = { taskId: 'exit', reference: { sessionId: 'a', taskId: 'exit', attempt: 'prior-turn' },
+    message: { role: 'user', name: 'background_tool_result', content: 'exit' }, passive: true };
+  assert.ok(bus.complete(result));
+  assert.ok(bus.complete(result));
+  assert.deepEqual(bus.take('a', 't-a', false, true), []);
+  bus.end('a', 't-a', false);
+  await tick();
+  assert.equal(runs.length, 0);
+  bus.begin({ ...request(), turnId: 'human' });
+  assert.deepEqual(bus.take('a', 'human').map(item => item.taskId), ['exit']);
+  assert.deepEqual(bus.take('a', 'human'), []);
+  bus.close();
+});
+
 test('idle wake retains session config and uses at most three background turns until new human input', async () => {
   const f = fixture(); f.bus.begin(request());
   f.bus.end('a', 't-a', false);

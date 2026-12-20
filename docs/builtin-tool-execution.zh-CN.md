@@ -8,22 +8,22 @@ Registry 是能力权威目录，Provider 定义只是展示，不是授权。�
 
 | 需求 | 工具 |
 | --- | --- |
-| 命令 / stdin | `terminal_exec/terminal_write` |
+| 命令 / stdin | `exec_command/write_stdin` |
 | 精确读写 | `read_file/edit_file/write_file` |
 | 多文件关联修改 | `apply_patch` |
 | 终端、子任务、Team、MCP、提问、脚本观察 | `tasks` |
-| 异步等待后台任务 | `await` |
+| 异步等待后台任务 | `wait` |
 | 询问并继续独立工作 | `request_user_input_async` |
-| 过滤、转换、串联结果 | `run_tools` |
+| 过滤、转换、串联结果 | `exec` |
 | 读取完整原生/MCP 定义 | `get_tool_schema` |
 | 调用已加载业务工具 | `call_tool` |
 | 搜索 MCP 名称 | `search_plugins` |
 
-`subagent` 派发独立子任务，`team` 启动或续接已保存的流程。`tasks` 查看进度，指定 `node_ids` 读结果，也可停止任务或读取子会话。`await` 异步等待已有任务结束。编辑 Team 先加载完整定义。
+`subagent` 派发独立子任务，`team` 启动或续接已保存的流程。`tasks` 查看进度，指定 `node_ids` 读结果，也可停止任务或读取子会话。`wait` 异步等待已有任务结束。编辑 Team 先加载完整定义。
 
 `call_tool` 以目标名进入原协调器，复用校验、权限、Hook、资源锁、调度、取消、结果及 UI/日志，wire call/result ID 不变，不是第二个后台执行器或脚本。发现、归档读取、上下文维护仍直接调用，保留回执语义。
 
-发现和调用分别检查。`get_tool_schema` 接受 `name/names` 二选一（最多 16），覆盖原生和 MCP。指定单个名称时，可用 `action` 选择 `availableActions` 列出的操作。`subagent` 默认提供派发定义，保存和删除配置需要各自的回执。`search_plugins` 用于搜索工具名称。完整回执为 `bush.tool_schema.v1`，含来源及修订，共用归档验证。必须读到完整定义再调用，并行加载和调用无法满足此前提。脚本经 `run_tools → tools.call`。
+发现和调用分别检查。`get_tool_schema` 接受 `name/names` 二选一（最多 16），覆盖原生和 MCP。指定单个名称时，可用 `action` 选择 `availableActions` 列出的操作。`subagent` 默认提供派发定义，保存和删除配置需要各自的回执。`search_plugins` 用于搜索工具名称。完整回执为 `bush.tool_schema.v1`，含来源及修订，共用归档验证。必须读到完整定义再调用，并行加载和调用无法满足此前提。脚本经 `exec → tools.call`。
 
 已退役的 `mcp_call/parallel_tools/manage_tool_calls/manage_plugin_agents/await_subagents/read_subagent_conversation/solution_selection/request_permission` 不再注册或提供旧结果适配；旧 `mcp_search action=load` 拒绝。产品策略 v10 在执行前拒绝不兼容历史合同，不迁移重放。显式历史清理可删除会话、执行及恢复状态，保留配置/插件/项目文件。
 
@@ -49,13 +49,13 @@ checkpoint 的 Markdown `summary` 保留 `<skill_constraints>`，每条约束写
 
 Team 和异步工具提供任务 ID，终端可用会话 ID 或完成通知 ID，子任务使用原 `taskId`。`tasks` 支持 `list`、`inspect`、`conversation`、`stop` 和 `cancel_observation`。列表有界并优先展示待处理任务。`after` 携每项任务的修订，跳过未变化正文。状态读取每源最多一秒，返回可用结果及不可用的来源。
 
-`await` 接收明确的 `task_ids`，暂停模型请求，直到所选任务全部结束、收到新消息或需要决策。回执包含 `wake_reason`、任务状态和 `result_delivery`。已订阅的结果由 Runtime 单独发回。串行执行直接使用原工具支持的等待或超时。`cancel_observation` 取消完成订阅。`stop` 走执行器取消及原终端权限。[远程子任务](SUBAGENT_REMOTE_PROTOCOL.zh-CN.md)另有所有权绑定的观察、消息和停止协议。
+`wait` 接收明确的 `task_ids`，暂停模型请求，直到所选任务全部结束、收到新消息或需要决策。回执包含 `wake_reason`、任务状态和 `result_delivery`。已订阅的结果由 Runtime 单独发回。串行执行直接使用原工具支持的等待或超时。`cancel_observation` 取消完成订阅。`stop` 走执行器取消及原终端权限。[远程子任务](SUBAGENT_REMOTE_PROTOCOL.zh-CN.md)另有所有权绑定的观察、消息和停止协议。
 
 问题复用本 turn 持久 broker，立即返回，共用任务观察和结果投递；真实选择/文字答案才解决依赖，关闭/取消不授权。每会话同时一组问题，文字最多 500 Unicode 字符、建议答案每项 120。
 
 计划等待节点保存 `status:waiting`、具体 `waitingFor` 和 `waitingKind:user|background|dependency`，流/恢复/历史同样持有。只有 user 触发注意通知，被动等待中性；旧未分类状态不从文字猜人类动作。恢复/完成清等待字段，只改原因不带类别则清旧类别。多等待优先明确用户输入，未答问题不能被被动计划隐藏；更新计划不强迫额外模型轮。
 
-`await` 复用现有任务来源和本地化标题。旧等待参数用于兼容已有工具定义和调用方。插件可通过 `start_mcp_tool` 启动声明为只读的状态查询，按文档指定 `repeat_while`，再用宿主返回的任务 ID 等待完成。同步等待由插件自己的工具执行。
+`wait` 复用现有任务来源和本地化标题。旧等待参数用于兼容已有工具定义和调用方。插件可通过 `start_mcp_tool` 启动声明为只读的状态查询，按文档指定 `repeat_while`，再用宿主返回的任务 ID 等待完成。同步等待由插件自己的工具执行。
 
 ## 调度、失败与恢复
 
@@ -79,14 +79,16 @@ Windows 短 bootstrap 经 stdin 传宿主前导及用户命令，保留长/Unico
 
 `apply_patch` 使用 Begin/End Patch、Add/Update/Delete、可选 Move to、准确 @@；现有修订必须先读。授权/锁全部目标并在写前校验，歧义/重复路径不改文件；后续 I/O 失败尝试回滚并保留残余证据。这是预检+补偿，不是跨文件系统原子事务。上限 64 文件、2 MiB patch、32 MiB 暂存前后内容、单文件 8 MiB。SSH 仍用路由后的单文件工具。
 
-`run_tools` 在独立 QuickJS/WASM heap 执行 async 函数体，提供 tools.NAME、tools.call、JSON/JS 转换，无 Node、文件系统、网络、timer/import：
+`exec` 在独立 QuickJS/WASM heap 执行 async 函数体，提供 tools.NAME、tools.call、JSON/JS 转换，无 Node、文件系统、网络、timer/import：
 
 ```js
 const file = await tools.read_file({ path: 'records.json' });
 return JSON.parse(file.content).sort((a, b) => b.sales - a.sales).slice(0, 10);
 ```
 
-脚本是 turn 拥有的后台任务，脚本 await 不阻塞模型做下一项独立工作。嵌套调用各有普通日志；安全调用可并发，同通道不安全调用有序，依赖写必须 await。
+默认调用 `exec({code})` 时，Runtime 等脚本及其工具调用结束后一次返回结果。脚本内的 JavaScript `await` 不触发额外的模型请求。单步操作直接调用原工具。每一步独立执行权限检查和 Hook，保留执行回执。独立读取可以并行，有依赖的写操作按顺序等待。
+
+只有显式调用 `exec({code, background: true})` 才创建本轮后台任务并返回 `task_id`。可以继续其他工作，依赖待完成结果时调用一次 `wait`，结果单独送达。若内部工具自己启动长进程，仍按该工具的约定返回句柄。已绑定旧目录的 `run_tools` 保留原后台行为。
 
 预算：代码 64,000 字符、32 调用、同时准入 8、guest 内存 32 MiB、总 CPU 1 秒（250ms slice）、含排队墙钟 5 分钟、最终序列化 2 MiB。第九个在总预算内排队，脚本槽与通道租约一起拿，避免忙通道占满槽；准入先于嵌套 Hooks/授权，取消/Hook stop 留未分派回执。可用 Promise.allSettled 保留部分成功并逐项检查，成功不自动重放；成功结束前排空未 await 操作，失败/取消可能已有副作用，重跑先看记录。初始脚本句柄返回后嵌套 Hook 仍能停止父 turn。
 

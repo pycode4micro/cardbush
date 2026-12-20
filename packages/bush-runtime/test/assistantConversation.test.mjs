@@ -378,7 +378,7 @@ for (const native of [false, true]) for (const scenario of [
   assert.equal(receipt.status, scenario.status);
   if (scenario.status === 'running') {
     assert.equal(receipt.result_delivery, 'automatic');
-    assert.match(receipt.instructions, /call await once.*Do not poll.*acknowledge dispatch in one sentence and end the turn/);
+    assert.match(receipt.instructions, /call wait once.*Do not poll.*acknowledge dispatch in one sentence and end the turn/);
   }
   validateConversation(requests[1].messages);
   if (!scenario.asynchronous) assert.equal(receipt.finalResponse, task.finalResponse);

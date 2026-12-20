@@ -1,1 +1,1 @@
-The Runtime will deliver this child's result to this conversation automatically. If your answer depends on pending results, call await once with all outstanding task IDs. Do not poll. For a background handoff, acknowledge dispatch in one sentence and end the turn.
+The Runtime will deliver this child's result to this conversation automatically. If your answer depends on pending results, call wait once with all outstanding task IDs. Do not poll. For a background handoff, acknowledge dispatch in one sentence and end the turn.

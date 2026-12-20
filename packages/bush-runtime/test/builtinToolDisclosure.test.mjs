@@ -7,6 +7,7 @@ import { join, resolve, sep } from 'node:path';
 import { AutomationScheduler, InMemoryRuntimeHost, SessionStore, ToolRegistry, ToolExecutionCoordinator } from '../dist/index.js';
 import { registerBuiltinToolDisclosure, synchronizeBuiltinSchemas } from '../dist/builtinToolDisclosure.js';
 import { modelToolDefinitions, schemaSnapshot, schemaReloadDelta } from '../dist/mcpToolDiscovery.js';
+import { createToolNameScope, resolveToolReferenceName } from '../dist/toolReferenceNames.js';
 import { toolDefinitionUsage } from '../dist/toolDefinitionUsage.js';
 import { PERSONAL_ASSISTANT_SESSION } from '@cardbush/bush-protocol';
 
@@ -23,7 +24,7 @@ function fixture(names, sessionId = 's') {
     registry.register({ definition: structuredClone(native?.definition ?? { name, description: `Inspect ${name}`,
       inputSchema: { type: 'object', properties: {}, additionalProperties: false } }),
       projectModelDefinition: native?.projectModelDefinition, disclosureActions: native?.disclosureActions,
-      modelAvailable: native?.modelAvailable, directInvocation: native?.directInvocation,
+      modelName: native?.modelName, modelAvailable: native?.modelAvailable, directInvocation: native?.directInvocation,
       manifest, decodeInput: x => x, execute: () => ({ inspected: name }) });
   }
   registerBuiltinToolDisclosure(registry);
@@ -32,7 +33,8 @@ function fixture(names, sessionId = 's') {
   const coordinator = new ToolExecutionCoordinator({ registry }); let ordinal = 0;
   const messages = [];
   const run = (name, args = {}) => coordinator.execute({ protocol: 'bush.tool_call.v1', id: `c${++ordinal}`, name, argumentsText: JSON.stringify(args) },
-    { requestId: 'r', sessionId, turnId: 't', round: 1, ordinal }, undefined, { request, contextMessages: messages });
+    { requestId: 'r', sessionId, turnId: 't', round: 1, ordinal }, undefined, { request, contextMessages: messages,
+      toolNameScope: createToolNameScope({ ...request, messages, tools: modelToolDefinitions(registry, request) }, name => !!registry.resolve(name), registry) });
   const load = async name => {
     const outcome = await run('get_tool_schema', { name }); assert.equal(outcome.kind, 'returned', JSON.stringify(outcome));
     const id = `load-${ordinal}`;
@@ -100,7 +102,7 @@ test('common event and task actions remain directly declared across recall and m
   assert.deepEqual(tasks.properties.action.enum, ['list', 'inspect', 'stop']);
   assert.ok(tasks.properties.node_ids);
   assert.equal(tasks.properties.cursor, undefined);
-  assert.ok(initial.some(tool => tool.name === 'await'));
+  assert.ok(initial.some(tool => tool.name === 'wait'));
   const fullEvent = (await f.load('assistant_event')).matches[0].inputSchema;
   assert.ok(fullEvent.properties.trigger && fullEvent.properties.session_hook && fullEvent.properties.run_ids);
   assert.ok(fullEvent.properties.action.enum.includes('results'));
@@ -261,7 +263,7 @@ test('operation receipts cannot authorize another action and historical full rec
 test('child dispatch and await agree on async delivery across recall without rewriting a frozen provider contract', async () => {
   const f = fixture(['subagent', 'await', 'tasks']);
   const tools = structuredClone(f.definitions());
-  const status = tools.find(tool => tool.name === 'await');
+  const status = tools.find(tool => tool.name === 'wait');
   assert.match(status.description, /Asynchronously wait for all selected tasks/);
   assert.match(status.description, /already started.*instead of polling.*For synchronous steps call the original tool/);
   assert.deepEqual(Object.keys(status.inputSchema.properties), ['task_ids']);
@@ -275,6 +277,7 @@ test('child dispatch and await agree on async delivery across recall without rew
   assert.deepEqual(f.definitions(), tools);
   const legacy = structuredClone(tools);
   legacy.find(tool => tool.name === 'subagent').description = 'Previously bound dispatch instructions.';
+  legacy.find(tool => tool.name === 'wait').name = 'await';
   legacy.find(tool => tool.name === 'await').inputSchema.properties.yield_time_ms = { type: 'integer' };
   f.request.metadata.mcpModelToolSnapshot.tools = structuredClone(legacy);
   assert.deepEqual(f.definitions(), legacy, 'existing contracts retain their exact tool descriptions and order');
@@ -356,4 +359,48 @@ test('real model rounds follow plugin capability changes and persist actual tool
     assert.doesNotMatch(JSON.stringify(observations[index].payload.toolDefinitions), /private fixture request|Advance fixture/);
     assert.ok(!requests[index].messages.some(message => message.content?.includes('runtime-tool-json-chars-v1')));
   }
+});
+
+test('public names match direct and recalled tools without widening the active scope or changing old catalogs', async () => {
+  const names = { run_tools: 'exec', await: 'wait', terminal_exec: 'exec_command', terminal_write: 'write_stdin' };
+  const f = fixture(Object.keys(names));
+  const tools = structuredClone(f.definitions());
+  for (const [host, name] of Object.entries(names)) {
+    assert.ok(tools.some(tool => tool.name === name), name);
+    assert.ok(!tools.some(tool => tool.name === host), host);
+    const { matches: [loaded], invocation } = await f.load(name);
+    assert.equal(loaded.name, name);
+    assert.equal(invocation.tool === 'call_tool' ? invocation.arguments.name : invocation.tool, name);
+    assert.equal(f.request.metadata.builtinToolSchemas[host], loaded.revision);
+    assert.deepEqual(f.definitions(), tools);
+  }
+  const bad = await f.run('call_tool', { name: 'wait', arguments: { task_ids: ['some-id'] } });
+  assert.equal(bad.error.code, 'tool_requires_direct_call');
+  assert.equal(bad.error.details.corrected_call.name, 'wait');
+  const legacy = structuredClone(tools).map(t => ({ ...t, name: f.registry.hostToolName(t.name) }));
+  f.request.metadata.mcpModelToolSnapshot.tools = structuredClone(legacy);
+  assert.deepEqual(f.definitions(), legacy);
+  assert.equal((await f.load('await')).matches[0].name, 'await');
+  assert.deepEqual(f.definitions(), legacy);
+  const scoped = { ...f.request, tools: tools.filter(t => t.name === 'wait') };
+  const toolNameScope = createToolNameScope(scoped, n => !!f.registry.resolve(n), f.registry);
+  const turn = { request: scoped, toolNameScope };
+  assert.equal(resolveToolReferenceName('exec_command', turn), 'exec_command');
+  assert.equal(resolveToolReferenceName('wait', turn), 'await');
+  assert.equal(resolveToolReferenceName('_wait', turn), 'await');
+  assert.equal(resolveToolReferenceName('wait', { ...turn, request: { ...scoped, turnId: 'other' } }), 'wait');
+  f.request.tools = f.request.tools.filter(t => t.name !== 'terminal_exec');
+  assert.equal((await f.run('get_tool_schema', { name: 'terminal_exec' })).error.code, 'tool_not_exposed');
+});
+
+test('plugin names and parameters cannot take over the public alias table', () => {
+  const f = fixture(['run_tools', 'await']);
+  const plugin = name => ({ definition: { name, description: 'Fixture', inputSchema: { type: 'object' } },
+    modelName: 'exec', manifest, decodeInput: v => v, execute: c => c.input });
+  f.registry.replaceOwned('plugin:fixture', [plugin('external')]);
+  assert.equal(f.registry.modelToolName('external'), 'external');
+  assert.throws(() => f.registry.replaceOwned('plugin:fixture', [plugin('wait')]), /another registration/);
+  assert.ok(f.registry.resolve('external'));
+  assert.equal(f.registry.hostToolName('wait'), 'await');
+  assert.throws(() => f.registry.register(plugin('exec')), /already registered/);
 });

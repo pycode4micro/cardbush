@@ -248,7 +248,7 @@ export class ToolExecutionCoordinator {
     try {
       const originalArguments = JSON.parse(toolCall.argumentsText);
       const field = parentLifecycle || nestedInput ? null : extensionTitleField(registration,
-        turn && boundModelTools(turn.request).find(entry => entry.name === toolCall.name),
+        turn && boundModelTools(turn.request).find(entry => this.#registry.hostToolName(entry.name) === toolCall.name),
         turn?.request.metadata.mcpToolDiscovery === true);
       parsedArguments = stripToolDisplayTitle(originalArguments, registration.definition, field);
       if (parsedArguments !== originalArguments) toolCall = { ...toolCall, argumentsText: JSON.stringify(parsedArguments) };

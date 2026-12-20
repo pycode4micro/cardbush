@@ -16,7 +16,7 @@ const root = join(tmpdir(), 'cardbush-delivery-fixture');
 function fixture() {
   const registry = new ToolRegistry(), store = new ToolExecutionStore();
   registerBuiltinToolDisclosure(registry);
-  registerAssetTools(registry, { get: () => ({ shared: true }) }, store);
+  registerAssetTools(registry, { root: join(tmpdir(), 'cardbush-delivery-assets'), get: () => ({ shared: true }) }, store);
   registerTeamSubmission(registry);
   const request = { sessionId: 'child', turnId: 'turn', tools: registry.definitions(), metadata: {
     agentRole: 'child', workspaceDir: root, parentSessionId: 'parent', teamRunId: 'run', teamMemberId: 'art' } };

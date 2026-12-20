@@ -10,7 +10,7 @@ import { boundModelTools } from './toolPresentation.js';
 import { silentChildApproval } from './childApproval.js';
 import { isChildDelegationApproval } from './childAgentPolicy.js';
 import { modelMcpAppReference } from './mcpAppReference.js';
-import { executionToolCall, toolNameCorrections, type ToolNameScope } from './toolReferenceNames.js';
+import { createToolNameScope, executionToolCall, type ToolNameScope } from './toolReferenceNames.js';
 import { scheduledToolName as resolveScheduledToolName, toolExecutionPhases } from './toolScheduling.js';
 import {
   terminalToolOutcome,
@@ -279,26 +279,27 @@ export class RuntimeToolLoop {
   ): Promise<RuntimeToolRoundResult> {
     const pendingDeliveries = new Set<ResultDelivery>();
     try {
-    const scope = input.toolNameScope;
-    const corrections = scope
-      ? scope.sessionId === input.request?.sessionId && scope.turnId === input.request.turnId ? scope.corrections : undefined
-      : input.request && toolNameCorrections(boundModelTools(input.request), name => !!this.#registry.resolve(name));
-    toolCalls = toolCalls.map(call => call.name.startsWith('_') && !this.#registry.resolve(call.name)
+    const scope = input.toolNameScope ?? (input.request && createToolNameScope({ ...input.request,
+      messages: input.contextMessages ?? input.request.messages ?? [], tools: boundModelTools(input.request) },
+      name => !!this.#registry.resolve(name), this.#registry));
+    const corrections = scope && scope.sessionId === input.request?.sessionId && scope.turnId === input.request.turnId
+      ? scope.corrections : undefined;
+    toolCalls = toolCalls.map(call => !this.#registry.resolve(call.name)
       ? executionToolCall(call, corrections) : call);
-    const schedulingTurn = input.request ? { request: input.request, contextMessages: input.contextMessages ?? [], toolNameScope: input.toolNameScope } : undefined;
+    const schedulingTurn = input.request ? { request: input.request, contextMessages: input.contextMessages ?? [], toolNameScope: scope } : undefined;
     const targetFor = (call: ToolCall) => scheduledToolName(call, schedulingTurn);
     const reminders = new Map<string, ModelMessage>();
     const executedCalls: ToolCall[] = [...toolCalls];
     const executionIdentities = toolCalls.map((toolCall, ordinal) => {
       const tool = this.#registry.resolve(toolCall.name);
-      const bound = input.request && boundModelTools(input.request).find(entry => entry.name === toolCall.name);
+      const bound = input.request && boundModelTools(input.request).find(entry => this.#registry.hostToolName(entry.name) === toolCall.name);
       const { display, missing, executionCall } = toolCallPresentation(toolCall, tool?.definition, tool?.displayTitleAliases,
         extensionTitleField(tool, bound, input.request?.metadata.mcpToolDiscovery === true));
       if (executionCall) executedCalls[ordinal] = executionCall;
       if (missing && tool?.displayTitleAliases?.length && input.request) {
         const schema = bound?.inputSchema;
         if (Array.isArray(schema?.required) && schema.required.includes(TOOL_DISPLAY_TITLE)) {
-          const guidance = displayTitleGuidance(toolCall.name);
+          const guidance = displayTitleGuidance(bound?.name ?? toolCall.name);
           if (!this.#displayReminders.has(guidance.content)) reminders.set(guidance.content, guidance);
         }
       }
@@ -341,7 +342,7 @@ export class RuntimeToolLoop {
           controller.signal,
           input.request
             ? { request: input.request, contextMessages: input.contextMessages ?? [], memoryUserInput: input.memoryUserInput,
-              signal: input.signal, toolNameScope: input.toolNameScope }
+              signal: input.signal, toolNameScope: scope }
             : undefined,
           undefined,
           () => hookStopTurn,

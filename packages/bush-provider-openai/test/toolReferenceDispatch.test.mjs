@@ -15,7 +15,7 @@ const operations = [
   ['call_tool', { name: mcpAlias, arguments: { literal: mcpAlias } }],
   ['start_mcp_tool', { name: mcpAlias, arguments: { literal: mcpAlias } }],
   [mcpAlias, { literal: mcpAlias }],
-  ['run_tools', { code: `return await tools.call(${JSON.stringify(mcpAlias)}, {literal:${JSON.stringify(mcpAlias)}});` }],
+  ['exec', { code: `return await tools.call(${JSON.stringify(mcpAlias)}, {literal:${JSON.stringify(mcpAlias)}});` }],
   ['get_tool_schema', { name: nativeName }],
   ['call_tool', { name: nativeAlias, arguments: { literal: nativeAlias } }],
   ['get_tool_schema', { names: [mcpAlias] }],
@@ -88,6 +88,8 @@ for (const mode of ['messages', 'chat', 'responses-stream', 'responses-terminal'
       const body = JSON.parse(init.body), previous = bodies.at(-1), history = body.messages ?? body.input;
       const toolNames = body.tools.map(tool => tool.function?.name ?? tool.name);
       assert.ok(toolNames.includes('call_tool'));
+      for (const name of ['exec', 'wait', 'exec_command', 'write_stdin']) assert.ok(toolNames.includes(name), name);
+      for (const name of ['run_tools', 'await', 'terminal_exec', 'terminal_write']) assert.ok(!toolNames.includes(name), name);
       assert.ok(toolNames.includes('get_tool_schema'));
       assert.equal(toolNames.includes('mcp_call'), false, 'new model catalogs advertise one gateway');
       assert.equal(body.tools.some(tool => tool.type === 'tool_search'), nativeSearch, 'native search remains enabled without a visible mcp_call');
@@ -134,6 +136,11 @@ for (const mode of ['messages', 'chat', 'responses-stream', 'responses-terminal'
     for (const [index, operation] of operations.entries()) {
       const record = journal.get('s', 't', `call-${index}`);
       assert.ok(record, operation[0]);
+      if (operation[0] === 'exec') {
+        assert.equal(record.toolCall.name, 'run_tools');
+        assert.equal(record.result.calls, 1);
+        assert.ok(!('task_id' in record.result));
+      }
       assert.equal(record.outcome, 'returned', JSON.stringify(record));
       // call_tool records the actual native/MCP target under the wire call ID.
       if (operation[0] !== 'call_tool') assert.deepEqual(JSON.parse(record.toolCall.argumentsText), operation[1]);

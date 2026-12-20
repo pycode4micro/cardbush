@@ -1,4 +1,5 @@
 import { uiText } from '../../i18n';
+import { markdownGfmOptions } from '../mdPresentation/markdownGfmOptions';
 import { useConversationFileSource } from '../conversationFileSource';
 import { modelActivityForTurn, modelActivityLabel, subscribeModelActivity } from '../../runtime-client/modelActivity';
 import { AutomationReminderCard } from '../automations/AutomationReminderCard';
@@ -540,7 +541,7 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
     const settings = useMemo(() => ({ workspaceRoot, pathAliases, language, referenceMode, compactImages, imageLoading }),
       [workspaceRoot, pathAliases, language, referenceMode, compactImages, imageLoading]);
     const remarkPlugins = useMemo(() => {
-      const plugins: NonNullable<MarkdownOptions['remarkPlugins']> = [remarkGfm, remarkCjkFriendly, remarkSectionLists];
+      const plugins: NonNullable<MarkdownOptions['remarkPlugins']> = [[remarkGfm, markdownGfmOptions], remarkCjkFriendly, remarkSectionLists];
       if (streaming) plugins.push(remarkStreamingLinks);
       plugins.push(remarkAutolinkBoundaries);
       if (streaming) plugins.push(remarkStreamingTables);

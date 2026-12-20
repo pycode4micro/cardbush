@@ -8,22 +8,22 @@ The registry remains the authoritative capability catalog. Provider definitions 
 
 | Need | Interface |
 | --- | --- |
-| Run a command / send stdin | `terminal_exec` / `terminal_write` |
+| Run a command / send stdin | `exec_command` / `write_stdin` |
 | Read exact files / simple edits | `read_file` / `edit_file` / `write_file` |
 | Related local text changes | `apply_patch` |
 | Observe terminal, child, Team, MCP, question or script tasks | `tasks` |
-| Wait for background tasks | `await` |
+| Wait for background tasks | `wait` |
 | Ask while continuing independent work | `request_user_input_async` |
-| Filter, transform or chain tool results | `run_tools` |
+| Filter, transform or chain tool results | `exec` |
 | Load a complete native or MCP definition | `get_tool_schema` |
 | Invoke a loaded native or MCP business tool | `call_tool` |
 | Find MCP names | `search_plugins` |
 
-`subagent` dispatches individual children and `team` starts or resumes saved workflows. `tasks` reads progress, selected node outputs (`node_ids`) and child conversations, and can stop work. `await` waits for existing tasks asynchronously. Load the full `team` schema to edit workflow definitions. Loading a complete schema never broadens the authoritative request scope or changes top-level declarations.
+`subagent` dispatches individual children and `team` starts or resumes saved workflows. `tasks` reads progress, selected node outputs (`node_ids`) and child conversations, and can stop work. `wait` waits for existing tasks asynchronously. Load the full `team` schema to edit workflow definitions. Loading a complete schema never broadens the authoritative request scope or changes top-level declarations.
 
 `call_tool` transparently enters the existing coordinator under the selected native or MCP target name. Target validation, permissions, hooks, resource locks, scheduling, cancellation, results and UI/journal activity are reused; the wire call/result keeps its original ID. It is not another background executor or nested script. Discovery, archive reads and context-maintenance entry points remain direct calls so their history receipts retain their meaning.
 
-Schema discovery and invocation are separate checks. `get_tool_schema` accepts exactly one of `name` or `names` (up to 16) for native and MCP tools. With one name, `action` can select an operation listed in `availableActions`. For `subagent`, the default is dispatch, and saving or deleting a configuration requires the corresponding schema receipt. `search_plugins` in mcp mode only searches names. Complete receipts use `bush.tool_schema.v1`, including per-definition source and revision; both kinds share archive validation. Read the delivered definition before calling `call_tool`; a parallel load/call batch cannot satisfy that prerequisite. Scripts use the existing `run_tools` → `tools.call(target, args)` bridge.
+Schema discovery and invocation are separate checks. `get_tool_schema` accepts exactly one of `name` or `names` (up to 16) for native and MCP tools. With one name, `action` can select an operation listed in `availableActions`. For `subagent`, the default is dispatch, and saving or deleting a configuration requires the corresponding schema receipt. `search_plugins` in mcp mode only searches names. Complete receipts use `bush.tool_schema.v1`, including per-definition source and revision; both kinds share archive validation. Read the delivered definition before calling `call_tool`; a parallel load/call batch cannot satisfy that prerequisite. Scripts use the existing `exec` → `tools.call(target, args)` bridge.
 
 Retired entry points (`mcp_call`, `parallel_tools`, `manage_tool_calls`, `manage_plugin_agents`, `await_subagents`, `read_subagent_conversation`, `solution_selection`, `request_permission`) have no registrations, aliases or historical result adapters. Old `mcp_search action=load` arguments fail. Product policy v10 rejects incompatible saved contracts before execution; it never migrates or replays historical calls. Explicit history cleanup removes sessions, execution records and recovery state while preserving configuration, plugins and project files.
 
@@ -63,13 +63,13 @@ Start receipts retain their existing handles. Team and asynchronous tools also p
 
 `tasks` supports `list`, `inspect`, `conversation`, `stop` and `cancel_observation`. Lists are bounded, show pending work first and omit results. `after` carries per-task revisions and suppresses unchanged result bodies. Unavailable sources are reported alongside tasks from available sources. Status reads have a one-second per-source timeout.
 
-`await` accepts explicit `task_ids` (the run ID for Team) and pauses the model until all selected tasks settle, guidance arrives or a decision is needed. The receipt includes `wake_reason`, status and `result_delivery`. Runtime sends subscribed results separately. For serial execution, call the original tool with its supported wait or timeout. `cancel_observation` removes the completion subscription. `stop` uses the executor's cancellation path, including ordinary terminal-stop permissions.
+`wait` accepts explicit `task_ids` (the run ID for Team) and pauses the model until all selected tasks settle, guidance arrives or a decision is needed. The receipt includes `wake_reason`, status and `result_delivery`. Runtime sends subscribed results separately. For serial execution, call the original tool with its supported wait or timeout. `cancel_observation` removes the completion subscription. `stop` uses the executor's cancellation path, including ordinary terminal-stop permissions.
 
 Questions use the existing persistent-in-turn UI broker. They return immediately and share task observation and automatic result delivery. Only an actual selected answer resolves a dependency; dismissal or turn cancellation grants no approval. One question may be pending per conversation. Question text allows 500 Unicode characters, suggested answers 120 each.
 
 Plan nodes keep `status=waiting` with a concrete `waitingFor` and a `waitingKind`: `user` for confirmation/input, `background` for an already-started task, or `dependency` for a prerequisite step. The terminal and committed turn retain this classification for streaming, recovery and history. Only user waits trigger attention notifications; passive waits use a neutral status. Older unclassified waits remain readable as generic waiting, without inferring user action from prose. Patches clear wait fields on resume/completion; changing the reason without a category clears the old category. Multiple waits prioritize explicit user input, and a pending interactive question cannot be hidden by a passive plan state. Plan updates still do not force another model response.
 
-`await` uses existing task sources and the host's localized title. The older wait arguments are supported for compatibility with existing catalogs and callers. Plugins can use `start_mcp_tool` with their declared read-only status query and documented `repeat_while` condition. Use the returned host task ID to wait for completion. For a synchronous plugin wait, call its own tool.
+`wait` uses existing task sources and the host's localized title. The older wait arguments are supported for compatibility with existing catalogs and callers. Plugins can use `start_mcp_tool` with their declared read-only status query and documented `repeat_while` condition. Use the returned host task ID to wait for completion. For a synchronous plugin wait, call its own tool.
 
 ## Scheduling and recovery
 
@@ -112,14 +112,16 @@ Both platform paths retain exact command/shell/cwd approvals, owner-bound termin
 
 ## Tool scripts
 
-`run_tools` executes an async JavaScript function body in a separate QuickJS/WASM heap. It provides `tools.NAME(args)` and `tools.call(name, args)`, JSON data and JavaScript transforms. It exposes no Node, filesystem, network, timer or import APIs. Example:
+`exec` executes an async JavaScript function body in a separate QuickJS/WASM heap. It provides `tools.NAME(args)` and `tools.call(name, args)`, JSON data and JavaScript transforms. It exposes no Node, filesystem, network, timer or import APIs. Example:
 
 ```js
 const file = await tools.read_file({ path: 'records.json' });
 return JSON.parse(file.content).sort((a, b) => b.sales - a.sales).slice(0, 10);
 ```
 
-Scripts start as turn-owned background tasks, so awaiting a tool inside the script does not suspend the model's next independent step. Each nested call has its own ordinary journal record. Safe calls may run concurrently; unsafe calls in one channel remain ordered. Await dependent writes explicitly.
+By default, `exec({code})` waits for the script and its tool calls to settle, then returns one result. JavaScript `await` inside the script needs no model turn. Use a direct call for a single action. Each step retains its own permissions, Hooks and journal record. Independent reads can run together. Await dependent writes in order.
+
+Only `exec({code, background: true})` starts a turn-owned task and returns a `task_id`. Continue independent work or call `wait` once when the pending result is needed. The result arrives separately. A tool that starts its own long-running process still returns its usual handle. Previously bound `run_tools` catalogs retain their original background behavior.
 
 Budgets: 64,000 code characters, 32 calls, 8 admitted calls at once, 32 MiB guest memory, 1 second total guest CPU with 250 ms slices, 5 minutes wall time including queue waits, and 2 MiB final serialized data. Additional calls within the 32-call budget queue instead of failing at the ninth call. Script slots and channel leases are acquired together so a busy channel does not occupy every slot. Queue admission precedes nested Hooks and permissions; cancelled or Hook-stopped items retain individual undispatched journal receipts. Use `Promise.allSettled` when partial success is useful and inspect each rejection. Successful calls are never automatically replayed. Unawaited tool operations are drained before successful completion. Failure or cancellation may leave completed effects; review their existing records before rerunning. Hooks can stop the parent turn even when a nested call completes after the initial script handle was returned.
 

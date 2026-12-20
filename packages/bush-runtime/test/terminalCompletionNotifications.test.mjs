@@ -118,7 +118,7 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
         const receipt = JSON.parse(request.messages.filter(m => m.role === 'tool').at(-1).content);
         assert.equal(receipt.wake_reason, 'task_completed');
         assert.equal(receipt.tasks[0].status, 'failed');
-        assert.equal(receipt.tasks[0].result_delivery, 'active_turn');
+        assert.equal(receipt.tasks[0].result_delivery, 'automatic');
         assert.ok(!('result' in receipt.tasks[0]));
         assert.equal(notices.length, 1); assert.equal(notices[0].role, 'user'); assert.equal(notices[0].visibility, 'internal');
         observation = notices[0].content;
@@ -151,6 +151,85 @@ for (const action of ['await', 'inspect']) test(`real terminal exit is delivered
     }
   } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
 });
+
+for (const timing of ['idle', 'during reply', 'next user turn']) test(
+  `a final reply releases the conversation and hands off one terminal exit (${timing})`, { timeout: 25000 }, async t => {
+    const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
+    const requests = [], sessionId = 'exit-owner', turnId = 'launch';
+    const release = () => writeFile(join(root, 'release'), '');
+    let taskId;
+    const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, toolExecutionStore: store, provider: { async *stream(request) {
+      requests.push(structuredClone(request));
+      if (requests.length === 1) {
+        yield* response(request, { name: 'exec_command', args: {
+          command: command("setInterval(()=>{if(require('node:fs').existsSync('release')){console.log('exit-marker');process.exit(0)}},20)"),
+          cwd: root, shell, yield_time_ms: 1, timeout_ms: 15000,
+        } });
+      } else if (requests.length === 2) {
+        const start = JSON.parse(request.messages.filter(m => m.role === 'tool').at(-1).content.split('\n\n')[0]);
+        taskId = start.completion_task_id;
+        assert.equal(start.result_delivery, 'automatic');
+        assert.ok(taskId);
+        if (timing === 'during reply') {
+          await release();
+          await t.waitFor(() => assert.equal(store.listByTool(sessionId, 'terminal_completion').length, 1), { timeout: 10000 });
+        }
+        yield* response(request, undefined, 'Started.');
+      } else if (timing === 'next user turn' && requests.length === 3) {
+        assert.equal(request.turnId, 'followup');
+        yield* response(request, { name: 'wait', args: { task_ids: [taskId] } });
+      } else {
+        const notices = request.messages.filter(m => m.name === 'background_tool_result');
+        assert.equal(notices.length, 1);
+        assert.equal(notices[0].visibility, 'internal');
+        assert.match(notices[0].content, /exit-marker/);
+        yield* response(request, undefined, 'Received.');
+      }
+    } } });
+    const input = id => ({ protocol: 'bush.session_turn_request.v1', requestId: 'req-' + id, sessionId, turnId: id,
+      model: 'fixture', permissionMode: 'all_free', prefixMessages: [], inputMessages: [
+        { messageId: 'msg-' + id, message: { role: 'user', content: id } },
+      ], tools: registry.definitions(), metadata: { workspaceDir: root, individuation: { habits: false, predictions: false } } });
+    const history = () => host.sendCommand({ kind: 'runtime.get_session', payload: { sessionId } });
+    try {
+      const first = await host.runSessionTurn(input(turnId), { signal: t.signal });
+      assert.equal(first.payload.status, 'completed');
+      assert.equal(first.payload.details.rounds, 2);
+      const saved = (await history()).turns[0];
+      assert.equal(saved.messages.at(-1).message.content, 'Started.');
+      assert.ok(!saved.messages.some(({ message }) => message.name === 'background_tool_result'));
+      if (timing !== 'during reply') assert.equal(store.listByTool(sessionId, 'terminal_completion').length, 0);
+      if (timing === 'next user turn') {
+        const waiter = registry.resolve('await'), execute = waiter.execute;
+        waiter.execute = async context => {
+          const waiting = execute(context);
+          await release();
+          return waiting;
+        };
+        const next = await host.runSessionTurn(input('followup'), { signal: t.signal });
+        assert.equal(next.payload.status, 'completed');
+        assert.equal(requests[3].turnId, 'followup');
+        assert.equal(JSON.parse(requests[3].messages.filter(m => m.role === 'tool').at(-1).content).wake_reason, 'task_completed');
+      } else {
+        if (timing === 'idle') await release();
+        await t.waitFor(async () => assert.equal((await history()).turns.length, 2), { timeout: 12000 });
+        assert.equal(requests[2].metadata.peerMessageWake, true);
+        assert.notEqual(requests[2].turnId, turnId);
+      }
+      const { turns } = await history();
+      assert.deepEqual(turns[0], saved);
+      assert.equal(turns[1].messages.at(-1).message.content, 'Received.');
+      assert.deepEqual(turns.flatMap(turn => turn.messages.flatMap(item => item.metadata?.taskResultReferences ?? [])),
+        [{ sessionId, taskId, attempt: turnId }]);
+      assert.equal(store.listByTool(sessionId, 'terminal_exec').length, 1);
+      assert.equal(store.listByTool(sessionId, 'terminal_completion').length, 1);
+      assert.equal(requests.length, timing === 'next user turn' ? 4 : 3);
+      for (const request of requests.slice(1)) {
+        assert.deepEqual(request.tools, requests[0].tools);
+        assert.deepEqual(request.messages.slice(0, requests[0].messages.length), requests[0].messages);
+      }
+    } finally { await host.sendCommand({kind: 'runtime.shutdown', payload: {}}); }
+  });
 
 test('a local terminal execution deadline survives yield and delivers one failed receipt', { timeout: 20000 }, async t => {
   const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
@@ -231,6 +310,30 @@ const release = setInterval(() => {
   const polled = await terminals.poll('s', { sessionId: initial.terminalSessionId, yieldTimeMs: 1 });
   assert.match(polled.stdout, /still-ran/, 'observer never consumes manual output');
   assert.equal(store.listTurn('s', 't').length, 0); watcher.endTurn('s', 't'); assert.equal(watcher.list('s', 't').length, 0);
+});
+
+test('detached exit observers stay with their owner and cannot wake after stop, workspace change or shutdown', async () => {
+  for (const action of ['stop', 'forget', 'close', 'deliver']) {
+    const exit = Promise.withResolvers(), store = new ToolExecutionStore(), received = [];
+    const watcher = new TerminalCompletionNotifications({ waitForCompletion: () => exit.promise }, store, undefined, () => {});
+    const id = watcher.watch(context(new AbortController()), { terminalSessionId: 'terminal', state: 'running' });
+    const job = watcher.find('s', 't', 'terminal');
+    assert.equal(watcher.find('s', 'later', 'terminal'), undefined);
+    watcher.endTurn('s', 't', result => received.push(result));
+    assert.equal(watcher.find('s', 'later', 'terminal').id, id);
+    assert.equal(watcher.find('different', 'later', 'terminal'), undefined);
+    watcher.endTurn('s', 'later');
+    watcher.close('different');
+    assert.ok(job.active);
+    if (action === 'stop') watcher.endTurn('s', 't');
+    if (action === 'forget') watcher.close('s');
+    if (action === 'close') watcher.close();
+    exit.resolve({ terminalSessionId: 'terminal', state: 'exited', exitCode: 0, stdout: '', stderr: '' });
+    await job.promise;
+    assert.equal(received.length, Number(action === 'deliver'));
+    assert.equal(store.listByTool('s', 'terminal_completion').length, received.length);
+    assert.equal(watcher.list('s', 'later').length, 0);
+  }
 });
 
 test('completion status uses process facts, including cancellation and cleanup failures with zero exit', async () => {

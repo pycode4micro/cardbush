@@ -224,7 +224,8 @@ test('lost Windows publication reply leaves execution uncertain even when the fi
     assert.equal(failed.error.code, 'workspace_commit_receipt_lost');
     assert.equal(failed.error.details.phase, 'commit_receipt_lost');
     assert.equal(failed.error.details.targetCommitted, null);
-    assert.deepEqual(failed.execution, { dispatch: 'started', effects: 'possible', result: 'unknown', recovery: 'inspect_existing' });
+    assert.deepEqual(failed.execution, { dispatch: 'started', effects: 'possible', result: 'unknown', recovery: 'inspect_existing',
+      action: { kind: 'file', file: 'allowed.txt' } });
     assert.equal(readFileSync(f.path, 'utf8'), 'published without a reply');
     assert.deepEqual(readdirSync(f.external).sort(), ['allowed.txt', 'secret.txt']);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }

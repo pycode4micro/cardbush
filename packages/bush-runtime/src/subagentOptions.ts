@@ -66,7 +66,7 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
       if (context.input.section === 'tools') {
         const { query } = context.input;
         const needle = query?.toLowerCase();
-        const matches = request.tools.filter(tool => !needle || tool.name.toLowerCase().includes(needle))
+        const matches = request.tools.filter(tool => !needle || registry.modelToolName(tool.name).toLowerCase().includes(needle))
           .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
         const childRequest = { ...request, metadata: { ...request.metadata, agentRole: 'child', parentSessionId: request.sessionId,
           localServiceScope: localServiceScope(request), disabledTools, subagentDepth: 1 } };
@@ -81,7 +81,7 @@ export function registerSubagentOptions(registry: ToolRegistry, options: Options
           const background = !!options.background && eligible && registration?.modelAvailable?.(backgroundRequest) !== false;
           const eventRead = available && isEventRead(registry, tool.name, request);
           // Manual Team assignments inherit the same ceiling as clean children.
-          return { name: tool.name, child_available: available, team_available: available, background_available: background,
+          return { name: registry.modelToolName(tool.name), child_available: available, team_available: available, background_available: background,
             scheduled_event_read: eventRead, mcp_event_read: eventRead,
             approval: !available && !background ? 'unavailable' : registration?.authorize ? 'argument_dependent' : 'host_policy',
             ...(denial ? { restriction: briefText(denial.message) } : {}) };

@@ -718,8 +718,8 @@ for (const mode of ['question', 'script']) test(`host model loop continues indep
     }
     const event = (sequence, kind, rest = {}) => ({ protocol: 'bush.model_event.v1', requestId: request.requestId, sequence, kind, createdAt: new Date().toISOString(), ...rest });
     if (round <= 2) {
-      const name = round === 2 ? 'independent' : mode === 'question' ? 'request_user_input_async' : 'run_tools';
-      const input = round === 2 ? {} : mode === 'question' ? { questions: [{ id: 'choice', prompt: '报告采用哪个已核实的数据版本？', options: ['最新版本', '上个版本'] }] } : { code: 'const r = await tools.fixture_data({}); return r.rows.sort((a,b)=>b-a).slice(0,2);' };
+      const name = round === 2 ? 'independent' : mode === 'question' ? 'request_user_input_async' : 'exec';
+      const input = round === 2 ? {} : mode === 'question' ? { questions: [{ id: 'choice', prompt: '报告采用哪个已核实的数据版本？', options: ['最新版本', '上个版本'] }] } : { background: true, code: 'const r = await tools.fixture_data({}); return r.rows.sort((a,b)=>b-a).slice(0,2);' };
       yield event(0, 'tool_call_delta', { index: 0, toolCallId: `call-${round}`, nameDelta: name, argumentsDelta: JSON.stringify(input) });
       yield event(1, 'response_completed', { finishReason: 'tool_calls' }); return;
     }

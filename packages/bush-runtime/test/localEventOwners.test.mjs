@@ -119,7 +119,9 @@ test('three owners share one MCP source, route name and event ID without sharing
     assert.equal(calls[0].metadata.eventChildReadTurn, true);
     assert.deepEqual(calls[1].messages.slice(0, calls[0].messages.length), calls[0].messages);
     assert.deepEqual(calls[1].tools, calls[0].tools);
-    assert.match(JSON.stringify(calls[1].messages.at(-1)), new RegExp('SCOPE-' + s));
+    const receipts = calls[1].messages.filter(message => message.role === 'tool' && message.toolCallId === 'read');
+    assert.equal(receipts.length, 1);
+    assert.match(receipts[0].content, new RegExp('SCOPE-' + s));
     assert.doesNotMatch(JSON.stringify(calls), /PRIVATE-/);
     assert.deepEqual(f.replies[i], { threadId: 'shared', eventId: 'one', status: 'completed' });
   }

@@ -321,3 +321,19 @@ test('renewed pressure in the same loop uses the normal semantic checkpoint with
   assert.deepEqual(unpack(h.seen[1].messages), unpack(h.seen[0].messages));
   assert.equal(unpack(h.seen[2].messages).length, 0);
 });
+
+test('exec_command still requires the exact terminal execution receipt and preserves wire spelling', () => {
+  const { facts, options, project, records } = fixture();
+  for (const { message } of facts) for (const call of message.toolCalls ?? []) {
+    if (call.name === 'terminal_exec') call.name = 'exec_command';
+  }
+  const before = structuredClone(facts);
+  const [plan] = activeToolHandoffPlans(options);
+  const entries = unpack(project(plan));
+  assert.equal(entries[0].tool, 'exec_command');
+  assert.equal(entries[0].arguments.command, 'inspect a');
+  assert.equal(records.get('a').toolCall.name, 'terminal_exec');
+  assert.deepEqual(facts, before);
+  records.get('a').toolCall.name = 'other';
+  for (const next of activeToolHandoffPlans(options)) assert.ok(!unpack(project(next)).some(row => row.call_id === 'a'));
+});

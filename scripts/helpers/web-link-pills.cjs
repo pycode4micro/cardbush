@@ -9,7 +9,9 @@ module.exports = async ({ win, read, until, pause }) => {
   for (const documentMode of [false, true]) for (const theme of ['dark', 'bright']) {
     win.setSize(390, 700);
     await read(`window.showWebLinks('${theme}',${documentMode})`);
-    await until(`document.querySelectorAll('a.web-link').length===5`);
+    await until(`document.querySelectorAll('a.web-link').length===5 && !!document.querySelector('.markdown-document')===${documentMode}`);
+    assert.ok(await read(`document.body.textContent.includes('0.3~0.5 秒，13~20 KB，已删除，~原文~')`));
+    assert.deepEqual(await read(`Array.from(document.querySelectorAll('del'), el=>el.textContent)`), ['已删除']);
     assert.deepEqual(await read(`Array.from(document.querySelectorAll('.web-link-title'),x=>x.textContent).slice(0,3)`),
       ['开发者文档','example.org','网站页面标题']);
     assert.equal(await read(`document.querySelector('a[href^="mailto:"]').classList.contains('web-link')`), false);

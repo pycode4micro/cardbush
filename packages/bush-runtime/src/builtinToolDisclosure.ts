@@ -1,3 +1,4 @@
+import { boundModelTools } from './toolPresentation.js';
 import { schemaActivity } from './toolActivity.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -47,7 +48,7 @@ export function projectBuiltinDefinitions(registry: ToolRegistry, request: Model
     if (!available(registry, request, definition.name)) return [];
     const project = fixedDefinitions?.has(definition) ? undefined : registry.resolve(definition.name)?.projectModelDefinition;
     const presented = project ? project(structuredClone(definition), scope, request) : definition;
-    return presented ? [presented] : [];
+    return presented ? [{ ...presented, name: registry.modelToolName(presented.name) }] : [];
   });
 }
 
@@ -60,7 +61,7 @@ export function visibleBuiltinSchemas(registry: ToolRegistry, request: ModelRequ
       const receipt = candidate as { name?: string; revision?: string; source?: string; toolAction?: string };
       if (receipt.source !== 'native') continue;
       const parsed = toolDefinitionSchema.safeParse(receipt);
-      const native = registry.resolve(receipt.name ?? '')?.definition;
+      const native = registry.resolve(registry.hostToolName(receipt.name ?? ''))?.definition;
       if (!native || !request.tools.some(tool => tool.name === native.name) || !parsed.success) continue;
       try {
         const definition = scopedDefinition(registry, native, request.sessionId, request);
@@ -68,7 +69,7 @@ export function visibleBuiltinSchemas(registry: ToolRegistry, request: ModelRequ
         const expected = receipt.toolAction === undefined ? { definition, revision: revision(definition) }
           : disclosedDefinition(registry, definition, receipt.toolAction);
         if (receipt.revision !== expected.revision) continue;
-        const received = JSON.stringify(parsed.data);
+        const received = JSON.stringify({ ...parsed.data, name: native.name });
         const previous = registry.resolve(native.name)?.disclosureActions?.previousReceipt;
         // All representations must be generated from the live scoped definition.
         // Never resolve a reference supplied by the model or a plugin.
@@ -127,11 +128,17 @@ export function nativeToolSchemaIsCurrent(registry: ToolRegistry, request: Model
     (request.metadata.builtinToolSchemas as Record<string, string> | undefined)?.[name] === revision(registration.definition);
 }
 
+function boundName(registry: ToolRegistry, request: ModelRequest | undefined, name: string) {
+  const alias = registry.modelToolName(name);
+  return alias !== name && request && boundModelTools(request).some(tool => tool.name === alias) ? alias : name;
+}
+
 /** Discovery may describe direct entry points; invocation must not wrap them. */
 export function nativeToolInvocation(registry: ToolRegistry, name: string, request?: ModelRequest) {
+  const publicName = boundName(registry, request, name);
   return registry.resolve(name)?.forwardToolCall || registry.resolve(name)?.directInvocation || request && !request.tools.some(tool => tool.name === 'call_tool')
-    ? { tool: name, arguments: 'Use the loaded inputSchema fields directly. Do not wrap this call in call_tool.' }
-    : { tool: 'call_tool', arguments: { name, arguments: 'Use the loaded inputSchema fields here.' } };
+    ? { tool: publicName, arguments: 'Use the loaded inputSchema fields directly. Do not wrap this call in call_tool.' }
+    : { tool: 'call_tool', arguments: { name: publicName, arguments: 'Use the loaded inputSchema fields here.' } };
 }
 
 function callableDefinition(registry: ToolRegistry, request: ModelRequest | undefined, name: string, discovery = false) {
@@ -147,8 +154,8 @@ function callableDefinition(registry: ToolRegistry, request: ModelRequest | unde
       { code: 'tool_not_exposed', ...(agent ? { details: { agent } } : {}) });
   }
   if (!discovery && (registration.forwardToolCall || registry.resolve(name)?.directInvocation)) {
-    throw Object.assign(new Error(`Call ${name} directly using its declared schema. Do not put it inside call_tool.`), {
-      code: 'tool_requires_direct_call', details: { invocation: nativeToolInvocation(registry, name), definition: registration.definition },
+    throw Object.assign(new Error(`Call ${boundName(registry, request, name)} directly using its declared schema. Do not put it inside call_tool.`), {
+      code: 'tool_requires_direct_call', details: { invocation: nativeToolInvocation(registry, name, request), definition: { ...registration.definition, name: boundName(registry, request, name) } },
     });
   }
   return registration.definition;
@@ -192,7 +199,7 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
             matches.push({ ...loaded.matches[0]!, invocation: loaded.invocation });
           } else {
             const { definition: presented, ...facts } = disclosedDefinition(registry, definition, action);
-            matches.push({ ...receiptDefinition(registry, presented), ...facts, source: 'native', invocation: nativeToolInvocation(registry, definition.name, context.turn?.request) });
+            matches.push({ ...receiptDefinition(registry, presented), name: boundName(registry, context.turn?.request, presented.name), ...facts, source: 'native', invocation: nativeToolInvocation(registry, definition.name, context.turn?.request) });
           }
         } catch (error) {
           if (single !== undefined) throw error;
@@ -221,7 +228,7 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
         if (error && typeof error === 'object' && 'code' in error &&
           error.code === 'tool_requires_direct_call') {
           const failure = error as Error & { code: string; details: Record<string, unknown> };
-          failure.details = { ...failure.details, corrected_call: { name, arguments: context.input.arguments },
+          failure.details = { ...failure.details, corrected_call: { name: boundName(registry, context.turn?.request, name), arguments: context.input.arguments },
             note: 'This is a suggested call only. No target was executed; schema loading, scope, permissions and Hooks still apply.' };
         }
         throw error;
@@ -235,7 +242,7 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
           ? context.input.arguments.action : undefined;
         const expected = disclosedDefinition(registry, definition, action);
         if (loaded[schemaKey(name, expected.toolAction)] !== expected.revision && loaded[name] !== revision(definition))
-          throw builtinSchemaRequiredError(name, expected.toolAction);
+          throw builtinSchemaRequiredError(boundName(registry, context.turn?.request, name), expected.toolAction);
       }
       return { name: definition.name, input: context.input.arguments };
     },

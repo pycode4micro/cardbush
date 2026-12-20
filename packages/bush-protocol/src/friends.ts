@@ -27,7 +27,7 @@ export const eventPredicateSchema = z.discriminatedUnion('source', [
   z.object({ source: z.literal('runtime'), code: predicateCode }).strict(),
   z.object({ source: z.literal('collector'), everySeconds: z.int().min(1).max(86400),
     taskId: z.string().min(1).max(220).describe('Completed local child task which verified this source.'),
-    tool: z.string().min(1).max(200).describe('Exact read tool or terminal_exec used for the successful sample.'),
+    tool: z.string().min(1).max(200).describe('Exact read tool or exec_command used for the successful sample.'),
     toolCallId: z.string().min(1).max(220).optional().describe('Required if several successful calls to this tool exist in the child turn.'),
     once: z.literal(true).optional().describe('Use only for an explicitly one-time first match. Omit for a continuing watch.'),
     initial: z.enum(['baseline', 'notify']).optional().describe('Default baseline seeds the verified sample. notify allows the first matching poll to deliver.'),

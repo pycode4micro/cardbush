@@ -18,7 +18,7 @@ SSH 是 CardBush 桌面端的工作区能力，不需要安装插件或远程 Ca
 
 当前支持 Linux/POSIX 与 Windows OpenSSH 主机。POSIX 终端需要 `/bin/sh` 和支持 `--wait` 的 `setsid`（util-linux）；Windows 终端必须有可通过 `pwsh` 启动的 PowerShell 7，不支持 Windows PowerShell 5。两者都需要 SFTP；内容搜索需要 `rg`，Git 功能需要 Git，替换已有文件需要服务端原子重命名能力。依赖不会自动安装。执行前探测实际系统和 Shell，不匹配时拒绝发送用户命令；SFTP-only 账号仍可使用界面的目录浏览和文件预览，但无法执行模型的终端任务。跳板机、SSH config 导入、交互式 MFA 和远程插件运行仍不属于此入口。
 
-工作区使用 `ssh://连接ID/目录` 身份保存在项目和会话中，远程路径大小写保持不变。选择 SSH 工作区后，模型的工具 schemas 只保留 `terminal_exec`、`terminal_poll`、`terminal_write`、`terminal_stop` 和 `terminal_list`。文件读写、搜索、技能、插件、MCP 和其他工具不会进入普通工作回合的 schemas，本机插件钩子及快捷命令也不运行。上下文压缩由独立的维护回合处理。
+工作区使用 `ssh://连接ID/目录` 身份保存在项目和会话中，远程路径大小写保持不变。选择 SSH 工作区后，模型的工具 schemas 只保留 `exec_command`、`terminal_poll`、`write_stdin`、`terminal_stop` 和 `terminal_list`。文件读写、搜索、技能、插件、MCP 和其他工具不会进入普通工作回合的 schemas，本机插件钩子及快捷命令也不运行。上下文压缩由独立的维护回合处理。
 
 所有终端操作绑定到当前选定的 SSH 主机；文件查看、搜索和修改通过该主机的 Shell 完成。工具不提供 `environment` 参数，旧调用中的本机或其他连接覆盖参数也会被拒绝。访问本机或其他主机前，用户需要切换会话的工作位置；切回本机后恢复原有工具。
 

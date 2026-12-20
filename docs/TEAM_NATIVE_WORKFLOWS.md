@@ -36,7 +36,7 @@ Hooks 只引用已安装且已受信任的 Hook ID；注册不能写任意可执
 
 ## Team 工具
 
-支持 `list`、`get`、`save`、`delete`、`run`、`resume`。`tasks` 提供进度、结果及停止，`await` 异步等待运行结束或新消息。`list` 默认只列流程概要，`section: "runs"` 列当前会话的运行摘要。`get` 读取完整定义，`save` 返回 ID、revision 等简短回执。
+支持 `list`、`get`、`save`、`delete`、`run`、`resume`。`tasks` 提供进度、结果及停止，`wait` 异步等待运行结束或新消息。`list` 默认只列流程概要，`section: "runs"` 列当前会话的运行摘要。`get` 读取完整定义，`save` 返回 ID、revision 等简短回执。
 
 工具回执中的 `reference` 是可直接放进回复正文的 Markdown 链接。Team 的保存、查看和定义列表，以及注册 Agent 的保存、`list_subagent_options` 列表和按 `agent_id` 查看，都会返回该字段。内置 CardBush 可用时也有引用。点击后右侧栏按当前环境和 ID 读取最新定义，不启动任务。运行记录仍用 `run_id` 查询。
 
@@ -50,7 +50,7 @@ Hooks 只引用已安装且已受信任的 Hook ID；注册不能写任意可执
 {"action":"run","team_id":"order-check","input":"检查订单 42，说明是否满足出库条件。"}
 ```
 
-运行返回 `run_id` 及同一执行的 `task_id`。团队拥有独立的取消信号。使用 `tasks inspect` 读取状态和已有结果，使用 `tasks stop` 停止。可用 `await` 异步等待执行结束，Runtime 单独送达完成事件。这些调用的 `task_ids` 都使用运行句柄。
+运行返回 `run_id` 及同一执行的 `task_id`。团队拥有独立的取消信号。使用 `tasks inspect` 读取状态和已有结果，使用 `tasks stop` 停止。可用 `wait` 异步等待执行结束，Runtime 单独送达完成事件。这些调用的 `task_ids` 都使用运行句柄。
 
 `tasks inspect` 默认返回最终节点（没有后续依赖者的节点）的完整输出，以及所有节点的状态、任务身份和 `has_output`。`result_node_ids` 标明最终节点。追溯中间证据使用 `tasks({"action":"inspect","task_ids":["返回的运行句柄"],"node_ids":["stock"]})`。完整运行结果保存在运行存储及管理界面中。
 

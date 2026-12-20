@@ -56,6 +56,9 @@ export class AssistantManagement {
     if (executionId) this.options.onPermissionState?.(identity.sessionId, executionId,
       [...this.pending.values()].some(item => this.executions.get(item.toolCallId) === executionId));
   }
+  toolNameScope(request: ModelRequest) {
+    return createToolNameScope(request, name => this.hasRegistration(name), this.options.registry);
+  }
   hasRegistration(name: string) { return !!this.options.registry.resolve(name); }
   definitions(parent: RuntimeSessionTurnRequest) {
     if (parent.sessionId !== PERSONAL_ASSISTANT_SESSION || parent.metadata.agentRole === 'child' || parent.metadata.toolExecutionPolicy === 'none') return [];
@@ -97,7 +100,7 @@ export class AssistantManagement {
   }
   private disclosureRequest(parent: RuntimeSessionTurnRequest, request: ModelRequest, nativeTools: ToolDefinition[]): ModelRequest {
     const candidates = [...nativeTools, ...this.definitions(parent), ...this.disclosureDefinitions(parent)];
-    const hasTool = (name: string) => request.tools.some(item => item.name === name);
+    const hasTool = (name: string) => request.tools.some(item => this.options.registry.hostToolName(item.name) === name);
     const scope = { hasTool, canRecall: disclosureNames.every(hasTool) };
     const tools = candidates.flatMap(tool => {
       const registration = this.options.registry.resolve(tool.name);
@@ -106,7 +109,8 @@ export class AssistantManagement {
           scope.canRecall && (registration.deferredSchema || registration.projectModelDefinition?.(registration.definition, scope) === null))
         ? [registration.definition] : [];
     });
-    return { ...request, tools, metadata: { ...request.metadata } };
+    return { ...request, tools, metadata: { ...request.metadata, mcpModelToolSnapshot: {
+      identity: JSON.stringify([request.sessionId, request.turnId]), tools: request.tools } } };
   }
   /** The child catalog is evaluated against the full parent turn. Annotate only
    * its visible page with the Assistant's narrower direct and recallable scope. */
@@ -134,7 +138,7 @@ export class AssistantManagement {
     const input = registration.decodeInput(stripToolDisplayTitle(JSON.parse(call.argumentsText), registration.definition));
     const target = registration.forwardToolCall!({ input, sessionId: request.sessionId,
       turn: { request: scoped, contextMessages: request.messages,
-        toolNameScope: createToolNameScope(request, name => this.hasRegistration(name)) } });
+        toolNameScope: this.toolNameScope(request) } });
     return { ...call, name: target.name, argumentsText: JSON.stringify(target.input) };
   }
   snapshot(planScope?: string): AssistantManagementSnapshot {
@@ -162,7 +166,7 @@ export class AssistantManagement {
       const coordinator = new ToolExecutionCoordinator({ registry: this.options.registry, permissions: this.permissions, capabilities: this.options.capabilities,
         hooks: this.options.hooks?.(executionRequest), observer: { completed: (call, identity, result) => this.options.executions.record(call, identity, result) } });
       const outcome = await coordinator.execute(call, identity, signal, { request: executionRequest, contextMessages: request.messages, signal,
-        ...(disclosure && { toolNameScope: createToolNameScope(request, name => this.hasRegistration(name)) }) });
+        ...(disclosure && { toolNameScope: this.toolNameScope(request) }) });
       this.options.executions.record(call, identity, outcome);
       signal.throwIfAborted();
       onOutcome?.(outcome);

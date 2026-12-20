@@ -1,3 +1,4 @@
+import type { ToolRegistry } from './toolRegistry.js';
 import { createHash } from 'node:crypto';
 import { toolDefinitionSchema, type ModelRequest, type ToolCall, type ToolDefinition } from '@cardbush/bush-protocol';
 import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
@@ -58,9 +59,20 @@ export function executionToolCall(call: ToolCall, corrections: ReadonlyMap<strin
   return name ? { ...call, name } : call;
 }
 
-export function createToolNameScope(request: ModelRequest, registered?: (name: string) => boolean): ToolNameScope {
+export function createToolNameScope(request: ModelRequest, registered?: (name: string) => boolean,
+  registry?: Pick<ToolRegistry, 'hostToolName'>): ToolNameScope {
   const aliases = visibleToolAliases(request);
   const corrections = toolNameCorrections(request.tools, name => aliases.has(name) || !!registered?.(name));
+  // Restrict translation to declarations and receipts visible in this exact request.
+  if (registry) {
+    for (const [alias, name] of aliases) aliases.set(alias, registry.hostToolName(name));
+    for (const { name } of request.tools) {
+      const host = registry.hostToolName(name);
+      if (host === name) continue;
+      corrections.set(name, host);
+      if (corrections.has('_' + name)) corrections.set('_' + name, host);
+    }
+  }
   return { sessionId: request.sessionId, turnId: request.turnId, aliases, corrections };
 }
 
