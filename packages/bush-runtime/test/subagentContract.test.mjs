@@ -23,8 +23,11 @@ test('portable full and projected declarations explain the recorded follow-up er
     assert.match(definition.inputSchema.properties.name.description, /Omit when task_id or agent_id/);
     for (const keyword of ['allOf', 'anyOf', 'oneOf', 'if', 'then']) assert.equal(keyword in definition.inputSchema, false);
     const validate = ajv.compile(withToolDisplayTitle(definition).inputSchema);
-    const input = { task_id: 'child-task', prompt: '请收尾', run_in_background: true, _display_title: title };
+    const followUp = { task_id: 'child-task', prompt: '请收尾', run_in_background: true };
+    const input = { display_title: title, ...followUp };
     assert.equal(validate(input), true, JSON.stringify(validate.errors));
+    assert.deepEqual(stripToolDisplayTitle({ ...followUp, _display_title: title }, definition),
+      stripToolDisplayTitle(input, definition), 'saved legacy calls must decode to the same follow-up');
     assert.match(definition.inputSchema.properties.task_id.description, /recovery_mode/);
     for (const recovery_mode of ['resume', 'rebase', 'restart']) {
       const recovery = { ...input, recovery_mode };
@@ -67,7 +70,8 @@ test('documented variants validate and invalid cross-field combinations fail bef
   ];
   for (const [input, expected] of cases) {
     if (expected) {
-      assert.equal(validate({ ...input, _display_title: title }), true, JSON.stringify({ input, errors: validate.errors }));
+      assert.equal(validate({ display_title: title, ...input }), true, JSON.stringify({ input, errors: validate.errors }));
+      assert.deepEqual(stripToolDisplayTitle({ ...input, _display_title: title }, full), input);
       assert.doesNotThrow(() => decodeSubagentInput(input));
     }
     else assert.throws(() => decodeSubagentInput(input), JSON.stringify(input));

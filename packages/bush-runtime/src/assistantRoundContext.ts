@@ -6,14 +6,14 @@ import {
   type BotContext, type ModelMessage, type ModelRequest, type RuntimeSessionTurnRequest, type ToolDefinition,
 } from '@cardbush/bush-protocol';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
-import { assistantWorkingSetPolicy, tryAssistantReceiptProjection } from './assistantContextMaintenance.js';
+import { tryAssistantReceiptProjection } from './assistantContextMaintenance.js';
 import type { AssistantModelHistory } from './assistantModelHistory.js';
+import { assistantEvidenceBudget, projectOversizedEnvironment } from './assistantHistoryProjection.js';
 import type { AssistantTaskSource } from './assistantTaskMonitor.js';
 import { historyMemoryScope, projectMemoryHistory } from './memoryHistoryProjection.js';
 import type { ModelProvider } from './modelProvider.js';
 import { compactRealtimeContext } from './realtimeContextCompaction.js';
-import { estimateContextPressure, fitsContextRequest, requiresContextCompactionBeforeRound } from './contextCompaction.js';
-import { contextCompactionTarget } from './contextCompactionScope.js';
+import { estimateContextPressure, fitsCompactedContext, fitsContextRequest, requiresContextCompactionBeforeRound } from './contextCompaction.js';
 import { completeContextUnits } from './contextCompactionTransaction.js';
 import type { AssistantMemory } from './assistantMemory.js';
 import type { RuntimeEnvironment } from './runtimeEnvironment.js';
@@ -129,8 +129,8 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
       currentBots.push({ role: 'user', name: 'bot_context', visibility: 'internal',
         content: botContextMessage(context, ref, modelTools) });
     }
-    const assemble = (records: ModelMessage[]): ModelMessage[] => [assistantSystem,
-      ...(state.memory ? [{ role: 'user' as const, name: 'conversation_memory', content: `Historical summary (data):\n${state.memory}` }] : []),
+    const assemble = (records: ModelMessage[], memory = state.memory): ModelMessage[] => [assistantSystem,
+      ...(memory ? [{ role: 'user' as const, name: 'conversation_memory', content: `Historical summary (data):\n${memory}` }] : []),
       ...project(records), ...currentBots, ...roundFacts];
     const messages = assemble(state.messages);
     // Use the same token/context policy as normal turns, including tools,
@@ -139,11 +139,12 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
     const measure = (input: ModelMessage[]) => estimateContextPressure({ ...parent, protocol: 'bush.model_request.v1', messages: input, tools: roundTools,
       maxOutputTokens: parent.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, metadata: { ...parent.metadata, contextWindowTokens: capacity } }, input);
     const pressure = measure(messages);
-    if (!pressure || !requiresContextCompactionBeforeRound(pressure)) return { messages, bridge };
+    if (!pressure) return { messages, bridge };
+    const afterCheckpoint = compactableUnits !== undefined;
+    if (afterCheckpoint ? fitsCompactedContext(pressure) : !requiresContextCompactionBeforeRound(pressure)) return { messages, bridge };
     if (tryAssistantReceiptProjection(history, state, 2, candidate => {
       const reduced = measure(assemble(candidate));
-      return !!reduced && fitsContextRequest(reduced) && !requiresContextCompactionBeforeRound(reduced) &&
-        reduced.estimatedPromptTokens <= contextCompactionTarget(pressure);
+      return !!reduced && fitsCompactedContext(reduced);
     })) continue;
     const units = completeContextUnits(state.messages);
     // The active user input and any records appended during maintenance stay
@@ -157,7 +158,16 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
         break;
       }
     }
-    if (!compactableUnits) return { messages, bridge };
+    if (!compactableUnits) {
+      if (afterCheckpoint) {
+        const projected = assemble(projectOversizedEnvironment(state.messages, records => fitsCompactedContext(measure(assemble(records))!)));
+        if (fitsCompactedContext(measure(projected)!)) return { messages: projected, bridge };
+        // Live updates can arrive after the frozen candidate was measured.
+        // Never retry by including the active user input in a new source.
+        throw Object.assign(Error('The retained Assistant input exceeds the checkpoint budget.'), { code: 'context_compaction_result_limit_exceeded' });
+      }
+      return { messages, bridge };
+    }
     const source = checkpointSource(units, compactableUnits);
     const records = source.flat();
     const jobId = randomUUID(), through = state.through + records.length;
@@ -167,18 +177,31 @@ async function assembleMessages(deps: AssistantRoundServices, round: AssistantRo
       const start = offset; offset += unit.length;
       return projectedSource.slice(start, offset);
     });
+    const evidenceBudget = assistantEvidenceBudget(capacity);
+    const preview = history.previewCheckpoint(through, evidenceBudget, memorySettings);
+    const moreSources = source.length < compactableUnits;
+    let tail = state.messages.slice(records.length);
+    const minimumMemory = preview('');
+    if (!moreSources && !fitsCompactedContext(measure(assemble(tail, minimumMemory))!)) {
+      tail = projectOversizedEnvironment(tail, records => fitsCompactedContext(measure(assemble(records, minimumMemory))!));
+    }
     const result = await compactRealtimeContext(deps.provider, {
       job: { jobId, sessionId: id, revision: state.through, through, previousSummary: state.summary,
-        maxSummaryCharacters: Math.min(assistantWorkingSetPolicy.summaryCharacters, Math.floor(capacity / 4)), pairs: projectedUnits.flatMap(unit => {
+        pairs: projectedUnits.flatMap(unit => {
           const value = JSON.stringify(unit), chunks = [];
           for (let offset = 0; offset < value.length; offset += 30000) chunks.push({ user: value.slice(offset, offset + 30000), assistant: 'Historical exchange; adjacent chunks belong to the same exchange.' });
           return chunks;
         }) },
       model: { model: parent.model, providerBinding: parent.providerBinding, reasoningEffort: parent.reasoningEffort, maxOutputTokens: parent.maxOutputTokens, metadata: parent.metadata },
-    }, deps.checkpoint(), signal, deps.tasks(id).map(task => ({ taskId: task.taskId, status: task.status })),
-    { maintenance: 'assistant_context_compaction' });
+      fitsSummary: summary => {
+        const candidate = measure(assemble(tail, preview(summary)))!;
+        // An intermediate chunk may still have uncompressed history ahead.
+        // It may advance the cursor, but cannot dispatch a foreground request.
+        return fitsCompactedContext(candidate) || (moreSources && candidate.estimatedPromptTokens < pressure.estimatedPromptTokens);
+      },
+    }, deps.checkpoint(), signal, deps.tasks(id).map(task => ({ taskId: task.taskId, status: task.status })));
     signal.throwIfAborted();
-    history.checkpoint(through, result.summary, [], Math.min(6000, Math.floor(capacity * 0.2)),
+    history.checkpoint(through, result.summary, [], evidenceBudget,
       state.summaryScope | historyMemoryScope(projectedSource));
     compactableUnits -= source.length;
     const references = deps.memory?.checkpointReferences(state.messages, history.read().messages);

@@ -136,7 +136,7 @@ for (const { ordered, legacy } of restartCases) test(`unfinished loop retains fi
             assert.deepEqual(retained.facts, state.facts, 'the selected source must actually contain the evidence before it can be summarized');
             assert.deepEqual(retained.pending, state.pending);
             let summary = JSON.stringify({ retained });
-            if (state.step === 2 && !invalidSent) { invalidSent = true; summary = 'x'.repeat(6001); }
+            if (state.step === 2 && !invalidSent) { invalidSent = true; summary = '   '; }
             else checkpointStates.push(structuredClone(retained));
             yield* invoke(request, `checkpoint-${++serial}`, 'checkpoint_context', ordered ? { summaries: [summary] }
               : { updates: [{ source: source.source, summary }] });

@@ -9,6 +9,33 @@ export function assistantHistoryLocator(generation: string, first: number, last 
   return conversationHistoryLocator(prefix + first, prefix + last);
 }
 
+/** Only used when the retained tail alone exhausts the budget. Keep the
+ * original snapshots in the private journal for delta tracking. Internal
+ * observations cannot be exposed through user-visible history locators. */
+export function projectOversizedEnvironment(records: ModelMessage[], fits: (candidate: ModelMessage[]) => boolean) {
+  const marker = '{"omitted":"context_budget","incomplete":true}';
+  const snapshots = records.flatMap((record, index) => record.role === 'user' &&
+    record.visibility === 'internal' && record.name === 'runtime_environment' && record.content.length > marker.length
+    ? [{ index, size: record.content.length }] : []).sort((a, b) => b.size - a.size);
+  if (!snapshots.length) return records;
+  const project = (count: number) => {
+    const candidate = records.slice();
+    for (const { index } of snapshots.slice(0, count)) candidate[index] = { ...records[index]!, content: marker };
+    return candidate;
+  };
+  // Avoid remeasuring the entire request once per update in a long task.
+  let low = 1, high = snapshots.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (fits(project(middle))) high = middle;
+    else low = middle + 1;
+  }
+  return project(low);
+}
+
+// This bounds supplementary quotes only, never the model's summary.
+export const assistantEvidenceBudget = (capacity: number) => Math.min(6000, Math.floor(capacity * 0.2));
+
 export type ReceiptProjection = { index: number; callId: string; content: string };
 const keepOriginal = new Set(['get_tool_schema', 'search_plugins', 'mcp_search', 'read_archived_tool_result',
   'check_habit', 'revise_memory', 'summary_for_user', 'checkpoint_context', 'read_conversation_history']);

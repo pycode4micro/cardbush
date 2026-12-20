@@ -322,7 +322,7 @@ for (const limit of ['token count', 'body headroom']) test(`whole-request ${limi
       if (blocks(input.messages).length) {
         rejected++;
         if (limit === 'token count') return { source: 'provider', inputTokens: 30000 };
-        options.onRequestBodyBudget({ bytes: 9000, maxBytes: 10000 });
+        options.onRequestBodyBudget({ bytes: 9001, maxBytes: 10000 });
       }
       return count(input);
     }, async *stream(input) {

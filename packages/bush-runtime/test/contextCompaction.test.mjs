@@ -3,6 +3,8 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import {
   bindContextCheckpointInput,
+  checkpointAdmissionTokens,
+  fitsCompactedContext,
   contextCheckpointFormat,
   contextCheckpointSlots,
   contextCheckpointTemplate,
@@ -247,13 +249,35 @@ test("supports preceding-only and active-only summaries without fabricated segme
   assert.throws(() => bindContextCheckpointInput(draft(), preceding), { field: "summaries" });
 });
 
-test("rejects missing, wrong-type, oversized and miscounted summaries with exact field diagnostics", () => {
+test("summary length is not an admission budget, including for the active turn", () => {
+  const long = 'first'.repeat(2000) + ' KEEP_MIDDLE ' + 'last'.repeat(2000);
+  const bound = bindContextCheckpointInput({ summaries: [long, 'second', long] }, authorization());
+  assert.equal(bound.summaries[0].summary, long);
+  assert.equal(bound.activeTurn.summary, long);
+});
+
+test("checkpoint admission uses the conversation meter and an inclusive 90% boundary at any window size", () => {
+  for (const capacity of [20_000, 530_000, 1_000_000]) {
+    const { compactionTriggerTokens: window } = resolveContextBudget(capacity, 4000);
+    const limit = Math.floor(window * 9 / 10);
+    const pressure = { usableInputTokens: capacity - 4000, reservedOutputTokens: 4000, measurement: 'provider',
+      estimatedPromptTokens: limit, requestBody: { bytes: 9000, maxBytes: 10000 } };
+    assert.equal(checkpointAdmissionTokens(pressure), limit);
+    assert.equal(fitsCompactedContext(pressure), true);
+    assert.equal(requiresContextCompactionBeforeRound(pressure), false);
+    assert.equal(fitsCompactedContext({ ...pressure, estimatedPromptTokens: limit + 1 }), false);
+    assert.equal(fitsCompactedContext({ ...pressure, requestBody: { bytes: 9001, maxBytes: 10000 } }), false);
+    assert.equal(fitsCompactedContext({ ...pressure, countFailure: { code: 'failed' } }), false);
+  }
+});
+
+test("rejects missing, wrong-type and miscounted summaries with exact field diagnostics", () => {
   const cases = [
     [null, "input"], [[], "input"],
     [{ ...draft(), summaries: [] }, "summaries"],
     [{ ...draft(), summaries: ["one"] }, "summaries"],
     [{ ...draft(), summaries: [...draft().summaries, "extra"] }, "summaries"],
-    ...[undefined, null, [], {}, ' ', 'x'.repeat(6001)].map(value =>
+    ...[undefined, null, [], {}, ' '].map(value =>
       [{ summaries: ['valid', 'valid', value] }, 'summaries[2]']),
     [{ summaries: ['valid', { summary: 'not a string' }, 'current'] }, 'summaries[1]'],
     [{ ...draft(), active_summary: 'Never mix contracts' }, 'input'],
@@ -291,6 +315,7 @@ test("checkpoint catalog stays static while notices bind different runtime state
   assert.deepEqual(schema.required, ['updates']);
   assert.equal(schema.properties.updates.type, "array");
   assert.equal(schema.properties.updates.minItems, 1);
+  assert.deepEqual(schema.properties.updates.items.properties.summary, { type: 'string', minLength: 1 });
   assert.equal(contextCheckpointFormat(schema.required), 'incremental');
   const notice = contextPressureNotice(authorization(), pressure());
   assert.match(notice.content, /exactly 3 text slots/);

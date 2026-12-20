@@ -4,7 +4,7 @@ import type { CompletedModelRound } from './modelRound.js';
 import type { CheckpointSourceFacts } from './checkpointSourceFacts.js';
 import { withoutToolDisplayTitle } from './toolDisplay.js';
 import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
-import { bindContextCheckpointInput, CHECKPOINT_SUMMARY_MAX_CHARACTERS, contextCheckpointSlots, type ContextCompactionState, type ContextCompactionSource } from './contextCompaction.js';
+import { bindContextCheckpointInput, contextCheckpointSlots, type ContextCompactionState, type ContextCompactionSource } from './contextCompaction.js';
 import { checkpointSkillConstraintsIssue } from './checkpointSkillConstraints.js';
 import { checkpointSkillReceiptEvidence, packCheckpointSkillEvidence, validateCheckpointSkillEvidence,
   type CheckpointSkillContract, type CheckpointSkillExcerpt } from './checkpointSkillEvidence.js';
@@ -96,7 +96,7 @@ export class IncrementalCheckpoint {
       // Do not rerun the current guard against an already frozen exchange.
       const repair = outcome.source_repairs?.find(item => item.source === source);
       const resolved = repair && (outcome.complete ? outcome.summaries?.find(item => item.source === source)?.summary : repair.summary);
-      if (repair && (this.scope || !resolved?.trim() || resolved.length > CHECKPOINT_SUMMARY_MAX_CHARACTERS)) {
+      if (repair && (this.scope || !resolved?.trim())) {
         throw new Error('Invalid saved checkpoint source resolution.');
       }
       if (repair) this.#repairs.set(source, repair.reason);
@@ -212,7 +212,7 @@ export class IncrementalCheckpoint {
     if (call.name !== 'checkpoint_context' || this.#calls.has(call.id)) throw new Error('Checkpoint calls must have unique identities.');
     const slots = contextCheckpointSlots(this.state);
     const accepted: number[] = [];
-    const rejected: Array<{ entry?: number; source?: number; reason: string; receivedCharacters?: number; maximumCharacters?: number }> = [];
+    const rejected: Array<{ entry?: number; source?: number; reason: string }> = [];
     let input: unknown;
     this.#partitionable = false;
     try { input = withoutToolDisplayTitle(JSON.parse(call.argumentsText)); }
@@ -247,11 +247,8 @@ export class IncrementalCheckpoint {
           if (this.#accepted.has(source)) {
             rejected.push({ entry, source, reason: 'Already accepted. Choose a remaining source; accepted text is unchanged.' }); continue;
           }
-          const length = typeof item.summary === 'string' ? item.summary.trim().length : 0;
-          if (typeof item.summary !== 'string' || !length || length > CHECKPOINT_SUMMARY_MAX_CHARACTERS) {
-            if (length > CHECKPOINT_SUMMARY_MAX_CHARACTERS) this.#partitionable = true;
-            rejected.push({ entry, source, reason: `Summary must be nonempty text of at most ${CHECKPOINT_SUMMARY_MAX_CHARACTERS} characters. Shorten to at most 4000 characters before resubmitting; preserve findings, constraints and exact locators rather than copying source text.`,
-              ...(typeof item.summary === 'string' ? { receivedCharacters: length, maximumCharacters: CHECKPOINT_SUMMARY_MAX_CHARACTERS } : {}) }); continue;
+          if (typeof item.summary !== 'string' || !item.summary.trim()) {
+            rejected.push({ entry, source, reason: 'Summary must be nonempty text.' }); continue;
           }
           const constraintIssue = checkpointSkillConstraintsIssue(item.summary, requiredSkillConstraintSources.has(source));
           if (constraintIssue) { rejected.push({ entry, source, reason: constraintIssue }); continue; }

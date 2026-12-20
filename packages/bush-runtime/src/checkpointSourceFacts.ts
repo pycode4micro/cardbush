@@ -1,5 +1,5 @@
 import { toolExecutionFactsSchema, type ModelMessage, type SessionMessage, type ToolExecutionFacts } from '@cardbush/bush-protocol';
-import { CHECKPOINT_SUMMARY_MAX_CHARACTERS, contextCheckpointSlots,
+import { contextCheckpointSlots,
   type ContextCompactionSource, type ContextCompactionState } from './contextCompaction.js';
 import { checkpointReceiptEntries } from './checkpointReceipt.js';
 import { decodeFileSourceReceipt } from './fileSourceReceipt.js';
@@ -87,13 +87,9 @@ function resolveText(slot: Source, proposal: string, disputed: boolean) {
     for (const conflict of conflicts) text = text.replaceAll(conflict, '');
   }
   const missing = [...slot.records.keys()].filter(item => !text.includes(item));
-  const resolved = [text.trim(), ...missing, constraints].filter(Boolean).join('\n');
-  if (resolved.length <= CHECKPOINT_SUMMARY_MAX_CHARACTERS) return resolved;
-  // Do not exceed the existing admission limit or truncate a protected block.
-  const fixed = [...slot.records.keys(), constraints].filter(Boolean).join('\n');
-  const space = CHECKPOINT_SUMMARY_MAX_CHARACTERS - fixed.length - 8;
-  if (space < 1) return proposal;
-  return [edges(text.trim(), space), fixed].filter(Boolean).join('\n');
+  // Measure the whole projected request after binding. Clipping this field
+  // here could drop a correction in the middle of a valid long summary.
+  return [text.trim(), ...missing, constraints].filter(Boolean).join('\n');
 }
 
 function toolIndex(facts?: CheckpointFactSource) {
@@ -289,12 +285,10 @@ export class CheckpointSourceFacts {
       for (const { text } of slot.excerpts) if (text.length >= 6) keys.add('quote:' + text);
       for (const id of keys) owners.set(id, owners.has(id) ? null : source);
     }
-    const repeated = new Map<string, number>();
     const proposed = new Map<number, Set<string>>();
     for (const source of supplied) {
       const text = accepted.get(source);
       if (!text) continue;
-      repeated.set(text, (repeated.get(text) ?? 0) + 1);
       proposed.set(source, identifiers(text).add('quote:' + text));
     }
     const repairs: Array<{ source: number; reason: string; summary: string }> = [];
@@ -303,9 +297,10 @@ export class CheckpointSourceFacts {
       if (!text) continue;
       const slot = this.#slots[source]!;
       const ids = proposed.get(source)!;
-      const own = [...ids].some(id => owners.get(id) === source);
       const foreign = [...ids].filter(id => owners.get(id) != null && owners.get(id) !== source);
-      const duplicate = repeated.get(text)! > 1 && !own && [...slot.anchors].some(id => owners.get(id) === source);
+      // Repeated conclusions and one-way references are not evidence of a
+      // swap. Require a verbatim foreign handoff or a reciprocal exchange.
+      const copied = foreign.includes('quote:' + text);
       // A correct ticket number can mask a swapped filename. Check both
       // directions, without penalizing a legitimate cross-reference when
       // each owner still includes its own identifier.
@@ -313,10 +308,10 @@ export class CheckpointSourceFacts {
         const peer = proposed.get(owners.get(id)!);
         return peer && !peer.has(id) && [...peer].some(key => owners.get(key) === source && !ids.has(key));
       });
-      const crossed = foreign.length > 0 && (!own || exchanged);
-      const summary = resolveText(slot, text, crossed || duplicate);
-      if (summary !== text && summary.length <= CHECKPOINT_SUMMARY_MAX_CHARACTERS) {
-        repairs.push({ source, reason: crossed ? 'foreign_identifier' : duplicate ? 'duplicate' : 'record_mismatch', summary });
+      const crossed = copied || exchanged;
+      const summary = resolveText(slot, text, crossed);
+      if (summary !== text) {
+        repairs.push({ source, reason: crossed ? 'foreign_identifier' : 'record_mismatch', summary });
       }
     }
     return repairs;

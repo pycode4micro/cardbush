@@ -163,6 +163,8 @@ import {
   checkpointResult,
   contextToolIngressTokenBudget,
   contextBudgetForPressure,
+  checkpointAdmissionTokens,
+  fitsCompactedContext,
   fitsContextRequest,
   locateContextCompactionSources,
   estimateContextPressure,
@@ -177,7 +179,7 @@ import {
 import { ContextCompactionTransaction, isContextLengthFailure, type RestoredCompactionFailure } from './contextCompactionTransaction.js';
 import { activeToolHandoffPlans } from './activeToolHandoff.js';
 import { referenceSingleCheckpointSummary } from './checkpointReceipt.js';
-import { contextCompactionInputDigest, contextCompactionTarget, contextCompactionMinimumTarget, contextToolHandoffAdmissionPressure, selectContextCompactionScope, type ContextCompactionScope } from './contextCompactionScope.js';
+import { contextCompactionInputDigest, contextCompactionTarget, contextToolHandoffAdmissionPressure, selectContextCompactionScope, type ContextCompactionScope } from './contextCompactionScope.js';
 import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
 import { latestConversationPreference } from './conversationPreferences.js';
 import { projectActiveTurnContext } from "./contextAssembler.js";
@@ -2694,9 +2696,7 @@ export class InMemoryRuntimeHost {
     };
     const measureLocalHandoff = async (source: ContextPressure, candidate: ModelMessage[]) => {
       const measured = contextToolHandoffAdmissionPressure(source, await measureMemoryContext(candidate, freshResponseChain()));
-      if (measured && fitsContextRequest(measured) && measured.estimatedPromptTokens < source.estimatedPromptTokens &&
-          measured.estimatedPromptTokens <= contextCompactionTarget(source) &&
-          (!measured.requestBody || measured.requestBody.bytes < measured.requestBody.maxBytes * 0.875)) return measured;
+      if (measured && fitsCompactedContext(measured) && measured.estimatedPromptTokens < source.estimatedPromptTokens) return measured;
     };
     let checkpointMemoryScope = 0;
     const committedToolCallIds = modelToolCallIds(priorSession?.turns.flatMap(turn => turn.messages.map(fact => fact.message)) ?? []);
@@ -2881,7 +2881,6 @@ export class InMemoryRuntimeHost {
       checkpoint: { summaries: Array<{ turnId: string }>; activeTurn?: ContextCompactionState['activeTurn'] },
       pressure?: ContextPressure,
       method: 'checkpoint' | 'prepared_tool_handoff' | 'recorded_tool_handoff' | 'active_tool_handoff' = 'checkpoint',
-      admissionTargetInputTokens?: number,
     ) => {
       if (!activeContextCompaction) return;
       if (pressure) usage.conversationInputTokens = pressure.estimatedPromptTokens;
@@ -2898,7 +2897,7 @@ export class InMemoryRuntimeHost {
             : {}),
           ...(compactionInputTokensBefore !== undefined ? { inputTokensBefore: compactionInputTokensBefore } : {}),
           ...(pressure ? { inputTokensAfter: pressure.estimatedPromptTokens } : {}),
-          ...(admissionTargetInputTokens === undefined ? {} : { admissionTargetInputTokens }),
+          ...(pressure ? { admissionTargetInputTokens: checkpointAdmissionTokens(pressure) } : {}),
           inputDigest: contextCompactionInputDigest(messages, request),
           ...(compactionScope ? { targetInputTokens: compactionScope.targetInputTokens,
             retainedMessageCount: compactionScope.retainedMessageIds.length }
@@ -4189,19 +4188,15 @@ export class InMemoryRuntimeHost {
             // retained instructions and provider framing must fit the next input.
             // Do not persist coverage or announce completion before this check.
             const candidatePressure = await measureMemoryContext(candidateContext, freshResponseChain());
-            const ineffective = candidatePressure && compactionScope &&
-              (candidatePressure.estimatedPromptTokens > compactionScope.targetInputTokens ||
-                Boolean(candidatePressure.requestBody && candidatePressure.requestBody.bytes >= candidatePressure.requestBody.maxBytes * 0.875));
-            let admissionTargetInputTokens: number | undefined;
-            if (candidatePressure && (!fitsContextRequest(candidatePressure) || ineffective)) {
+            if (candidatePressure && !fitsCompactedContext(candidatePressure)) {
               const diagnostics = { estimatedPromptTokens: candidatePressure.estimatedPromptTokens,
                 usableInputTokens: candidatePressure.usableInputTokens, measurement: candidatePressure.measurement,
-                targetInputTokens: compactionScope?.targetInputTokens,
+                targetInputTokens: checkpointAdmissionTokens(candidatePressure),
                 inputTokensBefore: compactionInputTokensBefore,
                 ...(candidatePressure.requestBody ? { requestBody: candidatePressure.requestBody } : {}),
                 ...(candidatePressure.countFailure ? { countFailure: candidatePressure.countFailure } : {}) };
               const correction = `The checkpoint is not applied: the full next request ${fitsContextRequest(candidatePressure)
-                ? 'has not freed enough space to continue below the compaction trigger' : 'exceeds its input budget'} (${JSON.stringify(diagnostics)}). ` +
+                ? 'exceeds 90% of the conversation or request body budget' : 'exceeds its input budget'} (${JSON.stringify(diagnostics)}). ` +
                 'Start a new checkpoint attempt for all indexed sources. Make the summaries substantially shorter, preserving user constraints, exact identifiers and pending work. ' +
                 'Return only checkpoint_context; avoid redundant prose. Previous accepted drafts remain recorded but do not count toward this attempt.';
               if (compactionTransaction?.refine(correction)) {
@@ -4214,23 +4209,15 @@ export class InMemoryRuntimeHost {
                   cacheChainState: cacheChain.snapshot(), sessionCommit: sessionCommitCheckpoint() });
                 continue;
               }
-              const minimumTarget = contextCompactionMinimumTarget(candidatePressure);
-              const usableCandidate = fitsContextRequest(candidatePressure) &&
-                candidatePressure.estimatedPromptTokens <= minimumTarget &&
-                compactionInputTokensBefore !== undefined && candidatePressure.estimatedPromptTokens < compactionInputTokensBefore &&
-                (!candidatePressure.requestBody || candidatePressure.requestBody.bytes < candidatePressure.requestBody.maxBytes * 0.875);
-              if (!usableCandidate) {
-                saveIncrementalMessages();
-                return await finalize({ status: 'failed', reason: fitsContextRequest(candidatePressure)
-                  ? 'context_compaction_no_progress' : 'context_compaction_result_limit_exceeded',
-                  details: { ...diagnostics, message: 'The checkpoint cannot leave enough input capacity after bounded refinement. No replacement was applied; original history is preserved.' } });
-              }
-              admissionTargetInputTokens = minimumTarget;
+              saveIncrementalMessages();
+              return await finalize({ status: 'failed', reason: fitsContextRequest(candidatePressure)
+                ? 'context_compaction_no_progress' : 'context_compaction_result_limit_exceeded',
+                details: { ...diagnostics, message: 'The checkpoint cannot leave enough input capacity after bounded refinement. No replacement was applied; original history is preserved.' } });
             }
             generatedMessages.push(...candidateMessages);
             activeContextCheckpoint = candidateCheckpoint;
             messages = candidateContext;
-            completeContextCompaction(checkpoint, candidatePressure, 'checkpoint', admissionTargetInputTokens);
+            completeContextCompaction(checkpoint, candidatePressure);
             this.#contextCompactionAuthorizations.delete(turnKey);
             compactionTransaction = undefined;
             compactionScope = undefined;

@@ -13,7 +13,7 @@ import { checkpointSkillContractNotice, checkpointSkillReceiptEvidence, collectC
   mergeCheckpointSkillExcerpts, packCheckpointSkillEvidence, validateCheckpointSkillEvidence, type CheckpointSkillContract,
   type CheckpointSkillEvidence } from './checkpointSkillEvidence.js';
 import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
-import { bindContextCheckpointInput, CHECKPOINT_SUMMARY_MAX_CHARACTERS, ContextCheckpointInputError, contextCheckpointSlots, contextPressureNotice, dispatchedSourceEnd, type ContextCompactionSource,
+import { bindContextCheckpointInput, ContextCheckpointInputError, contextCheckpointSlots, contextPressureNotice, dispatchedSourceEnd, type ContextCompactionSource,
   type ContextCheckpointFormat, type ContextCompactionState, type ContextPressure } from './contextCompaction.js';
 
 export interface RestoredCompactionFailure {
@@ -523,10 +523,10 @@ export class ContextCompactionTransaction {
    * provider preflight still enforces the complete input and byte budgets. */
   #historyBatch(first: Fragment, background: ModelMessage[]): Fragment[] {
     const node = this.#root;
-    // Reserve one token per allowed character plus framing per source.
-    // This is a sizing heuristic. Truncated batches fall back to singletons.
-    const limit = Math.min(this.#historyBatchLimit,
-      Math.floor(node.outputTokens / (CHECKPOINT_SUMMARY_MAX_CHARACTERS + 256)));
+    // Preserve the dispatch grouping of resumable jobs. This estimate only
+    // selects batch width; a source can use the entire available output.
+    const estimatedTokensPerSource = 6_256;
+    const limit = Math.min(this.#historyBatchLimit, Math.floor(node.outputTokens / estimatedTokensPerSource));
     if (limit < 2 || first.active || node.loop!.failures) return [first];
     const selected: Fragment[] = [];
     const capacity = this.#pressure.usableInputTokens;

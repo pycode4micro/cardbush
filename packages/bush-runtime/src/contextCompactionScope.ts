@@ -2,7 +2,7 @@ import { modelMessageSchema, type ModelMessage, type ModelRequest } from '@cardb
 import { createHash } from 'node:crypto';
 import { validateConversation } from './sessionStore.js';
 import { conversationHistoryLocator } from './conversationHistory.js';
-import { contextBudgetForPressure, contextCheckpointSlots, type ContextCheckpointFormat,
+import { checkpointAdmissionTokens, contextBudgetForPressure, contextCheckpointSlots, type ContextCheckpointFormat,
   type ContextCompactionSource, type ContextCompactionState, type ContextPressure } from './contextCompaction.js';
 
 export interface CompactionSourceRange {
@@ -46,11 +46,11 @@ export function completeContextUnits(messages: ModelMessage[]): ModelMessage[][]
   return units;
 }
 
-/** Input targets are separate from the unchanged conversation output allowance.
- * Reserve a useful interval below the trigger, not merely below the hard limit. */
+/** Plan the retained tail with some extra headroom. This planning target
+ * must not reject an otherwise usable completed checkpoint. */
 export function contextCompactionTarget(pressure: ContextPressure): number {
   const trigger = contextBudgetForPressure(pressure).compactionTriggerTokens;
-  return Math.max(0, trigger - compactionHeadroom(trigger));
+  return Math.min(checkpointAdmissionTokens(pressure), trigger - compactionHeadroom(trigger));
 }
 
 export function compactionHeadroom(trigger: number) {
@@ -59,14 +59,6 @@ export function compactionHeadroom(trigger: number) {
 
 export function recentContextBudget(pressure: ContextPressure, target = contextCompactionTarget(pressure)) {
   return Math.min(16_000, Math.floor(target * 0.2), Math.floor(pressure.estimatedPromptTokens * 0.2));
-}
-
-/** After bounded refinement, keep at least half the desired trigger headroom.
- * The preferred target is not a hard input limit: a materially smaller request
- * a few tokens above it must not fail an otherwise usable conversation. */
-export function contextCompactionMinimumTarget(pressure: ContextPressure): number {
-  const trigger = contextBudgetForPressure(pressure).compactionTriggerTokens;
-  return trigger - Math.ceil((trigger - contextCompactionTarget(pressure)) / 2);
 }
 
 /** A local handoff must save space on the same basis that triggered it. A

@@ -215,25 +215,32 @@ for (const ordered of [false, true]) test(`a fitting but ineffective checkpoint 
   assert.equal(host.events('scope', 'blocked').filter(event => event.kind === 'context_compaction_completed').length, 0);
 });
 
-for (const ordered of [false, true]) test(`bounded refinement accepts material headroom just above the preferred target (ordered=${ordered})`, async t => {
+for (const ordered of [false, true]) for (const occupancy of [30, 88, 90, 'over'])
+test(`the projected request decides admission at ${occupancy}% (ordered=${ordered})`, async t => {
   const store = new SessionStore(); seed(store, 'old', longHistory('EXACT_RECENT_CORRECTION'));
+  const long = 'record '.repeat(550) + 'KEEP_MIDDLE' + 'observation '.repeat(320);
   let calls = 0, normal = 0;
   const host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false,
     provider: { countInputTokens: async request => {
       if (!request.messages.some(message => message.role === 'tool' && message.content.includes('summarized_turns'))) return { source: 'provider', inputTokens: 13000 };
       const started = host.events('scope', 'headroom').find(event => event.kind === 'context_compaction_started').payload;
-      return { source: 'provider', inputTokens: started.targetInputTokens + Math.floor((started.compactionTriggerTokens - started.targetInputTokens) * 0.4) };
+      const limit = Math.floor(started.compactionTriggerTokens * 9 / 10);
+      return { source: 'provider', inputTokens: occupancy === 'over' ? limit + Number(calls === 1)
+        : Math.floor(started.compactionTriggerTokens * occupancy / 100) };
     }, async *stream(request) {
-      if (maintenance(request)) yield* checkpoint(request, `headroom-${++calls}`);
-      else { normal++; yield* done(request); }
+      if (maintenance(request)) yield* checkpoint(request, `headroom-${++calls}`, calls === 1 ? long : 'Shorter.');
+      else {
+        assert.equal(JSON.stringify(request.messages).includes(long), occupancy !== 'over');
+        normal++; yield* done(request);
+      }
     } } });
   t.after(() => shutdown(host));
   const result = await host.runSessionTurn(input('headroom', ordered ? { tools: [orderedCheckpointTool] } : {}));
   assert.equal(result.payload.status, 'completed', JSON.stringify(result.payload));
-  assert.equal(calls, 3, 'try the preferred target within the original bounded retry budget');
+  assert.equal(calls, occupancy === 'over' ? 2 : 1);
   assert.equal(normal, 1, 'a usable checkpoint must not trigger another compaction immediately');
   const completed = host.events('scope', 'headroom').find(event => event.kind === 'context_compaction_completed').payload;
-  assert.ok(completed.inputTokensAfter > completed.targetInputTokens);
+  if (occupancy !== 30) assert.ok(completed.inputTokensAfter > completed.targetInputTokens);
   assert.ok(completed.inputTokensAfter <= completed.admissionTargetInputTokens);
   assert.ok(completed.inputTokensAfter < completed.inputTokensBefore);
   assert.ok(assembleContext({ session: store.snapshot('scope') }).messages.some(message => message.content === 'Latest correction: EXACT_RECENT_CORRECTION'));

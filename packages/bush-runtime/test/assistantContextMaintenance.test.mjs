@@ -24,7 +24,7 @@ function fixture(t) {
 }
 async function* checkpoint(request,summary='User constraints and identifiers retained. Work remains a historical observation.') {
   const base={protocol:'bush.model_event.v1',requestId:request.requestId,createdAt:new Date().toISOString()};
-  yield {...base,sequence:0,kind:'tool_call_delta',index:0,toolCallId:'checkpoint',nameDelta:'checkpoint_context',argumentsDelta:JSON.stringify({updates:[{source:0,summary}]})};
+  yield {...base,sequence:0,kind:'tool_call_delta',index:0,toolCallId:'checkpoint-'+request.requestId,nameDelta:'checkpoint_context',argumentsDelta:JSON.stringify({updates:[{source:0,summary}]})};
   yield {...base,sequence:1,kind:'response_completed',finishReason:'tool_calls'};
 }
 test('approval updates do not trigger an idle checkpoint just by repeating environment instructions', async () => {
@@ -59,6 +59,23 @@ test('idle checkpoint bounds the working set, preserves complete exchanges, IDs 
   assert.equal(f.maintenance.snapshot().phase,'completed');assert.ok(f.maintenance.snapshot().afterTokens<64000);
 });
 
+test('idle checkpoint accepts long summaries and budgets the next batch separately from the previous summary', async t => {
+  const f = fixture(t);
+  const summary = 'original '.repeat(850) + 'KEEP_MIDDLE ' + 'history '.repeat(850) + 'end';
+  const requests = [];
+  await f.maintenance.compact(f.history, parent, { async *stream(request) {
+    requests.push(request);
+    assert.ok(requests.length < 30);
+    yield* checkpoint(request, summary);
+  } }, f.checkpoint, new AbortController().signal, []);
+  assert.ok(requests.length > 1);
+  assert.ok(requests.slice(1).every(r => JSON.stringify(r.messages).includes(summary)));
+  assert.equal(new AssistantModelHistory(f.path).read().summary, summary);
+  const earlier = 'prior record '.repeat(11000);
+  const fresh = fixture(t).history.read();
+  assert.ok(assistantCheckpointPlan({ ...fresh, summary: earlier, memory: earlier }, parent).messages.length > 0);
+});
+
 test('a failed idle source is skipped after cooldown, unrelated appends and restart; a different model can compact it', async t => {
   const f = fixture(t);
   const initial = assistantCheckpointPlan(f.history.read(), parent);
@@ -66,7 +83,7 @@ test('a failed idle source is skipped after cooldown, unrelated appends and rest
   let valid = false;
   const provider = { async *stream(request) {
     requests.push(request);
-    yield* checkpoint(request, valid ? undefined : 'x'.repeat(6001));
+    yield* checkpoint(request, valid ? undefined : 'x'.repeat(2_000_000));
   } };
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const runIdle = async (maintenance, history, model, tasks) => {

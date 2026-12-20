@@ -611,4 +611,8 @@ test('foreground compaction preserves the active user input when runtime metadat
   assert.equal(app.read().error, '');
   assert.ok(requests.some(request => request.metadata.runtimeMaintenance === 'assistant_context_compaction'));
   assert.ok(requests.at(-1).messages.some(message => message.role === 'user' && !message.name && message.content === correction));
+  const snapshot = requests.at(-1).messages.findLast(message => message.name === 'runtime_environment');
+  assert.deepEqual(JSON.parse(snapshot.content), { omitted: 'context_budget', incomplete: true });
+  assert.match(app.journal.modelHistory(id).read().messages.findLast(m => m.name === 'runtime_environment').content, /runtime snapshot/);
+  assert.equal(requests.filter(r => r.metadata.runtimeMaintenance === 'assistant_context_compaction').length, 1);
 });

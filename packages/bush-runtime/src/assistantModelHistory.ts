@@ -99,15 +99,16 @@ export class AssistantModelHistory {
     const summary = (this.summaryScope & ~scope) === 0 ? this.summary : '';
     return { messages: structuredClone(this.records), entryIds: new Set(this.consumed),
       taskResults: [...this.taskResults.values()],
-      through: this.through, summary, summaryScope: summary ? this.summaryScope : 0, memory: this.memoryText(summary, settings) };
+      through: this.through, summary, summaryScope: summary ? this.summaryScope : 0,
+      memory: this.hasArchiveLocator ? this.memoryText(summary, this.through, this.evidence, settings) : summary };
   }
-  private memoryText(summary: string, settings?: IndividuationSettings) {
-    if (!this.through || !this.hasArchiveLocator) return summary;
-    const evidence = !settings ? this.evidence : this.evidence.flatMap(item => {
+  private memoryText(summary: string, through: number, records: AssistantHistoryEvidence[], settings?: IndividuationSettings) {
+    if (!through) return summary;
+    const evidence = !settings ? records : records.flatMap(item => {
       const text = item.role === 'tool' ? projectMemoryEvidence(item.text, settings) : item.text;
       return text === undefined ? [] : [{ ...item, text }];
     });
-    return [summary, 'Original visible records: ' + assistantHistoryLocator(this.generation, 0, this.through - 1),
+    return [summary, 'Original visible records: ' + assistantHistoryLocator(this.generation, 0, through - 1),
       ...(evidence.length ? ['Historical records in original order. To reread one record, use its index for both endpoints: ' +
         JSON.stringify(evidence)] : [])].filter(Boolean).join('\n');
   }
@@ -157,9 +158,18 @@ export class AssistantModelHistory {
     if (messages.length || entryIds.length || taskResults.length || replyInputs !== undefined)
       this.write({ type: 'append', messages, entryIds, taskResults, replyInputs, reportId, mainHistory });
   }
-  checkpoint(through: number, summary: string, entryIds: string[] = [], evidenceBudget = 0, scope?: number) {
+  /** Measure the same archive locator and evidence that the next round will
+   * read, without replacing the live history during a refinement attempt. */
+  previewCheckpoint(through: number, evidenceBudget: number, settings: IndividuationSettings) {
+    const evidence = this.checkpointEvidence(through, evidenceBudget);
+    return (summary: string) => this.memoryText(summary, through, evidence, settings);
+  }
+  private checkpointEvidence(through: number, evidenceBudget: number) {
     if (!this.loaded) this.read();
-    const evidence = checkpointEvidence(this.evidence, this.records.slice(0, through - this.through), this.through, evidenceBudget);
+    return checkpointEvidence(this.evidence, this.records.slice(0, through - this.through), this.through, evidenceBudget);
+  }
+  checkpoint(through: number, summary: string, entryIds: string[] = [], evidenceBudget = 0, scope?: number) {
+    const evidence = this.checkpointEvidence(through, evidenceBudget);
     this.write({ type: 'checkpoint', through, summary, entryIds, generation: this.generation, evidence, memoryScope: scope });
   }
   project(updates: ReceiptProjection[]) { this.write({ type: 'project', generation: this.archiveGeneration(), updates }); }

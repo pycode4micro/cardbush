@@ -8,6 +8,8 @@ import { AssistantModelHistory } from '../dist/assistantModelHistory.js';
 import { deferredAssistantImages } from '../dist/assistantImageInputs.js';
 import { assistantRoundRequest } from '../dist/assistantRoundContext.js';
 import { RuntimeEnvironment } from '../dist/runtimeEnvironment.js';
+import { registerContextCompactionTool, estimateContextPressure, fitsCompactedContext } from '../dist/contextCompaction.js';
+import { ToolRegistry } from '../dist/toolRegistry.js';
 
 const internal = (name, content) => ({ role: 'user', name, content, visibility: 'internal' });
 async function fixture(t) {
@@ -25,6 +27,32 @@ async function fixture(t) {
     sourceRefs: () => new Set(['one', 'two']), changedPreferences: () => [] };
   return { controller, round, history, reopen: () => new AssistantModelHistory(join(dir, 'history.jsonl')) };
 }
+
+for (const refine of [false, true]) test(`foreground Assistant admits an intact long summary by projected occupancy (refine=${refine})`, async t => {
+  const { round, history, reopen } = await fixture(t);
+  const registry = new ToolRegistry();
+  registerContextCompactionTool(registry, () => assert.fail('only checkpoint maintenance can run'));
+  round.parent = { ...round.parent, maxOutputTokens: 8000, metadata: { contextWindowTokens: 24000 } };
+  history.append([{ role: 'assistant', content: 'original '.repeat(5200), toolCalls: [] },
+    { role: 'user', content: 'Do not publish.' }, internal('live', 'latest context')]);
+  const long = 'heading '.repeat(470) + 'KEEP_MIDDLE' + 'details '.repeat(470) + 'end';
+  let calls = 0;
+  const request = await assistantRoundRequest({ tasks: () => [], checkpoint: () => registry.definitions()[0],
+    provider: { async *stream(input) {
+      assert.equal(history.read().through, 0, 'no rejected candidate was applied');
+      assert.doesNotMatch(JSON.stringify(input.messages), /6000 characters|4000 characters/);
+      const summary = ++calls === 1 && refine ? 'oversized '.repeat(4000) : long;
+      const base = { protocol: 'bush.model_event.v1', requestId: input.requestId, createdAt: new Date().toISOString() };
+      yield { ...base, sequence: 0, kind: 'tool_call_delta', index: 0, toolCallId: 'checkpoint-' + calls,
+        nameDelta: 'checkpoint_context', argumentsDelta: JSON.stringify({ updates: [{ source: 0, summary }] }) };
+      yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'tool_calls' };
+    } } }, round);
+  assert.equal(calls, refine ? 2 : 1);
+  assert.equal(reopen().read().summary, long);
+  assert.ok(request.messages.some(m => m.name === 'conversation_memory' && m.content.includes(long)));
+  assert.ok(request.messages.some(m => m.content === 'Do not publish.'));
+  assert.ok(fitsCompactedContext(estimateContextPressure(request, request.messages)));
+});
 
 test('only active journal-owned attachment receipts can be observed, once, across checkpoints and restart', async t => {
   const { history, reopen } = await fixture(t);

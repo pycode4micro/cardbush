@@ -170,13 +170,15 @@ test('an independent native read can substantiate a handoff without expanding th
   assert.deepEqual(collectCheckpointSkillExcerpts(input.messages).map(e => e.path), [root.source.path]);
   assert.doesNotMatch(request.at(-1).content, /routing\.md|notes\.md/);
   assert.equal(tx.accept(result('long', [{ source: 0, summary: 'x'.repeat(6001) }])), false);
-  assert.match(receipt(tx).rejected[0].reason, /6000/);
+  assert.match(receipt(tx).rejected[0].reason, /Skill handoff is missing|skill_constraints/);
   assert.equal(tx.accept(result('missing', [{ source: 0, summary: block(rootRule + '\n- Uncited route.') }])), false);
   assert.match(receipt(tx).rejected[0].reason, /paragraph\(s\) 2/);
   const retry = tx.job().messages;
   tx = new ContextCompactionTransaction({ ...input, continuation: structuredClone(tx.incremental.history) });
   assert.deepEqual(tx.job().messages, retry);
-  assert.equal(tx.accept(result('verified', [{ source: 0, summary: withGuide() }])), true);
+  const verified = 'x'.repeat(6001) + '\n' + withGuide();
+  assert.equal(tx.accept(result('verified', [{ source: 0, summary: verified }])), true);
+  assert.equal(tx.incremental.value.summaries[0], verified);
   assert.deepEqual(entries(tx).map(e => [e.read, e.start, e.end, e.text]), [['read-root', 1, 1, ''], ['doc', 2, 3, '']]);
   assert.doesNotMatch(JSON.stringify(receipt(tx).skill_evidence), /Internal draft|notes\.md/);
   assert.deepEqual(tx.canonicalMessages.slice(0, original.length), original);

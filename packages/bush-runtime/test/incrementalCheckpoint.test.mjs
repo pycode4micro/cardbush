@@ -28,10 +28,10 @@ const history = [
   [user('继续，草稿保留；仍然不要发布。'), assistant('发布未执行。')],
 ];
 const summaries = ['用户要求本地预览，不授权发布。', '“可以”承接本地草稿方案。draft.svg 已写入，发布未执行。', '用户要求保留草稿并继续，发布仍未授权且未执行。'];
-function seeded() {
+function seeded(turns = history) {
   const journal = [];
   const store = new SessionStore({ persistence: { load: () => journal, append: event => journal.push(event) } });
-  history.forEach((messages, index) => store.commitTurn('s', { turnId: `old_${index}`, turnSequence: index + 1,
+  turns.forEach((messages, index) => store.commitTurn('s', { turnId: `old_${index}`, turnSequence: index + 1,
     createdAt: now, completedAt: now, status: 'completed', reason: 'model_response_completed', usage: {},
     messages: messages.map((message, i) => ({ messageId: `old_${index}_${i}`, turnId: `old_${index}`, turnSequence: index + 1, messageIndex: i, createdAt: now, message })) }));
   return { store, journal };
@@ -192,6 +192,54 @@ test('a valid shared file identifier alone does not reassign either summary', ()
   tx.accept(result('all', { updates: [2, 1, 0].map(source => ({ source, summary: 'See common.csv' })) }));
   tx.accept(result('current', { updates: [{ source: 3, summary: 'Next.' }] }));
   assert.equal(receipt(tx.incremental).source_repairs, undefined);
+});
+
+test('repeated valid summaries and one-way references survive two batches and provider replay after restart', async t => {
+  const conclusion = 'CASE-900 等商家回复，再决定是否发货。';
+  const turns = [0, 1, 2, 3].map(i => [user(i < 2 ? '确认订单 CASE-900 的发货状态。' : '确认 CASE-' + i + '02。'),
+    assistant('debug-' + i + '.log ' + '日志。'.repeat(120) + (i < 2 ? conclusion : '待回复。') + '说明。'.repeat(120))]);
+  const proposed = [conclusion, conclusion, '同 CASE-900，等商家回复。', 'CASE-302 待回复。'];
+  const { store, journal } = seeded(turns);
+  let calls = 0, resumed;
+  const host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false, provider: {
+    countInputTokens: pressureCount,
+    async *stream(input) {
+      if (isMaintenance(input)) {
+        yield* checkpoint(input, 'batch-' + ++calls, indexed(input).map(({ source }) => ({ source, summary: proposed[source] })));
+        return;
+      }
+      resumed = input;
+      yield event(input, 0, 'text_delta', { delta: 'Checked.' });
+      yield event(input, 1, 'response_completed', { finishReason: 'stop' });
+    },
+  } });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const completed = await host.runSessionTurn(request());
+  assert.equal(completed.payload.status, 'completed');
+  assert.equal(calls, 2);
+  const body = toResponsesCreateParams(resumed).input;
+  const receipt = JSON.parse(body.find(item => item.type === 'function_call_output' && item.call_id === 'batch-2').output);
+  assert.deepEqual(receipt.summaries.map(row => row.summary), proposed);
+  assert.equal(receipt.source_repairs, undefined);
+  const restored = new SessionStore({ persistence: { load: () => journal, append() {} } });
+  const projection = assembleContext({ session: restored.snapshot('s'), prefix: request().prefixMessages }).messages;
+  assert.deepEqual(toResponsesCreateParams({ ...resumed, messages: projection.slice(0, resumed.messages.length) }).input, body);
+});
+
+test('record repair preserves a long summary and its middle across partial recovery', () => {
+  const options = batchInput();
+  const fact = '[CASE-123;state=pending;count=5]';
+  options.messages[2] = assistant(fact);
+  const long = 'a'.repeat(4800) + ' KEEP THIS CORRECTION ' + 'z'.repeat(4800);
+  let tx = new ContextCompactionTransaction(options);
+  tx.accept(result('partial', { updates: [{ source: 0, summary: long + '\n' + fact.replace('count=5', 'count=7') }] }));
+  tx = new ContextCompactionTransaction({ ...options, continuation: structuredClone(tx.incremental.history) });
+  for (const source of [1, 2, 3]) {
+    assert.deepEqual(numbers(tx), [source]);
+    tx.accept(result('rest-' + source, { updates: [{ source, summary: 'Pending.' }] }));
+  }
+  assert.equal(tx.incremental.checkpoint.summaries[0].summary, long + '\n' + fact);
+  assert.equal(receipt(tx.incremental).source_records[0].offset, long.length + 1);
 });
 
 test('ten real host checkpoints repair missing, changed and fabricated records without a second generation or a changed append prefix', async t => {
@@ -407,16 +455,16 @@ test('oversized singleton after batch fallback stages only its own units, includ
   assert.equal(tx.incremental.hasAccepted(1), false);
 });
 
-test('an oversized summary reports its actual length while preserving accepted sources', () => {
+test('a long summary is accepted intact beside other sources without a length correction', () => {
   const loop = new IncrementalCheckpoint(state, notice);
-  loop.submit(result('length-one', { updates: [{ source: 0, summary: 'Keep this accepted fact.' }, { source: 1, summary: 'x'.repeat(6010) }] }));
-  assert.deepEqual(receipt(loop).accepted, [0]);
-  assert.equal(receipt(loop).rejected[0].receivedCharacters, 6010);
-  assert.equal(receipt(loop).rejected[0].maximumCharacters, 6000);
-  assert.match(receipt(loop).rejected[0].reason, /4000 characters/);
-  loop.submit(result('length-two', { updates: [{ source: 1, summary: 'Shortened source one.' }, { source: 2, summary: 'Pending work and next action.' }] }));
+  const long = 'x'.repeat(6010) + ' KEEP_THIS ' + 'z'.repeat(6010);
+  loop.submit(result('length-one', { updates: [{ source: 0, summary: 'Keep this accepted fact.' }, { source: 1, summary: long }] }));
+  assert.deepEqual(receipt(loop).accepted, [0, 1]);
+  assert.deepEqual(receipt(loop).rejected, []);
+  loop.submit(result('length-two', { updates: [{ source: 2, summary: 'Pending work and next action.' }] }));
   assert.equal(loop.complete, true);
   assert.equal(loop.value.summaries[0], 'Keep this accepted fact.');
+  assert.equal(loop.checkpoint.summaries[1].summary, long);
 });
 
 test('the model chooses order and batch size; valid entries survive mixed invalid entries without semantic rewriting', () => {

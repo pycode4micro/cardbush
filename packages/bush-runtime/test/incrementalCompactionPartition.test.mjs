@@ -156,9 +156,12 @@ const request = { protocol: 'bush.session_turn_request.v1', requestId: 'budget',
 const count = async request => ({ source: 'provider', inputTokens: JSON.stringify(request.messages).length > 60_000 ? 400000 : 1000 });
 const maintenance = input => input.messages.some(m => m.name === 'context_pressure');
 
-function rejectedDraft(id, source, malformed = false) {
-  const draft = result(id, [{ source, summary: 'rejected-draft-' + 'x'.repeat(malformed ? 13208 : 10794) }]);
-  if (malformed) draft.toolCalls[0].argumentsText += ']}';
+function rejectedDraft(id, source, trailingData = false) {
+  // Long complete summaries now proceed to whole-request admission. Both
+  // broken JSON and an interrupted envelope still require partition recovery.
+  const draft = result(id, [{ source, summary: 'rejected-draft-' + 'x'.repeat(trailingData ? 13208 : 10794) }]);
+  const call = draft.toolCalls[0];
+  call.argumentsText = trailingData ? call.argumentsText + ']}' : call.argumentsText.slice(0, -5);
   return draft;
 }
 
@@ -343,7 +346,7 @@ function seeded() {
   return { journal, store };
 }
 
-test('Runtime splits only the failing isolated source after malformed JSON and oversize, then continues the original turn', async t => {
+test('Runtime splits only the failing isolated source after malformed and truncated JSON, then continues the original turn', async t => {
   const { store } = seeded(), original = structuredClone(store.snapshot('s').turns), observed = [];
   const host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false, provider: {
     countInputTokens: repairCount,
