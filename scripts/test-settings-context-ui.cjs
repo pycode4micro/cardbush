@@ -418,6 +418,11 @@ app.whenReady().then(async () => {
       assert.deepEqual(await run('failures'), []); assert.deepEqual(errors, []);
       return;
     }
+    if (process.env.CARDBUSH_SETTINGS_CASE === 'updates') {
+      await require('./helpers/settings-updates.cjs')({ run, until, goTo, edit, tap });
+      assert.deepEqual(await run('failures'), []); assert.deepEqual(errors, []);
+      win.destroy(); app.exit(0); return;
+    }
     if (process.env.CARDBUSH_SETTINGS_CASE === 'models') {
       fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
       await require('./helpers/settings-models.cjs')({ run, until, click, edit, window: win, root });

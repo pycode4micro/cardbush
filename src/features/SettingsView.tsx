@@ -7,7 +7,7 @@ import { useSettingsHost } from './settings/SettingsHostContext';
 import { TerminalSettingsPanel } from './settings/TerminalSettingsPanel';
 import { PluginRuntimeSettings } from './settings/PluginRuntimeSettings';
 import { SandboxSettingsPanel } from './settings/SandboxSettingsPanel';
-import { ModelsSettingsPanel } from './settings/ModelsSettingsPanel';
+import { ModelsSettingsPanel, type ModelSettingsConfig } from './settings/ModelsSettingsPanel';
 import { SettingsPersonalizationPanel } from './settings/SettingsPersonalizationPanel';
 import { SettingsGeneralPanel } from './settings/SettingsGeneralPanel';
 import { NotificationSoundSettings } from './settings/NotificationSoundSettings';
@@ -55,6 +55,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -222,6 +223,18 @@ export function SettingsView({
     [onSettingsChange],
   );
 
+  // Visited sections stay mounted while the conversation continues to update.
+  const modelConfig = useMemo(() => ({
+    defaultModelId, models: settings.managedModelConfigs,
+  }), [defaultModelId, settings.managedModelConfigs]);
+  const saveModelConfig = useCallback(async (config: ModelSettingsConfig) => {
+    const merged = config.models.map(model => ({ ...model,
+      apiKey: model.authentication?.kind === 'chatgpt' ? '' : model.apiKey || modelConfig.models.find(item => item.id === model.id)?.apiKey || '',
+    }));
+    onSettingsChange(current => ({ ...current, managedModelConfigs: merged }));
+    if (modelConfig.defaultModelId !== config.defaultModelId) onUseModel(config.defaultModelId);
+  }, [modelConfig, onSettingsChange, onUseModel]);
+
   const updateProxy = useCallback(
     (patch: Partial<AppSettingsState['proxy']>) => {
       updateSettings((current) => ({
@@ -358,15 +371,7 @@ export function SettingsView({
       );
     }
     if (effectiveSection === 'models') return <ModelsSettingsPanel language={language}
-      models={{ defaultModelId, models: settings.managedModelConfigs }} defaultSelection
-      onSave={async config => {
-        const merged = config.models.map(model => ({ ...model,
-          apiKey: model.authentication?.kind === 'chatgpt' ? '' : model.apiKey || settings.managedModelConfigs.find(item => item.id === model.id)?.apiKey || '',
-        }));
-        onSettingsChange(current => ({ ...current, managedModelConfigs: merged }));
-        if (defaultModelId !== config.defaultModelId) onUseModel(config.defaultModelId);
-        return { ...config, models: merged };
-      }} onRefresh={async () => {}} onSelect={onUseModel} discoverModels={requestProviderModels}
+      models={modelConfig} defaultSelection onSave={saveModelConfig} onSelect={onUseModel} discoverModels={requestProviderModels}
       visualInputAvailable={visualInputAvailable} visualInputEnabled={visualInputEnabled} onVisualInputEnabledChange={onVisualInputEnabledChange}/>;
     if (effectiveSection === 'mcp') {
       return pluginMcpTarget ? (

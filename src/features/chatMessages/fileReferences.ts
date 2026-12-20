@@ -15,7 +15,7 @@ export type LocalFileReference = {
 const fileExtensionPattern = /\.[a-z0-9][a-z0-9._-]{0,15}$/i;
 const trailingLocationPattern = /:(\d+)(?::(\d+))?$/;
 const relativeFilePattern = /(?:\.{0,2}[\\/])?(?:[\w@.+-]+[\\/])+[\w@.+-]+\.[a-z0-9][a-z0-9._-]{0,15}(?::\d+(?::\d+)?)?/gi;
-const quotedWindowsPathPattern = /"(?<windowsPath>[a-z]:[\\/][^<>:"|?*\r\n`]+(?::\d+(?::\d+)?)?)"/gi;
+const quotedWindowsPathPattern = /"[a-z]:[\\/][^<>:"|?*\r\n`]+(?::\d+(?::\d+)?)?"/gi;
 // Allow spaces up to a dotted filename, but stop before the next word in prose.
 const windowsFilePattern = /[a-z]:[\\/][^<>:"|?*\r\n`，。；：、！？]+?\.[a-z0-9][\p{L}\p{N}\p{M}_-]*(?::\d+(?::\d+)?)?(?=\.*(?:$|[\s<>:"'|!?*`,;，。；：、(){}\[\]（）【】“”‘’！？]))/giu;
 const bareWindowsAbsolutePathPattern = /[a-z]:[\\/](?:[^\s<>:"|?*`,;，。；：、(){}\[\]（）【】“”‘’！？]|（[^（）\s<>:"|?*`]*）)+/gi;
@@ -171,8 +171,8 @@ function localFileMarkdownNodes(value: string, workspaceRoot: string): MarkdownN
   let cursor = 0, fileUriEnd = 0;
   const result: MarkdownNode[] = [];
   for (const match of matches) {
-    const quoted = match.groups?.windowsPath;
-    const index = match.index + (quoted ? 1 : 0);
+    // Replace the entire quoted token. Only the link destination is unwrapped.
+    const index = match.index;
     if (index < cursor || index < fileUriEnd) {
       continue;
     }
@@ -202,7 +202,7 @@ function localFileMarkdownNodes(value: string, workspaceRoot: string): MarkdownN
       url: localFileReferenceHref(reference.path),
       children: [{ type: 'text', value: reference.label }],
     });
-    cursor = index + (quoted ?? target).length;
+    cursor = index + target.length;
   }
   if (result.length === 0) {
     return null;

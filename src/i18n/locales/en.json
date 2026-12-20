@@ -2093,7 +2093,6 @@
     "modelsSettingsPanel.maximumOutputTokensMustBeBelowThe": "Maximum output tokens must be below the total context window.",
     "modelsSettingsPanel.savedTo": "Saved to {scopeName}",
     "modelsSettingsPanel.saved": "Saved",
-    "modelsSettingsPanel.savedButRefreshFailed": "Saved, but refresh failed: ",
     "modelsSettingsPanel.modelInput": "Model input",
     "modelsSettingsPanel.visionInput": "Vision input",
     "modelsSettingsPanel.allowNativeImageInputWithAVision": "Allow native image input with a vision-capable model. File tools remain available when disabled.",

@@ -42,7 +42,7 @@ app.whenReady().then(async () => {
           if(input.action==='logout')siwc.accounts.find(a=>a.id===input.accountId).state='signed_out'; notify(); return structuredClone(siwc);},
         siwcModels:async id=>{catalogCalls.push(id);if(id===accountA&&delayA)await new Promise(resolve=>releaseA=resolve);return[{id:id===accountA?'gpt-latest-a':'gpt-latest-b',name:id===accountA?'GPT Latest A':'GPT Latest B'}];}};
       window.initial={defaultModelId:'key',models:[{id:'key',modelName:'key-model',provider:'openai',apiKey:'',hasApiKey:true,baseUrl:'',apiProtocol:'openai_responses'}]};
-      window.render=(scopeName)=>reactRoot.render(h(View,{language:'zh',models:saved||initial,scopeName,onSave:async value=>{saved=structuredClone(value);return value},onRefresh:async()=>{},visualInputAvailable:true,visualInputEnabled:true,onVisualInputEnabledChange:()=>{}})); render();
+      window.render=(scopeName)=>reactRoot.render(h(View,{language:'zh',models:saved||initial,scopeName,onSave:async value=>{saved=structuredClone(value);render(scopeName)},visualInputAvailable:true,visualInputEnabled:true,onVisualInputEnabledChange:()=>{}})); render();
     `);
     await until("!![...document.querySelectorAll('button')].find(button=>button.textContent==='添加模型')"); await click('添加模型');
     await until("!!document.querySelector('dialog[open]')"); await choose('授权方式', 'chatgpt'); await click('Continue with ChatGPT');

@@ -1,5 +1,5 @@
 import { uiText } from '../../i18n';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useRef, useState, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { ModelFormDialog } from './ModelFormDialog';
 import type { DiscoverModels } from './modelProtocols';
@@ -13,24 +13,24 @@ import { agentErrorText } from '../agents/agentErrorText';
 import { confirmAction } from '../../components/confirmAction';
 
 export type ModelSettingsConfig = { defaultModelId: string; models: ManagedModelConfig[] };
-type Models = ModelSettingsConfig;
 
-export function ModelsSettingsPanel({ language, models, onSave, onRefresh, visualInputAvailable, visualInputEnabled, onVisualInputEnabledChange, scopeName, visionControl, discoverModels, onSelect, defaultSelection = false }: {
-  language: AppLanguage; models: Models; onSave: (config: Models) => Promise<Models>; onRefresh: () => Promise<void>;
+export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
+  language, models: config, onSave, visualInputAvailable, visualInputEnabled, onVisualInputEnabledChange,
+  scopeName, visionControl, discoverModels, onSelect, defaultSelection = false,
+}: {
+  language: AppLanguage; models: ModelSettingsConfig; onSave: (config: ModelSettingsConfig) => Promise<void>;
   visualInputAvailable: boolean; visualInputEnabled: boolean; onVisualInputEnabledChange: (enabled: boolean) => void;
   scopeName?: string; visionControl?: ReactNode; discoverModels?: DiscoverModels; onSelect?: (id: string) => void;
   defaultSelection?: boolean;
 }) {
 
-  const [config, setConfig] = useState(models);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState('');
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  useEffect(() => setConfig(models), [models]);
-  async function save(next: Models): Promise<boolean> {
+  async function save(next: ModelSettingsConfig): Promise<boolean> {
     if (saving.current) return false;
     saving.current = true; setBusy(true); setError(''); setNotice('');
     try {
@@ -42,10 +42,8 @@ export function ModelsSettingsPanel({ language, models, onSave, onRefresh, visua
           throw Error(uiText(language)('modelsSettingsPanel.maximumOutputTokensMustBeBelowThe'));
         }
       }
-      setConfig(await onSave(next));
+      await onSave(next);
       setNotice(scopeName ? (uiText(language)('modelsSettingsPanel.savedTo', { scopeName })) : (uiText(language)('modelsSettingsPanel.saved')));
-      try { await onRefresh(); }
-      catch (error) { setError(`${uiText(language)('modelsSettingsPanel.savedButRefreshFailed')}${agentErrorText(error)}`); }
       return true;
     } catch (error) { setError(agentErrorText(error)); return false; }
     finally { saving.current = false; setBusy(false); }
@@ -89,4 +87,4 @@ export function ModelsSettingsPanel({ language, models, onSave, onRefresh, visua
         if (saved) { setAdding(false); setEditing(''); }
       }}/>}
   </div>;
-}
+});

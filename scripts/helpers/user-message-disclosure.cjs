@@ -32,7 +32,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.equal(await run('!!userDisclosureToggle()'), false, 'short questions remain complete without a toggle');
     const folder = 'C:\\Users\\fixture\\outputs\\云舟直播台-1.2.4-源码';
     const special = 'D:\\Work files\\(组一)\\版本 1.2.4 [源码] (副本)';
-    const prompt = `"${folder}"\r\n----\r\n请查看 "${special}"`;
+    const other = 'C:\\Users\\fixture\\Desktop\\example-entry';
+    const prompt = `"${folder}"\r\n----\r\n请查看 "说明"："${other}" "${special}"`;
     await run(`
       window.userDisclosureDesktop = window.cardbushDesktop;
       window.userDisclosureOpened = [];
@@ -41,13 +42,18 @@ module.exports = async ({ run, until, pause, window, root }) => {
         openPath: path => userDisclosureOpened.push(path) };
       showUserDisclosure({ messages: [{ ...userDisclosureMessage, attachments: [], content: ${JSON.stringify(prompt)} }] });
     `);
-    await until('userDisclosureBubble()?.querySelectorAll("a.local-file-reference").length === 2', 'two complete folder links');
+    await until('userDisclosureBubble()?.querySelectorAll("a.local-file-reference").length === 3', 'complete folder links');
     assert.deepEqual(await run(`[...userDisclosureBubble().querySelector('.markdown-content').children].map(el => el.tagName)`),
       ['P', 'HR', 'P'], 'a divider after a path does not promote the path to a heading');
     assert.deepEqual(await run(`[...userDisclosureBubble().querySelectorAll('a.local-file-reference')].map(a => {
       a.click(); return [a.title, a.textContent, !!a.querySelector('svg')];
-    })`), [folder, special].map(target => [target, path.win32.basename(target), true]));
-    assert.deepEqual(await run('userDisclosureOpened'), [folder, special], 'folder clicks use exact paths with no truncation');
+    })`), [folder, other, special].map(target => [target, path.win32.basename(target), true]));
+    assert.deepEqual(await run('userDisclosureOpened'), [folder, other, special], 'folder clicks use exact paths with no truncation');
+    assert.deepEqual(await run(`[...userDisclosureBubble().querySelectorAll('.markdown-content p')].map(p => p.textContent)`),
+      [path.win32.basename(folder), `请查看 "说明"：${path.win32.basename(other)} ${path.win32.basename(special)}`],
+      'hide only path delimiters and keep the space between adjacent links');
+    await run('userDisclosureBubble().querySelector(".message-actions button").click()');
+    assert.equal(await run('userDisclosureCopied'), prompt.replaceAll('\r\n', '\n'), 'copy retains the original quoted paths');
     await run('window.cardbushDesktop = userDisclosureDesktop; void 0');
     const syntax = ['| A | B |', '| --- | --- |', '| 1 | 2 |', '', '```text', 'Original', '----', '```'].join('\n');
     await run(`showUserDisclosure({ messages: [

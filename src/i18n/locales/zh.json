@@ -2092,7 +2092,6 @@
     "modelsSettingsPanel.maximumOutputTokensMustBeBelowThe": "最大输出 tokens 必须小于总体上下文窗口。",
     "modelsSettingsPanel.savedTo": "已保存到 {scopeName}",
     "modelsSettingsPanel.saved": "已保存",
-    "modelsSettingsPanel.savedButRefreshFailed": "已保存，但刷新失败：",
     "modelsSettingsPanel.modelInput": "模型输入",
     "modelsSettingsPanel.visionInput": "视觉功能",
     "modelsSettingsPanel.allowNativeImageInputWithAVision": "允许模型直接接收图片。请使用支持视觉输入的模型；关闭后仍可通过文件工具处理图片。",
