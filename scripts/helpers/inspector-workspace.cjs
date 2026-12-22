@@ -43,7 +43,7 @@ module.exports = async ({ run, until, pause }) => {
     assert.equal(await run('workspaceFixture.inspectorCover || workspaceFixture.quickInputOpen'),false);
     await run('workspaceFixture.enterInspectorCover()'); await pause();
     await run('window.originalWorkspaceTabs=workspaceFixture.inspectorTabs;void 0');
-    for (const kind of ['subagent','conversation','shadow']) {
+    for (const kind of ['subagent','conversation']) {
       await run('workspaceFixture.setQuickInputOpen(true)');
       await until('workspaceFixture.quickInputOpen','parent input on resource');
       await run(`workspaceFixture.setTabs([{id:'own',kind:'${kind}'}])`);

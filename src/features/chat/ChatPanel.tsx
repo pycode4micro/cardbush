@@ -113,7 +113,6 @@ import type {
   InteractionReplyAnswer,
   ProjectItem,
   SkillSummary,
-  ThemeMode,
 } from '../../types';
 import { recordUiPerformanceMetric } from '../../shared/uiPerformanceTrace';
 import { scrollToTurnMessage } from './quickContextIndex';
@@ -145,7 +144,6 @@ type RefreshActiveSession = (options?: { silent?: boolean }) => Promise<void>;
 export function ChatPanel({
   browserTabs = [],
   language,
-  theme,
   title,
   composerRecipient,
   sidebarCollapsed,
@@ -165,9 +163,6 @@ export function ChatPanel({
   skills,
   disabledSkillNames,
   subagentObservabilityAvailable,
-  shadowAvailable,
-  shadowAccentColor,
-  shadowThemeVariables,
   thinkingVisible,
   guidanceDeliveryMode,
   loading: backgroundLoading,
@@ -234,7 +229,6 @@ export function ChatPanel({
   headerActionsTarget,
   composerAccessory,
   welcomeWorkspaceControl,
-  transcriptFooter,
   interactionContent,
   readOnlyActions = false,
   guidanceAvailable = !readOnlyActions,
@@ -248,7 +242,6 @@ export function ChatPanel({
 }: {
   browserTabs?: import('../../shared/promptReferences').BrowserPromptReference[];
   language: AppLanguage;
-  theme: ThemeMode;
   title: string;
   composerRecipient?: string;
   sidebarCollapsed: boolean;
@@ -269,9 +262,6 @@ export function ChatPanel({
   skills: SkillSummary[];
   disabledSkillNames: Set<string>;
   subagentObservabilityAvailable: boolean;
-  shadowAvailable: boolean;
-  shadowAccentColor: string;
-  shadowThemeVariables: Record<`--${string}`, string>;
   thinkingVisible: boolean;
   guidanceDeliveryMode: AppSettingsState['guidance']['deliveryMode'];
   loading: boolean;
@@ -350,7 +340,6 @@ export function ChatPanel({
   headerActionsTarget?: HTMLElement | null;
   composerAccessory?: ReactNode;
   welcomeWorkspaceControl?: ReactNode;
-  transcriptFooter?: ReactNode;
   interactionContent?: ReactNode;
   readOnlyActions?: boolean;
   guidanceAvailable?: boolean;
@@ -519,45 +508,6 @@ export function ChatPanel({
   const activeScrollTraceIdRef = useRef('');
   const scrollTraceObserveUntilRef = useRef(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const shadowCanActivate = shadowAvailable && Boolean(activeConversationId) &&
-    Boolean(selectedModelConfig) && Boolean(window.cardbushDesktop?.openShadowWindow) &&
-    messages.some((message) => message.role === 'user');
-
-  const openShadowPopup = useCallback(async () => {
-    if (!shadowCanActivate || !selectedModelConfig) return;
-    try {
-      await window.cardbushDesktop?.openShadowWindow({
-        sessionId: activeConversationId,
-        sourceTurnId: activeTurnId,
-        title,
-        language,
-        theme,
-        accentColor: shadowAccentColor,
-        themeVariables: shadowThemeVariables,
-        modelConfig: selectedModelConfig,
-        reasoningLevel,
-        projectDir: activeProjectDir ?? '',
-        initialMode: 'readonly',
-      });
-    } catch (error) {
-      void window.cardbushDesktop?.writeDebugLog?.('shadow-window', {
-        stage: 'open-failed',
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }, [
-    activeConversationId,
-    activeProjectDir,
-    activeTurnId,
-    language,
-    reasoningLevel,
-    selectedModelConfig,
-    shadowAccentColor,
-    shadowThemeVariables,
-    shadowCanActivate,
-    theme,
-    title,
-  ]);
   const [composerDockHeight, setComposerDockHeight] = useState(0);
   const [quickContextBottomInset, setQuickContextBottomInset] = useState(0);
   const streamStatusHeight = 0;
@@ -1936,7 +1886,6 @@ export function ChatPanel({
         {progressive && notice && <RuntimeStatusBanner language={language} tone="notice" message={notice} onDismiss={onClearNotice}/>}
         {renderMessages.slice(-12).map((message, index) => renderMessage(message, index, true))}
         {connectionNotice}
-        {transcriptFooter}
       </MessageFileReferenceScope>
     </QuickInputStatus>}
     <div
@@ -2023,10 +1972,6 @@ export function ChatPanel({
               onReasoningLevelChange={onReasoningLevelChange}
               onSend={handleComposerSend}
               onCancel={onCancel}
-              shadowActive={false}
-              shadowAvailable={!showWelcome && shadowCanActivate}
-              shadowAgentName={uiText(language)('chatPanel.newWindow')}
-              onToggleShadow={shadowCanActivate ? openShadowPopup : undefined}
               contextWindow={contextWindowUsage ?? (contextWindowMaxTokens != null
                 ? contextWindowMetrics(undefined, contextWindowMaxTokens, selectedModelConfig?.maxCompletionTokens) : undefined)}
               skills={skills}
@@ -2103,7 +2048,6 @@ export function ChatPanel({
                 <TranscriptSending.Provider value={sending}>{messageRows}</TranscriptSending.Provider>
                 {failureNotice}
                 {connectionNotice}
-                {transcriptFooter}
               </div>
             </MessageFileReferenceScope>
             <div className="assistant-response-spacer" aria-hidden="true" />
@@ -2139,9 +2083,6 @@ export function ChatPanel({
                 : ''
             }`}
             ref={composerDockRef}
-            style={{
-              '--shadow-accent': shadowAccentColor,
-            } as CSSProperties}
           >
             {composerAccessory}
             <div ref={composerMount.attach} />

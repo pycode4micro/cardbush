@@ -1,6 +1,5 @@
 import { uiText } from '../../i18n';
 import { Blocks, ChevronRight, Clipboard, Clock3, Ellipsis, FolderOpen, PanelsTopLeft, Plus, Save } from 'lucide-react';
-import { ShadowCloneIcon } from '../../components/ShadowCloneIcon';
 import type { AppLanguage } from '../../types';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import { useState } from 'react';
@@ -16,11 +15,9 @@ export function InspectorActions({
   tabId,
   filesAvailable,
   onOpenWidgets,
-  shadowUnavailableReason,
   onOpenReview,
   onOpenHistory,
   onOpenFiles,
-  onOpenShadow,
   onAddPage,
   onOpenBookmark,
   onMultiPage,
@@ -32,11 +29,9 @@ export function InspectorActions({
   tabId?: string;
   filesAvailable: boolean;
   onOpenWidgets?: () => void;
-  shadowUnavailableReason: string;
   onOpenReview?: () => void;
   onOpenHistory?: (tabId?: string) => void;
   onOpenFiles: (tabId?: string) => void;
-  onOpenShadow?: () => void;
   onAddPage?: () => void;
   onOpenBookmark?: (url: string) => void;
   onMultiPage?: () => void;
@@ -69,12 +64,6 @@ export function InspectorActions({
       unavailable: filesAvailable ? '' : uiText(language)('inspectorActions.localFileSelectionIsUnavailable'),
       onClick: () => onOpenFiles(tabId),
     },
-    ...(onOpenShadow ? [{
-      id: 'shadow', icon: <ShadowCloneIcon size={16} />,
-      label: uiText(language)('inspectorActions.shadowChat'), shortcut: shortcuts.label('openShadow'), keyShortcut: shortcuts.aria('openShadow'),
-      description: uiText(language)('inspectorActions.freezeTheCurrentConversationHistory'),
-      unavailable: shadowUnavailableReason, onClick: onOpenShadow,
-    }] : []),
     ...(onMultiPage ? [{ id: 'multi-page', icon: <PanelsTopLeft size={16} aria-hidden="true" />,
       label: uiText(language)('inspectorActions.multiplePagesBeta', { value1: (multiPage ? uiText(language)('inspectorActions.exit') : '') }), shortcut: '', keyShortcut: undefined,
       description: uiText(language)('inspectorActions.arrangeMultipleInspectorPagesOnALarge'), unavailable: '', onClick: onMultiPage }] : []),

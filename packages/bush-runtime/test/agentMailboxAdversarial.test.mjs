@@ -45,7 +45,7 @@ test('control saturation leaves room for revocation, refusal, status and all loc
 test('stored session restrictions cannot be lost when the turn omits them', async () => {
   const { child, peers, call, tool } = fixture();
   const a = child('a');
-  const policies = [{ registeredAgentReadOnly: true }, { shadowReadOnly: true }, { botSourceRef: 'bot' },
+  const policies = [{ registeredAgentReadOnly: true }, { botSourceRef: 'bot' },
     { remoteDelegation: true }, { agentThreadServiceTurn: true }, { automationRunId: 'job' },
     { toolExecutionPolicy: 'none' }, { disabledTools: ['send_message'] }, { childToolAllowlist: [] },
     { pluginCommandDisallowedTools: ['send_message'] }];

@@ -9,7 +9,7 @@ export const LIST_RUNTIME_SESSION_SUMMARIES_COMMAND = 'runtime.list_session_summ
 export const GET_RUNTIME_SESSION_HISTORY_COMMAND = 'runtime.get_session_history' as const;
 export const SESSION_HISTORY_PAGE_SIZE = 20;
 
-/** Durable Shadow context is fetched on demand, never copied into list/index rows. */
+/** Keep stored source snapshots out of list/index rows, including those in older databases. */
 export function sessionSummaryMetadata(metadata: Record<string, unknown>) {
   const { sourceActiveTurn: _active, sourceModelMessages: _model, ...summary } = metadata;
   return summary;

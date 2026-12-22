@@ -98,12 +98,6 @@ import {
   stopActiveRuntimeTurn,
 } from '../runtime-client/RuntimeInteractionBridge';
 import { createDesktopRuntimeSession } from '../runtime-client/ElectronRuntimeSession';
-import {
-  closeRuntimeShadowConversation,
-  createRuntimeShadowConversation,
-  streamRuntimeShadowConversationMessage,
-  updateRuntimeShadowConversationMode,
-} from './shadowRuntime';
 
 export const RUNTIME_ASSET_RESET_PROTOCOL = 'cardbush.runtime_asset_reset.v1';
 
@@ -293,38 +287,6 @@ export interface SendGuidanceRequest {
   onWorkflowEvent?: (event: TeamWorkflowStreamEvent) => void;
 }
 
-export interface ShadowConversationRecord {
-  id: string;
-  sessionId: string;
-  sourceTurnId: string;
-  sourceActiveTurnId?: string;
-  sourceMessages?: ChatMessage[];
-  workspaceDir: string;
-  agentName: string;
-  mode: 'readonly' | 'fork';
-  status: string;
-  createdAt: string;
-  updatedAt: string;
-  raw: Record<string, unknown>;
-}
-
-export interface ShadowConversationStreamRequest {
-  conversationId: string;
-  content: string;
-  clientMessageId: string;
-  modelConfig: ManagedModelConfig;
-  reasoningLevel?: ReasoningLevel;
-  projectDir?: string;
-  signal?: AbortSignal;
-  onStart?: (messageId: string) => void;
-  onDelta?: (delta: string) => void;
-  onDone?: (message: {
-    id: string;
-    content: string;
-    createdAt: string;
-  }) => void;
-}
-
 export interface TeamWorkflowStreamEvent {
   type: string;
   runId: string;
@@ -383,7 +345,6 @@ export const defaultBackendCapabilities: BackendCapabilities = {
   teamFlowEvents: false,
   teamWorkflows: false,
   workflowRuntime: false,
-  shadowConversationActivation: false,
   contextWindowUsage: false,
   capabilityDiscovery: false,
   workspaceChanges: false,
@@ -513,7 +474,6 @@ export async function fetchBackendCapabilities(): Promise<BackendCapabilities> {
       maintenanceRuntimeAssetsReset: true,
       runtimeAssetResetProtocol: RUNTIME_ASSET_RESET_PROTOCOL,
       runtimeAssetResetCategories: ['prompts', 'skills'],
-      shadowConversationActivation: true,
       standardImageInputTool: features.has('native_image_inputs'),
       projects: true,
       git: true,
@@ -1726,65 +1686,6 @@ export async function fetchRuntimeMaintenanceLogs(): Promise<{
     chain: arrayFrom(payload.chain),
     toolFailures: arrayFrom(payload.toolFailures),
   };
-}
-
-export async function createShadowConversation({
-  sessionId,
-  sourceTurnId,
-  clientConversationId,
-  mode,
-}: {
-  sessionId: string;
-  sourceTurnId?: string;
-  clientConversationId: string;
-  mode: 'readonly' | 'fork';
-}): Promise<ShadowConversationRecord> {
-  const normalizedSessionId = sessionId.trim();
-  if (!normalizedSessionId) {
-    throw new Error(
-      uiText(undefined)('api.shadowRequiresAnExistingConversation'),
-    );
-  }
-  return createRuntimeShadowConversation({
-    sessionId: normalizedSessionId,
-    sourceTurnId,
-    clientConversationId,
-    mode,
-  });
-}
-
-export async function closeShadowConversation(
-  conversationId: string,
-): Promise<void> {
-  const normalizedConversationId = conversationId.trim();
-  if (!normalizedConversationId) return;
-  await closeRuntimeShadowConversation(normalizedConversationId);
-}
-
-export async function updateShadowConversationMode(
-  conversationId: string,
-  mode: 'readonly' | 'fork',
-): Promise<ShadowConversationRecord> {
-  const normalizedConversationId = conversationId.trim();
-  if (!normalizedConversationId) {
-    throw new Error(
-      uiText(undefined)('api.theShadowConversationDoesNotExist'),
-    );
-  }
-  return updateRuntimeShadowConversationMode(normalizedConversationId, mode);
-}
-
-export async function streamShadowConversationMessage(
-  request: ShadowConversationStreamRequest,
-): Promise<void> {
-  const conversationId = request.conversationId.trim();
-  const content = request.content.trim();
-  if (!conversationId || !content) return;
-  await streamRuntimeShadowConversationMessage({
-    ...request,
-    conversationId,
-    content,
-  });
 }
 
 export async function fetchSessionContextWindowUsage(

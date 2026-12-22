@@ -156,7 +156,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until('outerCancelCount===1','the parent still handles its own Escape');
   await run('showComponents()');
   await run(`window.showWidgets = () => renderView(h(views.InspectorWidgetsPage,{language:'zh',active:true,host:componentHost}));
-    window.showStart = () => renderView(h(views.InspectorActions,{language:'zh',filesAvailable:false,shadowUnavailableReason:'',onOpenFiles:()=>{},onOpenWidgets:showWidgets,onOpenBookmark:()=>{}}));
+    window.showStart = () => renderView(h(views.InspectorActions,{language:'zh',filesAvailable:false,onOpenFiles:()=>{},onOpenWidgets:showWidgets,onOpenBookmark:()=>{}}));
     window.showLibrary = showComponents;
     showStart();`);
   await until('!!document.querySelector(".inspector-start-tools")','new tab tools');
@@ -191,7 +191,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await until('!!document.querySelector(".inspector-bookmark-button")','bookmark control');
   await run('document.querySelector(".inspector-bookmark-button").click();');
   await until('document.querySelector(".inspector-bookmark-button").getAttribute("aria-pressed")==="true"','bookmark saved');
-  await run(`renderView(h(views.InspectorActions,{language:'zh',filesAvailable:false,shadowUnavailableReason:'',onOpenFiles:()=>{},onOpenShadow:()=>{},onOpenBrowser:()=>{},onAddPage:()=>{},onMultiPage:()=>{},onOpenBookmark:url=>componentEvents.push(['bookmark',url])}));`);
+  await run(`renderView(h(views.InspectorActions,{language:'zh',filesAvailable:false,onOpenFiles:()=>{},onOpenBrowser:()=>{},onAddPage:()=>{},onMultiPage:()=>{},onOpenBookmark:url=>componentEvents.push(['bookmark',url])}));`);
   await until('!!document.querySelector("[data-site-view=bookmarks]")','bookmark collection entry');
   await run('document.querySelector("[data-site-view=bookmarks]").click()');
   await until('document.querySelector(".inspector-bookmark-link strong")?.textContent==="Example"','bookmark in empty page');

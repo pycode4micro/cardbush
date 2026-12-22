@@ -69,7 +69,6 @@
     "runtime-readiness",
     "scroll-motion",
     "session-scroll",
-    "shadow-state",
     "sidebar-quick-sections",
     "solution-selection",
     "ssh-review",

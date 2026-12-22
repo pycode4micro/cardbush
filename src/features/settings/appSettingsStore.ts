@@ -198,7 +198,6 @@ export function persistAppSettings(settings: AppSettingsState) {
     'cardbush_browser_privacy_mode',
     String(settings.browser.privacyMode),
   );
-  window.localStorage.removeItem('cardbush_shadow_accent_color');
   window.localStorage.setItem(
     'cardbush_thinking_visible',
     String(settings.thinking.visible),

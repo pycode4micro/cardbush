@@ -1,5 +1,4 @@
 import { uiText } from '../../i18n';
-import type { ShadowConversationContext } from '../../ShadowWindow';
 import type { AppLanguage } from '../../types';
 import type { WorkSummaryInspectorDetail } from '../subagents/subagentObservabilityEvents';
 import type { InspectorOpenDetail } from './inspectorEvents';
@@ -16,9 +15,6 @@ export type InspectorReviewTab = {
   id: string; kind: 'review'; conversationId: string; initialFilePath: string; title: string;
   selectionRequestId?: string;
 };
-export type InspectorShadowTab = {
-  id: string; kind: 'shadow'; context: ShadowConversationContext; title: string;
-};
 export type InspectorHistoryTab = {
   id: string; pageId?: string; kind: 'history'; detail: Extract<WorkSummaryInspectorDetail, { kind: 'turn-history' }>; title: string;
   backToStart?: InspectorOpenDetail;
@@ -33,12 +29,12 @@ export type InspectorDefinitionTab = {
   id: string; kind: 'agent-definition'; detail: Extract<WorkSummaryInspectorDetail, { kind: 'agent-definition' }>; title: string;
 };
 export type InspectorConversationTab = { id: string; kind: 'conversation'; title: string };
-export type InspectorTab = InspectorResourceTab | InspectorReviewTab | InspectorShadowTab
+export type InspectorTab = InspectorResourceTab | InspectorReviewTab
   | InspectorHistoryTab | InspectorSubagentTab | InspectorTeamRunTab | InspectorDefinitionTab | InspectorConversationTab | { id: string; kind: 'widgets' };
 
 /** Tabs with their own conversation never route input to the covered parent. */
 export function inspectorTabOwnsComposer(tab: InspectorTab | null) {
-  return tab?.kind === 'subagent' || tab?.kind === 'conversation' || tab?.kind === 'shadow';
+  return tab?.kind === 'subagent' || tab?.kind === 'conversation';
 }
 
 export function workSummaryInspectorTab(detail: WorkSummaryInspectorDetail, language: AppLanguage): InspectorHistoryTab | InspectorSubagentTab | InspectorTeamRunTab | InspectorDefinitionTab {

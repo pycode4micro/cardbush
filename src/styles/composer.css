@@ -58,18 +58,6 @@
   pointer-events: auto;
 }
 
-.composer-stack.shadow-active .composer-surface {
-  border-color: color-mix(in srgb, var(--shadow-accent) 72%, var(--border));
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--shadow-accent) 18%, transparent),
-    0 8px 22px color-mix(in srgb, var(--shadow-accent) 14%, var(--shadow));
-}
-
-.composer-stack.shadow-active .tool-chip.active {
-  color: color-mix(in srgb, var(--shadow-accent) 82%, var(--text));
-  background: color-mix(in srgb, var(--shadow-accent) 17%, transparent);
-}
-
 .team-action-card {
   width: min(100%, var(--chat-track-width));
   display: grid;

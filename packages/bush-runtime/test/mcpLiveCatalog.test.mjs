@@ -86,7 +86,7 @@ test('discovery lists dormant plugins and loads only the selected server within 
   const search = (request, server) => registry.resolve('mcp_search').execute({ input: { query: '*', server }, turn: { request } });
   const parent = request({});
   assert.deepEqual((await search(parent)).available_servers, directory);
-  for (const restricted of [{ agentRole: 'child' }, { mcpCatalogUpdates: 'restricted' }, { shadowMode: 'readonly' }]) {
+  for (const restricted of [{ agentRole: 'child' }, { mcpCatalogUpdates: 'restricted' }, { registeredAgentReadOnly: true }]) {
     const result = await search(request(restricted), 'added');
     assert.equal(result.available_servers, undefined);
     assert.deepEqual(result.matches, []);

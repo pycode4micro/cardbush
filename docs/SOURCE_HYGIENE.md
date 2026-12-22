@@ -37,7 +37,6 @@
 | 候选 | 保留证据 |
 | --- | --- |
 | `electron/agentInteractiveDesktopCli.mts` | `scripts/package-agent.mjs` 的打包入口及桌面桥测试 |
-| `src/features/chat/ShadowTemporaryChat.tsx` | `ComposerRuntimePreTest` 与 Shadow 回归 |
 | `src/features/inspector/spreadsheetRegionAdapter.ts` | Vite 的 `scripts/spreadsheet-region-plugin.mjs` 注入 |
 | `src/office/drawingmlChartCategories.ts`、`drawingmlGeometry.ts` | PPTX Worker 构建插件注入 |
 | StreamingLab 与 history/streaming replay | 独立诊断入口、导出脚本和回归夹具 |
@@ -79,7 +78,7 @@
 
 非 Web 解耦同时完成：26 份系统提示词和行为策略迁到 `assets/prompts`；MCP App 文档、桥脚本与画布样式迁到 `assets/templates`。提示词使用纯文本插值，界面模板使用转义文本、安全 JSON 和显式 HTML 边界；资源随平台包发布。Assistant 的应用自有状态保留消息键，读取时按语言解析；CLI 保持英文。
 
-回归使用临时配置和测试文件。旧独立应用外壳的专属导航测试随入口删除；仍有效的富文本、引用链接、输入法、菜单和流式编辑/人工接管检查迁到当前 Canvas。预加载和构建边界测试明确验证 Cardling 不再暴露。覆盖提示词原文摘要与变量契约、Assistant/子 Agent/协议、当前 Canvas/Team/MCP App、完整 App 视图、语言包、设置、原生菜单、主窗口与 Shadow 启动，以及桌面/Node/Web 类型检查和生产构建。
+回归使用临时配置和测试文件。旧独立应用外壳的专属导航测试随入口删除；仍有效的富文本、引用链接、输入法、菜单和流式编辑/人工接管检查迁到当前 Canvas。预加载和构建边界测试明确验证 Cardling 不再暴露。覆盖提示词原文摘要与变量契约、Assistant/子 Agent/协议、当前 Canvas/Team/MCP App、完整 App 视图、语言包、设置、原生菜单、主窗口与 Assistant 启动，以及桌面/Node/Web 类型检查和生产构建。
 
 该结论覆盖已检查的源码和装配入口；不以单次静态扫描声称整个仓库不再存在任何闲置分支。
 
@@ -90,3 +89,9 @@
 用户填写的角色、语音指令、AGENTS.md、Skill、记忆和历史消息保持原文。空的角色或语音指令在执行时采用默认模板，设置页以本地化占位说明展示默认行为。子任务标记与选区封装只处理当前格式，不再保留旧中文封装的读取分支。
 
 会话仍在首次使用时绑定当前模型契约，并在后续轮次保持缓存前缀稳定。清空会话会移除相应契约，新会话重新绑定当前版本，不为已删除的数据维护提示词封装兼容。habit 的检索、召回与注入不属于会话清理范围。
+
+## Shadow 下线核对
+
+- 已核对主窗口输入框、右侧栏、应用菜单、快捷键、独立窗口路由、预加载桥和 IPC，删除对应入口、组件、样式、语言键与专用测试。
+- 已核对工作区包导出、CLI、Worker、原生入口、插件注册、Vite 和打包脚本。AgentChatroom 使用普通自动化限制，Runtime 不再声明或执行该模式。旧窗口请求和中断检查点在执行前拒绝。
+- 保留独立子代理的上下文继承、只读权限和普通会话的执行快照。已发布的会话读取协议及旧记录的索引过滤仍独立有效。浏览器 Shadow DOM、系统窗口阴影及主题阴影变量与此功能无关。

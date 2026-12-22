@@ -31,7 +31,6 @@ import { childAgentToolDenial, isChildDelegationApproval } from './childAgentPol
 import { presetAllows } from './registeredAgentPresets.js';
 import { displayTitleCallHint, extensionTitleField, stripToolDisplayTitle } from './toolDisplay.js';
 import { boundModelTools } from './toolPresentation.js';
-import { resolveUiLanguage, uiText } from '@cardbush/platform/i18n';
 import { webToolDenial } from './webToolPolicy.js';
 import { ToolResourceScheduler, toolResourceScheduler } from './toolResourceScheduler.js';
 import { resolveExecutionFacts, toolFailureFacts, withToolFailureFacts } from './toolFailureFacts.js';
@@ -320,15 +319,7 @@ export class ToolExecutionCoordinator {
     } finally { position?.skip(); }
     if (pluginCommandDeniesTool(turn?.request, toolCall.name)) return failedResult('plugin_command_tool_disallowed', `Tool ${toolCall.name} is disabled by the active plugin Command.`, actionManifest, {}, 'permission');
     let capabilityIds: string[] = [];
-    // Human-opened Shadows have no approval surface. Keep all ordinary
-    // gates and grants, but never enqueue an unanswerable broker request.
-    const shadow = turn?.request.metadata.shadowMode;
-    const noApprovalSurface = shadow === 'readonly' || shadow === 'fork';
-    const unavailable = () => failedResult('shadow_permission_unavailable',
-      uiText(resolveUiLanguage(turn?.request.metadata.uiLanguage))('shadowRuntime.additionalPermissionUnavailable'),
-      actionManifest, {}, 'permission');
     if (hookResult.ask) {
-      if (noApprovalSurface) return unavailable();
       try {
         const answer = await requestPermission({ reason: hookResult.ask,
           actions: ['plugin_hook.confirm_tool'], targets: [], capabilityIds: [] });
@@ -413,7 +404,6 @@ export class ToolExecutionCoordinator {
             if (hookPermission) hookResult.messages.push(...hookPermission.messages);
             if (hookPermission?.permissionDecision === 'deny') return failedResult('plugin_hook_permission_rejected', hookPermission.blocked ?? 'Permission denied by a trusted hook.', actionManifest, {}, 'permission');
             approvedByHook = !parentRequired && !humanRequired && hookPermission?.permissionDecision === 'allow';
-            if (!approvedByHook && noApprovalSurface) return unavailable();
             answer = approvedByHook
               ? { decision: 'allow_once', grantedCapabilityIds: [...admission.request.capabilityIds] }
               : await requestPermission(permission);

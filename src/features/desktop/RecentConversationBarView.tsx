@@ -1,6 +1,6 @@
 import { useState, type ReactNode, type Ref } from 'react';
 import { Bell, X, CircleAlert, CircleCheck, MessageCircleQuestion } from 'lucide-react';
-import { EventReadButton } from '../automations/ConversationEventInbox';
+import { EventNotification } from './EventNotification';
 import { sessionAttentionLabel } from '../sessionAttention';
 import type { WorkspaceNotice } from './workspaceNotifications';
 import type { AppLanguage } from '../../types';
@@ -55,15 +55,15 @@ export function NotificationListView({ notices, language, open }: {
   return <div className="recent-turn-scroll recent-notifications">
     {!notices.length ? <p className="recent-notifications-empty" role="status"><Bell aria-hidden="true"/>{t('recentBar.noNotifications')}</p> :
       <ol>{notices.slice(0, limit).map(notice => {
-        const event = notice.type === 'event';
-        const Icon = event ? Bell : notice.item.kind === 'error' ? CircleAlert : notice.item.kind === 'interaction' ? MessageCircleQuestion : CircleCheck;
-        const status = event ? t('recentBar.eventResult', { status: t(notice.item.status === 'awaiting_user_action' ? 'automationPanel.needsAttention' : `automationPanel.${notice.item.status}`) }) : sessionAttentionLabel(notice.item, language);
+        if (notice.type === 'event') return <EventNotification key={notice.key} item={notice.item} language={language}
+          time={<RowTime at={notice.at} language={language}/>} onOpenSource={() => open(notice)}/>;
+        const Icon = notice.item.kind === 'error' ? CircleAlert : notice.item.kind === 'interaction' ? MessageCircleQuestion : CircleCheck;
+        const status = sessionAttentionLabel(notice.item, language);
         return <li key={notice.key} className="recent-notification">
           <button type="button" className="recent-notification-open" onClick={() => open(notice)}>
             <Icon aria-hidden="true"/><span className="recent-notification-copy"><small>{status}</small><strong>{notice.item.title}</strong>
-              <span>{event ? notice.item.summary : notice.item.body}</span></span><RowTime at={notice.at} language={language}/>
+              <span>{notice.item.body}</span></span><RowTime at={notice.at} language={language}/>
           </button>
-          {event && <EventReadButton item={notice.item} language={language}/>}
         </li>;
       })}</ol>}
     {notices.length > limit && <button className="recent-turn-more" type="button" onClick={() => setLimit(value => value + 40)}>{t('recentBar.moreNotifications')}</button>}

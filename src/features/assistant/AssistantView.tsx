@@ -5,7 +5,7 @@ import { AssistantEventsDialog } from './events/AssistantEventsDialog';
 import { EventTiming } from './events/EventTiming';
 import { uiText } from '../../i18n';
 import { readUserPrompt, type UserPromptInput } from '@cardbush/bush-protocol';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PERSONAL_ASSISTANT_SESSION, isAssistantPageMessage, type ConversationEntry, type AssistantReaction } from '@cardbush/bush-protocol';
 import type { ChatStreamRequest } from '../../backend/api';
 import { assistantVoiceMessages, journalMessages, type ConversationJournalSnapshot } from '../../backend/conversationJournal';
@@ -44,13 +44,12 @@ import { copyText } from '../messageFeedback';
 const sessionId = PERSONAL_ASSISTANT_SESSION;
 type SubmittedMessage = { entry: ConversationEntry; prompt: UserPromptInput; state: 'preparing' | 'sending' | 'accepted' | 'failed' };
 export function AssistantView({ active, language, floating, prepare, observeActivity, ownsConfiguration = true, composerControls,
-  transcriptFooter, headerActionsTarget, inspectorOpen = false, onToggleInspector, noticeTarget, onNoticeLocated, transcriptVisible = active,
+  headerActionsTarget, inspectorOpen = false, onToggleInspector, noticeTarget, onNoticeLocated, transcriptVisible = active,
   browserTabs = [], composerPortalTarget = null, windowMaximized = false }: {
   active: boolean; language: string; observeActivity?: boolean; floating?: { retainDraft?(value: boolean): void };
   prepare(): Promise<ChatStreamRequest>; ownsConfiguration?: boolean;
   composerControls?: AssistantComposerControls;
   noticeTarget?: { id: string }; onNoticeLocated?(): void; transcriptVisible?: boolean;
-  transcriptFooter?: ReactNode;
   headerActionsTarget?: HTMLElement | null;
   inspectorOpen?: boolean; onToggleInspector?(): void; browserTabs?: BrowserPromptReference[];
   composerPortalTarget?: HTMLElement | null; windowMaximized?: boolean;
@@ -498,7 +497,6 @@ export function AssistantView({ active, language, floating, prepare, observeActi
         {!timeline.length && !reportIssues.length && <div className="assistant-welcome"><AssistantCharacter/><h2>{uiText(language)('assistantView.letSTalk')}</h2><p>{uiText(language)('assistantView.shareAThoughtOrHandOverA')}</p></div>}
         {renderTimeline(timeline)}
         {typingBubble}
-        {transcriptFooter}
       </div></div>
       <VoiceConversation target={target} disabled={!ready} active={active}>
         <div className="assistant-composer-dock composer-dock" ref={composerDock}>

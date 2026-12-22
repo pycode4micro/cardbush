@@ -212,7 +212,6 @@ test('direct dispatch recovery requires a live, visible and permitted nested rou
     [{ subagentDepth: 2 }, /maximum delegation depth.*parent Agent/],
     [{ subagentDepth: undefined }, /first-level/],
     [{ remoteDelegation: true }, /Remote/],
-    [{ shadowMode: 'fork' }, /Shadow/],
     [{ pluginHookEvaluation: true }, /hook/],
     [{ pluginAgentDontAsk: true }, /disallows.*approval/],
     [{ childToolAllowlist: ['subagent'] }, /tool policy/],

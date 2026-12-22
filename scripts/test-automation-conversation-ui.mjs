@@ -10,50 +10,56 @@ const directory = await mkdtemp(join(parent, 'automation-conversation-'));
 const local = file => resolve(file).replaceAll('\\', '/');
 const source = `
 import React, {useEffect} from 'react'; import {createRoot} from 'react-dom/client';
-import {MarkdownContent} from '${local('src/features/chatMessages/MessageBubble.tsx')}';
-import {AutomationReminderCard} from '${local('src/features/automations/AutomationReminderCard.tsx')}';
-import {ConversationEventInbox,ConversationEventToast} from '${local('src/features/automations/ConversationEventInbox.tsx')}';
+import {RecentConversationBar} from '${local('src/features/desktop/RecentConversationBar.tsx')}';
+import {workspaceInbox} from '${local('src/features/desktop/workspaceNotifications.ts')}';
 import {useConversationEventInbox,observeConversationEvents} from '${local('src/features/automations/conversationEventResults.ts')}';
 import {projectRuntimeTurnMessages} from '${local('src/backend/runtimeSessionMessageProjection.ts')}';
 import '${local('src/styles/theme.css')}'; import '${local('src/styles/app.css')}'; import '${local('src/styles/appearance.css')}';
 const now=new Date().toISOString();
 window.calls=[];window.listeners=new Set();window.opened=[];
 const sentMessages=[{role:'user',content:'检查最新结果'}, {role:'user',name:'automation_unread_reminder',visibility:'internal',content:'HIDDEN_INBOX_SNAPSHOT'}, {role:'assistant',content:"Published result",toolCalls:[]}];
-const projected=projectRuntimeTurnMessages({turnId:'scheduled-turn',turnSequence:1,status:'completed',reason:'done',createdAt:now,completedAt:now,usage:{},messages:sentMessages.map((message,index)=>({messageId:'projection-'+index,turnId:'scheduled-turn',turnSequence:1,messageIndex:index,createdAt:now,message}))},'scheduled-session');
+const projected=projectRuntimeTurnMessages({turnId:'scheduled-turn',turnSequence:1,status:'completed',reason:'done',createdAt:now,completedAt:now,usage:{},messages:sentMessages.map((message,index)=>({messageId:'projection-'+index,turnId:'scheduled-turn',turnSequence:1,messageIndex:index,createdAt:now,message,
+  metadata:index===0?{automationReminder:{total:1,items:[{jobId:'plan',runId:'saved',title:'Old receipt'}]}}:undefined}))},'scheduled-session');
 if(projected.length!==2||projected.some(message=>message.content==='HIDDEN_INBOX_SNAPSHOT'))throw Error('Internal observations must remain hidden in the conversation projection');
+if(projected[0].metadata?.automationReminder || projected[0].content!==sentMessages[0].content)throw Error('Old receipts must not alter the displayed user message');
 window.notify=()=>{for(const fn of listeners)fn()};
 window.cardbushDesktop={onAutomationChanged:fn=>{listeners.add(fn);return()=>listeners.delete(fn)}};
 const root=createRoot(document.getElementById('root'));
 window.notified=[];
 const attention = item => window.notified.push([item.sourceId,item.runId]);
-function InboxFixture({source}) {
-  const {receive,unreadEventResults,latestEventArrival}=useConversationEventInbox(attention);
+function InboxFixture({language}) {
+  const {receive,unreadEventResults}=useConversationEventInbox(attention);
   useEffect(()=>observeConversationEvents(async overview=>receive(overview)),[receive]);
-  const latest=unreadEventResults.find(item=>item.runId===latestEventArrival);
-  return <div className="app theme-dark"><ConversationEventInbox key={source} items={unreadEventResults} sessionId={source} language="zh"/>
-    {latest && <ConversationEventToast key={latest.runId} item={latest} language="zh" onOpen={()=>window.opened.push(latest.sourceId)}/>}</div>;
+  return <div className="app theme-dark"><RecentConversationBar language={language} notices={workspaceInbox({},unreadEventResults)}
+    openNotice={notice=>window.opened.push(notice.item.sourceId)}/></div>;
 }
 window.setupInbox = () => {
   const saved={id:'saved',turnId:'turn',sessionId:'hidden',queuedAt:now,finishedAt:now,status:'completed',summary:'已保存的提醒',result:'**Complete saved result**\\n\\n| Check | Status |\\n| --- | --- |\\n| Build | Passed |'};
-  const live={...saved,id:'new',status:'running',summary:undefined};
-  const job={id:'plan',sessionId:'source',name:'每日简报',prompt:'PRIVATE_SCHEDULER_INSTRUCTION',runs:[saved,live]};
-  window.overview={jobs:[job],sessions:[{id:'source',title:'来源会话'}]};
+  const live={...saved,id:'new',status:'running',summary:undefined,result:'**Live result**'};
+  const job={id:'plan',sessionId:'source',name:'每日简报'.repeat(35),prompt:'PRIVATE_SCHEDULER_INSTRUCTION',
+    runs:[saved,live,{...saved,id:'in-place',sessionId:'source'},{...saved,id:'read',readAt:now}]};
+  window.overview={jobs:[job,{...job,id:'gone',sessionId:'missing',runs:[{...saved,id:'deleted-source'}]}],sessions:[{id:'source',title:'来源会话'}]};
   window.cardbushDesktop.automationCommand=async command=>{
     calls.push(command);
     if(command.action==='list'){
       const snapshot=structuredClone(overview);
+      for(const job of snapshot.jobs) for(const run of job.runs) delete run.result;
       if(window.holdList){window.holdList=false;await new Promise(resolve=>{window.releaseList=resolve})}
       return snapshot;
     }
-    if(command.action==='results')return {results:job.runs.filter(run=>command.id===job.id&&command.runIds.includes(run.id)).map(run=>({...run,jobId:job.id}))};
+    if(command.action==='results'){
+      if(window.holdResult){window.holdResult=false;await new Promise(resolve=>{window.releaseResult=resolve})}
+      return {results:[{id:command.runIds[0],jobId:'another-plan',result:'WRONG_JOB'},
+        ...job.runs.filter(run=>command.id===job.id&&command.runIds.includes(run.id)).map(run=>({...run,jobId:job.id}))]};
+    }
     if(command.action==='mark_read'){
+      if(window.failRead){window.failRead=false;throw Error('Read failed')}
       const target=job.runs.find(run=>run.id===command.runIds[0]);target.readAt=now;notify();return {};
     }
     throw Error('Unexpected inbox command');
   };
 };
-window.showReceipt=()=>root.render(<AutomationReminderCard language="en" ResultContent={MarkdownContent} value={{total:1,items:[{jobId:'plan',runId:'saved',title:'Saved reminder'}]}}/>);
-window.showInbox=(source='source',key=0)=>root.render(<InboxFixture key={key} source={source}/>);
+window.showInbox=(language='zh',key=0)=>root.render(<InboxFixture key={key} language={language}/>);
 `;
 try {
   const result = await build({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"production"' }, plugins: [{

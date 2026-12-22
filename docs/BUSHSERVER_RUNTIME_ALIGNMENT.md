@@ -62,8 +62,6 @@ as disabled or installable Built-ins.
 - Teams require exactly one fallback member and support Profile disabled Tools,
   Skills, trusted Hooks/Guards and prompt instructions. There is no conference,
   peer chat, hidden DAG, automatic routing or Runtime retry policy.
-- Shadow conversations are hidden, temporary, read-only, frozen at a source Turn
-  and source Session revision, and become stale when that source changes.
 - Product shutdown rejects new work, stops active Turns, drains them with a bound,
   closes MCP resources, and only then permits the Utility Process fallback kill.
 

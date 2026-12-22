@@ -46,25 +46,25 @@ test('session previews retain the latest assistant text across empty tool output
   } finally { reopened.close(); }
 });
 
-test('Shadow frozen context stays out of memory and durable list indexes, but full reads restore it', async t => {
+test('Stored source context stays out of memory and durable list indexes, but full reads restore it', async t => {
   const f = await fixture(t), memory = new SessionStore();
-  const metadata = { title: 'Shadow', temporary: true, shadowConversationId: 'shadow-id',
+  const metadata = { title: 'Archived', temporary: true,
     sourceActiveTurn: { messages: ['private raw context'.repeat(1000)] },
     sourceModelMessages: [{ role: 'user', content: 'private compact context'.repeat(1000) }] };
   for (const store of [memory, f.store]) {
-    store.ensureSession('shadow', metadata);
+    store.ensureSession('archived', metadata);
     const [summary] = await store.listSummaries();
-    assert.equal(summary.metadata.shadowConversationId, 'shadow-id');
+    assert.equal(summary.metadata.title, metadata.title);
     assert.equal(summary.metadata.sourceActiveTurn, undefined);
     assert.equal(summary.metadata.sourceModelMessages, undefined);
-    assert.deepEqual(store.snapshot('shadow').metadata, metadata);
+    assert.deepEqual(store.snapshot('archived').metadata, metadata);
   }
   const file = (await readdir(f.root)).find(file => file.endsWith('.session-index'));
   assert.doesNotMatch(await readFile(join(f.root, file), 'utf8'), /private raw context|private compact context/);
   f.persistence.close();
   const reopened = new FileSessionEventPersistence({ root: f.root }); t.after(() => reopened.close());
   assert.equal((await reopened.listSummaries())[0].metadata.sourceActiveTurn, undefined);
-  assert.deepEqual(new SessionStore({ persistence: reopened }).snapshot('shadow').metadata, metadata);
+  assert.deepEqual(new SessionStore({ persistence: reopened }).snapshot('archived').metadata, metadata);
 });
 
 test('100-session lists contain bounded excerpts and never hydrate the SessionStore', async t => {

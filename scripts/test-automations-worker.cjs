@@ -81,7 +81,8 @@ async function run() {
     assert.equal(requests.length, 1);
     const userTools = requests[0].tools;
     const automationTools = userTools.filter(tool => tool.type === 'function');
-    assert.deepEqual(automationTools.map(tool => tool.name), sharedTools);
+    // Keep the scheduler's internal catalog order, including the terminal's public wire name.
+    assert.deepEqual(automationTools.map(tool => tool.name), sharedTools.map(name => name === 'terminal_exec' ? 'exec_command' : name));
     assert.deepEqual(userTools, [...automationTools, { type: 'web_search' }]);
     const job = await automate({ action: 'create', definition: { name: '项目检查', prompt: '检查最新结果。', sessionId: 'session', timeZone: 'Asia/Shanghai', trigger: { kind: 'once', at: new Date(Date.now()+3600000).toISOString() } } });
     assert.equal((await automate({ action: 'list' })).sessions[0].title, 'Fixture schedule');

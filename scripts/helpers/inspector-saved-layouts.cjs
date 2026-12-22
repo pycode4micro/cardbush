@@ -15,7 +15,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       const open=saved=>{const restored=views.restoreInspectorLayout(saved,tabs.tabs,{});workspace.openMultiPage(restored.tabs,restored.layout);};
       const save=()=>setSaving({snapshot:views.captureInspectorLayout(workspace.inspectorLayout,tabs.tabs,{})});
       window.layoutFixture={tabs,workspace};
-      return h('div',{style:{width:620}},h(views.InspectorActions,{language:'zh',filesAvailable:true,shadowUnavailableReason:'',onOpenFiles:()=>{},onOpenShadow:()=>{},
+      return h('div',{style:{width:620}},h(views.InspectorActions,{language:'zh',filesAvailable:true,onOpenFiles:()=>{},
         onMultiPage:workspace.toggleMultiPage,multiPage:!!workspace.inspectorLayout,onSaveLayout:save,onOpenLayout:open}),
         h('div',{style:{height:200,position:'relative'}},h(views.InspectorTabPages,{tabs:tabs.tabs,activeId:tabs.activeId,layout:workspace.inspectorLayout,
           children:tab=>h('input',{'data-page-input':tab.id,defaultValue:tab.detail.target})})),

@@ -453,14 +453,12 @@ absolute path. The original source project was not modified by either run.
 ## Product cutover completion checkpoint
 
 The CardBush production path no longer connects to the Python service for Agent
-execution, Session history, Shadow conversations, workspace changes, context
+execution, Session history, workspace changes, context
 usage, Plan, Subagent, Team, permissions or provider
 recovery. React uses one typed Runtime Client; Electron owns the Utility Process
 Runtime Host and typed Product Host commands. The removed HTTP/SSE payload
 parsers and backend settings are not retained as a compatibility layer.
 
-Shadow conversations are hidden, temporary Runtime Sessions with an explicit
-source-Turn boundary, frozen source revision and a read-only Tool selection.
 Assistant timing comes from committed Runtime Turn timestamps. Media rendering
 reads only explicit native `artifacts`, MCP `structuredContent.artifacts`, or MCP
 media/resource content blocks; it does not infer paths from response text or
@@ -468,7 +466,7 @@ arbitrary nested JSON. Bot/channel ownership is outside CardBush and may integra
 only as an independent MCP server.
 
 The complete product release gate passes after the cutover, including protocol,
-Runtime, provider, MCP, Electron IPC, Product Host, Shadow,
+Runtime, provider, MCP, Electron IPC, Product Host,
 Subagent, Team, permission, recovery, typecheck, production build and packaged
 release-cleanup checks.
 

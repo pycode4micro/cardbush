@@ -20,7 +20,7 @@ type Actions = {
   toggleSidebar: () => void; toggleSidebarLock?: () => void;
   toggleInspector: () => void; search: () => void;
   openBrowser: () => void; focusBrowserAddress?: () => void; reloadBrowser?: () => void; selectRegion?: () => void;
-  openReview?: () => void; openHistory?: () => void; openShadow?: () => void;
+  openReview?: () => void; openHistory?: () => void;
   previousConversation?: () => void; forward?: () => void;
 };
 
@@ -65,8 +65,7 @@ export function applicationMenus(language: AppLanguage, actions: Actions, state:
       item('toggleInspector', 'keyboardShortcuts.toggleRightSidebar', actions.toggleInspector, 'toggleInspector', { checked: state.inspectorVisible }),
       ...(actions.selectRegion ? [item('selectRegion', 'app.selectARegionForAi', actions.selectRegion, 'selectRegion', { forwardFromPreview: true })] : []),
       item('openReview', 'keyboardShortcuts.openReview', actions.openReview, 'openReview'),
-      item('openHistory', 'applicationMenus.view_conversation_history', actions.openHistory),
-      item('openShadow', 'keyboardShortcuts.openShadowChat', actions.openShadow, 'openShadow'), separator,
+      item('openHistory', 'applicationMenus.view_conversation_history', actions.openHistory), separator,
       { id: 'browser', label: uiText(language)('settingsNavigation.browser'), children: [
         item('openBrowser', 'applicationMenus.open_browser_tab', actions.openBrowser, 'openBrowser'),
         item('focusBrowserAddress', 'keyboardShortcuts.focusBrowserAddress', actions.focusBrowserAddress, 'focusBrowserAddress'),

@@ -118,10 +118,10 @@
 .recent-turn-drawer:popover-open { display: flex; translate: 0 0; pointer-events: auto; }
 @starting-style { .recent-turn-drawer:popover-open { translate: 0 -4px; } }
 .recent-turn-scroll { min-height: 0; padding: 0 6px 12px; overflow: hidden auto; overscroll-behavior: contain; }
-.recent-turn-scroll p { font-size: 13px; color: var(--text-mid); margin: 16px 8px; }
-.recent-turn-scroll ol { padding: 0; margin: 0; list-style: none; }
-.recent-turn-scroll li button { box-sizing: border-box; position: relative; display: flex; align-items: center; width: 100%; min-height: 42px; gap: 9px; padding: 6px 8px; text-align: start; border: 0; border-radius: 5px; background: transparent; color: var(--text); }
-.recent-turn-scroll li button:hover { background: var(--surface-hover); }
+.recent-turn-scroll > p { font-size: 13px; color: var(--text-mid); margin: 16px 8px; }
+.recent-turn-scroll > ol { padding: 0; margin: 0; list-style: none; }
+.recent-notification > button { box-sizing: border-box; position: relative; display: flex; align-items: center; width: 100%; min-height: 42px; gap: 9px; padding: 6px 8px; text-align: start; border: 0; border-radius: 5px; background: transparent; color: var(--text); }
+.recent-notification > button:hover { background: var(--surface-hover); }
 .recent-turn-scroll time { flex: none; font-size: 12px; font-weight: 400; color: var(--text-mid); font-variant-numeric: tabular-nums; }
 .recent-notification { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; border-bottom:1px solid var(--border); }
 .recent-notifications .recent-notification-open { align-items:flex-start; padding-block:10px; }
@@ -130,7 +130,34 @@
 .recent-notification-copy > * { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .recent-notification-copy strong { font-size:13px; font-weight:600; }
 .recent-notification-copy :is(small,span) { color:var(--text-mid); font-size:12px; }
-.recent-notifications li .event-result-ack { display:grid; place-items:center; width:28px; height:28px; min-height:0; padding:0; color:var(--text-mid); }
+.event-notification { --ack-size:28px; position:relative; display:block; padding-block:4px; white-space:normal; }
+.event-notification > .event-result-ack {
+  position:absolute; inset-block-start:6px; inset-inline-end:0; display:grid; place-items:center;
+  width:var(--ack-size); height:var(--ack-size); min-height:0; padding:0; color:var(--text-mid);
+}
+.event-result-ack svg, .event-notification-meta svg { flex:none; width:15px; height:15px; }
+.event-notification > .event-result-disclosure > summary {
+  padding:8px; margin-inline-end:var(--ack-size); border-radius:5px; list-style:none;
+}
+.event-notification > .event-result-disclosure > summary:hover { background:var(--surface-hover); }
+.event-notification-meta { display:flex; align-items:center; gap:6px; font-size:12px; line-height:16px; color:var(--text-mid); }
+.event-notification-meta svg:first-child { color:var(--info); }
+.event-notification-meta time { margin-inline-start:auto; }
+.event-notification-preview {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+  margin-block-start:5px; font-size:13px; line-height:1.5; color:var(--text);
+}
+.event-notification [open] > summary .event-notification-preview { display:none; }
+.event-notification [open] > summary .event-notification-meta svg:last-child { transform:rotate(180deg); }
+.event-notification .event-result-disclosure > :is(.markdown-content, p, .event-notification-origin) {
+  margin:4px 8px 8px; overflow-wrap:anywhere; font-size:13px; min-width:0;
+}
+.event-notification .markdown-content { overflow-x:auto; user-select:text; }
+.event-notification .event-notification-origin { color:var(--text-mid); }
+.event-notification-origin summary { cursor:pointer; }
+.event-notification-origin p { margin:6px 0; white-space:pre-wrap; user-select:text; }
+.event-notification-origin button { border:0; padding:2px 0; color:var(--info); background:transparent; font:inherit; }
+.event-notification-origin button:hover { text-decoration:underline; }
 .event-read-error { grid-column:1/-1; color:var(--danger); font-size:12px; }
 .recent-notifications .recent-notifications-empty { display:grid; justify-items:center; gap:8px; padding:20px; text-align:center; }
 .recent-notifications-empty svg { color:var(--text-soft); }

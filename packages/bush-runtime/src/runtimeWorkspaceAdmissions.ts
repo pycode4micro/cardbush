@@ -15,7 +15,6 @@ export function workspaceSessionScope(
 ): Set<string> {
   const children = new Map<string, string[]>();
   const parents = new Map<string, string>();
-  let shadow = false;
   for (const session of sessions) {
     const metadata = session.metadata;
     const parent = metadata?.parentSessionId;
@@ -24,17 +23,12 @@ export function workspaceSessionScope(
     const siblings = children.get(parent);
     if (siblings) siblings.push(session.sessionId);
     else children.set(parent, [session.sessionId]);
-    if (session.sessionId === sessionId) {
-      shadow = metadata.temporary === true && typeof metadata.shadowConversationId === 'string' &&
-        metadata.shadowOfSessionId === parent && ['readonly', 'fork'].includes(String(metadata.shadowMode));
-    }
   }
-  // Closing a temporary shadow never acquires its source or siblings. Ordinary
-  // deletion protects the whole parent workflow. Switching only follows children.
+  // Deletion protects the whole parent workflow. Switching only follows children.
   const related = new Set([sessionId]);
   for (const id of related) {
     const parent = parents.get(id);
-    if (kind === 'delete' && !shadow && parent !== undefined) related.add(parent);
+    if (kind === 'delete' && parent !== undefined) related.add(parent);
     for (const child of children.get(id) ?? []) related.add(child);
     if (kind === 'delete') {
       for (const child of tasks.childSessionIds(id)) related.add(child);

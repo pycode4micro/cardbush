@@ -12,7 +12,7 @@
 - `electron/siwcOAuth.mts` 管理 loopback 授权、PKCE、state/nonce、动态客户端注册、签名 OIDC 身份验证、换取及撤销 token。端点固定到 OpenAI，发现提供已验证的 JWKS/撤销地址。监听仅绑定 `127.0.0.1`，10 分钟过期。
 - `electron/siwcAccounts.mts` 在桌面加密凭据库独立键下保存注册。host ID 在退出后保留；首次换取失败也保留已发 client ID。身份基于注册与已验证 subject，不按邮箱合并。同身份重注册保留模型引用的 account ID。
 - 每账号串行刷新，新 token 原子保存后才使用。单个 turn 取消不取消其他 turn 共用的刷新。退出立即禁止新访问、使该账号活动流失效、等待轮换完成、撤销最新可续期会话并移除本地 token；无法确认远端撤销时明确报告。
-- `ProductModelConfigStore` 与 Product Host 为普通会话、固定/继承模型子 Agent、Shadow 和自动化解析同一不可变绑定。私有 desktop/worker 桥为每次 HTTP 交换获取新 access token，刷新不改变绑定修订或上下文前缀。
+- `ProductModelConfigStore` 与 Product Host 为普通会话、固定/继承模型子 Agent和自动化解析同一不可变绑定。私有 desktop/worker 桥为每次 HTTP 交换获取新 access token，刷新不改变绑定修订或上下文前缀。
 - `electron/localModelAccess.mts` 把 CLI 接到同一桌面 `SiwcAccounts`。App 持有注册、凭据库和刷新；CLI 只经鉴权本地 IPC 取短期 access token。Windows 使用仅当前用户与 SYSTEM 可访问的命名管道/目录；Unix 使用私有目录/socket。描述文件仅含轮换的 IPC secret，不含 OAuth token。该 broker 只提供账号访问、取消及失效事件，无 HTTP 端点。
 - 模型固定绑定所选账号。权限缺失、到期、退出或额度耗尽均不自动改用其他账号/API key。
 

@@ -120,11 +120,12 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.equal(await run('keyboardEvents.length'), 6);
     await run("showKeyboardSettings('zh')");
     await until("!!document.querySelector('[data-keyboard-settings]')", 'settings after default key test');
+    assert.equal(await run("document.querySelector(keyboardRecorder('openShadow')) === null"), true, 'retired shortcut is not configurable');
     await run(`document.querySelector(keyboardRecorder('openFiles')).click()`); await pause(25);
     await run(`shortcutKey(keyboardRecorder('openFiles'), 'p', { ctrlKey: true, shiftKey: true })`);
     await until("document.querySelector('[data-shortcut-recorder=openFiles]').textContent === 'Ctrl + Shift + P'", 'file shortcut remapped');
-    await run(`renderView(h(views.InspectorActions, { language: 'zh', filesAvailable: true, shadowUnavailableReason: '',
-      onOpenFiles: () => {}, onOpenBrowser: () => {}, onOpenShadow: () => {} }));`);
+    await run(`renderView(h(views.InspectorActions, { language: 'zh', filesAvailable: true,
+      onOpenFiles: () => {}, onOpenBrowser: () => {} }));`);
     await until("document.querySelector('[data-inspector-action=files] kbd')?.textContent === 'Ctrl+Shift+P'", 'menu hint follows settings');
     assert.equal(await run("document.querySelector('[data-inspector-action=files]').getAttribute('aria-keyshortcuts')"), 'Control+Shift+P');
     await run(`localStorage.setItem(views.keyboardShortcutsStorageKey, JSON.stringify({openFiles:{key:'o',ctrl:true,shift:true}}));

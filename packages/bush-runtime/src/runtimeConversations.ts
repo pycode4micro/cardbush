@@ -14,7 +14,7 @@ export interface RuntimeConversation {
   workspaceDir?: string;
   /** Delegated sessions can coordinate, but their parent owns execution. */
   delegated?: boolean;
-  /** Internal, automation, shadow and unowned registry turns cannot start automatic project coordination. */
+  /** Internal, automation and unowned registry turns cannot start automatic project coordination. */
   projectCoordinationAvailable?: false;
   roomToolAvailable?: false;
   status: 'running' | 'idle' | 'stopped';
@@ -102,8 +102,8 @@ export class RuntimeConversations {
     if (this.closed) return;
     const previous = this.entries.get(request.sessionId);
     const fact = this.agents.begin(request, 'running');
-    const { automationRunId, pluginHookEvaluation, shadowMode, runtimeTask } = request.metadata;
-    const childProjectCoordination = fact.role === 'child' && !automationRunId && !pluginHookEvaluation && !shadowMode && runtimeTask !== 'internal';
+    const { automationRunId, pluginHookEvaluation, runtimeTask } = request.metadata;
+    const childProjectCoordination = fact.role === 'child' && !automationRunId && !pluginHookEvaluation && runtimeTask !== 'internal';
     // Execution retention is bounded; do not retain old prompts via mailboxes.
     for (const [id, entry] of this.entries) if (!this.agents.get(id, entry.request.turnId)) this.entries.delete(id);
     // Re-enter the ordinary admission path with the original input. Reusing the

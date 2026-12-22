@@ -33,10 +33,11 @@ export function SavedEventResult({ jobId, runId, summary, language, ResultConten
   </>;
 }
 
-export function EventResultDisclosure({ children, expanded, ...props }: ResultProps & { children: ReactNode; expanded?: Set<string> }) {
+export function EventResultDisclosure({ children, expanded, afterResult, ...props }: ResultProps & { children: ReactNode; afterResult?: ReactNode; expanded?: Set<string> }) {
   const disclosure = useDisclosureState(JSON.stringify(['run', props.jobId, props.runId]), expanded);
   return <details className="event-result-disclosure" {...disclosure}>
     <summary>{children}</summary>
     {disclosure.open && <SavedEventResult key={JSON.stringify([props.jobId, props.runId])} {...props}/>}
+    {disclosure.open && afterResult}
   </details>;
 }

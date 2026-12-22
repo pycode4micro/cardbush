@@ -177,7 +177,6 @@ async function buildViews() {
     'src/features/tools/WorkspaceChangeStateContext.ts',
     'src/features/tools/toolChangeReports.ts',
     'src/features/sidebar/reviewCommentModel.ts',
-    ...(process.env.CARDBUSH_APP_VIEWS_CASE === 'shadow-state' ? ['src/ShadowWindow.tsx', 'src/features/inspector/inspectorPageVisibility.ts'] : []),
     'src/features/inspector/InspectorErrorBoundary.tsx',
     'src/features/composer/queueOrdering.ts',
     'src/features/settings/SettingsKeyboardPanel.tsx',
@@ -222,16 +221,13 @@ async function buildViews() {
         }
         return source;
       },
-      resolveId: (value, importer) => {
+      resolveId: value => {
         if (process.env.CARDBUSH_APP_VIEWS_CASE === 'assistant-feedback' && value.endsWith('runtime-client/ElectronRuntimeSession')) return '\0assistant-feedback-runtime';
         if (process.env.CARDBUSH_APP_VIEWS_CASE === 'team-composer' && value.endsWith('runtime-client/ElectronRuntimeSession')) return '\0team-composer-runtime';
         if (process.env.CARDBUSH_APP_VIEWS_CASE === 'loop-previews' && value.endsWith('runtime-client/ElectronRuntimeSession')) return '\0loop-preview-runtime';
-        if (process.env.CARDBUSH_APP_VIEWS_CASE === 'shadow-state' && value === './backend/api' && importer?.endsWith('ShadowWindow.tsx')) return '\0shadow-view-api';
         return value.endsWith('__app_view_test__.ts') ? entryId : undefined;
       },
-      load: value => value === '\0assistant-feedback-runtime' ? `export function createDesktopRuntimeSession(){return {dispose(){},client:window.feedbackFixtureClient};}` : value === '\0team-composer-runtime' ? `export function createDesktopRuntimeSession(){return {dispose(){},client:window.teamFixtureClient};}` : value === '\0loop-preview-runtime' ? `export function createDesktopRuntimeSession(){return {dispose(){},client:window.loopFixtureClient};}` : value === '\0shadow-view-api'
-        ? ['closeShadowConversation', 'createShadowConversation', 'fetchSessionMessages', 'streamShadowConversationMessage', 'updateShadowConversationMode']
-          .map(name => `export const ${name} = (...args) => window.shadowFixture.${name}(...args);`).join('\n')
+      load: value => value === '\0assistant-feedback-runtime' ? `export function createDesktopRuntimeSession(){return {dispose(){},client:window.feedbackFixtureClient};}` : value === '\0team-composer-runtime' ? `export function createDesktopRuntimeSession(){return {dispose(){},client:window.teamFixtureClient};}` : value === '\0loop-preview-runtime' ? `export function createDesktopRuntimeSession(){return {dispose(){},client:window.loopFixtureClient};}`
         : value === entryId ? exports : undefined,
     }],
     build: {
@@ -264,7 +260,7 @@ runElectronFixture(app, async () => {
     } : {}),
     webPreferences: {
       nodeIntegration: true, contextIsolation: false, backgroundThrottling: false,
-      webviewTag: ['shadow-state', 'agent-file-preview', 'html-references', 'html-lifecycle', 'rich-block-reveal', 'html-diagnostics', 'html-wheel', 'media-reveal', 'review-preview', 'inspector-cover', 'inspector-sessions'].includes(process.env.CARDBUSH_APP_VIEWS_CASE),
+      webviewTag: ['agent-file-preview', 'html-references', 'html-lifecycle', 'rich-block-reveal', 'html-diagnostics', 'html-wheel', 'media-reveal', 'review-preview', 'inspector-cover', 'inspector-sessions'].includes(process.env.CARDBUSH_APP_VIEWS_CASE),
       offscreen: true, partition: 'cardbush-app-view-test',
     },
   });
@@ -525,12 +521,6 @@ runElectronFixture(app, async () => {
       assert.deepEqual(errors, []);
       return;
     }
-    if (process.env.CARDBUSH_APP_VIEWS_CASE === 'shadow-state') {
-      await require('./helpers/shadow-state.cjs')({ run, until, pause, window, root });
-      assert.deepEqual(await run('failures'), [], 'no Shadow renderer errors');
-      assert.deepEqual(errors, []);
-      return;
-    }
     if (process.env.CARDBUSH_APP_VIEWS_CASE === 'undo-revert') {
       await require('./helpers/workspace-undo-revert.cjs')({ run, until, pause, window, root });
       assert.deepEqual(await run('failures'), [], 'no undo-revert renderer errors');
@@ -747,15 +737,15 @@ runElectronFixture(app, async () => {
     await run(`
       const noop = async () => {};
       window.chatProps = {
-        language: 'en', theme: 'dark', title: 'Fixture session',
+        language: 'en', title: 'Fixture session',
         sidebarCollapsed: false, windowMaximized: false, activeConversationId: 'draft',
         selectedProjectDir: 'D:/fixture', activeProjectDir: 'D:/fixture', projectPathAliases: [],
         availableProjects: [{ id: 'project', title: 'Fixture project', rootPath: 'D:/fixture' }],
         projectContext: '', messages: [],
         changeReports: [], skills: [], disabledSkillNames: new Set(),
         visualInputAvailable: false, visualInputEnabled: false,
-        subagentObservabilityAvailable: false, shadowAvailable: false, shadowAccentColor: '#999999',
-        shadowThemeVariables: {}, thinkingVisible: false, guidanceDeliveryMode: 'queue',
+        subagentObservabilityAvailable: false,
+        thinkingVisible: false, guidanceDeliveryMode: 'queue',
         loading: true, historyLoading: false, sending: false, stopping: false, activeTurnId: '',
         queuedMessageCount: 0, queuedMessagePreview: '', queuedMessages: [], pendingInteraction: null,
         error: null, notice: null, selectedModel: 'fixture', availableModels: [],

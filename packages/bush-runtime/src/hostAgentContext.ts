@@ -5,7 +5,7 @@ import { isSshExecution } from './workspaceExecutionMode.js';
 export type AgentRequest = Pick<ModelRequest, 'sessionId' | 'metadata' | 'tools'>;
 
 function isDesktopHost({ metadata }: AgentRequest) {
-  return !metadata.remoteDelegation && !metadata.shadowMode && !metadata.pluginHookEvaluation && !metadata.automationRunId &&
+  return !metadata.remoteDelegation && !metadata.pluginHookEvaluation && !metadata.automationRunId &&
     !['none', 'web_restricted'].includes(String(metadata.toolExecutionPolicy)) && !isSshExecution(metadata);
 }
 

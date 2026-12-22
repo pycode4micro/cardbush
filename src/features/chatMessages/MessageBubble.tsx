@@ -4,7 +4,6 @@ import { unexpectedTurnStop } from '../../shared/turnStop';
 import { markdownGfmOptions } from '../mdPresentation/markdownGfmOptions';
 import { useConversationFileSource } from '../conversationFileSource';
 import { modelActivityForTurn, modelActivityLabel, subscribeModelActivity } from '../../runtime-client/modelActivity';
-import { AutomationReminderCard } from '../automations/AutomationReminderCard';
 import { PacedAssistantBubble } from './PacedAssistantBubble';
 import { useKeyboardShortcuts } from '../shortcuts/useKeyboardShortcuts';
 import { WorkspaceRevertAvailability } from '../tools/workspaceRevertAvailability';
@@ -729,7 +728,6 @@ function MessageBubbleView({
   keepActionsVisible = false,
   selectedModel = '',
   readOnlyActions = false,
-  frozenProcess = false,
   canRevertWorkspace = true,
   onRegenerate,
   onEditUserMessage,
@@ -748,7 +746,6 @@ function MessageBubbleView({
   keepActionsVisible?: boolean;
   selectedModel?: string;
   readOnlyActions?: boolean;
-  frozenProcess?: boolean;
   guidanceAvailable?: boolean;
   canRevertWorkspace?: boolean;
   onRegenerate: (message: ChatMessage) => Promise<void>;
@@ -1025,7 +1022,7 @@ function MessageBubbleView({
     return (
       <div className="message-row user">
         {attachments}
-        {Boolean(text || messageTeamId || message.metadata?.subagent_author || message.metadata?.automationReminder || messageDelivery === 'failed') && <UserTextBubble className="user-bubble">
+        {Boolean(text || messageTeamId || message.metadata?.subagent_author || messageDelivery === 'failed') && <UserTextBubble className="user-bubble">
           {Boolean(message.metadata?.subagent_author) && <div className="subagent-message-author">
             {message.metadata?.subagent_author === 'parent' ? (uiText(language)('messageBubble.parentAgent')) : (uiText(language)('quickContextRail.you'))}
           </div>}
@@ -1039,7 +1036,6 @@ function MessageBubbleView({
               <UserMessageContent content={text} language={language}/>
             </UserMessageDisclosure>
           )}
-          <AutomationReminderCard value={message.metadata?.automationReminder} language={language} ResultContent={MarkdownContent}/>
           {messageDelivery === 'failed' && (
             <div
               className="message-delivery-status failed"
@@ -1098,11 +1094,8 @@ function MessageBubbleView({
   const showActiveProcess = isActiveAssistantTurn && !streamingFinalResponse;
   const guidanceBoundaryRound =
     !isActiveAssistantTurn && isGuidanceBoundaryAssistantMessage(message);
-  // A snapshot has no final answer to carry the last segment into history.
-  // Include that segment in the static transcript, even for a single tool.
   const freezeTerminalTranscript =
-    (frozenProcess && !isFinalAssistantDisplayMessage(message)) ||
-    ((stoppedAssistantRound || failedAssistantRound || guidanceBoundaryRound) && loopHistory.length > 0);
+    (stoppedAssistantRound || failedAssistantRound || guidanceBoundaryRound) && loopHistory.length > 0;
   const visibleLoopHistory =
     showActiveProcess || freezeTerminalTranscript ? [] : loopHistory;
   const activeTranscriptMessages = showActiveProcess || freezeTerminalTranscript
@@ -1202,9 +1195,7 @@ function MessageBubbleView({
       completedChangeReport ||
       hookSummary,
   );
-  // Timing alone can drive a live header, but a snapshot with no receipt
-  // or narration would leave an empty disclosure that can never fill in.
-  if (!hasAssistantBody && (frozenProcess || !showAssistantProgress)) {
+  if (!hasAssistantBody && !showAssistantProgress) {
     return null;
   }
   const assistantBodyContent = (
@@ -1354,7 +1345,6 @@ function MessageBubbleView({
               message={message}
               executions={assistantProgressExecutions}
               language={language}
-              frozenProcess={frozenProcess}
             >
               {assistantBody}
             </AssistantCompletedDisclosure>
@@ -1933,7 +1923,6 @@ function hasAssistantProgressSource(
 type AssistantProgressProps = {
   executions: ChatToolExecution[];
   isActive: boolean;
-  frozenProcess?: boolean;
   message: ChatMessage;
   language: AppLanguage;
 };
@@ -1941,7 +1930,6 @@ type AssistantProgressProps = {
 const AssistantProgressText = memo(function AssistantProgressText({
   executions,
   isActive,
-  frozenProcess,
   message,
   language,
 }: AssistantProgressProps) {
@@ -1963,11 +1951,6 @@ const AssistantProgressText = memo(function AssistantProgressText({
 
   const liveElapsedMs = startedAt == null ? null : Math.max(0, (completedAt ?? Date.now()) - startedAt);
   const elapsedMs = isActive ? liveElapsedMs : assistantTurnElapsedMs(message, executions);
-  if (frozenProcess) {
-    const duration = formatCompactDuration(elapsedMs);
-    const t = uiText(language);
-    return duration ? t('messageBubble.progressSnapshotDuration', { duration }) : t('messageBubble.progressSnapshot');
-  }
   return assistantProgressLabel(elapsedMs, isActive, language, activity);
 });
 
@@ -1985,14 +1968,12 @@ function AssistantCompletedDisclosure({
   executions,
   language,
   active = false,
-  frozenProcess = false,
   children,
 }: {
   message: ChatMessage;
   executions: ChatToolExecution[];
   language: AppLanguage;
   active?: boolean;
-  frozenProcess?: boolean;
   children: ReactNode;
 }) {
   const disclosureId = assistantMessageDisclosureId(message);
@@ -2047,7 +2028,7 @@ function AssistantCompletedDisclosure({
         aria-controls={contentId}
         onClick={toggleExpanded}
       >
-        <span><AssistantProgressText message={message} executions={executions} isActive={active} language={language} frozenProcess={frozenProcess} /></span>
+        <span><AssistantProgressText message={message} executions={executions} isActive={active} language={language} /></span>
         <i className="assistant-run-divider" />
         <ChevronDown size={16} className={expanded ? 'expanded' : ''} />
       </button>
@@ -2060,7 +2041,7 @@ function AssistantCompletedDisclosure({
               aria-expanded={true} aria-controls={contentId}
               aria-label={uiText(language)('messageBubble.collapseProcess')}>
               <ChevronUp size={12} aria-hidden="true" />
-              {uiText(language)('shadowTemporaryChat.collapse')}
+              {uiText(language)('common.collapse')}
             </button>
             <i className="assistant-run-divider" aria-hidden="true" />
           </div>
@@ -2952,7 +2933,6 @@ function sameMessageBubbleProps(
     previous.keepActionsVisible !== next.keepActionsVisible ||
     previous.selectedModel !== next.selectedModel ||
     previous.readOnlyActions !== next.readOnlyActions ||
-    previous.frozenProcess !== next.frozenProcess ||
     previous.guidanceAvailable !== next.guidanceAvailable ||
     previous.canRevertWorkspace !== next.canRevertWorkspace ||
     previous.onRegenerate !== next.onRegenerate ||

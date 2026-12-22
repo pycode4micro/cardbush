@@ -7,9 +7,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run(`
     window.inspectorActions = [];
     window.startProps = {
-      language: 'zh', filesAvailable: true, shadowUnavailableReason: '',
+      language: 'zh', filesAvailable: true,
       onOpenFiles: () => inspectorActions.push('files'),
-      onOpenShadow: () => inspectorActions.push('shadow'),
       onOpenBookmark: () => inspectorActions.push('bookmark'),
     };
     window.showInspectorStart = (width = 620) => renderView(h('aside', {
@@ -19,9 +18,9 @@ module.exports = async ({ run, until, pause, window, root }) => {
         h(views.InspectorActions, startProps))));
     showInspectorStart();
   `);
-  await until("document.querySelectorAll('[data-inspector-action]').length === 2", 'new-tab tools');
+  await until("document.querySelectorAll('[data-inspector-action]').length === 1", 'new-tab tools');
   await run("startProps.onOpenReview = () => inspectorActions.push('review'); showInspectorStart()");
-  await until("document.querySelectorAll('[data-inspector-action]').length === 3", 'project review remains reachable without file changes');
+  await until("document.querySelectorAll('[data-inspector-action]').length === 2", 'project review remains reachable without file changes');
   for (const theme of ['theme-dark', 'theme-bright']) {
     for (const width of [620, 320]) {
       await run(`window.viewTheme = ${JSON.stringify(theme)}; showInspectorStart(${width})`);
@@ -40,17 +39,17 @@ module.exports = async ({ run, until, pause, window, root }) => {
       assert.deepEqual(layout, { topAligned: true, columns: width > 500 ? 2 : 1, contained: true }, `${theme} ${width}px layout`);
     }
   }
-  for (const id of ['review', 'files', 'shadow']) {
+  for (const id of ['review', 'files']) {
     await run(`document.querySelector('[data-inspector-action=${id}]').click()`);
   }
-  assert.deepEqual(await run('inspectorActions'), ['review', 'files', 'shadow']);
-  await run(`Object.assign(startProps, { filesAvailable: false, shadowUnavailableReason: 'Shadow is unavailable in this runtime' }); showInspectorStart()`);
-  await until("document.querySelector('[data-inspector-action=shadow]').disabled", 'unavailable actions');
-  await run("document.querySelector('[data-inspector-action=files]').click(); document.querySelector('[data-inspector-action=shadow]').click()");
-  assert.deepEqual(await run('inspectorActions'), ['review', 'files', 'shadow'], 'unavailable actions do not dispatch');
-  assert.equal(await run("document.querySelector('[data-inspector-action=shadow]').title"), 'Shadow is unavailable in this runtime');
+  assert.deepEqual(await run('inspectorActions'), ['review', 'files']);
+  await run(`Object.assign(startProps, { filesAvailable: false }); showInspectorStart()`);
+  await until("document.querySelector('[data-inspector-action=files]').disabled", 'unavailable actions');
+  await run("document.querySelector('[data-inspector-action=files]').click()");
+  assert.deepEqual(await run('inspectorActions'), ['review', 'files'], 'unavailable actions do not dispatch');
+  assert.ok(await run("document.querySelector('[data-inspector-action=files]').title"));
   assert.equal(await run("document.querySelector('.inspector-bookmark-entry').disabled"), false);
-  await run(`window.viewTheme = 'theme-dark'; Object.assign(startProps, { filesAvailable: true, shadowUnavailableReason: '' }); showInspectorStart()`);
+  await run(`window.viewTheme = 'theme-dark'; Object.assign(startProps, { filesAvailable: true }); showInspectorStart()`);
   await pause();
   fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
   fs.writeFileSync(path.join(root, 'tmp', 'inspector-start.png'), (await window.webContents.capturePage({ x: 0, y: 0, width: 620, height: 700 })).toPNG());

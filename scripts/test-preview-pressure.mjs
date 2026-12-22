@@ -14,7 +14,7 @@ test('preview pressure relief is app-wide, throttled, and never selects shared c
     getType() { return this.type; }
     forcefullyCrashRenderer() { this.crashes++; }
   }
-  const firstOwner = new Contents(1, 'file:///app.html', 'window'), secondOwner = new Contents(2, 'file:///shadow.html', 'window');
+  const firstOwner = new Contents(1, 'file:///app.html', 'window'), secondOwner = new Contents(2, 'file:///other.html', 'window');
   const first = new Contents(10, 'file:///report.html'), second = new Contents(11, 'cardbush-file://office-preview/?path=report.xlsx');
   let contents = [firstOwner, secondOwner, first, second];
   let measures = [{ pid: 1, memory: { privateBytes: 1000 * 1024 } }, { pid: 10, memory: { privateBytes: 300 * 1024 } }, { pid: 11, memory: { privateBytes: 200 * 1024 } }];
@@ -29,7 +29,7 @@ test('preview pressure relief is app-wide, throttled, and never selects shared c
   });
   exports.installPreviewResourceProtection(firstOwner); exports.installPreviewResourceProtection(secondOwner);
   firstOwner.emit('did-attach-webview', {}, first); secondOwner.emit('did-attach-webview', {}, second);
-  assert.equal(schedules, 1, 'one monitor across main and Shadow');
+  assert.equal(schedules, 1, 'one monitor across two owners');
   assert.equal(exports.applicationMemoryBytes(), 1500 * 1024 ** 2);
   exports.applicationMemoryBytes(); assert.equal(reads, 1, 'metrics are cached between startup requests');
   assert.equal(exports.relievePreviewForMemoryPressure(), true); assert.equal(first.crashes, 1);
@@ -41,6 +41,6 @@ test('preview pressure relief is app-wide, throttled, and never selects shared c
   contents = contents.filter(item => !item.url.startsWith('https:'));
   timer(); assert.equal(second.crashes, 1, 'an oversized isolated preview is relieved even without system pressure');
   assert.equal(firstOwner.crashes, 0); assert.equal(secondOwner.crashes, 0);
-  firstOwner.emit('destroyed'); assert.equal(clears, 0, 'closing main does not stop Shadow monitoring');
+  firstOwner.emit('destroyed'); assert.equal(clears, 0, 'closing main does not stop monitoring the other owner');
   secondOwner.emit('destroyed'); assert.equal(clears, 1);
 });

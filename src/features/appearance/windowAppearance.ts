@@ -24,7 +24,6 @@ export function applyDocumentBackdrop(theme: ThemeMode, material: WindowAppearan
   delete html.dataset.startCustomBackground;
   html.style.removeProperty('--cardbush-custom-background-image');
   localStorage.removeItem('cardbush_background_image_path');
-  localStorage.removeItem('cardbush_shadow_accent_color');
 }
 
 export function useWindowAppearance(

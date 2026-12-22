@@ -9,7 +9,7 @@ import { ComposerPortalContext } from '../composer/ComposerPortalContext';
 import type { BrowserPromptReference } from '../../shared/promptReferences';
 import { conversationRuntime } from '../../backend/conversationRuntime';
 import { useCardbushChat } from '../../hooks/useCardbushChat';
-import type { AppLanguage, ChatMessage, ConversationSummary, ManagedModelConfig, ReasoningLevel, ThemeMode } from '../../types';
+import type { AppLanguage, ChatMessage, ConversationSummary, ManagedModelConfig } from '../../types';
 import { ChatPanel } from '../chat/ChatPanel';
 import { quickInputState, type QuickInputState } from '../composer/quickInputState';
 import { ConversationHostContext, ConversationMessageTargetContext } from '../conversationHost';
@@ -22,18 +22,18 @@ import '../inspector/inspectorWorkspace.css';
 
 export type CreationInspectorContext = {
   sessionId: string; root: string; conversation: ConversationSummary; messages: ChatMessage[]; reports: ConversationChangeReport[];
-  busy: boolean; error?: string | null; selectedModel: string; activeTurnId: string; reasoningLevel: ReasoningLevel;
+  busy: boolean; error?: string | null;
   refresh: () => Promise<void>; revert: (report: ConversationChangeReport) => Promise<void>; appendDraft: (text: string) => void;
   send: (text: UserPromptInput) => Promise<boolean>;
   inputStatus?: QuickInputState;
 };
-export type CreationChatOptions = { theme?: ThemeMode; disabledSkillNames?: Set<string>; onToggleSkill?: (name: string, enabled: boolean) => void; onConfigureModels?: () => void; composerPortalTarget?: HTMLElement | null; externalComposerControls?: boolean; onOpenComposer?: () => void; browserTabs?: BrowserPromptReference[]; onOpenChangeReview?: (sessionId: string, path?: string, turnId?: string) => void; onInspectorContext?: (context: CreationInspectorContext | null) => void; onConversationChanged?: () => void };
+export type CreationChatOptions = { disabledSkillNames?: Set<string>; onToggleSkill?: (name: string, enabled: boolean) => void; onConfigureModels?: () => void; composerPortalTarget?: HTMLElement | null; externalComposerControls?: boolean; onOpenComposer?: () => void; browserTabs?: BrowserPromptReference[]; onOpenChangeReview?: (sessionId: string, path?: string, turnId?: string) => void; onInspectorContext?: (context: CreationInspectorContext | null) => void; onConversationChanged?: () => void };
 const none = () => {}, empty = new Set<string>(), emptyStates = new Map<string, boolean>();
 const emptyMessages: ChatMessage[] = [];
 
 /** The normal conversation stack owns models, permissions, tools, recovery and history. */
 export function CreationConversation({ sessionId, root, language, visible, beforeSend, contextLabel, preparation, scope = 'creation',
-  theme = 'dark', disabledSkillNames = empty, onToggleSkill = none, onConfigureModels = none, composerPortalTarget, browserTabs, onOpenChangeReview, onInspectorContext, onConversationChanged, onOpen }: CreationChatOptions & {
+  disabledSkillNames = empty, onToggleSkill = none, onConfigureModels = none, composerPortalTarget, browserTabs, onOpenChangeReview, onInspectorContext, onConversationChanged, onOpen }: CreationChatOptions & {
   sessionId: string; root: string; language: AppLanguage; visible: boolean;
   scope?: 'creation' | 'team';
   preparation?: CreationConversationPreparation;
@@ -103,21 +103,20 @@ export function CreationConversation({ sessionId, root, language, visible, befor
     onInspectorContext?.({ sessionId, root: workspaceRoot, conversation: chat.activeConversation, messages, reports,
       inputStatus: quickInputState({ language, messages, sending: chat.sending, stopping: chat.stopping, submitting: pending,
         waiting: chat.pendingInteraction?.sessionId === sessionId, error: error || chat.error, recovery: chat.activeConnectionRecovery, queued: chat.queuedMessageCount }),
-      busy: busy || !!reverting, error: error || chat.error, selectedModel: chat.selectedModel, activeTurnId: chat.activeTurnId, reasoningLevel: chat.reasoningLevel,
+      busy: busy || !!reverting, error: error || chat.error,
       refresh, revert, appendDraft, send: sendFromInspector });
-  }, [onInspectorContext, sessionId, workspaceRoot, chat.activeConversation, messages, reports, busy, error, chat.error, reverting, chat.selectedModel, chat.activeTurnId, chat.reasoningLevel, refresh, revert, appendDraft, sendFromInspector, language, chat.sending, chat.stopping, pending, chat.pendingInteraction, chat.activeConnectionRecovery, chat.queuedMessageCount]);
+  }, [onInspectorContext, sessionId, workspaceRoot, chat.activeConversation, messages, reports, busy, error, chat.error, reverting, refresh, revert, appendDraft, sendFromInspector, language, chat.sending, chat.stopping, pending, chat.pendingInteraction, chat.activeConnectionRecovery, chat.queuedMessageCount]);
   useEffect(() => () => onInspectorContext?.(null), [onInspectorContext]);
   const model = models.find(item => item.id === chat.selectedModel);
   return <ConversationHostContext.Provider value={undefined}><ConversationMessageTargetContext.Provider value={`${scope}:${sessionId}`}>
     <WorkspaceChangeStateContext.Provider value={{ states: emptyStates, busy: busy || !!reverting }}>
     <section className="creation-conversation" hidden aria-label={contextLabel || (uiText(language)('creationConversation.writingConversation'))}>
       <ComposerPortalContext.Provider value={composerPortalTarget ?? null}>
-      <ChatPanel embedded progressive browserTabs={browserTabs} welcomeEnabled={false} workSummaryAvailable={false} language={language} theme={theme} title={scope === 'team' ? (uiText(language)('appCenterModel.workflows')) : (uiText(language)('appCenterModel.create'))}
+      <ChatPanel embedded progressive browserTabs={browserTabs} welcomeEnabled={false} workSummaryAvailable={false} language={language} title={scope === 'team' ? (uiText(language)('appCenterModel.workflows')) : (uiText(language)('appCenterModel.create'))}
         sidebarCollapsed windowMaximized={false} inspectorOpen={false} onToggleInspector={() => setReview({ path: '' })}
         activeConversationId={sessionId} activeProjectDir={workspaceRoot || undefined} projectPathAliases={[]} selectedProjectDir={conversationProjectDir(chat.activeConversation)} availableProjects={[]} onWelcomeProjectChange={async () => {}}
         messages={chat.activeMessages} changeReports={reports} activeTurnId={chat.activeTurnId} loading={chat.loading || chat.messagesLoading} historyLoading={chat.messagesLoading} historyPages={chat.historyPages} sending={chat.sending} stopping={chat.stopping}
         subagentObservabilityAvailable={false} thinkingVisible guidanceDeliveryMode="queue"
-        shadowAvailable={false} shadowAccentColor="" shadowThemeVariables={{}}
         queueLocked={chat.queueLocked} queueLockPending={chat.queueLockPending} onToggleQueueLock={chat.toggleQueueLock}
         queuedMessageCount={chat.queuedMessageCount} queuedMessagePreview={chat.queuedMessagePreview} queuedMessages={chat.queuedMessages}
         pendingInteraction={chat.pendingInteraction} connectionRecovery={chat.activeConnectionRecovery} error={error || chat.error} notice={chat.notice}

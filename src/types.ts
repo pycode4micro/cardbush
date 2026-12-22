@@ -122,7 +122,6 @@ export interface BackendCapabilities {
   teamFlowEvents: boolean;
   teamWorkflows: boolean;
   workflowRuntime: boolean;
-  shadowConversationActivation: boolean;
   contextWindowUsage: boolean;
   capabilityDiscovery: boolean;
   workspaceChanges: boolean;

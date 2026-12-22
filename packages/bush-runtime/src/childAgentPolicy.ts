@@ -15,7 +15,6 @@ export function nestedDelegationRestriction(metadata: ModelRequest['metadata']) 
   if (typeof metadata.subagentDepth === 'number' && metadata.subagentDepth >= 2) return 'This assignment has reached the maximum delegation depth.';
   if (metadata.subagentDepth !== 1) return 'Only a first-level child assignment can request nested delegation.';
   if (metadata.remoteDelegation) return 'Remote assignments cannot request nested delegation.';
-  if (metadata.shadowMode) return 'Shadow sessions cannot request nested delegation.';
   if (metadata.pluginHookEvaluation) return 'Plugin hook evaluations cannot request nested delegation.';
   if (metadata.registeredAgentReadOnly) return 'Read-only Agents cannot request nested delegation.';
   if (['none', 'web_restricted'].includes(String(metadata.toolExecutionPolicy))) return 'This service policy prevents nested delegation.';
@@ -62,25 +61,6 @@ export function childAgentToolDenial(request: ModelRequest | undefined, registra
       code: 'child_agent_tool_unavailable',
       message: `You are currently a child Agent. Tool ${name} is unavailable under this child task's policy. Continue with the permitted tools and report any remaining dependency to the parent Agent.`,
     };
-  }
-  // Shadow keeps the same declarations in both modes. Enforce its former
-  // catalog restrictions here, before hooks, authorization or tool side effects.
-  if (name !== 'checkpoint_context') {
-    if ((request.metadata.shadowReadOnly === true || request.metadata.shadowMode === 'readonly') &&
-      registration.manifest.mutating !== false) {
-      return {
-        code: 'shadow_read_only',
-        message: `You are currently a child Agent in read-only Shadow mode. Tool ${name} can modify resources and cannot execute in this mode. Analyze with read-only tools; the user can switch this Shadow to Fork to make changes.`,
-      };
-    }
-    const workspace = request.metadata.shadowWorkspaceDir ?? request.metadata.projectDir;
-    if (request.metadata.shadowMode === 'fork' && registration.manifest.dispatch_scope === 'resource' &&
-      !(typeof workspace === 'string' && workspace.trim())) {
-      return {
-        code: 'shadow_workspace_required',
-        message: `You are currently a child Agent in Shadow Fork mode without an attached workspace. Tool ${name} requires a workspace and cannot execute here. Explain the missing workspace to the user.`,
-      };
-    }
   }
   return undefined;
 }

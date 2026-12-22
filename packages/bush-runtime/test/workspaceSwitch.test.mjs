@@ -10,7 +10,15 @@ import { InMemoryRuntimeHost, TaskWorkspaceManager, SessionStore, FileSessionEve
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'cardbush-switch-')));
+  const storage = join(root, 'runtime'), hosts = [];
+  const createHost = options => {
+    const host = new InMemoryRuntimeHost({ dataRoot: storage, ...options });
+    hosts.push(host);
+    return host;
+  };
   t.after(async () => {
+    // Stop deferred cache collection before removing the fixture's session directory.
+    for (const host of hosts) await command(host, 'shutdown', {});
     const delta = relative(await realpath(tmpdir()), root);
     assert.ok(delta && !delta.startsWith('..') && !isAbsolute(delta));
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -23,7 +31,7 @@ async function fixture(t) {
     await writeFile(join(path, 'file.txt'), path === a ? 'original a' : 'original b');
     git('add', '.'); git('commit', '-qm', 'fixture');
   }
-  return { root, a, b, task, storage: join(root, 'runtime') };
+  return { root, a, b, task, storage, createHost };
 }
 const command = (host, kind, payload) => host.sendCommand({ kind: `runtime.${kind}`, payload });
 const snapshot = host => command(host, 'get_session', { sessionId: 'task' });
@@ -44,10 +52,10 @@ function provider(gate) {
 }
 
 test('switch changes real tool cwd, preserves history/files, detaches cleanly, and survives reopening', async t => {
-  const { a, b, task, storage } = await fixture(t);
+  const { a, b, task, storage, createHost } = await fixture(t);
   const requests = [], called = new Map();
   const sessionStore = () => new SessionStore({ persistence: new FileSessionEventPersistence({ root: join(storage, 'sessions') }) });
-  const host = new InMemoryRuntimeHost({ dataRoot: storage, sessionStore: sessionStore(), provider: { async *stream(request) {
+  const host = createHost({ sessionStore: sessionStore(), provider: { async *stream(request) {
     requests.push(request);
     const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
     const step = called.get(request.turnId) ?? 0;
@@ -84,15 +92,15 @@ test('switch changes real tool cwd, preserves history/files, detaches cleanly, a
   assert.equal(await readFile(join(task, 'file.txt'), 'utf8'), 'independent');
   assert.equal(await readFile(join(b, 'file.txt'), 'utf8'), 'after');
   await switchTo(host, a);
-  const reopened = new InMemoryRuntimeHost({ dataRoot: storage, sessionStore: sessionStore(), provider: provider() });
+  const reopened = createHost({ sessionStore: sessionStore(), provider: provider() });
   assert.equal((await command(reopened, 'get_workspace', { sessionId: 'task' })).workspace.workspaceDir, a);
   assert.equal((await snapshot(reopened)).metadata.projectDir, a);
   assert.equal((await snapshot(reopened)).turns.length, 3);
 });
 
 test('invalid destinations and stale revisions leave the committed binding unchanged', async t => {
-  const { a, b, storage } = await fixture(t);
-  const host = new InMemoryRuntimeHost({ dataRoot: storage, provider: provider() });
+  const { a, b, createHost } = await fixture(t);
+  const host = createHost({ provider: provider() });
   await command(host, 'create_session', { sessionId: 'task', workspace: { sourceDir: a, mode: 'direct' }, metadata: {} });
   const before = await snapshot(host);
   await assert.rejects(switchTo(host, join(b, 'missing')));
@@ -103,11 +111,11 @@ test('invalid destinations and stale revisions leave the committed binding uncha
 });
 
 test('running turns and asynchronous admissions block their workspace switch; unrelated sessions can move', async t => {
-  const { a, b, storage } = await fixture(t);
+  const { a, b, createHost } = await fixture(t);
   let release, entered;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
-  const host = new InMemoryRuntimeHost({ dataRoot: storage, provider: { async *stream(request) { entered(); yield* provider(gate).stream(request); } } });
+  const host = createHost({ provider: { async *stream(request) { entered(); yield* provider(gate).stream(request); } } });
   for (const sessionId of ['task', 'other']) await command(host, 'create_session', { sessionId, metadata: {}, workspace: { sourceDir: a, mode: 'direct' } });
   const before = await snapshot(host);
   const running = host.runSessionTurn(turn('busy'));
@@ -135,10 +143,10 @@ test('worktree copies and incomplete checkpoints cannot be silently abandoned', 
 });
 
 test('a local admission protects the workspace even when the metadata scan has no child yet', async t => {
-  const { a, b, storage } = await fixture(t);
+  const { a, b, createHost } = await fixture(t);
   const tasks = new SubagentTaskStore();
   const gate = Promise.withResolvers(), started = Promise.withResolvers(), sessions = new SessionStore();
-  const host = new InMemoryRuntimeHost({ dataRoot: storage, subagentTaskStore: tasks, sessionStore: sessions,
+  const host = createHost({ subagentTaskStore: tasks, sessionStore: sessions,
     provider: { async *stream(request) { started.resolve(); yield* provider(gate.promise).stream(request); } } });
   await command(host, 'create_session', { sessionId: 'task', workspace: { sourceDir: a, mode: 'direct' }, metadata: {} });
   const before = await snapshot(host);
@@ -158,9 +166,9 @@ test('a local admission protects the workspace even when the metadata scan has n
 });
 
 for (const mode of ['abort', 'shutdown']) test(mode + ' during a delayed metadata scan never rebinds a workspace', async t => {
-  const { a, b, storage } = await fixture(t);
+  const { a, b, createHost } = await fixture(t);
   const sessions = new SessionStore(), controller = new AbortController();
-  const host = new InMemoryRuntimeHost({ dataRoot: storage, sessionStore: sessions });
+  const host = createHost({ sessionStore: sessions });
   await command(host, 'create_session', { sessionId: 'task', workspace: { sourceDir: a, mode: 'direct' }, metadata: {} });
   const before = await snapshot(host);
   const scan = sessions.listMetadata.bind(sessions);
@@ -186,17 +194,17 @@ for (const mode of ['abort', 'shutdown']) test(mode + ' during a delayed metadat
   if (mode === 'abort') assert.equal((await switchTo(host, b)).metadata.projectDir, b);
 });
 
-test('deep workspace relationships, cycles, and temporary shadows have bounded, distinct scopes', () => {
+test('deep workspace relationships, cycles, and nested children have bounded, distinct scopes', () => {
   const tasks = new SubagentTaskStore();
   const chain = Array.from({ length: 5000 }, (_, i) => ({
     sessionId: String(i), metadata: { parentSessionId: String((i + 4999) % 5000) },
   })).reverse();
   const rows = [...chain, { sessionId: 'sibling', metadata: { parentSessionId: '0' } },
-    { sessionId: 'shadow', metadata: { parentSessionId: '0', temporary: true, shadowConversationId: 'copy', shadowOfSessionId: '0', shadowMode: 'readonly' } },
-    { sessionId: 'descendant', metadata: { parentSessionId: 'shadow' } }];
+    { sessionId: 'child', metadata: { parentSessionId: '0' } },
+    { sessionId: 'descendant', metadata: { parentSessionId: 'child' } }];
   assert.equal(workspaceSessionScope('switch', '0', rows, tasks).size, rows.length);
   assert.equal(workspaceSessionScope('delete', 'sibling', rows, tasks).size, rows.length);
-  assert.deepEqual([...workspaceSessionScope('delete', 'shadow', rows, tasks)], ['shadow', 'descendant']);
+  assert.deepEqual([...workspaceSessionScope('switch', 'child', rows, tasks)], ['child', 'descendant']);
   assert.deepEqual([...workspaceSessionScope('switch', 'sibling', rows, tasks)], ['sibling']);
 });
 

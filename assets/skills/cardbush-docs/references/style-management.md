@@ -1,6 +1,6 @@
 # CardBush Style Management
 
-Use this skill to keep visual changes coherent across the main app, settings, inspector tabs, Shadow and Assistant windows, and native Electron surfaces.
+Use this skill to keep visual changes coherent across the main app, settings, inspector tabs, the Assistant window, and native Electron surfaces.
 
 ## Desktop preferences
 
@@ -30,7 +30,7 @@ Read [theme-contract.md](theme-contract.md) before adding a theme or changing gl
 4. For a new theme, register every extension point listed in the theme contract. A CSS-only change is incomplete because startup and secondary windows can otherwise flash or fall back.
 5. Preserve interaction geometry, focus states, text contrast, imported palette overrides, reduced-motion behavior, and existing responsive layouts.
 6. Favor static gradients, borders, masks, and short state transitions. Do not add continuous decorative animations, large-area live blur, remote assets, or layout-triggering effects without measured evidence.
-7. For a component change, verify the affected component and its shared states in the relevant themes. For a new theme or global token/runtime change, also verify the main chat, settings, composer, menus, right inspector, review view, Shadow, Assistant, startup splash, and imported-palette mode.
+7. For a component change, verify the affected component and its shared states in the relevant themes. For a new theme or global token/runtime change, also verify the main chat, settings, composer, menus, right inspector, review view, Assistant, startup splash, and imported-palette mode.
 8. Run checks appropriate to the changed surface. Use the full verification below for a new theme or global behavior change; a local style edit needs the affected visual/interaction checks, without unrelated theme setup work.
 
 ## Quality Bar

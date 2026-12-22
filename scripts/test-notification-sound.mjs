@@ -12,6 +12,7 @@ import { uiText } from '@cardbush/platform/i18n';
 const attentionStorage = new Map();
 const attentionApi = await loadChatTranscript({ source: [
   `export * from ${JSON.stringify(path.resolve('src/features/sessionAttention.ts'))};`,
+  `export { unexpectedTurnStop } from ${JSON.stringify(path.resolve('src/shared/turnStop.ts'))};`,
 ].join('\n'), globals: { window: { localStorage: {
   getItem: key => attentionStorage.get(key) ?? null,
   setItem: (key, value) => attentionStorage.set(key, value),
@@ -316,6 +317,14 @@ function turnFixture({ status, transport, latestTurn, afterTerminal, finalText, 
 test('a scheduled execution with source delivery does not notify again under its hidden session', async () => {
   const f = turnFixture({ status: 'completed', finalText: 'Reminder' });
   assert.deepEqual(await f.run('isolated-event'), []);
+});
+
+test('ordinary turns keep unexpected interruption notices while an explicit stop stays quiet', async () => {
+  const f = turnFixture();
+  for (const stopReason of ['user_stop', 'runtime_restart_interrupted']) {
+    await f.context.markTurnAttention('chat', { ...terminalFact('stopped'), stopReason }, '');
+  }
+  assert.deepEqual(f.attention, [['chat', 'error', uiText('zh')('turnStop.restart'), 'turn']]);
 });
 
 for (const route of ['send', 'edit']) {

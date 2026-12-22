@@ -8,7 +8,6 @@ import ts from 'typescript';
 
 const read = (...parts) => readSourceFile(path.join(process.cwd(), ...parts), 'utf8');
 const app = readAppViewSources();
-const shadowWindow = read('src', 'ShadowWindow.tsx');
 const css = read('src', 'styles', 'app.css');
 const presence = read('src', 'hooks', 'useSoftPanelPresence.ts');
 const sidebar = read('src', 'features', 'sidebar', 'ChatSidebar.tsx');
@@ -128,7 +127,7 @@ assert.match(
   /<header className=\{`right-inspector-toolbar[\s\S]*?<InspectorTabStrip[\s\S]*?<\/header>/,
   'Browser and file tabs must live in the inspector title bar',
 );
-assert.match(read('src', 'features', 'inspector', 'inspectorTabs.ts'), /type InspectorTab = InspectorResourceTab \| InspectorReviewTab \| InspectorShadowTab/);
+assert.match(read('src', 'features', 'inspector', 'inspectorTabs.ts'), /type InspectorTab = InspectorResourceTab \| InspectorReviewTab/);
 assert.match(app, /className="right-inspector-new-tab"/);
 assert.match(app, /startPage=\{<InspectorActions \{\.\.\.inspectorActionProps\}/);
 assert.match(app, /className="right-inspector-tab-strip"/);
@@ -143,11 +142,10 @@ assertUiMessage(app, 'app.closeTabsToTheRight', { zh: '关闭右侧标签页', e
 assertUiMessage(app, 'app.closeAllTabs', { zh: '关闭全部标签页', en: 'Close all tabs' });
 assert.match(
   app,
-  /const inspectorActionProps = \{[\s\S]*?pickAttachments[\s\S]*?openShadowInspectorTab/,
-  'The inspector start page must offer file and Shadow actions',
+  /const inspectorActionProps = \{[\s\S]*?pickAttachments[\s\S]*?onOpenFiles: openInspectorFiles/,
+  'The inspector start page must offer file selection',
 );
 assert.match(app, /tab\.kind === 'review'[\s\S]*?<Clipboard/);
-assert.match(app, /tab\.kind === 'shadow'[\s\S]*?<ShadowWindow embedded context=\{tab\.context\}/);
 assert.match(app, /openInspectorTarget\(newBrowserTab\(language\)\)/);
 assert.match(app, /className="right-inspector-address editable"[\s\S]*?\.navigate\(inspectorAddressDraft\)/);
 assert.match(app, /const webviewDomReadyRef = useRef\(false\)/);
@@ -164,16 +162,13 @@ assert.match(
 );
 // Normal-scale wide pages and resizing are verified in real Electron by
 // test-inspector-browser-navigation.cjs; fitting content into the panel is disabled.
-for (const shortcut of ['openBrowser', 'openFiles', 'openShadow']) {
+for (const shortcut of ['openBrowser', 'openFiles']) {
   assert.match(app, new RegExp(`item\\('${shortcut}'[^\\n]*actions\\.${shortcut}, '${shortcut}'`),
     'Inspector shortcuts and menu clicks must share the same application action');
 }
-assert.match(shadowWindow, /export const ShadowWindow = memo\(function ShadowWindow\(\{/, 'retained Shadow tabs skip unrelated parent renders');
-assert.match(shadowWindow, /shadow-inspector-shell/);
 assert.doesNotMatch(css, /\.right-inspector-add-menu\s*\{/);
 assert.doesNotMatch(css, /\.right-inspector-tab-menu\s*\{/);
 assert.match(css, /\.right-inspector-tab-context-menu\s*\{/);
-assert.match(css, /\.shadow-window-shell\.shadow-inspector-shell\s*\{/);
 assert.match(css, /\.right-inspector-toolbar\.with-tabs\s*\{/);
 assert.match(css, /\.right-inspector-toolbar\s*>\s*button\s*\{/);
 assert.match(
@@ -247,12 +242,7 @@ assert.match(
 );
 assert.doesNotMatch(summary, /work-summary-tool-list|Tool activity|executions\.length/,
   'The redundant tool list and count are removed only from the summary');
-assert.doesNotMatch(summary, /ShadowCloneIcon|ShadowTemporaryChat|work-summary-modes/);
-assert.doesNotMatch(
-  css,
-  /work-summary-hidden\) \.composer-shadow-chat-host\s*\{\s*display:\s*none/,
-  'Removing Shadow from the summary must not hide the standalone composer Shadow chat',
-);
+assert.doesNotMatch(summary, /work-summary-modes/);
 assert.match(titleCss, /\.conversation-summary-popup\s*\{[^}]*?width: 388px;[^}]*?border-radius: 15px/);
 assert.match(sidebarResizer, /requestAnimationFrame/);
 assert.match(sidebarResizer, /writePreviewWidth\(latest\.scope, latest\.pendingWidth\)/);

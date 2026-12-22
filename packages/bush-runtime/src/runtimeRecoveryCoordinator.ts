@@ -10,7 +10,7 @@ import {
   type RuntimeSessionCommitCheckpoint,
   type SessionSnapshot,
 } from "@cardbush/bush-protocol";
-import { isRetiredContinuation } from './sessionModelPolicy.js';
+import { isRetiredContinuation, isRetiredSessionMode } from './sessionModelPolicy.js';
 import { assembleContext, projectActiveTurnContext } from './contextAssembler.js';
 
 import type { RuntimeCheckpointStore } from "./runtimeCheckpointStore.js";
@@ -174,6 +174,9 @@ export class RuntimeRecoveryCoordinator {
       return {
         inspection: inspection(sessionId, turnId, "none", "checkpoint_not_found"),
       };
+    }
+    if (isRetiredSessionMode(checkpoint.request)) {
+      return { inspection: inspection(sessionId, turnId, "blocked", "unsupported_session_mode", checkpoint), checkpoint };
     }
     if (checkpoint.sessionCommit && isRetiredContinuation(checkpoint.sessionCommit.inputMessages)) {
       return { inspection: inspection(sessionId, turnId, "blocked", "goal_retired", checkpoint), checkpoint };

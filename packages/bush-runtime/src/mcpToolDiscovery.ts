@@ -22,7 +22,7 @@ export type PreparePluginSearch = (server?: string, signal?: AbortSignal) => Pro
 function canOpenPluginServer(request: ModelRequest) {
   return request.metadata.mcpCatalogUpdates === 'additions' && request.metadata.mcpPluginDiscovery !== false &&
     request.metadata.toolExecutionPolicy !== 'none' && !request.metadata.pluginAgentId && !request.metadata.automationRunId &&
-    !request.metadata.shadowMode && !request.metadata.registeredAgentReadOnly &&
+    !request.metadata.registeredAgentReadOnly &&
     (request.metadata.agentRole !== 'child' || request.metadata.inheritedPluginDiscovery === true);
 }
 export function mcpToolInvocation(request: ModelRequest, name = 'Use the exact name from matches.') {

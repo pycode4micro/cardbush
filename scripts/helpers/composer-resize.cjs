@@ -71,8 +71,6 @@ module.exports = async ({ run, until, pause, window, root }) => {
     // Opening an inspector narrows the composer without changing the viewport.
     // Check actual hit targets and SVG geometry, including the running states.
     await run(`
-      window.resizeSavedShadowOpener = window.cardbushDesktop.openShadowWindow;
-      window.cardbushDesktop.openShadowWindow = async () => {};
       window.toolbarGeometry = () => {
         const footer = document.querySelector('.composer-footer');
         const send = footer.querySelector('.send-button');
@@ -92,7 +90,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
           }).map(button => button.className),
         };
       };
-      updateChat({ shadowAvailable: true, queuedMessageCount: 3, permissionMode: 'all_free', selectedModel: 'long-model',
+      updateChat({ queuedMessageCount: 3, permissionMode: 'all_free', selectedModel: 'long-model',
         availableModels: [{id:'long-model',provider:'deepseek',modelName:'deepseek-v4-1-with-a-long-model-name',apiKey:'',baseUrl:''}] });
     `);
     for (const [theme, language] of [['theme-dark', 'zh'], ['theme-bright', 'en']]) {
@@ -127,7 +125,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     console.log('Composer resize passed: pane recovery, stable caret/draft, bounded long drafts, narrow send/stop/spinner hit targets, icon proportions, welcome/history, restored labels and themes.');
   } finally {
     window.setContentSize(...originalSize);
-    await run('window.viewTheme=resizeSavedTheme; window.cardbushDesktop.openShadowWindow=window.resizeSavedShadowOpener; updateChat(resizeSavedProps)');
+    await run('window.viewTheme=resizeSavedTheme; updateChat(resizeSavedProps)');
     await window.webContents.removeInsertedCSS(style);
   }
 };

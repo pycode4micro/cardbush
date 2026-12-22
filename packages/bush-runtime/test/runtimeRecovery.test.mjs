@@ -28,6 +28,27 @@ import {
   projectActiveTurnContext,
 } from "../dist/index.js";
 
+test("retired checkpoints are blocked before replay or a provider call and stay readable", async t => {
+  const eventLog = new InMemoryRuntimeEventLog(), checkpoints = new InMemoryRuntimeCheckpointStore();
+  const recovery = new RuntimeRecoveryCoordinator({ eventLog, checkpoints });
+  const input = { ...request(), metadata: { agentRole: 'child', shadowMode: 'readonly' } };
+  const { sessionId, turnId, requestId } = input;
+  eventLog.append({ sessionId, turnId, requestId }, { kind: 'turn_started', payload: { status: 'running' } });
+  recovery.save({ request: input, messages: input.messages, nextRound: 1, cacheChainState: new CacheChainTracker().snapshot() });
+  const before = checkpoints.load(sessionId, turnId);
+  const provider = providerWithRounds([answerRound('unexpected')]);
+  const runtime = host({ eventLog, checkpoints, provider, messagePrefix: 'blocked' });
+  t.after(() => runtime.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const inspection = await runtime.sendCommand({ kind: INSPECT_RUNTIME_RECOVERY_COMMAND, payload: { sessionId, turnId } });
+  assert.equal(inspection.status, 'blocked');
+  assert.equal(inspection.reason, 'unsupported_session_mode');
+  await assert.rejects(runtime.resumeModelTurn(sessionId, turnId), /unsupported_session_mode/);
+  assert.equal(runtime.hasActiveSession(sessionId), false);
+  assert.equal(provider.requests.length, 0);
+  assert.deepEqual(eventLog.replay(sessionId, turnId).map(event => event.kind), ['turn_started']);
+  assert.deepEqual(checkpoints.load(sessionId, turnId), before);
+});
+
 test("resumes from the last stable checkpoint and supersedes partial provider output", async (t) => {
   const roots = stateRoots(t);
   const firstPersistence = new FileRuntimeEventPersistence({ root: roots.events });

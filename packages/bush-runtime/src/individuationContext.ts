@@ -17,7 +17,7 @@ export function checkpointMemoryReferences(messages: ModelMessage[], retained: M
 export function turnMemoryUserInput(request: Pick<ModelRequest, 'metadata'>,
   facts: readonly { message: ModelMessage; metadata?: Record<string, unknown> }[]): string | undefined {
   const metadata = request.metadata;
-  if (metadata.agentRole === 'child' || metadata.automationRunId || metadata.shadowMode ||
+  if (metadata.agentRole === 'child' || metadata.automationRunId ||
       metadata.pluginHookEvaluation || metadata.pluginBackground) return;
   for (let index = facts.length - 1; index >= 0; index--) {
     const fact = facts[index]!;

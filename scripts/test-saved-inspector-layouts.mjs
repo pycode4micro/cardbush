@@ -37,7 +37,7 @@ test('saved multipage captures live URLs, original file paths and rearranged pro
   assert.equal(saved.pages[1].detail.title, 'Current page');
   assert.equal('newTab' in saved.pages[1].detail, false);
   assert.deepEqual(model.normalizeSavedInspectorLayouts(JSON.parse(JSON.stringify([saved]))), [saved]);
-  assert.equal(model.captureInspectorLayout(layout, [tabs[0], { id: 'b', kind: 'shadow', context: { secret: 'never serialize' } }], navigation), null);
+  assert.equal(model.captureInspectorLayout(layout, [tabs[0], { id: 'b', kind: 'conversation', title: 'never serialize' }], navigation), null);
 });
 
 test('restoring reuses live pages, keeps unrelated tabs and produces distinct panes even for repeated URLs', () => {

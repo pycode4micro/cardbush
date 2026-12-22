@@ -7509,7 +7509,7 @@ function create(api) {
 		}) ?? error;
 	}
 	function actor(context) {
-		if (context.turn?.request.metadata.shadowMode || context.turn?.request.metadata.automationRunId) fail("Shadow and automation turns must coordinate through their parent.");
+		if (context.turn?.request.metadata.automationRunId) fail("Automation turns must coordinate through their parent.");
 		const fact = api.conversations.list().find((fact) => fact.agentId === context.sessionId && fact.turnId === context.turnId && fact.status === "running") ?? fail("This tool requires an active conversation.");
 		if ((context.turn?.request.metadata.agentRole === "child" || context.turn?.request.metadata.parentSessionId) && !fact.delegated) fail("The host has not registered this child conversation.");
 		return fact;

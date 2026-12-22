@@ -39,9 +39,11 @@ async function verify() {
   app.setPath('appData', root); app.setPath('userData', profile); app.setAppPath(project);
   fs.writeFileSync(path.join(profile, 'assistant-resident.json'), JSON.stringify({enabled:true,language:'en'}));
   let trayMenu, append;
+  const channels = [];
   const originalMenu = Tray.prototype.setContextMenu, originalHandle = ipcMain.handle;
   Tray.prototype.setContextMenu = function(menu) { trayMenu = menu; return originalMenu.call(this, menu); };
   ipcMain.handle = function(channel, handler) {
+    channels.push(channel);
     if (channel === 'debug:append-log') append = handler;
     return originalHandle.call(this, channel, handler);
   };
@@ -70,14 +72,11 @@ async function verify() {
   assert.equal(await write(capsule, 'assistant-send', 'request-dispatched'), path.join(root, 'logs', 'assistant-send.log'));
   trayMenu.items[0].click();
   const main = await windowFor(null);
+  assert.deepEqual(channels.filter(name => name.startsWith('shadow:')), [], 'retired window IPC handlers are absent');
+  assert.equal(await main.webContents.executeJavaScript('Object.keys(window.cardbushDesktop).some(name=>/shadow/i.test(name))'), false);
   assert.equal(await write(main,'renderer-lifecycle','workspace'),path.join(root,'logs','renderer-lifecycle.log'));
   const scrollConfig = await main.webContents.executeJavaScript('window.cardbushDesktop.windowScrollDiagnosticConfig()');
   assert.equal(await write(main,'window-scroll','workspace'),scrollConfig.logPath);
-  await main.webContents.executeJavaScript("window.cardbushDesktop.openShadowWindow({sessionId:'diagnostics',modelConfig:{id:'fixture'}})");
-  const shadow = await windowFor('shadow');
-  assert.throws(() => append({sender:shadow.webContents, senderFrame:shadow.webContents.mainFrame}, 'assistant-send', {}), /invalid_renderer_log_scope/);
-  assert.equal(await write(shadow,'renderer-lifecycle','shadow'),path.join(root,'logs','renderer-lifecycle.log'));
-  assert.equal(await write(shadow,'window-scroll','isolated'),undefined);
   assert.equal(await capsule.webContents.executeJavaScript('window.cardbushDesktop.windowScrollDiagnosticConfig()'),undefined);
 
   const sender = capsule.webContents;
@@ -101,6 +100,6 @@ async function verify() {
   } finally { foreign.destroy(); }
   assert.ok(!fs.existsSync(path.join(root,'logs','unregistered-scope.log')));
   await wait(() => main.webContents.executeJavaScript("window.cardbushDesktop.runtimeStartupStatus().then(state=>state.phase==='ready')"));
-  console.log('Renderer diagnostics passed for workspace, standalone Assistant and Shadow, with subframe, unowned window and scope isolation.');
+  console.log('Renderer diagnostics passed for workspace and standalone Assistant, with subframe, unowned window and scope isolation.');
   trayMenu.items.at(-1).click();
 }

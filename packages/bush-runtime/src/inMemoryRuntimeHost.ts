@@ -22,7 +22,7 @@ import { EventCollector } from './eventCollector.js';
 import { FRIENDS_COMMAND, FRIENDS_SESSION, type FriendsSnapshot } from '@cardbush/bush-protocol';
 import { AssistantManagement } from './assistantManagement.js';
 import { ConversationJournal } from './conversationJournal.js';
-import { isRetiredContinuation, restoreSessionModelPolicy, systemPolicyIdentity } from './sessionModelPolicy.js';
+import { isRetiredContinuation, isRetiredSessionMode, restoreSessionModelPolicy, systemPolicyIdentity } from './sessionModelPolicy.js';
 import { hasReportDeliveryPolicy, isDeliveryGuidance, projectReportDeliveryPrefix, withoutReportDeliveryPolicy } from './deliveryGuidance.js';
 import { executionWorkspace, isSshExecution, sshExecutionTools, sshTerminalTools } from './workspaceExecutionMode.js';
 import { uiText } from '@cardbush/platform/i18n';
@@ -1267,7 +1267,6 @@ export class InMemoryRuntimeHost {
         "explicit_plan_facts",
         ...(options.durableCoordination ? ["durable_coordination"] : []),
         "subagent_context_fork",
-        "shadow_execution_policy",
         ...(options.durableSubagentTasks ? ["durable_subagent_tasks"] : []),
         ...(options.additionalFeatures ?? []),
       ],
@@ -2052,6 +2051,9 @@ export class InMemoryRuntimeHost {
 
   async #withAgentExecution(input: ModelRequest | RuntimeSessionTurnRequest, signal: AbortSignal | undefined, run: () => Promise<RuntimeEvent>) {
     if (this.#shuttingDown) throw new Error("Runtime is shutting down.");
+    if (isRetiredSessionMode(input)) {
+      throw Object.assign(new Error('This temporary conversation mode is no longer supported.'), { code: 'unsupported_session_mode' });
+    }
     const previous = this.#agentExecutions.get(input.sessionId, input.turnId);
     if (previous && ['queued', 'running', 'waiting'].includes(previous.status)) throw new Error('Agent execution is already active.');
     if (previous && this.#eventLog.isTerminal(input.sessionId, input.turnId)) throw new Error(`Turn ${input.turnId} is already terminal.`);
@@ -2117,7 +2119,7 @@ export class InMemoryRuntimeHost {
           request.metadata.subagentTaskId = followup.taskId;
         }
       }
-      if (request.metadata?.agentRole === 'child' && !request.metadata.shadowMode && !await this.#subagentResume.load(input.sessionId)) await this.#subagentResume.save(request);
+      if (request.metadata?.agentRole === 'child' && !await this.#subagentResume.load(input.sessionId)) await this.#subagentResume.save(request);
       try {
         const terminal = (request.metadata?.pluginAgentId || request.metadata?.registeredAgentId) && input.metadata?.agentRole !== 'child'
           ? await this.#withPluginChildEnvironment(request, options.signal, () => this.#runSessionTurn(request, options))
@@ -2318,7 +2320,7 @@ export class InMemoryRuntimeHost {
     let conversationStopped = true;
     try {
       if (conversation) await this.#extensions.beginConversation(conversation);
-      if (authoredInput && candidate.metadata.agentRole !== 'child' && !candidate.metadata.pluginHookEvaluation && !candidate.metadata.shadowMode) {
+      if (authoredInput && candidate.metadata.agentRole !== 'child' && !candidate.metadata.pluginHookEvaluation) {
         try {
           const message = await recallIndividuation(this.#memory.store, memorySettings, authoredInput.message.content, prepared.modelRequest.messages, candidate, options.signal);
           if (message) {
@@ -2959,7 +2961,7 @@ export class InMemoryRuntimeHost {
       activeContextCompaction = undefined;
     };
     const titleSource = input.sessionCommit?.turnSequence === 1 && !input.internalTask &&
-      !request.metadata.automationRunId && !request.metadata.shadowMode && request.metadata.agentRole !== 'child' &&
+      !request.metadata.automationRunId && request.metadata.agentRole !== 'child' &&
       this.#sessions.snapshot(request.sessionId)?.metadata?.titleGeneration === 'pending'
       ? firstTitleSource(input.sessionCommit) : '';
     const titleResult = titleSource ? (async () => {

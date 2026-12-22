@@ -5,7 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 
-test('preload exposes active window APIs without retired Cardling IPC or listeners', () => {
+test('preload exposes active window APIs without retired IPC or listeners', () => {
   const ipcRenderer = new EventEmitter();
   let api;
   const code = ts.transpileModule(readFileSync(new URL('../electron/preload.ts', import.meta.url), 'utf8'), {
@@ -15,7 +15,6 @@ test('preload exposes active window APIs without retired Cardling IPC or listene
     assert.equal(name, 'electron');
     return { ipcRenderer, webUtils: {}, contextBridge: { exposeInMainWorld(_name, value) { api = value; } } };
   } });
-  assert.deepEqual(Object.keys(api).filter(name => /cardling/i.test(name)), []);
-  assert.deepEqual(ipcRenderer.eventNames().filter(name => String(name).startsWith('cardling:')), []);
-  assert.equal(typeof api.openShadowWindow, 'function', 'the active Shadow bridge remains available');
+  assert.deepEqual(Object.keys(api).filter(name => /cardling|shadow/i.test(name)), []);
+  assert.deepEqual(ipcRenderer.eventNames().filter(name => /^(cardling|shadow):/.test(String(name))), []);
 });

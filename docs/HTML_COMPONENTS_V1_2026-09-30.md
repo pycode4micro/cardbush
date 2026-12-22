@@ -97,7 +97,7 @@
 - `node scripts/run-app-views-test.mjs inspector-cover`：真实指针将边界拖到最左，使用完整 viewport/content 容器验证单页与多页铺满、窗口变宽/变窄与 125% 渲染缩放、窄窗口拖拽柄可用；动作栏保留、原 Composer 单实例、焦点/草稿/IME/命令/发送/停止，以及返回恢复原宽度。
 - `node scripts/run-agents-ui-test.mjs --quick-input`：真实云端界面与隔离服务替身，验证胶囊发送仍路由至原 Agent/会话，远程接收后清理草稿，返回恢复同一输入框。
 - `node scripts/test-inspector-browser-navigation.mjs`：真实 Electron webview 的单行拖拽柄/网址栏、两页半宽、覆盖/返回时实际视口适配、真实鼠标换位与失焦取消；外侧边框拖动全程保持左右区域相邻，验证松手最终坐标、靠左停留及覆盖返回、125% CSS/渲染缩放、内部行列分隔线抓取偏移与失焦恢复；全局外部打开跟随点击页及其重定向后网址（记录 IPC，不启动外部浏览器）；webContents ID/页面状态保持；既有导航、本地新标签页、Google 搜索、延迟页面回归。
-- `node scripts/test-inspector-navigation-ui.mjs`：既有文件、浏览器、Shadow、审查、历史和子代理页面回归。
+- `node scripts/test-inspector-navigation-ui.mjs`：既有文件、浏览器、审查、历史和子代理页面回归。
 - `node scripts/run-app-views-test.mjs app-center` 与 `composer-input`：既有应用中心操作、真实中文输入法、引用 token、发送和窄窗口输入回归。
 
 测试使用隔离 profile 和本地页面/替代发送回调；没有向真实模型发送验证消息。真实跨显示器 DPI 与全套 100%/125%/150%/200% Windows 环境尚未完成，故多页面保留 Beta 提示。

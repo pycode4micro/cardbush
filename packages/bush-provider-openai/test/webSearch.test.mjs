@@ -75,7 +75,7 @@ test('web search never grants tools to restricted, stale, voice or maintenance r
     { childToolAllowlist: ['call_tool'] }, { assistantOutputMode: 'voice' }, { botSourceRef: 'external' },
     { toolExecutionPolicy: 'none' }, { toolExecutionPolicy: 'web_restricted' }, { pluginAgentId: 'preset' },
     { pluginCommandDisallowedTools: ['WebFetch'] }, { disabledTools: ['WebSearch'] }, { mcpPluginDiscovery: false },
-    { pluginSearchModes: ['skills'] }, { shadowMode: true }, { automationRunId: 'job' }, { remoteDelegation: true }]) {
+    { pluginSearchModes: ['skills'] }, { pluginHookEvaluation: true }, { automationRunId: 'job' }, { remoteDelegation: true }]) {
     assert.equal(allowed(metadata).webSearch, undefined, JSON.stringify(metadata));
     assert.equal(allowed(metadata).vision, true);
   }

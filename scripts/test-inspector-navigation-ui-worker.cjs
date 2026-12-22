@@ -177,11 +177,6 @@ app.whenReady().then(async () => {
     await select(browserTab);
     assert.equal(await read('document.querySelector(".right-inspector-tab-page.active webview").getWebContentsId()===browserId'),true,'history must not recreate the browser guest');
 
-    await click('#add'); await click('.right-inspector-tab-page.active [data-inspector-action="shadow"]');
-    await until('document.querySelector(".shadow-window-shell textarea") && !document.querySelector(".shadow-window-shell textarea").disabled');
-    await read('window.shadowNode=document.querySelector(".shadow-window-shell"); window.initialShadowCreates=shadowCreates; const input=shadowNode.querySelector("textarea"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(input,"保留此草稿"); input.dispatchEvent(new Event("input",{bubbles:true})); void 0');
-    await select(historyTab); await select('shadow:a');
-    assert.equal(await read('document.querySelector(".shadow-window-shell")===shadowNode && shadowNode.querySelector("textarea").value==="保留此草稿" && shadowCreates===initialShadowCreates'),true,'Shadow draft and runtime context survive tab switches');
     await read('navigation.setSession("b"); navigation.openHistory("turn-5","b"); void 0');
     await until('document.querySelector(".right-inspector-tab-page.active")?.dataset.inspectorPageId==="history:b"');
     assert.deepEqual(await read('Array.from(document.querySelectorAll(".right-inspector-tab-page.active .work-summary-inspector-turn"),node=>node.dataset.turnId)'),['turn-5'],'a single-turn request only renders that turn');
@@ -234,7 +229,7 @@ app.whenReady().then(async () => {
     await until('document.querySelectorAll(".right-inspector-tab-page").length===0');
     assert.equal(await read('navigation.activeId'),'');
     assert.deepEqual(errors,[]);
-    console.log('Inspector navigation passed: all five page kinds, actual file/browser/Shadow retention, review selection, scoped history scrolling, opaque turn picker, close/reopen identity, and inactive subagent polling.');
+    console.log('Inspector navigation passed: actual file/browser retention, review selection, scoped history scrolling, opaque turn picker, close/reopen identity, and inactive subagent polling.');
     clearTimeout(deadline); window.destroy(); app.exit(0);
   } catch(error) {
     console.error(error); console.error(errors);

@@ -28,15 +28,13 @@ export function conversationEventResults(overview: AutomationOverview, previous?
 export function useConversationEventInbox(onArrival: (result: ConversationEventResult) => void) {
   const observed = useRef<Set<string> | undefined>(undefined);
   const [unreadEventResults, setUnread] = useState<ConversationEventResult[]>([]);
-  const [latestEventArrival, setLatest] = useState('');
   const receive = useCallback((overview: AutomationOverview) => {
     const { terminalIds, unread, arrivals } = conversationEventResults(overview, observed.current);
     observed.current = terminalIds;
     setUnread(current => JSON.stringify(current) === JSON.stringify(unread) ? current : unread);
     for (const result of [...arrivals].reverse()) onArrival(result);
-    setLatest(current => arrivals[0]?.runId ?? (unread.some(item => item.runId === current) ? current : ''));
   }, [onArrival]);
-  return { receive, unreadEventResults, latestEventArrival };
+  return { receive, unreadEventResults };
 }
 
 export function observeConversationEvents(receive: (overview: AutomationOverview, changed: boolean, signal: AbortSignal) => Promise<void>) {

@@ -760,14 +760,13 @@ test('room wait wakes for committed messages, cancellation, departure and plugin
   assert.equal(f.notifications.filter(item => item.id === 'b' && item.wake).length, before);
 });
 
-test('host identity cannot be spoofed and shadow/automation sessions remain excluded', async t => {
+test('host identity cannot be spoofed and automation sessions remain excluded', async t => {
   const f = await fixture(t); f.add('a');
   for (const metadata of [{ agentRole: 'child' }, { parentSessionId: 'parent' }]) {
     await assert.rejects(f.call('a', 'join', { user_authorized: true }, { metadata }), /host has not registered/);
   }
-  for (const metadata of [{ shadowMode: 'fork' }, { automationRunId: 'job' }]) {
-    await assert.rejects(f.call('a', 'join', { user_authorized: true }, { metadata }), /through their parent/);
-  }
+  await assert.rejects(f.call('a', 'join', { user_authorized: true },
+    { metadata: { automationRunId: 'job' } }), /through their parent/);
   await assert.rejects(f.call('missing', 'discover'), /active conversation/);
   await assert.rejects(f.call('a', 'discover', { agent_id: 'someone-else' }), /Unrecognized/);
   const { room_id } = await f.call('a', 'join');

@@ -4,6 +4,12 @@ import {
   type SessionModelContract,
 } from '@cardbush/bush-protocol';
 
+// Never reinterpret a retired window request or checkpoint as an unrestricted child.
+export function isRetiredSessionMode({ sessionId, metadata }: Pick<RuntimeSessionTurnRequest, 'sessionId' | 'metadata'>): boolean {
+  return sessionId.startsWith('shadow:') || metadata?.shadowMode !== undefined ||
+    metadata?.shadowReadOnly !== undefined || metadata?.shadowConversationId !== undefined;
+}
+
 // Only the current turn can identify a retired self-check. Independent jobs can carry old metadata or history.
 export function isRetiredContinuation(inputs: RuntimeSessionTurnRequest['inputMessages']): boolean {
   return Array.isArray(inputs) && inputs.some(entry =>

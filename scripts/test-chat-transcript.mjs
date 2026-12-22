@@ -44,7 +44,6 @@ for (const statement of hook.statements) {
   }
 }
 for (const [file, importer] of [
-  ['src/ShadowWindow.tsx', './hooks/useCardbushChat'],
   ['src/features/pre_test/LoopHistoryPreTest.tsx', '../../hooks/useCardbushChat'],
 ]) {
   assert.ok(!fs.readFileSync(file, 'utf8').includes(`from '${importer}'`), 'Read-only transcript consumers must not depend on the chat Hook');

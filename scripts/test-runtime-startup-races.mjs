@@ -84,13 +84,13 @@ function fixture(timeout = 2000) {
     runtimeServicesInitialization: null, runtimeServicesAbort: null, runtimeServicesStopping: false, isQuitting: false, runtimeAutomationStartup: null,
     hostShutdownComplete: false, hostShutdownPromise: null, tray: null, startupRevealFallback: null,
     closeHostProcesses() {}, localModelAccessBroker: undefined, openAiAccountPromise: undefined, siwcAccountsPromise: undefined,
-    modelPreviewService: undefined, agentConnectionsPromise: undefined, sshConnectionsPromise: undefined, pluginNetworkPromise: undefined,
+    modelPreviewService: undefined, assetCatalog: undefined, agentConnectionsPromise: undefined, sshConnectionsPromise: undefined, pluginNetworkPromise: undefined,
     nativeText: () => key => { assert.equal(key, 'main.runtimeShuttingDown'); return 'CardBush Runtime is shutting down.'; },
     contextWebhookHostPromise: undefined, webhookHosts: [],
     runtimeStartupStatus: { phase: 'initializing', attempt: 0 }, runtimeHostController: null,
     productHostController: null, sandboxSetup: undefined, productMcpManagement: null,
     runtimeHostIpc: { reset() {} }, disposeCapabilityCatalogWatcher: undefined,
-    browserConnectorBroker: null, browserUseEndpoint: null, browserUseRouter: async () => ({}), shadowWindows: new Map(), bushRuntimeIpcProtocol: 'bush.runtime_ipc.v1',
+    browserConnectorBroker: null, browserUseEndpoint: null, browserUseRouter: async () => ({}), bushRuntimeIpcProtocol: 'bush.runtime_ipc.v1',
     publishRuntimeStartupStatus(status) { context.runtimeStartupStatus = status; statuses.push(status); },
     dependentStarts: [], startupSteps: [],
     async embodiedHost() { context.dependentStarts.push(context.runtimeStartupStatus.phase); },
@@ -462,12 +462,14 @@ test('desktop shutdown settles failed resources and releases shared networking l
   const f = fixture();
   await f.context.startRuntimeServices();
   const product = deferred(), connections = deferred(), order = [];
+  let assetDisposals = 0;
   f.products[0].shutdown = () => { order.push('product'); return product.promise; };
   f.managers[0].close = () => { throw Error('management close failed'); };
   Object.assign(f.context, {
     closeHostProcesses: async () => { throw Error('process close failed'); },
     disposeCapabilityCatalogWatcher: () => { throw Error('watcher close failed'); },
     localModelAccessBroker: undefined, modelPreviewService: undefined,
+    assetCatalog: { dispose: () => { assetDisposals++; } },
     openAiAccountPromise: undefined, siwcAccountsPromise: undefined,
     agentConnectionsPromise: Promise.resolve({ close: () => { order.push('agent'); return connections.promise; } }),
     sshConnectionsPromise: Promise.resolve({ close: () => { order.push('ssh'); } }),
@@ -485,6 +487,7 @@ test('desktop shutdown settles failed resources and releases shared networking l
   connections.resolve();
   await stopped;
   assert.deepEqual(order, ['product', 'agent', 'ssh', 'plugins']);
+  assert.equal(assetDisposals, 1, 'desktop asset previews close once even when other resources fail');
   assert.deepEqual(f.warnings.map(entry => entry[1]).sort(), ['MCP management bridge', 'capability catalogue', 'host processes', 'product host']);
 });
 

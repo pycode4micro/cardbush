@@ -1674,7 +1674,7 @@ export function useCardbushChat(
     markSessionAttention(item.sourceId, item.status === 'failed' || item.status === 'interrupted' ? 'error' : 'completed',
       item.summary || item.title, item.turnId, undefined, 'event');
   }, [markSessionAttention]);
-  const { receive: receiveEventResults, unreadEventResults, latestEventArrival } = useConversationEventInbox(eventAttention);
+  const { receive: receiveEventResults, unreadEventResults } = useConversationEventInbox(eventAttention);
   const inbox = useMemo(() => workspaceInbox(attentionByConversation, unreadEventResults), [attentionByConversation, unreadEventResults]);
   useEffect(() => {
     if (backend.scope || requestContext.runtimeReady === false) return;
@@ -4174,10 +4174,9 @@ export function useCardbushChat(
     activeTurnId,
     runningByConversation,
     processingConversationIds,
-    attentionByConversation: inbox.attentionByConversation,
-    workspaceNotices: inbox.notices,
+    attentionByConversation,
+    workspaceNotices: inbox,
     initialListSettled,
-    unreadEventResults, latestEventArrival,
     clearSessionAttention,
     activeTeamFlow,
     activeTeamFlowLoading,

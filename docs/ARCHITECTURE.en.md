@@ -83,9 +83,9 @@ Plugin background acknowledgements and activation records share `SessionIdSetSto
 
 Before each model call, `AssistantConversation` consumes guidance and task results, then passes the current request and tools to `assistantRoundContext.ts`. Foreground requests preserve journal order and refresh bridge status on retry. Reports read only the original brief, the matching receipts and facts for that round. Compaction takes complete exchanges and preserves the active input and the two most recent units. Cancellation stops further source reads and model submission.
 
-`RuntimeWorkspaceAdmissions` owns pending turn counts, tool record protection and workspace actions. A switch checks the session and descendants and honors cancellation until rebind. After rebind the host finishes committing the matching session metadata. Ordinary deletion also protects the parent workflow. Closing a temporary shadow covers only the shadow and its descendants. `workspaceSessionScope` indexes session metadata and uses task records to include child relationships missing from the snapshot. Task records establish relationships. Only pending admissions and running turns hold the turn lock.
+`RuntimeWorkspaceAdmissions` owns pending turn counts, tool record protection and workspace actions. A switch checks the session and descendants and honors cancellation until rebind. After rebind the host finishes committing the matching session metadata. Ordinary deletion also protects the parent workflow. `workspaceSessionScope` indexes session metadata and uses task records to include child relationships missing from the snapshot. Task records establish relationships. Only pending admissions and running turns hold the turn lock.
 
-These paths previously lived in the model loop and the Runtime host. Command entry points, cancellation signals and persistence formats are unchanged. A single admission check replaces the separate workspace counters and repeated relationship scans. `assistantRoundContext.test.mjs`, `workspaceSwitch.test.mjs` and `cacheMaintenance.test.mjs` cover retry isolation, cancellation, delayed receipts, shadow lifetimes and concurrent actions.
+These paths previously lived in the model loop and the Runtime host. Command entry points, cancellation signals and persistence formats are unchanged. A single admission check replaces the separate workspace counters and repeated relationship scans. `assistantRoundContext.test.mjs`, `workspaceSwitch.test.mjs` and `cacheMaintenance.test.mjs` cover retry isolation, cancellation, delayed receipts, child session lifetimes and concurrent actions.
 
 ## Workspace builds and regression tests
 
@@ -99,13 +99,13 @@ The root `runtimeWorkspaces` list names the packages shipped with the applicatio
 
 Desktop startup, retry and exit share resource cleanup. Failed startups retain the original error and log each cleanup failure separately. Exit stops new requests and lets the Product Host finish. SSH and plugin networking close after Agent connections and account services finish.
 
-`src/main.tsx` chooses the window role before loading main workspace, companion or shadow conversation, with retry on load failure. Windows share presentation components, not ownership of workspace hooks. Preload retains the latest companion state so lazy subscribers receive initial state.
+`src/main.tsx` chooses the window role before loading the main workspace or Assistant, with retry on load failure. Both windows share presentation components. The main workspace owns its hooks.
 
 Office/3D previews use separate HTML entries. Vite splits by actual ownership, not shared preload helpers. Protocol defaults to ESM; voice's CommonJS entry is generated from the same source, avoiding duplicate validation libraries and divergent tool schemas. Execution inspection lazily chooses read-only history or a continuing child; opening history does not initialize the child adapter. Scene/desktop panels load on demand and retry locally.
 
 `modelPreviewMain.ts` handles reads/cancellation/progress/errors; validated Blender scenes then load `sceneView.ts` for glTF/WebGL. Retry/close cancels conversion and disposes graphics. Three core/WebGL and spreadsheet codecs remain behind their actual use boundaries and cache independently. Do not arbitrarily split chunks or raise the warning threshold.
 
-`test:renderer-boundaries` inspects production dependency closure: previews do not load chat, companion does not load workspace, shadow avoids useCardbushChat, browser avoids duplicate CommonJS Zod, and loading/error UI avoids early Three. It also checks the existing 500 kB chunk bound. Bundle size is not runtime memory. Native dialog cancel/close goes through `dialogEventHandler`; child/file-dialog events cannot close a parent.
+`test:renderer-boundaries` inspects production dependency closure: previews do not load chat, the Assistant window excludes the workspace and `useCardbushChat`, browser avoids duplicate CommonJS Zod, and loading/error UI avoids early Three. It also checks the existing 500 kB chunk bound. Bundle size is not runtime memory. Native dialog cancel/close goes through `dialogEventHandler`; child/file-dialog events cannot close a parent.
 
 The Web sign-in page loads the workspace after authentication. The workspace loads organization administration when the user opens it. Module failures can be retried in place. The release test verifies both loading boundaries, enforces the existing 500 kB per-chunk limit, and reports the full static dependency size for each entry.
 

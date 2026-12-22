@@ -135,8 +135,6 @@ import { ComposerPortalContext } from './features/composer/ComposerPortalContext
 import { HtmlComponentContext, type HtmlComponentHost } from './features/components/HtmlComponentContext';
 import { dispatchComponentMessage } from './features/components/dispatchComponentMessage';
 import './features/inspector/inspectorWorkspace.css';
-import { ConversationEventInbox, ConversationEventToast } from './features/automations/ConversationEventInbox';
-import type { ConversationEventResult } from './features/automations/conversationEventResults';
 import type { WorkspaceNotice } from './features/desktop/workspaceNotifications';
 import { WorkSummaryInspector } from './features/chat/WorkSummaryInspector';
 import {
@@ -159,7 +157,6 @@ import { NativeTeamSidebar } from './features/team/TeamSidebar';
 import { CanvasSidebar } from './features/creationCanvas/CanvasSidebar';
 import { basename, fileUrl, samePath } from './shared/localPaths';
 import {
-  themeAccentColor,
   themeClassNames,
 } from './features/appearance/themeRuntime';
 import type { WallpaperAccent } from '../electron/windowAppearance';
@@ -173,11 +170,9 @@ import {
   serializeToolChangeReport,
   type ConversationChangeReport,
 } from './features/tools';
-import { ShadowCloneIcon } from './components/ShadowCloneIcon';
 import { ChildThreadIcon } from './features/subagents/ChildThreadIcon';
 import { WorkspaceChangeStateContext, readLegacyRevertKeys, saveLegacyRevertKeys, workspaceChangeKey, workspaceChangeReverted } from './features/tools/WorkspaceChangeStateContext';
 import { ImageGalleryProvider } from './features/chatMessages/ImageGalleryContext';
-import { ShadowWindow, type ShadowConversationContext } from './ShadowWindow';
 import {
   OPEN_INSPECTOR_EVENT,
   type InspectorOpenDetail,
@@ -363,8 +358,6 @@ function CardbushApp() {
     () => appearanceVariables(appearance, theme, appSettings.importedThemeStyle, appSettings.font.family),
     [appearance, theme, appSettings.importedThemeStyle, appSettings.font.family],
   );
-  const shadowAccentColor =
-    String(importedThemeVariables['--accent'] ?? themeAccentColor(theme));
 
   const pendingAppearance = useWindowAppearance(theme, themePreference, windowMaterial,
     importedThemeVariables['--text'] as string | undefined,
@@ -931,30 +924,6 @@ function CardbushApp() {
     return () => cancelAnimationFrame(frame);
   }, [activeInspectorTabIdentity, inspectorLayout]);
   const inspectorConversationId = section === 'team' ? teamInspector?.sessionId || '' : section === 'md-presentation' ? creationSessionId : chat.activeConversationId;
-  const inspectorConversation = activeCreationInspector?.conversation ?? (section === 'team' ? null : chat.activeConversation);
-  const inspectorMessages = activeCreationInspector?.messages ?? (section === 'team' ? [] : chat.activeMessages);
-  const inspectorSelectedModel = activeCreationInspector?.selectedModel ?? chat.selectedModel;
-  const inspectorTurnId = activeCreationInspector?.activeTurnId ?? chat.activeTurnId;
-  const inspectorReasoningLevel = activeCreationInspector?.reasoningLevel ?? chat.reasoningLevel;
-  const inspectorProjectDir = activeCreationInspector?.root ?? (section === 'team' ? '' : activeProjectDir);
-  const selectedInspectorModelConfig = useMemo(
-    () => appSettings.managedModelConfigs.find(
-      (config) => config.id === inspectorSelectedModel,
-    ),
-    [appSettings.managedModelConfigs, inspectorSelectedModel],
-  );
-  const inspectorShadowAvailable =
-    (section === 'chat' || Boolean(activeCreationInspector)) &&
-    backendCapabilities.shadowConversationActivation &&
-    Boolean(inspectorConversationId) &&
-    Boolean(selectedInspectorModelConfig) &&
-    inspectorMessages.some((message) => message.role === 'user');
-  const inspectorShadowUnavailableReason = inspectorShadowAvailable ? ''
-    : !backendCapabilities.shadowConversationActivation
-      ? uiText(language)('app.shadowChatIsUnavailableInThisRuntime')
-      : !selectedInspectorModelConfig
-        ? uiText(language)('app.selectAnAvailableModelFirst')
-        : uiText(language)('app.sendAMessageToCreateAShadow');
   const openInspectorFiles = useCallback(async (startTabId?: string) => {
     const paths = await window.cardbushDesktop?.pickAttachments?.().catch(() => []);
     if (!paths?.length) return;
@@ -966,53 +935,6 @@ function CardbushApp() {
       if (canvas) await openDesignFile(canvas);
     }
   }, [inspectorWorkspaceId, navigateStartPage, openInspectorTarget, openDesignFile]);
-  const openShadowInspectorTab = useCallback(() => {
-    if (
-      !inspectorShadowAvailable ||
-      !selectedInspectorModelConfig ||
-      !inspectorConversationId
-    ) return;
-    const id = `shadow:${crypto.randomUUID()}`;
-    const title = inspectorConversation?.title?.trim() || (
-      uiText(language)('app.currentConversation')
-    );
-    const context: ShadowConversationContext = {
-      windowId: id,
-      sessionId: inspectorConversationId,
-      sourceTurnId: inspectorTurnId,
-      title,
-      language,
-      theme,
-      accentColor: shadowAccentColor,
-      themeVariables: importedThemeVariables,
-      modelConfig: selectedInspectorModelConfig,
-      reasoningLevel: inspectorReasoningLevel,
-      projectDir: inspectorProjectDir ?? '',
-      initialMode: 'readonly',
-    };
-    openInspectorTab({
-        id,
-        kind: 'shadow',
-        context,
-        title: `Shadow · ${title}`,
-    });
-    setInspectorOpen(true);
-    setInspectorTabContextMenu(null);
-  }, [
-    inspectorProjectDir,
-    inspectorConversation?.title,
-    inspectorConversationId,
-    inspectorTurnId,
-    inspectorReasoningLevel,
-    inspectorShadowAvailable,
-    importedThemeVariables,
-    language,
-    selectedInspectorModelConfig,
-    shadowAccentColor,
-    theme,
-    openInspectorTab,
-    setInspectorOpen,
-  ]);
   const inspectorReviewAvailable = section === 'team' ? Boolean(teamInspector) : section === 'md-presentation' ? Boolean(creationSessionId) : section === 'chat' && Boolean(chat.activeConversation) && Boolean(
     activeConversationProjectDir || changeReportsByConversation[chat.activeConversationId]?.length,
   );
@@ -1029,7 +951,6 @@ function CardbushApp() {
       setInspectorOpen(true);
     },
     filesAvailable: Boolean(window.cardbushDesktop?.pickAttachments),
-    shadowUnavailableReason: inspectorShadowUnavailableReason,
     onOpenReview: inspectorReviewAvailable
       ? () => openChangeReviewInspector(inspectorConversationId)
       : undefined,
@@ -1037,7 +958,6 @@ function CardbushApp() {
       ? (tabId?: string) => openWorkSummaryTab({ kind: 'turn-history', sessionId: inspectorConversationId }, tabId)
       : undefined,
     onOpenFiles: openInspectorFiles,
-    onOpenShadow: workspacePage ? undefined : openShadowInspectorTab,
     onAddPage: () => { setAddPageOpen(true); },
     onOpenBookmark: (url: string) => openInspectorTarget({ target: url }),
     onMultiPage: toggleMultiPage,
@@ -1357,7 +1277,6 @@ function CardbushApp() {
     return true;
   }, [chat.conversations, chat.openConversation]);
 
-  const arrivingEvent = chat.unreadEventResults.find(result => result.runId === chat.latestEventArrival);
   const openAutomationConversation = useCallback(async (conversationId: string, allowPromotion = true) => {
     if (conversationId === PERSONAL_ASSISTANT_SESSION) {
       setSettingsOpen(false); setSection('assistant'); return true;
@@ -1366,22 +1285,11 @@ function CardbushApp() {
     if (!await chat.openStoredConversation(conversationId, { allowPromotion })) return false;
     setSettingsOpen(false); setSection('chat'); return true;
   }, [openConversation, chat.openStoredConversation]);
-  const [requestedEvent, setRequestedEvent] = useState<ConversationEventResult | null>(null);
-  const clearRequestedEvent = useCallback(() => setRequestedEvent(null), []);
   const openNoticeSource = useCallback((sessionId: string) => {
     revealConversation();
     if (drawerLayout) collapseSidebar();
     return openAutomationConversation(sessionId, false);
   }, [openAutomationConversation, revealConversation, drawerLayout, collapseSidebar]);
-  const openEventResult = useCallback(async (item: ConversationEventResult) => {
-    if (await openNoticeSource(item.sourceId)) setRequestedEvent(item);
-  }, [openNoticeSource]);
-  useEffect(() => {
-    if (!requestedEvent) return;
-    const source = section === 'chat' ? chat.activeConversationId : section === 'assistant' ? PERSONAL_ASSISTANT_SESSION : null;
-    if (settingsOpen || workspacePage || source !== requestedEvent.sourceId ||
-      !chat.unreadEventResults.some(item => item.runId === requestedEvent.runId)) clearRequestedEvent();
-  }, [requestedEvent, section, chat.activeConversationId, settingsOpen, workspacePage, chat.unreadEventResults, clearRequestedEvent]);
 
   const changeWelcomeProject = useCallback(async (
     projectDir: string | null,
@@ -1853,9 +1761,9 @@ function CardbushApp() {
 
 
   const inspectorConversationOptions = useMemo(() => ({
-    theme, thinkingVisible: appSettings.thinking.visible, guidanceDeliveryMode: appSettings.guidance.deliveryMode,
+    thinkingVisible: appSettings.thinking.visible, guidanceDeliveryMode: appSettings.guidance.deliveryMode,
     visualInputEnabled, disabledSkillNames, onToggleSkill: toggleSkillEnabled, onConfigureModels: () => openSettings('models'),
-  }), [theme, appSettings.thinking.visible, appSettings.guidance.deliveryMode, visualInputEnabled, disabledSkillNames, toggleSkillEnabled, openSettings]);
+  }), [appSettings.thinking.visible, appSettings.guidance.deliveryMode, visualInputEnabled, disabledSkillNames, toggleSkillEnabled, openSettings]);
 
   const setVisualInputEnabled = useCallback(
     (enabled: boolean) => {
@@ -1980,9 +1888,6 @@ function CardbushApp() {
     workspaceRoot: activeProjectDir, pathAliases: activeProjectPathAliases, running, activeTurnId: chat.activeTurnId,
     onOpenChangeReview: () => openActiveConversationChangeReview(), subagentObservabilityAvailable: canObserveTasks, teamAvailable: backendCapabilities.teamMode, onOpenTask: openTaskTab,
   } : undefined;
-  const eventInbox = (sessionId: string) => <ConversationEventInbox key={sessionId} sessionId={sessionId} items={chat.unreadEventResults}
-    language={language} requestedRunId={!settingsVisible && !workspacePage && requestedEvent?.sourceId === sessionId ? requestedEvent.runId : undefined}
-    onLocated={clearRequestedEvent}/>;
   const chatActionsSlot = !workspacePage && section !== 'home' && section !== 'chat' && section !== 'assistant' && !settingsOpen
     ? <span className="window-chat-actions no-drag" ref={setChatActionsTarget}/> : null;
   const [projectsHost, setProjectsHost] = useState<HTMLDivElement | null>(null);
@@ -2008,7 +1913,7 @@ function CardbushApp() {
   const assistantEntry = <AssistantStageButton language={language} active={assistantVisible} unread={assistantUnread}
     onOpen={() => openRecentConversation(PERSONAL_ASSISTANT_SESSION)}/>;
   const openWorkspaceNotice = async (notice: WorkspaceNotice) => {
-    if (notice.type === 'event') return openEventResult(notice.item);
+    if (notice.type === 'event') return openNoticeSource(notice.item.sourceId);
     const { sessionId, kind, turnId } = notice.item;
     if (!await openNoticeSource(sessionId)) return;
     if (kind === 'error') chat.clearSessionAttention(sessionId, 'error');
@@ -2084,7 +1989,6 @@ function CardbushApp() {
     openReview: inspectorReviewAvailable ? () => { setSettingsOpen(false); openChangeReviewInspector(inspectorConversationId); } : undefined,
     openHistory: section === 'chat' && chat.activeConversationId
       ? () => { setSettingsOpen(false); openWorkSummaryTab({ kind: 'turn-history', sessionId: chat.activeConversationId }, activeStartTabId); } : undefined,
-    openShadow: inspectorShadowAvailable ? () => { setSettingsOpen(false); openShadowInspectorTab(); } : undefined,
     previousConversation: conversationNavigation.canGoPrevious ? conversationNavigation.previous : undefined,
     forward: pageNavigation.canGoForward ? pageNavigation.forward : undefined,
   }, { sidebarVisible: !sidebarCollapsed, sidebarLocked, inspectorVisible: inspectorOpen && !settingsOpen,
@@ -2271,7 +2175,6 @@ function CardbushApp() {
             <AssistantView observeActivity={runtimeStartup.phase === 'ready'} active={section === 'assistant'} language={language} prepare={chat.prepareAssistantRequest}
               headerActionsTarget={conversationTitlebar === 'assistant' ? conversationActionsTarget : null}
               transcriptVisible={readingAssistant} noticeTarget={readingAssistant ? assistantNoticeTarget : undefined} onNoticeLocated={clearAssistantNoticeTarget}
-              transcriptFooter={section === 'assistant' ? eventInbox(PERSONAL_ASSISTANT_SESSION) : undefined}
               inspectorOpen={inspectorOpen} onToggleInspector={toggleInspector} browserTabs={composerBrowserTabs} windowMaximized={windowMaximized}
               composerPortalTarget={section === 'assistant' && quickInputOpen ? quickInputTarget : null}
               composerControls={{ ...assistantModel, ...assistantPermissions, availableModels,
@@ -2294,7 +2197,6 @@ function CardbushApp() {
               <ChatPanel
                 browserTabs={composerBrowserTabs}
                 language={language}
-                theme={theme}
                 title={chatTitle}
                 headerActionsTarget={conversationTitlebar === 'chat' ? conversationActionsTarget : null}
                 sidebarCollapsed={sidebarCollapsed}
@@ -2308,7 +2210,6 @@ function CardbushApp() {
                 availableProjects={projectItems.filter((project) => !project.archived && !project.missing)}
                 onWelcomeProjectChange={changeWelcomeProject}
                 messages={chat.activeMessages}
-                transcriptFooter={eventInbox(chat.activeConversationId)}
                 teamAvailable={backendCapabilities.teamMode}
                 changeReports={
                   changeReportsByConversation[chat.activeConversationId] ?? []
@@ -2316,11 +2217,6 @@ function CardbushApp() {
                 skills={chat.skills}
                 disabledSkillNames={disabledSkillNames}
                 subagentObservabilityAvailable={canObserveTasks}
-                shadowAvailable={
-                  section === 'chat' && backendCapabilities.shadowConversationActivation
-                }
-                shadowAccentColor={shadowAccentColor}
-                shadowThemeVariables={importedThemeVariables}
                 thinkingVisible={reasoningTraceVisible}
                 guidanceDeliveryMode={appSettings.guidance.deliveryMode}
                 loading={chat.loading || chat.messagesLoading}
@@ -2389,7 +2285,7 @@ function CardbushApp() {
               {feature => <FeaturePanel
                 projects={projectItems}
                 headerActionsTarget={section === feature && chatActionsSlot ? chatActionsTarget : null}
-                creationChatOptions={{ theme, disabledSkillNames, onToggleSkill: toggleSkillEnabled, onConfigureModels: () => openSettings('models'), browserTabs: composerBrowserTabs,
+                creationChatOptions={{ disabledSkillNames, onToggleSkill: toggleSkillEnabled, onConfigureModels: () => openSettings('models'), browserTabs: composerBrowserTabs,
                   onConversationChanged: () => { void chat.reloadConversations().catch(() => undefined); },
                   composerPortalTarget: section === feature && (feature === 'md-presentation' || feature === 'team') && quickInputOpen ? quickInputTarget : null,
                   externalComposerControls: inspectorControlsVisible, onOpenComposer: () => setQuickInputOpen(true),
@@ -2453,8 +2349,7 @@ function CardbushApp() {
                             ? (isInspectorBrowserTarget(tab.detail.target, tab.detail.mediaType) && navigation?.url) || tab.detail.target
                             : tab.kind === 'review'
                               ? `${label} · ${tab.conversationId}`
-                              : tab.kind === 'conversation' || tab.kind === 'widgets' ? label : tab.kind === 'shadow'
-                                ? tab.context.title
+                              : tab.kind === 'conversation' || tab.kind === 'widgets' ? label
                                 : `${label} · ${tab.detail.sessionId}`;
                           return (
                             <div
@@ -2486,9 +2381,7 @@ function CardbushApp() {
                                       : tab.kind === 'team-run' ? <UsersRound size={13} />
                                       : tab.kind === 'agent-definition'
                                         ? tab.detail.entity === 'employee' ? <Bot size={13} /> : <UsersRound size={13} />
-                                      : tab.kind === 'subagent'
-                                        ? <ChildThreadIcon />
-                                        : <ShadowCloneIcon size={13} />}
+                                      : <ChildThreadIcon />}
                                 <span className="right-inspector-tab-title">{label}</span>
                               </button>
                               {tab.kind === 'resource' && isInspectorBrowserTarget(tab.detail.target, tab.detail.mediaType) &&
@@ -2707,8 +2600,6 @@ function CardbushApp() {
                             <InspectorWidgetsPage language={language} active={active} host={widgetHost}/>
                           ) : tab.kind === 'conversation' ? (
                             <ConversationInspectorOutlet id={tab.id} register={registerConversationInspectorOutlet} />
-                          ) : tab.kind === 'shadow' ? (
-                            <ShadowWindow embedded context={tab.context} />
                           ) : tab.kind === 'history' || tab.kind === 'subagent' || tab.kind === 'team-run' || tab.kind === 'agent-definition' ? (
                             <WorkSummaryInspector
                               detail={tab.detail}
@@ -2819,8 +2710,6 @@ function CardbushApp() {
         />
       )}
       <CopyToastHost language={language} />
-      {arrivingEvent && <ConversationEventToast key={arrivingEvent.runId} item={arrivingEvent} language={language}
-        onOpen={() => void openEventResult(arrivingEvent)}/>}
       <McpUserRequests language={language} />
       </ProfileCenter>
     </div>

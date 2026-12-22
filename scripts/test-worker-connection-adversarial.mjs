@@ -56,8 +56,6 @@ test('worker tool cannot bypass Web, child allowlist, disabled-tool or read-only
   for (const metadata of [
     { toolExecutionPolicy: 'web_restricted' },
     { agentRole: 'child', registeredAgentReadOnly: true },
-    { agentRole: 'child', shadowReadOnly: true },
-    { agentRole: 'child', shadowMode: 'readonly' },
     { agentRole: 'child', childToolAllowlist: ['read_file'] },
     { agentRole: 'child', disabledTools: ['worker_connection'] },
   ]) assert.notEqual((await f.invoke(input, metadata)).kind, 'returned', JSON.stringify(metadata));

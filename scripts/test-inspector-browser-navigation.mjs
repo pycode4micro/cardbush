@@ -143,8 +143,8 @@ function Harness() {
         }}/>}>{tab=>
         <InspectorWebview ref={value=>{refs.current[tab.id]=value;}} identity={tab.id} target={tab.detail.target} source={tab.detail.target}
           onQuickInput={covered&&tab.id===tabs.activeId?quickInput:undefined}
-          startPage={<InspectorActions language={language} filesAvailable shadowUnavailableReason=""
-            onOpenReview={()=>toolClicks.push('review')} onOpenFiles={()=>toolClicks.push('files')} onOpenShadow={()=>toolClicks.push('shadow')}
+          startPage={<InspectorActions language={language} filesAvailable
+            onOpenReview={()=>toolClicks.push('review')} onOpenFiles={()=>toolClicks.push('files')}
             onAddPage={()=>toolClicks.push('add-page')} onOpenBookmark={url=>refs.current[tab.id]?.navigate(url)}/>}
           language={language} onOpenTarget={open} onNavigationStateChange={update} onActivate={id=>{if(layout)tabs.activateTab(id);}}/>
       }</InspectorTabPages></div>

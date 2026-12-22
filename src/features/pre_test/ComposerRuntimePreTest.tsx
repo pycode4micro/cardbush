@@ -1,11 +1,7 @@
 import { uiText } from '../../i18n';
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useMemo, useState } from 'react';
 
 import type { AppLanguage, PendingInteraction, TaskPlanSnapshot } from '../../types';
-import {
-  ShadowTemporaryChat,
-  type ShadowChatEntry,
-} from '../chat/ShadowTemporaryChat';
 import {
   Composer,
   type ThinkingNotice,
@@ -16,7 +12,7 @@ import { reorderScopedQueue } from '../composer/queueOrdering';
 import { PermissionRequestCard } from '../interactions/PermissionRequestCard';
 import type { ConversationChangeSummary } from '../tools';
 
-type RuntimeFixture = 'processing' | 'thinking' | 'changes' | 'shadow' | 'combined' | 'queue' | 'permission';
+type RuntimeFixture = 'processing' | 'thinking' | 'changes' | 'combined' | 'queue' | 'permission';
 
 const thinkingFixture: ThinkingNotice = {
   id: 'pre-test-thinking',
@@ -24,13 +20,6 @@ const thinkingFixture: ThinkingNotice = {
   preview: '正在比较现有布局与输入框边界，定位状态区的挂载层级。',
   content:
     '正在检查输入框、运行状态和排队区域的层级关系。\n\n思考入口留在会话末尾，只有用户主动展开时才显示完整内容。',
-  createdAt: new Date().toISOString(),
-};
-
-const shadowFixture: ShadowChatEntry = {
-  id: 'pre-test-shadow',
-  role: 'assistant',
-  content: '验证节点可以提前并行，但会多一次上下文同步。是否采用并行方案？',
   createdAt: new Date().toISOString(),
 };
 
@@ -104,9 +93,6 @@ export function isComposerRuntimePreTestEnabled() {
 export function ComposerRuntimePreTest({ language }: { language: AppLanguage }) {
   const [fixture, setFixture] = useState<RuntimeFixture>('combined');
   const [draft, setDraft] = useState('');
-  const [shadowDraft, setShadowDraft] = useState('');
-  const [shadowEntries, setShadowEntries] = useState<ShadowChatEntry[]>([]);
-  const [shadowOpen, setShadowOpen] = useState(false);
   const [queuedMessages, setQueuedMessages] = useState([
     { id: 'pre-test-queue-1', text: '补充移动端状态条的窄屏验收。', createdAt: '2026-01-01T00:00:00.000Z' },
     { id: 'pre-test-queue-2', text: '核对第二条排队消息的顺序。', createdAt: '2026-01-01T00:00:01.000Z' },
@@ -121,19 +107,14 @@ export function ComposerRuntimePreTest({ language }: { language: AppLanguage }) 
       { id: 'processing', label: uiText(language)('inspectorRegionSelection.working') },
       { id: 'thinking', label: 'Thinking' },
       { id: 'changes', label: uiText(language)('composerRuntimePreTest.changes') },
-      { id: 'shadow', label: 'Shadow' },
       { id: 'queue', label: uiText(language)('composerRuntimePreTest.queue') },
       { id: 'permission', label: uiText(language)('composerRuntimePreTest.permission') },
       { id: 'combined', label: uiText(language)('composerRuntimePreTest.combined') },
     ],
     [language],
   );
-  const style = {
-    '--shadow-accent': '#a8d5b5',
-  } as CSSProperties;
-
   return (
-    <div className="chat-panel composer-runtime-pre-test" style={style}>
+    <div className="chat-panel composer-runtime-pre-test">
       <header className="composer-runtime-pre-test-header">
         <span>
           <strong>{uiText(language)('composerRuntimePreTest.composerRuntimePreTest')}</strong>
@@ -145,10 +126,7 @@ export function ComposerRuntimePreTest({ language }: { language: AppLanguage }) 
               className={fixture === option.id ? 'active' : ''}
               key={option.id}
               type="button"
-              onClick={() => {
-                setFixture(option.id);
-                setShadowOpen(false);
-              }}
+              onClick={() => setFixture(option.id)}
             >
               {option.label}
             </button>
@@ -177,24 +155,13 @@ export function ComposerRuntimePreTest({ language }: { language: AppLanguage }) 
               {(showThinking || showChanges) && <AssistantThinkingDetail language={language} model=""
                 notice={showThinking ? thinkingFixture : undefined} />}
               {showProcessing && <RuntimeTaskPlan language={language} plan={taskPlanFixture} running />}
-              {shadowOpen && (
-                <ShadowTemporaryChat
-                  language={language}
-                  agentName="Shadow Agent"
-                  entries={shadowEntries}
-                  busy={false}
-                  open={shadowOpen}
-                  accentColor="#73d7cf"
-                  onClose={() => setShadowOpen(false)}
-                />
-              )}
               <Composer
                 compact
                 topAccessory={showChanges && <TurnChangeSummary language={language} summary={changeSummaryFixture} />}
                 language={language}
-                draft={shadowOpen ? shadowDraft : draft}
-                onDraftChange={shadowOpen ? setShadowDraft : setDraft}
-                sending={!shadowOpen}
+                draft={draft}
+                onDraftChange={setDraft}
+                sending
                 queuedMessageCount={showQueue ? queuedMessages.length : 0}
                 queuedMessagePreview={queuedMessages[0]?.text ?? ''}
                 queuedMessages={showQueue ? queuedMessages : []}
@@ -237,40 +204,8 @@ export function ComposerRuntimePreTest({ language }: { language: AppLanguage }) 
                 onPermissionModeChange={() => undefined}
                 onSubagentPermissionRoutingChange={() => undefined}
                 onReasoningLevelChange={() => undefined}
-                onSend={async (text) => {
-                  if (!shadowOpen) return;
-                  const reply = text.trim();
-                  if (!reply) return;
-                  setShadowEntries((current) => [
-                    ...current,
-                    {
-                      id: crypto.randomUUID(),
-                      role: 'user',
-                      content: reply,
-                      createdAt: new Date().toISOString(),
-                    },
-                    {
-                      id: crypto.randomUUID(),
-                      role: 'assistant',
-                      content: '我会沿用主会话的只读上下文继续分析，不会改写主执行链。',
-                      createdAt: new Date().toISOString(),
-                    },
-                  ]);
-                  setShadowDraft('');
-                }}
+                onSend={async () => undefined}
                 onCancel={async () => undefined}
-                shadowActive={shadowOpen}
-                shadowAvailable
-                shadowAgentName="Shadow Agent"
-                onToggleShadow={() => {
-                  setShadowOpen((current) => {
-                    const next = !current;
-                    if (next && shadowEntries.length === 0) {
-                      setShadowEntries([shadowFixture]);
-                    }
-                    return next;
-                  });
-                }}
                 contextWindow={{
                   usedTokens: 38_420,
                   maxTokens: 128_000,

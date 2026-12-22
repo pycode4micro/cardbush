@@ -24,7 +24,3 @@ export function themeClassNames(theme: ThemeMode) {
 export function themeBackgroundColor(theme: ThemeMode) {
   return THEME_BACKGROUNDS[theme];
 }
-
-export function themeAccentColor(theme: ThemeMode) {
-  return THEME_ACCENTS[theme];
-}

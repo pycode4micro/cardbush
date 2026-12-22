@@ -38,7 +38,7 @@ test('a retired extension cannot dismiss a notice from its replacement', async t
   assert.ok(requests[0].messages.some(message => message.name === 'agent_peer_context' && message.content.includes('Current room notice')));
 });
 
-test('presence has no prompts and includes Shadow, automation and hooks with separate wake policy', () => {
+test('presence has no prompts and includes automation and hooks with separate wake policy', () => {
   const f = fixture(); f.bus.begin(request());
   for (const metadata of [{ agentRole: 'child' }, { parentSessionId: 'a' }]) {
     const fact = f.bus.begin(request('child', metadata));
@@ -50,18 +50,18 @@ test('presence has no prompts and includes Shadow, automation and hooks with sep
   assert.equal(f.bus.begin(delegated).delegated, true);
   const child = request('session-child'); child.sessionMetadata.agentRole = 'child';
   assert.equal(f.bus.begin(child).delegated, true);
-  for (const [index, metadata] of [{ shadowMode: 'fork' }, { automationRunId: 'job' }, { pluginHookEvaluation: true }].entries()) {
+  for (const [index, metadata] of [{ automationRunId: 'job' }, { pluginHookEvaluation: true }].entries()) {
     const id = `registered-${index}`;
     const fact = f.bus.begin(request(id, metadata));
     assert.equal(fact.agentId, id);
     assert.equal(fact.projectCoordinationAvailable, false);
     assert.equal(f.bus.agents.get(id).canWake, false);
   }
-  assert.equal(f.bus.list().length, 7);
+  assert.equal(f.bus.list().length, 6);
   assert.equal(f.bus.list().find(fact => fact.agentId === 'a').delegated, undefined);
   assert.equal(f.bus.list().find(fact => fact.agentId === 'a').projectCoordinationAvailable, undefined);
   assert.doesNotMatch(JSON.stringify(f.bus.list()), /Own task|inputMessages|prefixMessages/);
-  f.bus.begin(request('a', { shadowMode: 'fork' })); assert.equal(f.bus.list().length, 7);
+  f.bus.begin(request('a', { runtimeTask: 'internal' })); assert.equal(f.bus.list().length, 6);
   assert.equal(f.bus.begin(request('wake', { peerMessageWake: true })).projectCoordinationAvailable, false);
   f.bus.close();
 });

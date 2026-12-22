@@ -338,7 +338,7 @@ export const InlineHtmlPreview = memo(function InlineHtmlPreview({ path, title, 
   return <span ref={container} data-rich-block={reveal} className={`inline-html-preview${visualization ? ' is-visualization' : ''}${folded ? ' is-folded' : ''}${folded && viewportHeight < previewLimit ? ' is-section-folded' : ''}`} aria-label={label}>
     {visualization && <span className="inline-html-heading">
       {canExpand && expanded && <button className="inline-html-collapse-top" type="button" aria-expanded={true} aria-controls={viewportId}
-        onClick={event => toggleExpansion(event.currentTarget)}><ChevronUp size={14} />{uiText(language)('shadowTemporaryChat.collapse')}</button>}
+        onClick={event => toggleExpansion(event.currentTarget)}><ChevronUp size={14} />{uiText(language)('common.collapse')}</button>}
       <button className="inline-html-menu-toggle" type="button" aria-label={uiText(language)('inlineHtmlPreview.previewOptions')}
         aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}><MoreHorizontal size={18} /></button>
       <button className="inline-html-close" type="button" onClick={closePreview} aria-label={uiText(language)('inlineHtmlPreview.closeHtmlPreview')}><X size={14} /></button>
@@ -377,7 +377,7 @@ export const InlineHtmlPreview = memo(function InlineHtmlPreview({ path, title, 
       <button ref={expansionButton} className="inline-html-expand-toggle" type="button" aria-expanded={expanded} aria-controls={viewportId}
         onClick={event => toggleExpansion(event.currentTarget)}>
         {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-        {expanded ? (uiText(language)('shadowTemporaryChat.collapse')) : (uiText(language)('inlineHtmlPreview.expand'))}
+        {expanded ? (uiText(language)('common.collapse')) : (uiText(language)('inlineHtmlPreview.expand'))}
       </button>
     </span>}
   </span>;

@@ -15,7 +15,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     };
     window.finishSiteRead=()=>pendingSiteReads.splice(0).forEach(resolve=>resolve([]));
     window.showStartPages=n=>renderView(h('div',null,Array.from({length:n},(_,i)=>h(views.InspectorActions,
-      {key:i,tabId:String(i),language:'en',filesAvailable:true,shadowUnavailableReason:'',onOpenBookmark:()=>{}}))));
+      {key:i,tabId:String(i),language:'en',filesAvailable:true,onOpenBookmark:()=>{}}))));
     showStartPages(16);
   `);
   await until('document.querySelectorAll(".inspector-start-tools").length===16 && siteReads>0', 'sixteen start pages mounted');

@@ -81,7 +81,7 @@ test('entry points respect workspace, gateways, read-only, delegation and tool r
   const first = await observe(request);
   const scope = meta => ({ ...request, metadata: { ...request.metadata, ...meta } });
   const entries = turn => Object.keys(builtinEntryPoints(registry, turn) ?? {}).sort();
-  for (const meta of [{ registeredAgentReadOnly: true }, { shadowMode: 'readonly' },
+  for (const meta of [{ registeredAgentReadOnly: true },
     { childToolAllowlist: [...gateways, 'asset_search'] }]) {
     assert.deepEqual(entries(scope(meta)), ['asset_search']);
   }

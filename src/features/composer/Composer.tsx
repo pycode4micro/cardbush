@@ -114,7 +114,6 @@ import { openInspector } from '../inspector/inspectorEvents';
 import { SkillIcon } from '../skills/SkillIcon';
 import { skillReference } from '../skills/skillReferences';
 import { catalogSkills, resolveResourceMentions } from '../../../electron/composerResourceCatalog';
-import { ShadowCloneIcon } from '../../components/ShadowCloneIcon';
 import { modelLogoFor } from './modelLogos';
 import type { QuickLoadPayload } from './quickLoad';
 import { useTeamChoices, selectTeam } from '../team/teamWorkspaceStore';
@@ -349,11 +348,7 @@ export function Composer({
   onConfigureModels,
   onCreateConversation,
   onToggleSkill,
-  shadowActive = false,
-  shadowAvailable = false,
-  shadowAgentName,
   recipientName,
-  onToggleShadow,
   contextWindow,
   submissionPending: externalSubmissionPending = false,
   inputReadOnly = false,
@@ -410,11 +405,7 @@ export function Composer({
   onConfigureModels: () => void;
   onCreateConversation?: () => void;
   onToggleSkill: (skillName: string, enabled: boolean) => void;
-  shadowActive?: boolean;
-  shadowAvailable?: boolean;
-  shadowAgentName?: string;
   recipientName?: string;
-  onToggleShadow?: () => void;
   contextWindow?: ContextWindowUsage;
   submissionPending?: boolean;
   inputReadOnly?: boolean;
@@ -1399,7 +1390,7 @@ export function Composer({
 
   const composer = (
     <div
-      className={`composer-stack ${compact ? 'compact' : ''} ${shadowActive ? 'shadow-active' : ''} ${inputOnly ? 'input-only' : simple ? 'simple' : ''}`}
+      className={`composer-stack ${compact ? 'compact' : ''} ${inputOnly ? 'input-only' : simple ? 'simple' : ''}`}
       ref={composerStackRef}
       onPasteCapture={capturePastedText}
       onPaste={(event) => void pasteAttachments(event).catch(error => showUiError(uiText(language)('composer.unableToAddAttachments'), String(error)))}
@@ -1608,8 +1599,6 @@ export function Composer({
                 ? uiText(language)('composer.runtimeFailedToStartUseSendTo')
                 : uiText(language)('composer.cardbushRuntimeIsPreparing')
             : prediction ? prediction.text
-            : shadowActive
-              ? uiText(language)('composer.replyTo', { value1: shadowAgentName || uiText(language)('shadowWindow.shadowConversation') })
             : recipientName ? uiText(language)('composer.replyTo', { value1: recipientName })
             : simple ? uiText(language)('composer.simplePrompt')
             : uiText(language)(compact ? 'composer.askCardbushAnythingForActionsToReference' : 'composer.messageCardbush')
@@ -1625,16 +1614,6 @@ export function Composer({
               menuTrigger
               onClick={(event) => toggleMenu('more', event)}
             />
-            {shadowAvailable && onToggleShadow && (
-              <ToolChip
-                icon={<ShadowCloneIcon size={15} />}
-                label={shadowActive
-                  ? uiText(language)('composer.closeShadow')
-                  : uiText(language)('composer.openShadow')}
-                active={shadowActive}
-                onClick={onToggleShadow}
-              />
-            )}
             {selectedTeam && !draftTeam && (
               <button
                 className={`tool-chip composer-team-chip ${activeMenu === 'teams' ? 'active' : ''}`}
@@ -2259,7 +2238,7 @@ function ComposerPopover({
                     type="button"
                     aria-expanded={reasoningExpanded}
                     aria-label={(reasoningExpanded ? uiText(language)('composer.collapseOtherReasoningLevels') : uiText(language)('composer.showOtherReasoningLevels'))}
-                    title={(reasoningExpanded ? uiText(language)('shadowTemporaryChat.collapse') : uiText(language)('composer.showOtherLevels'))}
+                    title={(reasoningExpanded ? uiText(language)('common.collapse') : uiText(language)('composer.showOtherLevels'))}
                     onClick={() => setReasoningExpanded((current) => !current)}
                   >
                     <ChevronLeft size={14} />

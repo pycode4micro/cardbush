@@ -42,7 +42,7 @@ async function run() {
   ipcMain.handle('debug:append-log', (_event, _category, payload) => { errors.push(payload); return ''; });
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   for (const [mode, selector] of [
-    ['main', '.app'], ['shadow', '.shadow-window-shell'],
+    ['main', '.app'], ['assistant', '.resident-assistant'],
   ]) {
     const win = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: {
       contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false,
@@ -128,6 +128,6 @@ async function run() {
   }
   assert.deepEqual(errors, []);
   clearTimeout(deadline);
-  console.log('Production window entries passed: workspace, Assistant event entry and return, and Shadow.');
+  console.log('Production window entries passed: workspace, Assistant window, event entry and return.');
   app.exit(0);
 }

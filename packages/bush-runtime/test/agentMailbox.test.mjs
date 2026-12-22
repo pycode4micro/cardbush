@@ -49,7 +49,7 @@ test('shared project, session history and metadata alone grant no direct deliver
   const team2 = child('team2', { teamRunId: 'run2' });
   child('team3', { teamRunId: 'run2', parentTurnId: 'later' });
   assert.deepEqual((await peers(team2)).map(item => item.agentId), ['team3']);
-  const excluded = [{ shadowMode: 'fork' }, { agentThreadServiceTurn: true }, { pluginHookEvaluation: true },
+  const excluded = [{ agentThreadServiceTurn: true }, { pluginHookEvaluation: true },
     { runtimeTask: 'internal' }, { automationRunId: 'job' }, { registeredAgentReadOnly: true }, { remoteDelegation: true },
     { disabledTools: ['send_message'] }, { childToolAllowlist: [] }, { pluginCommandDisallowedTools: ['send_message'] },
     { toolExecutionPolicy: 'none' }, { subagentUserContinuation: true }, { toolExecutionPolicy: 'web_restricted' },

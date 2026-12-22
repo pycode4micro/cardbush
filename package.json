@@ -241,7 +241,6 @@
     "test:nonsemantic-root": "npm run build --workspace @cardbush/bush-protocol && npm run build --workspace @cardbush/bush-runtime && node scripts/test-nonsemantic-root-contract.mjs",
     "test:session-runtime": "node scripts/test-session-runtime-contract.mjs",
     "test:runtime-client": "node scripts/test-product-runtime-client.mjs",
-    "test:shadow-runtime": "npm run build:runtime && node --test scripts/test-shadow-runtime.mjs packages/bush-runtime/test/childAgentPolicy.test.mjs && node scripts/test-shadow-runtime-contract.mjs && node scripts/run-app-views-test.mjs shadow-state",
     "test:stop-lifecycle": "node scripts/test-stop-lifecycle-contract.mjs",
     "test:project-roots": "node scripts/test-project-root-contract.mjs",
     "test:project-lifecycle": "tsc -p tsconfig.node.json && node scripts/test-project-directory-lifecycle.mjs",

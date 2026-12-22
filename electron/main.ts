@@ -53,7 +53,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
-  ReasoningEffort,
   RuntimeIpcOutboundMessage,
 } from '@cardbush/bush-protocol' with { 'resolution-mode': 'import' };
 
@@ -244,40 +243,6 @@ function browserUseRouter() {
   })();
 }
 let disposeCapabilityCatalogWatcher: (() => void) | undefined;
-type ShadowWindowMode = 'readonly' | 'fork';
-type ShadowWindowPayload = {
-  windowId: string;
-  sessionId: string;
-  sourceTurnId: string;
-  title: string;
-  language: string;
-  theme: AppThemeMode;
-  accentColor: string;
-  themeVariables?: Record<string, string>;
-  modelConfig: {
-    id: string;
-    provider: string;
-    apiKey: string;
-    hasApiKey?: boolean;
-    apiKeyMasked?: string;
-    modelName: string;
-    baseUrl: string;
-    maxContextTokens?: number;
-    maxCompletionTokens?: number;
-  };
-  reasoningLevel?: ReasoningEffort | 'default';
-  projectDir: string;
-  initialMode: ShadowWindowMode;
-};
-type ShadowWindowState = {
-  window: BrowserWindow;
-  key: string;
-  payload: ShadowWindowPayload;
-  allowClose: boolean;
-  closeFallbackTimer: ReturnType<typeof setTimeout> | null;
-};
-const shadowWindows = new Map<number, ShadowWindowState>();
-const shadowWindowIdsByKey = new Map<string, number>();
 let tray: Tray | null = null;
 let assistantResident = false;
 let assistantNextLaunch = false;
@@ -699,165 +664,6 @@ function createWindow(options: { reveal?: boolean; workspace?: 'team' | 'home' |
   return window;
 }
 
-function shadowWindowKey(sessionId: string, sourceTurnId: string) {
-  return `${sessionId}\u0000${sourceTurnId}`;
-}
-
-function sanitizeShadowWindowPayload(value: unknown): Omit<ShadowWindowPayload, 'windowId'> {
-  const input = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-  const model = input.modelConfig && typeof input.modelConfig === 'object'
-    ? input.modelConfig as Record<string, unknown>
-    : {};
-  const sessionId = String(input.sessionId ?? '').trim();
-  if (!sessionId) throw new Error('Shadow requires an existing conversation.');
-  const modelId = String(model.id ?? '').trim();
-  if (!modelId) throw new Error('Shadow requires a configured model.');
-  const optionalPositive = (candidate: unknown) => {
-    const number = Number(candidate);
-    return Number.isFinite(number) && number > 0 ? Math.floor(number) : undefined;
-  };
-  const theme = input.theme === 'bright'
-    ? input.theme
-    : 'dark';
-  const requestedReasoningLevel = String(input.reasoningLevel ?? '').trim().toLowerCase();
-  const reasoningLevel: ReasoningEffort | 'default' = requestedReasoningLevel === 'none' ||
-      requestedReasoningLevel === 'low' || requestedReasoningLevel === 'medium' ||
-      requestedReasoningLevel === 'high' || requestedReasoningLevel === 'xhigh' ||
-      requestedReasoningLevel === 'max'
-    ? requestedReasoningLevel
-    : 'default';
-  const themeVariableInput = input.themeVariables && typeof input.themeVariables === 'object'
-    ? input.themeVariables as Record<string, unknown>
-    : {};
-  const allowedThemeVariables = new Set([
-    '--bg', '--surface', '--surface-strong', '--surface-raised', '--border',
-    '--accent', '--accent-soft', '--text', '--text-mid', '--text-soft',
-    '--user-bubble', '--terminal-bg', '--danger',
-  ]);
-  const themeVariables = Object.fromEntries(
-    Object.entries(themeVariableInput).filter(([key, rawValue]) => {
-      const themeValue = typeof rawValue === 'string' ? rawValue.trim() : '';
-      return allowedThemeVariables.has(key) && themeValue.length > 0 &&
-        themeValue.length <= 96 && !/[;{}]|url\s*\(|var\s*\(|expression/i.test(themeValue);
-    }).map(([key, rawValue]) => [key, String(rawValue).trim()]),
-  );
-  return {
-    sessionId,
-    sourceTurnId: String(input.sourceTurnId ?? '').trim(),
-    title: String(input.title ?? 'Shadow').trim().slice(0, 180) || 'Shadow',
-    language: resolveUiLanguage(input.language),
-    theme,
-    accentColor: String(input.accentColor ?? '').trim().slice(0, 32),
-    ...(Object.keys(themeVariables).length > 0 ? { themeVariables } : {}),
-    modelConfig: {
-      id: modelId,
-      provider: String(model.provider ?? '').trim(),
-      // The Shadow renderer resolves the opaque model id through Product Host;
-      // it never needs a provider secret in its window context.
-      apiKey: '',
-      ...(typeof model.hasApiKey === 'boolean' ? { hasApiKey: model.hasApiKey } : {}),
-      ...(typeof model.apiKeyMasked === 'string' ? { apiKeyMasked: model.apiKeyMasked } : {}),
-      modelName: String(model.modelName ?? '').trim(),
-      baseUrl: String(model.baseUrl ?? '').trim(),
-      ...(optionalPositive(model.maxContextTokens)
-        ? { maxContextTokens: optionalPositive(model.maxContextTokens) }
-        : {}),
-      ...(optionalPositive(model.maxCompletionTokens)
-        ? { maxCompletionTokens: optionalPositive(model.maxCompletionTokens) }
-        : {}),
-    },
-    reasoningLevel,
-    projectDir: String(input.projectDir ?? '').trim(),
-    initialMode: input.initialMode === 'fork' ? 'fork' : 'readonly',
-  };
-}
-
-function createShadowWindow(value: unknown) {
-  const payload = sanitizeShadowWindowPayload(value);
-  const key = shadowWindowKey(payload.sessionId, payload.sourceTurnId);
-  const existingId = shadowWindowIdsByKey.get(key);
-  const existing = existingId == null ? undefined : shadowWindows.get(existingId);
-  if (existing && !existing.window.isDestroyed()) {
-    if (existing.window.isMinimized()) existing.window.restore();
-    existing.window.show();
-    existing.window.focus();
-    return { windowId: existing.payload.windowId, reused: true };
-  }
-  if (existingId != null) {
-    shadowWindows.delete(existingId);
-    shadowWindowIdsByKey.delete(key);
-  }
-
-  const windowId = randomUUID();
-  const backgroundColor = mainWindowThemeBackgrounds[payload.theme];
-  const loadedWindowIcon = loadCardbushIconWithSource(128);
-  const shadowWindow = new BrowserWindow({
-    width: 640,
-    height: 720,
-    minWidth: 480,
-    minHeight: 520,
-    parent: mainWindow ?? undefined,
-    modal: false,
-    frame: false,
-    title: `Shadow · ${payload.title}`,
-    icon: loadedWindowIcon.image,
-    backgroundColor,
-    show: false,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webviewTag: true,
-      backgroundThrottling: false,
-    },
-  });
-  // webContents is no longer readable after BrowserWindow emits `closed`.
-  // Capture the stable numeric identity while both objects are alive.
-  const shadowWebContentsId = shadowWindow.webContents.id;
-  const state: ShadowWindowState = {
-    window: shadowWindow,
-    key,
-    payload: { ...payload, windowId },
-    allowClose: false,
-    closeFallbackTimer: null,
-  };
-  shadowWindows.set(shadowWebContentsId, state);
-  shadowWindowIdsByKey.set(key, shadowWebContentsId);
-  applyCardbushWindowIcon(shadowWindow, loadedWindowIcon.image, 'shadow-window', loadedWindowIcon.sourcePath);
-  installMainWindowNavigationGuard(shadowWindow);
-  shadowWindow.once('ready-to-show', () => {
-    if (!shadowWindow.isDestroyed()) shadowWindow.show();
-  });
-  shadowWindow.on('close', (event) => {
-    if (isQuitting || state.allowClose || shadowWindow.webContents.isDestroyed()) return;
-    event.preventDefault();
-    if (!sendToLiveRenderer(shadowWindow, 'shadow:close-request')) {
-      state.allowClose = true;
-      shadowWindow.close();
-      return;
-    }
-    if (state.closeFallbackTimer == null) {
-      state.closeFallbackTimer = setTimeout(() => {
-        state.closeFallbackTimer = null;
-        if (shadowWindow.isDestroyed()) return;
-        state.allowClose = true;
-        shadowWindow.close();
-      }, 2_000);
-    }
-  });
-  shadowWindow.on('closed', () => {
-    if (state.closeFallbackTimer != null) clearTimeout(state.closeFallbackTimer);
-    state.closeFallbackTimer = null;
-    shadowWindows.delete(shadowWebContentsId);
-    if (shadowWindowIdsByKey.get(key) === shadowWebContentsId) {
-      shadowWindowIdsByKey.delete(key);
-    }
-  });
-  loadRenderer(shadowWindow, 'shadow');
-  return { windowId, reused: false };
-}
-
 function applyMainWindowVisualMaterial(target: BrowserWindow, theme: AppThemeMode) {
   if (target.isDestroyed()) {
     return;
@@ -1222,7 +1028,7 @@ async function openFileWithChooser(targetPath: string, owner: BrowserWindow, lan
   if (error) throw new Error(error);
 }
 
-function loadRenderer(target: BrowserWindow, mode: 'main' | 'shadow' | 'assistant', workspace?: string) {
+function loadRenderer(target: BrowserWindow, mode: 'main' | 'assistant', workspace?: string) {
   installWindowVisibilityEvents(target);
   if (devServerUrl) {
     const url = new URL(devServerUrl);
@@ -1838,8 +1644,7 @@ ipcMain.handle('assistant:window-retained', (event, retained: unknown) => {
 ipcMain.handle('window:is-maximized', () => mainWindow?.isMaximized() ?? false);
 ipcMain.handle('window:is-visible', event => {
   const target = BrowserWindow.fromWebContents(event.sender);
-  if (!target || (target !== mainWindow && target !== assistantWindow &&
-      target !== shadowWindows.get(event.sender.id)?.window) ||
+  if (!target || (target !== mainWindow && target !== assistantWindow) ||
       event.senderFrame !== event.sender.mainFrame) throw Error('Window visibility is only available to its application renderer.');
   return isWindowVisible(target);
 });
@@ -1849,7 +1654,7 @@ ipcMain.handle('window:menu-action', (event, action: unknown, editTargetId: unkn
   executeWindowMenuAction(event, mainWindow, action, editTargetId, requestAppQuit));
 
 ipcMain.handle('window:restore-editor-focus', async (event, state: import('./rendererFocus').EditorFocusRequest) => {
-  const target = appWindowForSender(event.sender) ?? shadowWindows.get(event.sender.id)?.window ?? null;
+  const target = appWindowForSender(event.sender) ?? null;
   const wasFocused = !event.sender.isDestroyed() && event.sender.isFocused();
   const restored = await restoreEditorFocus(event, target, state);
   if (!wasFocused || state?.documentFocused === false || !restored) {
@@ -1861,43 +1666,6 @@ ipcMain.handle('window:restore-editor-focus', async (event, state: import('./ren
     });
   }
   return restored;
-});
-
-ipcMain.handle('shadow:open-window', (event, payload: unknown) => {
-  if (mainWindow == null || event.sender.id !== mainWindow.webContents.id) {
-    throw new Error('Only the main CardBush window can open Shadow.');
-  }
-  return createShadowWindow(payload);
-});
-
-ipcMain.handle('shadow:window-context', (event) => {
-  const state = shadowWindows.get(event.sender.id);
-  if (!state) throw new Error('Shadow window context is unavailable.');
-  return structuredClone(state.payload);
-});
-
-ipcMain.handle('shadow:window-minimize', (event) => {
-  shadowWindows.get(event.sender.id)?.window.minimize();
-});
-
-ipcMain.handle('shadow:window-toggle-maximize', (event) => {
-  const target = shadowWindows.get(event.sender.id)?.window;
-  if (!target || target.isDestroyed()) return;
-  if (target.isMaximized()) target.unmaximize();
-  else target.maximize();
-});
-
-ipcMain.handle('shadow:window-is-maximized', (event) =>
-  shadowWindows.get(event.sender.id)?.window.isMaximized() ?? false,
-);
-
-ipcMain.handle('shadow:window-close', (event) => {
-  const state = shadowWindows.get(event.sender.id);
-  if (!state || state.window.isDestroyed()) return;
-  if (state.closeFallbackTimer != null) clearTimeout(state.closeFallbackTimer);
-  state.closeFallbackTimer = null;
-  state.allowClose = true;
-  state.window.close();
 });
 
 ipcMain.on('attention:assistant-page-visible', (event, visible) => {
@@ -1926,13 +1694,13 @@ ipcMain.handle('attention:consume-open-session', (event) => {
 
 const secondaryRendererLogScopes = new Set([
   'renderer-lifecycle', 'realtime-voice', 'input-focus', 'ui-performance',
-  'inline-html-preview', 'shadow-window', 'scroll',
+  'inline-html-preview', 'scroll',
 ]);
 
 function diagnosticsWindow(event: Electron.IpcMainInvokeEvent) {
   const { sender, senderFrame } = event;
   if (sender.isDestroyed() || !senderFrame || senderFrame.isDestroyed() || senderFrame.detached || senderFrame !== sender.mainFrame) return null;
-  const owner = appWindowForSender(sender) ?? shadowWindows.get(sender.id)?.window;
+  const owner = appWindowForSender(sender);
   return owner && !owner.isDestroyed() && owner.webContents === sender ? owner : null;
 }
 
@@ -2211,14 +1979,6 @@ ipcMain.handle('cardbush-product-host:command', async (event, command: unknown) 
     const kind = (command as { kind?: string } | null)?.kind;
     if (kind !== 'models.get' && kind !== 'model.resolve' && kind !== 'subagents.get' && kind !== 'mcp.get') throw Error('invalid_assistant_product_command');
   }
-  if (shadowWindows.has(event.sender.id)) {
-    const kind = command && typeof command === 'object'
-      ? String((command as Record<string, unknown>).kind ?? '')
-      : '';
-    if (kind !== 'model.resolve') {
-      throw new Error('Shadow can only resolve its preselected model binding.');
-    }
-  }
   try {
     const controller = await ensureRuntimeServicesReady();
     assertRuntimeServicesRunning();
@@ -2373,7 +2133,7 @@ ipcMain.handle('app-center:open-local', async (event, target: unknown, language:
 });
 
 ipcMain.handle('dialog:pick-attachments', async event => {
-  const owner = appWindowForSender(event.sender) ?? shadowWindows.get(event.sender.id)?.window;
+  const owner = appWindowForSender(event.sender);
   if (!owner || event.senderFrame !== event.sender.mainFrame) throw Error('invalid_window_sender');
   const options: OpenDialogOptions = {
     title: nativeText()('main.select_attachments'),
@@ -2443,7 +2203,7 @@ ipcMain.handle('markdown:file', async (event, input: import('./mdPresentationFil
 });
 
 ipcMain.handle('files:save-transferred', async (event, name: string, bytes: Uint8Array) => {
-  if (event.senderFrame !== event.sender.mainFrame || !(appWindowForSender(event.sender) || shadowWindows.has(event.sender.id))) {
+  if (event.senderFrame !== event.sender.mainFrame || !appWindowForSender(event.sender)) {
     throw Error('invalid_window_sender');
   }
   if (!(bytes instanceof Uint8Array) || bytes.byteLength > 64 * 1024 * 1024 || typeof name !== 'string') throw Error('invalid_attachment');
@@ -2494,7 +2254,7 @@ ipcMain.handle('workspace:ensure-task-directory', async (event, sessionId: strin
 
 ipcMain.handle('files:read-workspace-directory', async (event, input: Parameters<typeof readWorkspaceDirectory>[0]) => {
   const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-  if (sourceWindow !== mainWindow && !shadowWindows.has(event.sender.id)) throw new Error('Unknown workspace window.');
+  if (sourceWindow !== mainWindow) throw new Error('Unknown workspace window.');
   if (input.rootPath.startsWith('ssh://')) {
     const manager = await sshConnections();
     const permitted = await manager.authorize(input.rootPath, input.directoryPath || input.rootPath);
@@ -2671,7 +2431,7 @@ ipcMain.handle('ssh:connections', async (event, action: string, input: any) => {
 
 ipcMain.handle('files:inspect-local-reference', async (event, targetPath: string) => {
   const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-  if (sourceWindow !== mainWindow && !shadowWindows.has(event.sender.id)) {
+  if (sourceWindow !== mainWindow) {
     return null;
   }
   if (targetPath.startsWith('ssh://')) return (await sshConnections()).snapshot(targetPath).catch(() => null);
@@ -3182,7 +2942,7 @@ function pastedTextAttachments() {
 }
 ipcMain.handle('files:pasted-text', async (event, action: string, input: unknown) => {
   const source = BrowserWindow.fromWebContents(event.sender);
-  if (!source || (source !== mainWindow && !shadowWindows.has(event.sender.id))) throw new Error('Invalid attachment sender.');
+  if (!source || source !== mainWindow) throw new Error('Invalid attachment sender.');
   const store = await pastedTextAttachments();
   if (action === 'create') return store.create(input as string);
   if (action === 'retain') return store.retain(input as string[]);
@@ -3215,7 +2975,7 @@ ipcMain.handle('plugin-runtimes:manage', async (event, action, kind, version) =>
 });
 ipcMain.handle('inspector:capture-region', async (event, input: import('./inspectorRegionCapture').InspectorRegionCapture) => {
   const owner = BrowserWindow.fromWebContents(event.sender);
-  if (!owner || (owner !== mainWindow && !shadowWindows.has(event.sender.id))) throw Error('Invalid preview capture sender.');
+  if (!owner || owner !== mainWindow) throw Error('Invalid preview capture sender.');
   if (event.senderFrame !== event.sender.mainFrame) throw Error('Region capture is available only in the application.');
   const { captureInspectorRegion } = await import('./inspectorRegionCapture.js');
   return captureInspectorRegion(event.sender, input, id => browserUi.guest(event.sender, id));
@@ -3230,7 +2990,7 @@ ipcMain.handle(
 
 ipcMain.handle('image:read-data-url', async (event, targetPath: string) => {
   const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-  if (!sourceWindow || (sourceWindow !== mainWindow && !shadowWindows.has(event.sender.id))) {
+  if (!sourceWindow || sourceWindow !== mainWindow) {
     return '';
   }
   try { return await readLocalImageDataUrl(targetPath); }
@@ -3246,7 +3006,7 @@ const imageGalleryOwners = new WeakSet<Electron.WebContents>();
 function imageGalleryOwner(event: Electron.IpcMainInvokeEvent) {
   const owner = event.sender;
   const sourceWindow = BrowserWindow.fromWebContents(owner);
-  if (!sourceWindow || (sourceWindow !== mainWindow && !shadowWindows.has(owner.id))) {
+  if (!sourceWindow || sourceWindow !== mainWindow) {
     throw new Error('Image galleries are available only in the application.');
   }
   if (!imageGalleryOwners.has(owner)) {
@@ -3368,7 +3128,7 @@ ipcMain.handle('clipboard:show-inspector-context-menu', async (event, payload: {
 ipcMain.handle('shell:open-path', (event, targetPath: string) => {
   if (targetPath.startsWith('ssh://')) return nativeText()('native.openRemotePathInProject');
   const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-  if (sourceWindow !== mainWindow && !shadowWindows.has(event.sender.id)) {
+  if (sourceWindow !== mainWindow) {
     return 'Open path is only available from the main CardBush window.';
   }
   const normalizedPath = normalizeShellPath(targetPath);
@@ -3393,7 +3153,7 @@ ipcMain.handle('shell:open-file-in-cardbush', async (event, targetPath: string) 
 
 ipcMain.handle('shell:file-context-menu', async (event, targetPath: string, options: FileContextMenuOptions = {}) => {
   const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-  if (!sourceWindow || (sourceWindow !== mainWindow && !shadowWindows.has(event.sender.id))) {
+  if (!sourceWindow || sourceWindow !== mainWindow) {
     return 'File menu is only available from the main CardBush window.';
   }
   const normalizedPath = /^cardbush-file:/i.test(targetPath) ? localPathFromProtocolUrl(targetPath) : normalizeShellPath(targetPath);
@@ -3713,7 +3473,7 @@ app.whenReady().then(async () => {
   const runtimeIpcModule = await import(pathToFileURL(path.join(__dirname, 'runtimeHostController.mjs')).href);
   runtimeHostIpc = runtimeIpcModule.registerRuntimeHostIpc(ipcMain, ensureRuntimeHostReady,
     (sender: Electron.WebContents) =>
-      Boolean(appWindowForSender(sender)) || shadowWindows.has(sender.id));
+      Boolean(appWindowForSender(sender)));
   try {
     if (platformFeatures(process.platform, process.arch).browserNativeConnector) await connectorLifecycle().restore();
   } catch (error) {
@@ -5279,7 +5039,7 @@ function assertMainWindowSender(senderId: number) {
 function assertRuntimeRendererSender(senderId: number) {
   if (
     (mainWindow != null && !mainWindow.isDestroyed() && mainWindow.webContents.id === senderId) ||
-    assistantWindow?.webContents.id === senderId || shadowWindows.has(senderId)
+    assistantWindow?.webContents.id === senderId
   ) {
     return;
   }

@@ -27,14 +27,14 @@ const terminal = (sessionId, turnId, status = 'completed') => ({ kind: 'turn_ter
 test('every execution adapter is registered; scheduling policy does not exclude presence', () => {
   const agents = new AgentExecutionRegistry();
   for (const [id, metadata] of Object.entries({ root: {}, assistant: { personalAssistant: true },
-    child: { agentRole: 'child', parentSessionId: 'root' }, shadow: { agentRole: 'child', parentSessionId: 'root', shadowMode: 'readonly' },
+    child: { agentRole: 'child', parentSessionId: 'root' }, reader: { agentRole: 'child', parentSessionId: 'root', registeredAgentReadOnly: true },
     team: { delegationOwner: 'root', registeredAgentReadOnly: true }, automation: { automationRunId: 'a' },
     hook: { pluginHookEvaluation: true }, internal: { runtimeTask: 'internal' } })) {
     agents.begin(request(id, { projectDir: '/project', ...metadata }), 'running');
   }
   assert.equal(agents.list().length, 8);
   assert.deepEqual(agents.list().filter(f => f.canWake).map(f => f.agentId), ['root']);
-  assert.equal(agents.get('shadow').readOnly, true);
+  assert.equal(agents.get('reader').readOnly, true);
   assert.equal(agents.get('team').canDelegate, false);
   assert.equal(agents.get('assistant').canDelegate, true);
   assert.doesNotMatch(JSON.stringify(agents.list()), /Private user request|Stable instructions|inputMessages/);
@@ -320,7 +320,7 @@ test('model overview isolates remote observations while full inspector history r
   assert.equal(update.lastKnown, undefined); assert.equal(update.historicalCount, 4);
 });
 
-test('host, extensions, parent and live Shadow read the same facts without altering the prefix', async t => {
+test('host, extensions, parent and read-only child read the same facts without altering the prefix', async t => {
   const root = await mkdtemp(join(tmpdir(), 'cardbush-environment-test-'));
   const gates = new Map(), requests = [], sessions = new SessionStore(); let extensionApi;
   const host = new InMemoryRuntimeHost({ dataRoot: root, sessionStore: sessions, registerDefaultWorkspaceTools: false,
@@ -329,19 +329,19 @@ test('host, extensions, parent and live Shadow read the same facts without alter
   t.after(async () => { for (const gate of gates.values()) gate.resolve(); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); await rm(root, { recursive: true, force: true }); });
   const parent = host.runSessionTurn(request('root', { projectDir: root }));
   await until(() => gates.has('root'));
-  const shadow = host.runSessionTurn(request('shadow', { projectDir: root, parentSessionId: 'root', agentRole: 'child', shadowMode: 'readonly' }));
-  await until(() => gates.has('shadow'));
+  const reader = host.runSessionTurn(request('reader', { projectDir: root, parentSessionId: 'root', agentRole: 'child', registeredAgentReadOnly: true }));
+  await until(() => gates.has('reader'));
   const snapshot = await host.sendCommand({ kind: 'runtime.get_environment', payload: { sessionId: 'root' } });
   assert.equal(snapshot.sections.agents.items.length, 2);
   assert.deepEqual(snapshot, { ...(await extensionApi.environment.read('root')), effectiveAt: snapshot.effectiveAt });
-  assert.deepEqual(extensionApi.conversations.list().map(f => f.agentId), ['root', 'shadow']);
-  const shadowRequest = requests.find(r => r.sessionId === 'shadow');
-  const observation = JSON.parse(shadowRequest.messages.find(m => m.name === 'runtime_environment').content);
+  assert.deepEqual(extensionApi.conversations.list().map(f => f.agentId), ['root', 'reader']);
+  const readerRequest = requests.find(r => r.sessionId === 'reader');
+  const observation = JSON.parse(readerRequest.messages.find(m => m.name === 'runtime_environment').content);
   assert.equal(observation.sections.agents.self.readOnly, true);
   assert.equal(observation.sections.agents.self.canDelegate, false);
-  assert.equal(shadowRequest.messages[0].content, 'Stable instructions');
-  gates.get('shadow').resolve(); assert.equal((await shadow).payload.status, 'completed');
-  assert.equal((await host.readEnvironment('root')).sections.agents.items.find(f => f.agentId === 'shadow').status, 'completed');
+  assert.equal(readerRequest.messages[0].content, 'Stable instructions');
+  gates.get('reader').resolve(); assert.equal((await reader).payload.status, 'completed');
+  assert.equal((await host.readEnvironment('root')).sections.agents.items.find(f => f.agentId === 'reader').status, 'completed');
   gates.get('root').resolve(); assert.equal((await parent).payload.status, 'completed');
   assert.equal((await host.readEnvironment('root')).sections.agents.self.status, 'completed');
   await assert.rejects(host.runSessionTurn(request('root', { projectDir: root })), /already terminal/);
@@ -349,35 +349,29 @@ test('host, extensions, parent and live Shadow read the same facts without alter
   assert.ok(sessions.snapshot('root').turns[0].messages.some(entry => entry.message.name === 'runtime_environment'), 'observation survives replay');
 });
 
-for (const mode of ['readonly', 'fork']) test(`closing a completed ${mode} Shadow removes its agent fact while its parent and sibling run`, async t => {
+test('a live parent protects delegated children until its workflow settles', async t => {
   const gates = new Map(), sessions = new SessionStore();
   const host = new InMemoryRuntimeHost({ sessionStore: sessions, registerDefaultWorkspaceTools: false,
     provider: { async *stream(req) { const gate = Promise.withResolvers(); gates.set(req.sessionId, gate); await gate.promise; yield* answer(req); } } });
   const jobs = [];
   t.after(async () => { for (const gate of gates.values()) gate.resolve(); await Promise.allSettled(jobs); await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); });
-  const metadata = { parentSessionId: 'root', agentRole: 'child', shadowMode: mode,
-    shadowOfSessionId: 'root', shadowConversationId: 'shadow-window', temporary: true };
-  sessions.ensureSession('shadow', metadata);
   sessions.ensureSession('delegated', { parentSessionId: 'root', agentRole: 'child' });
-  for (const [id, meta] of [['root', {}], ['sibling', { parentSessionId: 'root', agentRole: 'child' }], ['shadow', metadata]]) {
+  for (const [id, meta] of [['root', {}], ['sibling', { parentSessionId: 'root', agentRole: 'child' }]]) {
     jobs.push(host.runSessionTurn(request(id, meta)));
     await until(() => gates.has(id));
   }
   const remove = sessionId => host.sendCommand({ kind: 'runtime.delete_session', payload: { sessionId } });
-  await assert.rejects(remove('shadow'), /Wait for this conversation/, 'an executing Shadow still protects itself');
   await assert.rejects(remove('delegated'), /Wait for this conversation/, 'normal delegated children retain the parent guard');
-  gates.get('shadow').resolve(); assert.equal((await jobs[2]).payload.status, 'completed');
-  assert.equal((await host.readEnvironment('root')).sections.agents.items.find(f => f.agentId === 'shadow').status, 'completed');
-  assert.equal((await remove('shadow')).deleted, true);
-  assert.equal(sessions.snapshot('shadow'), undefined);
   const facts = (await host.readEnvironment('root')).sections.agents.items;
-  assert.equal(facts.some(f => f.agentId === 'shadow'), false, 'deleted Shadow is absent from environment');
   for (const id of ['root', 'sibling']) {
     assert.equal(facts.find(f => f.agentId === id)?.status, 'running');
     assert.equal(host.hasActiveSession(id), true);
     gates.get(id).resolve();
   }
   for (const pending of jobs) assert.equal((await pending).payload.status, 'completed');
+  assert.equal((await remove('sibling')).deleted, true);
+  assert.equal(sessions.snapshot('sibling'), undefined);
+  assert.equal((await host.readEnvironment('root')).sections.agents.items.some(f => f.agentId === 'sibling'), false);
 });
 
 test('Assistant registers its own parent execution and refreshes environment in the shared journal', async t => {
@@ -478,4 +472,23 @@ test('an automatic sandbox does not invent permissions for a voice-only session'
   registerSandboxEnvironment(env, { commandSandbox: { mode: 'auto', network: 'disabled', readableRoots: [], writableRoots: [] } });
   assert.deepEqual((await env.snapshot({ sessionId: 'voice', turnId: 'call', metadata: {} })).sections.sandbox,
     { mode: 'auto', active: null, reason: 'request_policy_unknown' });
+});
+
+test('retired windows cannot start work as ordinary agents', async t => {
+  const sessions = new SessionStore(), requests = [];
+  const host = new InMemoryRuntimeHost({ sessionStore: sessions, registerDefaultWorkspaceTools: false,
+    provider: { async *stream(req) { requests.push(req.sessionId); yield* answer(req); } } });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  for (const [id, metadata] of [['shadow:retired', {}], ['old', { shadowMode: 'fork' }],
+    ['reader', { shadowReadOnly: true }], ['legacy', { shadowConversationId: 'stale' }]]) {
+    const input = request(id, metadata);
+    await assert.rejects(host.runSessionTurn(input), { code: 'unsupported_session_mode' });
+    await assert.rejects(host.runModelTurn({ ...input, protocol: 'bush.model_request.v1', messages: input.prefixMessages }),
+      { code: 'unsupported_session_mode' });
+    assert.equal(sessions.snapshot(id), undefined);
+    assert.equal(host.hasActiveSession(id), false);
+  }
+  assert.deepEqual(requests, []);
+  assert.equal((await host.runSessionTurn(request('ordinary'))).payload.status, 'completed');
+  assert.deepEqual(requests, ['ordinary']);
 });

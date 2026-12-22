@@ -30,7 +30,7 @@ The Runtime's `RuntimeTurnSignals` owns turn-scoped waits, timeouts, cancellatio
 
 ## Discovery and scope
 
-Execution presence comes from the shared [Runtime environment](RUNTIME_ENVIRONMENT.md). Registration alone grants no room access or idle wake permission. Shadow and automation retain the plugin’s invocation restrictions.
+Execution presence comes from the shared [Runtime environment](RUNTIME_ENVIRONMENT.md). Registration alone grants no room access or idle wake permission. Automation retains the plugin’s invocation restrictions.
 
 The internal `runtime_environment` observation identifies the current execution and relevant peers. The plugin supplies room membership, unread counts, invitations and discovery guidance through `workspace_agents`. Room credentials and other transcripts stay private. New relevant conversations send coalesced presence observations to running peers. Hot plugin changes refresh context at a model boundary and preserve the system prefix.
 
@@ -38,7 +38,7 @@ Source projects and their Git worktrees share a coordination scope via the canon
 
 The `workspace_agents` context is already a discovery snapshot. `agentchatroom(action="join")` voluntarily joins the project room. `action="invite"` targets one exact agent ID from the user's context or an existing relationship. Cross-project invitations reveal no room messages and cause no idle wake. Acceptance with `action="join", room_id` links the projects for discovery. There is no automatic global project association.
 
-Child conversations use the same project scope and room membership rules as independent conversations. Active children of different parents can discover and join the same project's temporary room. Runtime checks whether the current turn can load and invoke `agentchatroom` before inviting it. Cross-project joins continue to require invitation and acceptance. The legacy `user_authorized` join field is accepted for existing callers and has no effect. Child tool allowlists and execution policy still apply. Shadow and automation turns remain excluded.
+Child conversations use the same project scope and room membership rules as independent conversations. Active children of different parents can discover and join the same project's temporary room. Runtime checks whether the current turn can load and invoke `agentchatroom` before inviting it. Cross-project joins continue to require invitation and acceptance. The legacy `user_authorized` join field is accepted for existing callers and has no effect. Child tool allowlists and execution policy still apply. Automation turns remain excluded.
 
 Children receive room notifications while running and still report results to their parent. They never get automatic idle response turns. Completion, continuation and cancellation remain controlled by the parent task lifecycle.
 

@@ -7,14 +7,14 @@ import './streaming-lab.css';
 
 const noop = () => {};
 const asyncNoop = async () => {};
-const panelDefaults: Omit<ComponentProps<typeof ChatPanel>, 'messages' | 'sending' | 'theme'> = {
+const panelDefaults: Omit<ComponentProps<typeof ChatPanel>, 'messages' | 'sending'> = {
   language: 'zh', title: '本地事件回放', sidebarCollapsed: true, windowMaximized: false,
   inspectorOpen: false, onToggleInspector: noop, activeConversationId: replaySession,
   activeProjectDir: '', projectPathAliases: [], selectedProjectDir: '', availableProjects: [],
   onWelcomeProjectChange: asyncNoop,
   changeReports: [], skills: [], disabledSkillNames: new Set(),
-  subagentObservabilityAvailable: false, shadowAvailable: false,
-  shadowAccentColor: '#999999', shadowThemeVariables: {}, thinkingVisible: false, guidanceDeliveryMode: 'queue',
+  subagentObservabilityAvailable: false,
+  thinkingVisible: false, guidanceDeliveryMode: 'queue',
   loading: false, historyLoading: false, stopping: false, activeTurnId: replayTurn,
   queuedMessageCount: 0, queuedMessagePreview: '', queuedMessages: [], pendingInteraction: null,
   error: null, notice: null, selectedModel: '本地回放', availableModels: [], referencePlanAvailable: false,
@@ -50,7 +50,7 @@ export interface StreamingLabApi {
 }
 declare global { interface Window { streamingLab?: StreamingLabApi } }
 
-const Lane = memo(function Lane({ run, mode, theme }: { run: Run; mode: 'baseline' | 'frame'; theme: 'dark' | 'bright' }) {
+const Lane = memo(function Lane({ run, mode }: { run: Run; mode: 'baseline' | 'frame' }) {
   const replay = run[mode];
   const snapshot = useSyncExternalStore(replay.subscribe, replay.getSnapshot);
   return <section className="streaming-lab-lane" data-lane={mode}>
@@ -63,7 +63,7 @@ const Lane = memo(function Lane({ run, mode, theme }: { run: Run; mode: 'baselin
         run.renders[mode].count++;
         run.renders[mode].maxMs = Math.max(run.renders[mode].maxMs, duration);
       }}>
-      <ChatPanel {...panelDefaults} messages={snapshot.messages} sending={snapshot.active} theme={theme}
+      <ChatPanel {...panelDefaults} messages={snapshot.messages} sending={snapshot.active}
         activeConversationId={run.fixture.identity?.sessionId ?? replaySession}
         activeTurnId={run.fixture.identity?.turnId ?? replayTurn}
         transcriptDelivery={mode === 'baseline' ? 'batched' : undefined} />
@@ -185,8 +185,8 @@ export function StreamingLab() {
       </div>}
     </header>
     <main className="streaming-lab-columns">
-      <Lane key={`baseline-${run.scenario}`} run={run} mode="baseline" theme={theme} />
-      <Lane key={`frame-${run.scenario}`} run={run} mode="frame" theme={theme} />
+      <Lane key={`baseline-${run.scenario}`} run={run} mode="baseline" />
+      <Lane key={`frame-${run.scenario}`} run={run} mode="frame" />
     </main>
   </div>;
 }

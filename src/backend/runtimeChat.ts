@@ -505,8 +505,7 @@ async function consumeRuntimeEvents(
           turnId: event.turnId,
           userMessageId,
           ...(userMessages.length ? { userMessages } : {}),
-          ...(storedUser ? { userMessageMetadata: { ...promptContextMetadata(readUserPrompt(storedUser.message.content, storedUser.metadata)),
-            ...(storedUser.metadata?.automationReminder ? { automationReminder: storedUser.metadata.automationReminder } : {}) } } : {}),
+          ...(storedUser ? { userMessageMetadata: promptContextMetadata(readUserPrompt(storedUser.message.content, storedUser.metadata)) } : {}),
           createdAt: event.payload.startedAt ?? event.createdAt,
         });
         request.onEventCursor?.({ eventName: event.kind, eventId: event.eventId, sequence: event.sequence });
@@ -539,7 +538,6 @@ async function consumeRuntimeEvents(
             clientMessageId: storedUser.messageId, role: 'user' as const, content: authoredPromptContent(storedUser.message.content, storedUser.metadata),
             conversationId: event.sessionId, turnId: event.turnId, createdAt: storedUser.createdAt, sequence: event.sequence,
             metadata: { ...storedUser.metadata, turn_guidance: true, guidance_delivery: 'sent' } } } : {}),
-          ...(storedUser?.metadata?.automationReminder ? { userMessageMetadata: { automationReminder: storedUser.metadata.automationReminder } } : {}),
         });
         break;
       }

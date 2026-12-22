@@ -1542,5 +1542,3 @@ body.change-review-resizing .change-review-file-nav-viewport { transition: none;
   .model-row > .current-badge, .model-use-button { grid-column: 1; justify-self: start; }
   .model-delete-button { grid-column: 2; justify-self: end; }
 }
-
-/* Shadow is a real secondary renderer, not a temporary Composer state. */

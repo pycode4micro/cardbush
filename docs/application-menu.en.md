@@ -6,7 +6,7 @@ The title bar provides conversation back/forward navigation and File, Edit, View
 
 - File: new conversation, open project folder, open file, close window and quit. Closing follows the tray behavior; Quit follows the application shutdown flow.
 - Edit: undo, redo, cut, copy, paste, delete and select all in the editor focused before the menu opened. Composer and rich-text selections are preserved. Browser editing can only target WebContents owned by this window.
-- View: sidebar, right panel, review, history, Shadow, browser, search, conversation navigation, zoom and full screen. Unavailable actions are disabled for the current context.
+- View: sidebar, right panel, review, history, browser, search, conversation navigation, zoom and full screen. Unavailable actions are disabled for the current context.
 - Help: project documentation, customizable shortcuts, diagnostics/about, feedback and releases. Links come from the application's repository metadata. Opening releases does not imply an automatic updater.
 - Runtimes supporting Team retain the Beta entry.
 

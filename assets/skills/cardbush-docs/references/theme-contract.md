@@ -13,7 +13,7 @@
 | Native Electron windows | `electron/main.ts` | Add the theme to sanitizers and native window background maps |
 | Windows caption controls | `electron/windowAppearance.ts`, `src/components/WindowFrame.tsx` | Keep native `titleBarOverlay` controls and their safe area; update caption colors with the theme, including imported palettes |
 | Renderer bridge types | `electron/preload.ts`, `src/types/electron.d.ts` | Keep theme unions aligned across the process boundary |
-| Secondary renderers | `src/ShadowWindow.tsx`, `src/features/assistant/AssistantWindow.tsx` | Apply runtime theme classes and background colors |
+| Assistant renderer | `src/features/assistant/AssistantWindow.tsx` | Apply runtime theme classes and background colors |
 
 Missing any one of these can produce a white flash, a rejected IPC value, or a secondary window that falls back to ordinary dark mode.
 
@@ -94,8 +94,7 @@ Review at minimum:
 5. Browser/file/review tabs and their add menu.
 6. Settings navigation, cards, radios, switches, inputs, and dialogs.
 7. Diff additions/deletions, code blocks, terminal output, and tool execution states.
-8. Embedded and separate Shadow conversations.
-9. Assistant in the main and separate windows.
-10. Imported palette behavior, including fallback to its declared base theme.
+8. Assistant in the main and separate windows.
+9. Imported palette behavior, including fallback to its declared base theme.
 
 Capture visual evidence when possible, then fix clipping, weak hierarchy, excessive glow, inconsistent corners, and accidental regressions before delivery.

@@ -199,7 +199,7 @@ test('hidden child interactions never enter the workspace badge count, including
       if (interaction) notices[id] = { sessionId: id, interactionId: interaction.id, kind: 'interaction', updatedAt: '2026-11-27T03:00:00.000Z' };
       else delete notices[id];
     });
-  const badgeCount = () => api.workspaceInbox(notices, []).notices.length;
+  const badgeCount = () => api.workspaceInbox(notices, []).length;
   const ask = (sessionId, selectionId) => bridge.registerRuntimeSolution({
     sessionId, selectionId, turnId: 'work', prompt: 'Choose a path', options: [], blocking: true,
   });

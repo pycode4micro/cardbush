@@ -20,28 +20,27 @@ assert.equal(reduce(state, { type: 'activate', id: 'missing' }), state);
 for (const tab of [
   { id: 'file', kind: 'resource', detail: { target: 'C:/file.md', title: 'Notes' } },
   { id: 'review', kind: 'review', conversationId: 'a' },
-  { id: 'shadow', kind: 'shadow', context: { sessionId: 'a' } },
   summaryTab({ kind: 'turn-history', sessionId: 'a', turnId: 'one' }, 'zh'),
   summaryTab({ kind: 'subagent-task', sessionId: 'a', task: { toolCallId: 'call' } }, 'zh'),
 ]) state = reduce(state, { type: 'open', tab });
-assert.equal(state.tabs.length, 5);
+assert.equal(state.tabs.length, 4);
 const childId = state.activeId;
 state = reduce(state, { type: 'open', tab: summaryTab({ kind: 'subagent-task', sessionId: 'a', task: { taskId: 'assigned', toolCallId: 'call' } }, 'zh') });
 assert.equal(state.activeId, childId, 'assigned task identity must not duplicate or remount an open child page');
-assert.equal(state.tabs.length, 5);
+assert.equal(state.tabs.length, 4);
 state = reduce(state, { type: 'open', tab: summaryTab({ kind: 'subagent-task', sessionId: 'a', task: { taskId: 'assigned', childSessionId: 'child-a' } }, 'zh') });
 state = reduce(state, { type: 'open', tab: summaryTab({ kind: 'subagent-task', sessionId: 'a', task: { taskId: 'human-followup', childSessionId: 'child-a' } }, 'zh') });
 assert.equal(state.activeId, childId, 'a later turn reuses the same child conversation tab');
-assert.equal(state.tabs.length, 5);
+assert.equal(state.tabs.length, 4);
 state = reduce(state, { type: 'open', tab: summaryTab({ kind: 'turn-history', sessionId: 'a' }, 'zh') });
-assert.equal(state.tabs.length, 5, 'single and all-turn entry points share the session history tab');
+assert.equal(state.tabs.length, 4, 'single and all-turn entry points share the session history tab');
 state = reduce(state, { type: 'open', tab: summaryTab({ kind: 'turn-history', sessionId: 'b' }, 'en') });
-assert.equal(state.tabs.length, 6, 'different sessions keep separate history');
+assert.equal(state.tabs.length, 5, 'different sessions keep separate history');
 state = reduce(state, { type: 'close', ids: new Set(['history:b']) });
 assert.equal(state.activeId, childId, 'closing the last tab selects its neighbor');
 state = reduce(state, { type: 'open', tab: { id: 'file', kind: 'resource', detail: { target: 'C:/file.md' } } });
 assert.equal(state.tabs[0].detail.title, 'Notes');
-state = reduce(state, { type: 'close', ids: new Set(['file', 'review', 'shadow']) });
+state = reduce(state, { type: 'close', ids: new Set(['file', 'review']) });
 assert.equal(state.activeId, 'history:a', 'batch close leaves a valid selected page');
 state = reduce(state, { type: 'close', ids: new Set(state.tabs.map(tab => tab.id)) });
 assert.deepEqual(state, { tabs: [], activeId: '' });
@@ -72,7 +71,6 @@ import { InspectorTileFrame } from '${local('src/features/inspector/InspectorTil
 import { InspectorWebview } from '${local('src/features/inspector/InspectorWebview.tsx')}';
 import { WorkSummaryInspector } from '${local('src/features/chat/WorkSummaryInspector.tsx')}';
 import { ConversationChangeDialog } from '${local('src/features/sidebar/ChatSidebar.tsx')}';
-import { ShadowWindow } from '${local('src/ShadowWindow.tsx')}';
 import '${local('src/styles/theme.css')}';
 import '${local('src/styles/app.css')}';
 const messages = Array.from({length:9},(_,i) => [
@@ -82,15 +80,13 @@ const messages = Array.from({length:9},(_,i) => [
 ]).flat();
 const reports = [{id:'report',messageId:'m',turnId:'turn-1',createdAt:'2026-09-11T15:26:00Z',fileCount:2,additions:2,deletions:0,
   files:['first.ts','second.ts'].map(name=>({path:'C:/fixture/'+name,additions:1,deletions:0,diff:'@@ -0,0 +1 @@\\n+const value = 1;',lines:[{kind:'addition',text:'const value = 1;'}]}))}];
-window.taskReads=0; window.fileReads=0; window.shadowCreates=0; window.shadowDeletes=0;
+window.taskReads=0; window.fileReads=0;
 window.runtimeTask = {protocol:'bush.subagent_task.v1',taskId:'child',parentSessionId:'a',parentTurnId:'first',childSessionId:'child-session',
   status:'running',revision:1,prompt:'独立任务',inheritContext:true,inheritedMessageCount:0,usage:{},createdAt:'2026-09-11T14:00:00Z',updatedAt:'2026-09-11T14:00:00Z'};
 window.fixtureClient = {
   listSessions:async()=>[{sessionId:'a',turns:[{turnId:'first',status:'completed'}]}],
   getSubagentTask:async()=>{window.taskReads++;return structuredClone(window.runtimeTask);},
   getSession:async id=>({sessionId:id,revision:1,metadata:{title:'源会话'},turns:[],supersededMessageIds:[]}),
-  createSession:async()=>{window.shadowCreates++;}, deleteSession:async()=>{window.shadowDeletes++;},
-  getLiveSession:async id=>({sessionId:id,revision:1,metadata:{title:'源会话'},turns:[{turnId:'first',turnSequence:1,messages:[]}],supersededMessageIds:[]}),
   getConversationSession:async()=>null,
 };
 window.cardbushDesktop = {
@@ -116,11 +112,10 @@ function Harness() {
   const [liveReports,setReports]=React.useState(reports);
   const openHistory=(turnId,sessionId=currentSession)=>tabs.openTab(workSummaryInspectorTab({kind:'turn-history',sessionId,turnId},language));
   const openReview=(initialFilePath='')=>tabs.openTab({id:'review:a',kind:'review',conversationId:'a',title:'审查',initialFilePath,selectionRequestId:crypto.randomUUID()});
-  const openShadow=()=>tabs.openTab({id:'shadow:a',kind:'shadow',title:'Shadow',context:{windowId:'shadow:a',sessionId:'a',sourceTurnId:'',title:'源会话',language:'zh',theme:'dark',accentColor:'#6699ff',themeVariables:{},modelConfig:{id:'fixture'},reasoningLevel:'medium',projectDir:'',initialMode:'readonly'}});
   const openResource=(id,target)=>tabs.openTab({id,kind:'resource',detail:{target,title:id}});
   const openDefault=()=>tabs.openTab({...inspectorResourceTab(newBrowserTab(language),'shared'),defaultStart:true});
   const openFile=()=>tabs.openResource(inspectorResourceTab({target:'C:/from-chat.md'},'shared'),'shared',unusedInspectorStart(tabs.tabs,nav));
-  window.navigation={...tabs,openHistory,openReview,openShadow,openResource,setLayout,setLanguage,setSession,refreshReports:()=>setReports(current=>structuredClone(current))};
+  window.navigation={...tabs,openHistory,openReview,openResource,setLayout,setLanguage,setSession,refreshReports:()=>setReports(current=>structuredClone(current))};
   return <div className="app theme-dark" style={{display:'flex',height:'100vh'}}>
     <main id="conversation-scroll" style={{flex:1,overflow:'auto',height:'100%'}}><button id="outside">会话区</button>
       <button id="empty-pane" onClick={openDefault}>Open pane</button><button id="chat-file" onClick={openFile}>from-chat.md</button>
@@ -139,10 +134,9 @@ function Harness() {
         :tab.kind==='resource'?<InspectorWebview key={tab.detail.target} ref={handle=>{handles.current[tab.id]=handle;}} identity={tab.id}
           target={tab.detail.target} source={tab.detail.target} language={language} onOpenTarget={noop} onNavigationStateChange={updateNav}
           onLeaveStartPage={tab.forwardPage?()=>tabs.stepStartHistory(tab.id,'discard-forward'):undefined}
-          startPage={<InspectorActions language={language} tabId={tab.id} filesAvailable shadowUnavailableReason=""
+          startPage={<InspectorActions language={language} tabId={tab.id} filesAvailable
             onOpenHistory={id=>tabs.navigateStartPage(id,[workSummaryInspectorTab({kind:'turn-history',sessionId:currentSession},language)])} onOpenReview={()=>openReview()}
-            onOpenFiles={id=>tabs.navigateStartPage(id,[{id:'file',kind:'resource',detail:{target:'C:/fixture.md'}}])} onOpenShadow={openShadow}/>}/>
-        :tab.kind==='shadow'?<ShadowWindow embedded context={tab.context}/>
+            onOpenFiles={id=>tabs.navigateStartPage(id,[{id:'file',kind:'resource',detail:{target:'C:/fixture.md'}}])}/>}/>
         :<ConversationChangeDialog embedded language={language} conversation={{id:tab.conversationId,title:'审查源会话',preview:'',updatedAt:'',projectDir:'C:/fixture'}} reports={liveReports}
            initialFilePath={tab.initialFilePath} selectionRequestId={tab.selectionRequestId}
            notice="" revertingChangeId="" revertedChangeIds={new Set()} onClose={noop} onRevert={async()=>{}} onRevertAll={async()=>{}}/>

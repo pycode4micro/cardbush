@@ -8,7 +8,7 @@ import * as api from '../../backend/api';
 import { conversationRuntime, type ConversationRuntime } from '../../backend/conversationRuntime';
 import { localConversationBackend, type ConversationBackend } from '../../backend/conversationBackend';
 import { useCardbushChat, type QueuedChatMessage } from '../../hooks/useCardbushChat';
-import type { AppLanguage, ChatMessage, ManagedModelConfig, SubagentTaskSnapshot, ThemeMode } from '../../types';
+import type { AppLanguage, ChatMessage, ManagedModelConfig, SubagentTaskSnapshot } from '../../types';
 import { ChatPanel } from '../chat/ChatPanel';
 import { ConversationHostContext, ConversationMessageTargetContext, type ConversationHost } from '../conversationHost';
 import { createAgentConversationBackend, type AgentCall } from '../agents/agentConversationBackend';
@@ -30,7 +30,6 @@ import './subagent-activity.css';
 
 export type SubagentConversationOptions = {
   recovery?: RecoveryParent;
-  theme?: ThemeMode;
   thinkingVisible?: boolean;
   guidanceDeliveryMode?: 'queue' | 'immediate';
   visualInputEnabled?: boolean;
@@ -85,7 +84,7 @@ function RemoteChildConversation({ connectionId, ...props }: Props & { connectio
 }
 
 export function SubagentConversationView({ task, language, active, recovery, refresh, refreshing, error: taskError, runtime, base, host, call, readTasks,
-  theme = 'dark', thinkingVisible = true, guidanceDeliveryMode = 'queue', visualInputEnabled = false,
+  thinkingVisible = true, guidanceDeliveryMode = 'queue', visualInputEnabled = false,
   disabledSkillNames = noSkills, onToggleSkill = nothing, onConfigureModels = nothing }: Props & {
   runtime: ConversationRuntime; base: ConversationBackend; host?: ConversationHost; call?: AgentCall; readTasks: () => Promise<SubagentTaskSnapshot[]>;
 }) {
@@ -216,14 +215,13 @@ export function SubagentConversationView({ task, language, active, recovery, ref
         <button type="button" disabled={refreshing} title={uiText(language)('subagentConversation.refreshConversation')} onClick={() => void refreshAll().catch(error => setError(String(error)))}><RefreshCw className={refreshing ? 'subagent-activity-spinner' : undefined}/></button>
       </header>
       <ChatPanel embedded welcomeEnabled={false} workSummaryAvailable={false}
-        language={language} theme={theme} title={title} composerRecipient={title} sidebarCollapsed windowMaximized={false} inspectorOpen={false} onToggleInspector={() => openReview()}
+        language={language} title={title} composerRecipient={title} sidebarCollapsed windowMaximized={false} inspectorOpen={false} onToggleInspector={() => openReview()}
         activeConversationId={host?.id ?? sessionId} activeProjectDir={workspaceRoot}
         projectPathAliases={[]} selectedProjectDir="" availableProjects={[]} onWelcomeProjectChange={nothingAsync}
         messages={messages} changeReports={reports} activeTurnId={chat.activeTurnId}
         approvalAuthority={approvalAuthority}
         loading={chat.loading || chat.messagesLoading} historyLoading={chat.messagesLoading} sending={chat.sending} stopping={chat.stopping}
         subagentObservabilityAvailable={false} thinkingVisible={thinkingVisible} guidanceDeliveryMode={guidanceDeliveryMode}
-        shadowAvailable={false} shadowAccentColor="" shadowThemeVariables={{}}
         queueLocked={chat.queueLocked} queueLockPending={chat.queueLockPending}
         onToggleQueueLock={chat.queuedMessages.length || chat.queueLocked ? chat.toggleQueueLock : undefined}
         queuedMessageCount={queuedMessages.length} queuedMessagePreview={queuedMessages[0]?.text ?? ''} queuedMessages={queuedMessages}

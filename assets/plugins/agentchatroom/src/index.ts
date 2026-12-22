@@ -30,7 +30,7 @@ export default function create(api: RuntimeExtensionApi) {
   }
   // Identity is always supplied by Runtime, never accepted as a tool argument.
   function actor(context: ToolHandlerContext<unknown>) {
-    if (context.turn?.request.metadata.shadowMode || context.turn?.request.metadata.automationRunId) fail('Shadow and automation turns must coordinate through their parent.');
+    if (context.turn?.request.metadata.automationRunId) fail('Automation turns must coordinate through their parent.');
     const fact = api.conversations.list().find(fact => fact.agentId === context.sessionId && fact.turnId === context.turnId && fact.status === 'running')
       ?? fail('This tool requires an active conversation.');
     if ((context.turn?.request.metadata.agentRole === 'child' || context.turn?.request.metadata.parentSessionId) && !fact.delegated)

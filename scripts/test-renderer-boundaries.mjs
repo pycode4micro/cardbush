@@ -69,14 +69,14 @@ test('production renderers load only the code needed by their window', async t =
   const main = entry('main');
   const boot = closure(main);
   const app = closure(main, owner('/src/App.tsx'));
-  const shadow = closure(main, owner('/src/ShadowWindow.tsx'));
+  const assistant = closure(main, owner('/src/features/assistant/AssistantWindow.tsx'));
   const office = closure(entry('officePreview'));
   const model = closure(entry('modelPreview'));
   const history = closure(owner('/src/features/chat/TurnHistoryInspector.tsx'));
   const scene = closure(owner('/src/features/modelPreview/sceneView.ts'));
   const excludes = (name, group, forbidden) => assertExcluded(name, group, moduleNames, forbidden);
-  excludes('bootstrap', boot, /\/src\/(?:App\.tsx|CardlingWindow\.tsx|ShadowWindow\.tsx|backend\/|hooks\/)/);
-  excludes('shadow', shadow, /\/src\/(?:App\.tsx|CardlingWindow\.tsx|hooks\/useCardbushChat\.ts)/);
+  excludes('bootstrap', boot, /\/src\/(?:App\.tsx|features\/assistant\/AssistantWindow\.tsx|backend\/|hooks\/)/);
+  excludes('assistant', assistant, /\/src\/(?:App\.tsx|hooks\/useCardbushChat\.ts)/);
   excludes('Office preview', office, /\/src\/(?:App\.tsx|backend\/|hooks\/|runtime-client\/)|\/node_modules\/(?:react|react-dom|zod)\//);
   excludes('3D preview', model, /\/src\/(?:App\.tsx|backend\/|hooks\/|runtime-client\/)|\/node_modules\/(?:react|react-dom|zod)\//);
   excludes('3D loading/error shell', model, /\/node_modules\/three\//);
@@ -88,10 +88,11 @@ test('production renderers load only the code needed by their window', async t =
   excludes('read-only turn history', history, optionalPanels);
   // ?url modules are inert asset addresses, not an initialized decoder.
   excludes('Office loading shell', office, /\/node_modules\/(?:styled-exceljs|@file-viewer\/renderer-(?:spreadsheet|pptx|ppt))\/[^?]+$/);
+  excludes('retired conversation windows', chunks, /\/src\/(?:ShadowWindow\.tsx|backend\/shadowRuntime\.ts|features\/chat\/ShadowTemporaryChat\.tsx)$/);
   excludes('retired Cardling', chunks, /\/src\/(?:CardlingWindow\.tsx|features\/cardling\/)/);
   excludes('browser dependencies', chunks, /\/node_modules\/zod\/.*\.cjs$/);
   assertChunkBudget(chunks, warnings);
-  reportSizes(t, { bootstrap: boot, workspace: app, shadow, office, model, history, scene });
+  reportSizes(t, { bootstrap: boot, workspace: app, assistant, office, model, history, scene });
 });
 
 test('production Web loads authenticated and administrative pages on demand', async t => {

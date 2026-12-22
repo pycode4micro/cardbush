@@ -25,12 +25,12 @@ export class AgentExecutionRegistry {
       ...(parentAgentId ? { parentAgentId } : {}),
       projectDir: text(metadata.projectDir), workspaceDir: text(metadata.workspaceDir) ?? text(metadata.projectDir) ?? text(metadata.sessionWorkspaceDir),
       status: previous && active(previous) && status === 'queued' ? previous.status : status,
-      readOnly: metadata.shadowReadOnly === true || metadata.shadowMode === 'readonly' || metadata.registeredAgentReadOnly === true,
+      readOnly: metadata.registeredAgentReadOnly === true,
       canDelegate: role === 'root' && metadata.runtimeTask !== 'internal',
       permissionMode: input.permissionMode, interactiveRequests: input.requestCapabilities?.interactiveRequests,
       // Registration is unconditional. Scheduling authority is a separate policy.
       canWake: role === 'root' && !metadata.automationRunId && !metadata.pluginHookEvaluation &&
-        !metadata.shadowMode && metadata.runtimeTask !== 'internal' && !metadata.personalAssistant,
+        metadata.runtimeTask !== 'internal' && !metadata.personalAssistant,
       startedAt: previous?.startedAt ?? now, updatedAt: now,
     };
     // The Assistant's orchestration turn delegates workspace operations; its
