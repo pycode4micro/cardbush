@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CacheChainTracker, RuntimeEnvironment, SessionStore, ToolRegistry } from '../dist/index.js';
-import { registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
+import { registerBuiltinToolDisclosure, synchronizeBuiltinSchemas } from '../dist/builtinToolDisclosure.js';
 import { builtinEntryPoints, modelToolDefinitions } from '../dist/mcpToolDiscovery.js';
 import { assembleContextProjection } from '../dist/contextAssembler.js';
 import { checkpointHistoryLocators, conversationHistoryLocator, readConversationHistory, registerConversationHistoryTool } from '../dist/conversationHistory.js';
@@ -133,6 +133,72 @@ test('history tool is deferred, session-scoped and validates page bounds', async
   assert.ok(displayed._display_title, 'normalization must not rewrite the recorded native call');
   assert.equal((await registration.execute({ sessionId: 's', input })).session_id, 's');
   await assert.rejects(async () => registration.execute({ sessionId: 'unrelated', input }), /available/);
+});
+
+test('range and page controls appear only on schema discovery and preserve the bound prefix', async () => {
+  const registry = new ToolRegistry(), tracker = new CacheChainTracker();
+  registerBuiltinToolDisclosure(registry);
+  registerConversationHistoryTool(registry, () => assert.fail('Schema discovery cannot select or read a range'));
+  const name = 'read_conversation_history';
+  const request = { protocol: 'bush.model_request.v1', model: 'fixture', requestId: 'r', sessionId: 's', turnId: 't',
+    tools: registry.definitions(), metadata: {} };
+  const bound = modelToolDefinitions(registry, request);
+  const messages = [user('What did we discuss first?')];
+  assert.ok(!bound.some(tool => tool.name === name));
+  assert.doesNotMatch(builtinEntryPoints(registry, request, bound)[name], /max_chars|next_offset/);
+  tracker.observe({ ...request, tools: bound, messages: structuredClone(messages) });
+  const load = registry.resolve('get_tool_schema');
+  const receipt = await load.execute({ sessionId: 's', input: load.decodeInput({ name }),
+    turn: { request, contextMessages: messages } });
+  const [match] = receipt.matches;
+  assert.equal(match.invocation.tool, 'call_tool');
+  assert.match(match.description, /range and page size are independent/i);
+  const fields = match.inputSchema.properties;
+  assert.match(fields.locator.description, /FIRST\/LAST/);
+  assert.match(fields.offset.description, /next_offset/);
+  assert.match(fields.max_chars.description, /characters.*page/i);
+  assert.match(fields.revision.description, /same locator/);
+  messages.push({ ...assistant(''), toolCalls: [{ id: 'schema', name: 'get_tool_schema', argumentsText: JSON.stringify({ name }) }] },
+    { role: 'tool', toolCallId: 'schema', content: JSON.stringify(receipt) });
+  synchronizeBuiltinSchemas(registry, request, messages);
+  assert.deepEqual(Object.keys(request.metadata.builtinToolSchemas), [name]);
+  const next = modelToolDefinitions(registry, request);
+  assert.deepEqual(next, bound);
+  const observation = tracker.observe({ ...request, tools: next, messages });
+  assert.equal(observation.frozenPrefixBreak, false);
+  assert.equal(observation.parametersChanged, false);
+  assert.equal(observation.sharedPrefixMessages, 1);
+});
+
+test('a broad locator can return just the opening messages and resize pages across a large record', async () => {
+  const store = new SessionStore(), registry = new ToolRegistry();
+  seed(store, 'first', 1, [user('Hello')]);
+  seed(store, 'second', 2, [user('Original scope'), assistant('long record '.repeat(1300))]);
+  seed(store, 'third', 3, [user('Later correction')]);
+  seed(store, 'outside', 4, [user('Out of range')]);
+  registerConversationHistoryTool(registry, id => store.snapshot(id));
+  const reader = registry.resolve('read_conversation_history');
+  const locator = conversationHistoryLocator('first', 'third');
+  const page = args => reader.execute({ sessionId: 's', input: reader.decodeInput({ locator, ...args }) });
+  const small = await page({ max_chars: 500 });
+  const normal = await page({});
+  const whole = await page({ max_chars: 50000 });
+  assert.equal(small.text.length, 500);
+  assert.match(small.text, /Hello.*\n.*Original scope/);
+  assert.doesNotMatch(small.text, /Later correction/);
+  assert.equal(normal.text.length, 12000);
+  assert.equal(small.total_chars, whole.text.length);
+  assert.equal(normal.text, whole.text.slice(0, 12000));
+  assert.match(whole.text, /Later correction/);
+  assert.doesNotMatch(whole.text, /Out of range/);
+  const continued = await page({ offset: small.next_offset, revision: small.revision, max_chars: 50000 });
+  assert.equal(continued.locator, locator);
+  assert.equal(continued.next_offset, null);
+  assert.equal(small.text + continued.text, whole.text);
+  for (const invalid of [{ max_chars: 499 }, { max_chars: 2.5 }, { offset: -1 }, { offset: '1' }, { revision: 0 }])
+    assert.throws(() => reader.decodeInput({ locator, ...invalid }), /bounds/);
+  seed(store, 'new', 5, [user('Changed revision')]);
+  await assert.rejects(async () => page({ offset: small.next_offset, revision: small.revision }), /changed/);
 });
 
 test('all-summary scope merges only the oldest two thirds, freezes recovery and exposes inherited provenance', () => {
