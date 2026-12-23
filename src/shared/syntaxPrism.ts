@@ -1,4 +1,5 @@
 import { Prism } from './prismInstance';
+import './logSyntax';
 import 'prismjs/components/prism-csharp';
 import 'prismjs/components/prism-fsharp';
 import 'prismjs/components/prism-basic';

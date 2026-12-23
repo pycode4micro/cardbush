@@ -2,7 +2,8 @@ import { uiText } from '../../i18n';
 import { ConversationHostContext } from '../conversationHost';
 import { Suspense, useContext, useEffect, useEffectEvent, useState } from 'react';
 import { MarkdownContent, MessageFileReferenceScope } from '../chatMessages';
-import { shouldUsePlainTextPreview, textPreviewErrorCode, textPreviewErrorMessage } from '../../shared/textPreview';
+import { formatLogPreview, shouldUsePlainTextPreview, textPreviewErrorCode, textPreviewErrorMessage } from '../../shared/textPreview';
+import { codeLanguageForPath } from '../../shared/codeLanguages';
 import { showUiError } from '../../shared/showUiError';
 import type { AppLanguage } from '../../types';
 import { parentDirectory } from './inspectorTargets';
@@ -24,7 +25,7 @@ type PreviewProps = {
   language: AppLanguage;
   onLoadingChange: (loading: boolean) => void;
 };
-type PreviewData = { content: string; truncated: boolean; encoding?: string };
+type PreviewData = { content: string; truncated: boolean; encoding?: string; escapedControls?: boolean };
 
 // The file belongs to the host and path. Localize failures at render time so
 // changing the UI language preserves the mounted document and reading position.
@@ -55,7 +56,8 @@ function useTextPreview({ path, language, onLoadingChange }: PreviewProps, kind:
     };
     void read().then(result => {
       if (disposed) return;
-      if (result) setData(result);
+      if (result) setData(codeLanguageForPath(path)?.id === 'log'
+        ? { ...result, ...formatLogPreview(result.content) } : result);
       else setFailure('unavailable');
     }).catch((reason: unknown) => {
       if (!disposed) reportFailure(reason);
@@ -69,7 +71,7 @@ function useTextPreview({ path, language, onLoadingChange }: PreviewProps, kind:
     ? kind === 'markdown' ? uiText(language)('textInspectorPreview.localMarkdownPreviewIsUnavailable')
       : uiText(language)('textInspectorPreview.localSourcePreviewIsUnavailable')
     : failure ? textPreviewErrorMessage(failure.reason, language) : '';
-  return { content: data?.content ?? '', truncated: data?.truncated, encoding: data?.encoding, error };
+  return { content: data?.content ?? '', truncated: data?.truncated, encoding: data?.encoding, escapedControls: data?.escapedControls, error };
 }
 
 export function MarkdownInspectorPreview(props: PreviewProps) {
@@ -105,7 +107,7 @@ export function MarkdownInspectorPreview(props: PreviewProps) {
 
 export function SourceInspectorPreview(props: PreviewProps) {
   const { path, language } = props;
-  const { content, truncated, encoding, error } = useTextPreview(props, 'source');
+  const { content, truncated, encoding, escapedControls, error } = useTextPreview(props, 'source');
 
   return (
     <article className="source-inspector-preview">
@@ -114,12 +116,11 @@ export function SourceInspectorPreview(props: PreviewProps) {
           <FilePreviewFallback message={error} path={path} language={language} />
         ) : (
           <>
-            {encoding === 'gb18030' && <div className="inspector-preview-notice source">
-              {uiText(language)('textInspectorPreview.previewDecodedAsGb18030OriginalFileUnchanged')}
-            </div>}
-            {truncated && (
+            {(encoding === 'gb18030' || escapedControls || truncated) && (
               <div className="inspector-preview-notice source">
-                {uiText(language)('textInspectorPreview.largeFileShowingTheFirst2Mib')}
+                {encoding === 'gb18030' && <div>{uiText(language)('textInspectorPreview.previewDecodedAsGb18030OriginalFileUnchanged')}</div>}
+                {escapedControls && <div>{uiText(language)('textInspectorPreview.logControls')}</div>}
+                {truncated && <div>{uiText(language)('textInspectorPreview.largeFileShowingTheFirst2Mib')}</div>}
               </div>
             )}
             <Suspense fallback={<PlainSourceLines content={content} />}>

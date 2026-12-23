@@ -1058,6 +1058,7 @@ body.right-inspector-resizing .right-inspector-resizer {
   position: sticky;
   top: 8px;
   z-index: 3;
+  color: var(--text-mid);
   width: max-content;
   max-width: calc(100% - 20px);
   margin: 8px 10px 0;

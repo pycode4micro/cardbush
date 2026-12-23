@@ -7,6 +7,20 @@ module.exports = async ({ run, until, pause, window, root }) => {
   const parent = path.join(root, 'tmp');
   const directory = await fs.mkdtemp(path.join(parent, 'review-preview-'));
   const local = name => path.join(directory, name).replaceAll('\\', '/');
+  const log = [
+    '2026-12-23 09:41:02.018 INFO  Service ready  port=8090',
+    '2026-12-23 09:41:02.261 DEBUG worker=2  task=upload',
+    '2026-12-23 09:41:02.357 TRACE request accepted',
+    '2026-12-23 09:41:03.844 WARN  请求超时，准备重试',
+    '2026-12-23 09:41:05.003 ERROR TimeoutError: upload failed',
+    '    at Client.upload (client.ts:64)',
+    '    at Worker.run (worker.ts:25)',
+    '2026-12-23 09:41:05.140 DEBUG data=' + '\0'.repeat(12),
+    '2026-12-23 09:41:06.732 SUCCESS 上传完成  duration=273ms',
+    '2026-12-23 09:41:06.813 INFO  <img src=x> is plain text',
+  ].join('\r\n');
+  await fs.writeFile(local('service.log'), log);
+  const logPreview = await require('../../dist-electron/textPreview.js').readTextPreview(local('service.log'));
   const html = '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="preview.css"><h1>Rendered HTML</h1><button onclick="this.textContent=\'Clicked\'">Try interaction</button><script>window.loads=1</script>';
   const text = Array.from({ length: 24000 }, (_, i) => `const line${i + 1} = "完整内容 ${i + 1}";`).join('\n');
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
@@ -35,10 +49,11 @@ module.exports = async ({ run, until, pause, window, root }) => {
       window.reviewTestPath=reviewTestRoot+'/image.png'; window.reviewTestWidth=840;
       window.reviewTestReports=[];
       window.reviewPreviewReads=[];
+      window.reviewLogPreview=${JSON.stringify(logPreview)};
       window.longPreviewText='x'.repeat(1000000)+'😀 END OF LONG LINE';
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async content=>{window.copiedPreview=content;}}});
-      cardbushDesktop.readWorkspaceDirectory=async()=>({entries:['image.png','sample.pdf','page.html','large.ts','README.md','unknown.npy'].map(name=>({name,path:reviewTestRoot+'/'+name,kind:'file'}))});
-      cardbushDesktop.readTextPreview=async path=>{ reviewPreviewReads.push(path); return {path,content:path.endsWith('.ts')?${JSON.stringify(text)}:path.endsWith('long.json')?longPreviewText:path.endsWith('.html')?${JSON.stringify(html)}:'# Rendered Markdown',truncated:false}; };
+      cardbushDesktop.readWorkspaceDirectory=async()=>({entries:['image.png','sample.pdf','page.html','large.ts','README.md','service.log','unknown.npy'].map(name=>({name,path:reviewTestRoot+'/'+name,kind:'file'}))});
+      cardbushDesktop.readTextPreview=async path=>{ reviewPreviewReads.push(path); if(path.endsWith('.log')) return reviewLogPreview; return {path,content:path.endsWith('.ts')?${JSON.stringify(text)}:path.endsWith('long.json')?longPreviewText:path.endsWith('.html')?${JSON.stringify(html)}:'# Rendered Markdown',truncated:false}; };
       window.renderReviewPreview=()=>renderView(h('aside',{className:'right-inspector',style:{height:'100%',width:reviewTestWidth+'px',maxWidth:'none',flex:'none'}},h(views.ConversationChangeDialog,{
         embedded:true,language:'zh',conversation:{id:'preview-review',title:'Preview',projectDir:reviewTestRoot},
         reports:reviewTestReports,initialFilePath:reviewTestPath,notice:'',revertingChangeId:'',revertedChangeIds:new Set(),onClose:()=>{},onRevert:async()=>{},
@@ -84,6 +99,22 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.equal(await run("reviewPreviewReads.some(path=>path.endsWith('.pdf'))"), false, 'PDF never enters the text decoder');
     await run("selectReviewFile('README.md')");
     await until("document.querySelector('.markdown-content h1')?.textContent==='Rendered Markdown'", 'Markdown is rendered inside review');
+    await run("selectReviewFile('service.log')");
+    await until("document.querySelector('.token.log-control')?.textContent === '⟨0x00×12⟩'", 'mixed log opens in review');
+    assert.equal(await run("document.querySelectorAll('.source-code-line').length"), 10);
+    assert.ok(await run("document.querySelector('.source-code-lines').textContent.includes('<img src=x>') && !document.querySelector('.source-code-lines img')"));
+    const palettes = [];
+    for (const theme of ['theme-dark', 'theme-bright']) {
+      await run(`viewTheme='${theme}';renderReviewPreview()`);
+      await until(`!!document.querySelector('.${theme} .token.log-error')`, 'log theme change');
+      const colors = await run("['error','warning','info','debug','trace','success'].map(type=>getComputedStyle(document.querySelector('.token.log-'+type)).color)");
+      assert.equal(new Set(colors).size, 6);
+      palettes.push(colors);
+      await pause(100);
+      await fs.writeFile(path.join(root, 'tmp', 'review-log-' + theme + '.png'), (await window.webContents.capturePage()).toPNG());
+    }
+    assert.notDeepEqual(palettes[0], palettes[1]);
+    await run("viewTheme='theme-dark';renderReviewPreview()");
     await run("selectReviewFile('large.ts')");
     await until("!!document.querySelector('[data-render-mode=virtual] .source-code-line')", 'large source uses visible blocks');
     assert.ok(await run("document.querySelectorAll('.source-code-line').length") < 240, '24k lines keep a bounded DOM');

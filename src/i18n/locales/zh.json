@@ -1603,6 +1603,7 @@
     "textInspectorPreview.unableToReadPreview": "无法读取文件预览",
     "textInspectorPreview.previewDecodedAsGb18030OriginalFileUnchanged": "按 GB18030 编码预览，原文件未修改。",
     "textInspectorPreview.largeFileShowingTheFirst2Mib": "文件较大，仅显示前 2 MiB",
+    "textInspectorPreview.logControls": "控制字符以十六进制显示，× 表示重复次数。原文件未修改。",
     "textInspectorPreview.localSourcePreviewIsUnavailable": "当前环境不支持本地源码预览。",
     "useInspectorWorkspace.newPage": "新页面",
     "permissionRequestCard.approvalRequired": "需要批准",

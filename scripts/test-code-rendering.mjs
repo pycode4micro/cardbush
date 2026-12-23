@@ -50,9 +50,38 @@ test('common languages produce real tokens, including the unsafe C# loop', () =>
   }
 });
 
+test('log severity, timestamp, fields and exception frames are distinct tokens with exact text', () => {
+  assert.equal(api.codeLanguageForFence('LOG').grammar, 'log');
+  assert.equal(api.codeLanguageForPath('app.txt').grammar, 'plain');
+  const source = [
+    '[17:04:05] TRACE request=73',
+    '2026-12-23T17:04:06.005Z DEBUG value=⟨0x00×292⟩',
+    'INFO start 中文', '[warn] retry', 'SUCCESS complete',
+    'ERROR ValueError: invalid', '  File "main.py", line 42', '  at App.run(app.ts:1)',
+    'informative tracebackId=errorCount',
+  ].join('\n');
+  const tokens = api.Prism.tokenize(source, api.Prism.languages.log);
+  const parts = tokens.filter(token => typeof token !== 'string');
+  const matches = type => parts.filter(token => token.type === type).map(token => token.content);
+  assert.deepEqual([...matches('log-timestamp')], ['17:04:05', '2026-12-23T17:04:06.005Z']);
+  for (const [type, value] of Object.entries({ trace: 'TRACE', debug: 'DEBUG', info: 'INFO', warning: 'warn',
+    error: 'ERROR', success: 'SUCCESS', exception: 'ValueError', control: '⟨0x00×292⟩' })) {
+    assert.deepEqual([...matches('log-' + type)], [value]);
+  }
+  assert.ok(matches('property').includes('request'));
+  assert.equal(matches('log-frame').length, 2);
+  assert.equal(tokens.map(t => typeof t === 'string' ? t : t.content).join(''), source);
+  const json = '{"time":"2026-12-23T17:04:06Z","level":"error","message":"重试"}';
+  const structured = api.Prism.tokenize(json, api.Prism.languages.log);
+  const nested = structured.flatMap(t => t.type === 'string' ? t.content : t);
+  assert.ok(nested.some(t => t.type === 'log-error' && t.content === 'error'));
+  assert.ok(nested.some(t => t.type === 'log-timestamp'));
+  assert.equal(nested.map(t => typeof t === 'string' ? t : t.content).join(''), json);
+});
+
 test('file extensions, dotfiles, special names and module variants share language detection', () => {
   const cases = {
-    'Harness.cs': 'csharp', 'script.CSX': 'csharp', 'types.fsi': 'fsharp', 'Form.vb': 'vbnet',
+    'Harness.cs': 'csharp', 'script.CSX': 'csharp', 'types.fsi': 'fsharp', 'Form.vb': 'vbnet', 'app.LOG': 'log',
     'component.axaml': 'markup', 'project.csproj': 'markup', 'image.svg': 'markup',
     'module.cjs': 'javascript', 'module.cts': 'typescript', 'types.pyi': 'python',
     'setup.psm1': 'powershell', 'config.psd1': 'powershell', '.zshrc': 'bash',

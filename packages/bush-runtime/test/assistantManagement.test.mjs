@@ -367,6 +367,25 @@ test('Assistant reads pre-checkpoint evidence through its real management tool',
   assert.match(result.text, /Use X-29 instead/);
   assert.match(result.text, /Q819/);
 });
+test('Assistant history honors a chosen page size across a split record and a later correction', async t => {
+  const f = await fixture(t);
+  const history = new ConversationJournal(join(f.root, 'conversation-journal')).modelHistory(id);
+  history.append([{ role: 'user', content: 'Initial request.' },
+    { role: 'assistant', content: 'Long reply. '.repeat(450), toolCalls: [] },
+    { role: 'user', content: 'Later correction.' }]);
+  history.checkpoint(3, 'Archived conversation.', [], 2000);
+  const locator = history.read().memory.match(/conversation-history:\/\/[^\n]+/)[0];
+  const first = await f.invoke('read_conversation_history', { locator, max_chars: 4000 });
+  assert.equal(first.next_offset, 4000);
+  assert.match(first.text, /Initial request/);
+  assert.doesNotMatch(first.text, /Later correction/);
+  const rest = await f.invoke('read_conversation_history', {
+    locator, offset: first.next_offset, revision: first.revision, max_chars: 8192,
+  });
+  assert.equal(rest.next_offset, null);
+  assert.equal((first.text + rest.text).trim().split('\n').map(JSON.parse).at(-1).message.content, 'Later correction.');
+});
+
 test('Assistant loads and invokes an owned bridge directly with normal file/source admission', async t => {
   const f = await fixture(t), calls = [], connectionId = '11111111-1111-4111-8111-111111111111';
   const file = join(f.root, 'screenshot.png'); await writeFile(file, 'fixture bytes');

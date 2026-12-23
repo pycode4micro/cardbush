@@ -16,7 +16,8 @@ function language(id: string, label: string, extensions = '', aliases = '', gram
 // The light registry is shared by fences, file previews, diffs and file icons.
 // Grammar implementations live separately in the lazy syntax renderer.
 export const codeLanguages: CodeLanguage[] = [
-  language('plain', 'Plain text', 'txt text log', 'text txt plaintext none'),
+  language('plain', 'Plain text', 'txt text', 'text txt plaintext none'),
+  language('log', 'LOG', 'log'),
   language('c', 'C', 'c h'),
   language('cpp', 'C++', 'cc cpp cxx c++ hh hpp hxx h++ ipp tpp cu cuh', 'c++ cxx cc'),
   language('csharp', 'C#', 'cs csx', 'cs c# c-sharp dotnet'),

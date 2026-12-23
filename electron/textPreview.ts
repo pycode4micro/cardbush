@@ -30,11 +30,21 @@ function hasBinarySignature(bytes: Buffer): boolean {
   ].some(hex => bytes.subarray(0, hex.length / 2).toString('hex') === hex);
 }
 
-function assertText(content: string): void {
+function assertText(content: string, log: boolean): void {
   // Check decoded characters, not UTF-16/32 code-unit padding.
-  if (content.includes('\0')) binaryError();
-  const controls = content.match(/[\u0001-\u0008\u000e-\u001a\u001c-\u001f\u007f-\u009f]/g)?.length ?? 0;
-  if (controls > Math.max(0, content.length * 0.01)) binaryError();
+  const nul = content.includes('\0');
+  if (nul && !log) binaryError();
+  let controls = 0;
+  for (let i = 0; i < content.length; i++) {
+    const c = content.charCodeAt(i);
+    if (c < 9 || (c > 13 && c < 32 && c !== 27) || (c >= 127 && c <= 159)) controls++;
+  }
+  if (!nul && controls <= content.length * 0.01) return;
+  // Some logs include a raw dump between text records. Require two clean
+  // opening lines and predominantly readable text before accepting it.
+  if (log && controls <= content.length * 0.1 &&
+      /^(?:[^\x00-\x08\x0a-\x1f\x7f-\x9f]{8,}\r?\n){2}/.test(content)) return;
+  binaryError();
 }
 
 function bomEncoding(bytes: Buffer): TextEncoding | undefined {
@@ -86,18 +96,21 @@ export function decodeTextPreview(bytes: Buffer, filePath: string, truncated = f
   const detected = bomEncoding(bytes) ?? bomlessUtf16Encoding(bytes);
   // NUL bytes in non-Unicode-padded content are binary, even if decoding would
   // fail first. Do not misreport binary files as damaged text.
-  if (!detected && bytes.includes(0)) binaryError();
+  const log = /\.log$/i.test(filePath);
+  const hasUnpaddedNul = !detected && bytes.includes(0);
+  if (hasUnpaddedNul && !log) binaryError();
   let encoding: TextEncoding = detected ?? 'utf-8';
   let content: string;
   try {
     content = decode(bytes, encoding, truncated);
   } catch {
+    if (hasUnpaddedNul) binaryError();
     // Do not override an explicit Unicode BOM or treat arbitrary binary as ANSI.
     if (detected || !permitsLegacyText(filePath)) encodingError();
     encoding = 'gb18030';
     try { content = decode(bytes, encoding, truncated); } catch { encodingError(); }
   }
-  assertText(content);
+  assertText(content, log);
   return { content, encoding };
 }
 

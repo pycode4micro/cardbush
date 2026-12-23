@@ -16,7 +16,7 @@ new Function('module', 'exports', 'require', ts.transpileModule(
   if (specifier === '../i18n') return require('@cardbush/platform/i18n');
   return require(specifier);
 });
-const { shouldUsePlainTextPreview, textPreviewErrorMessage } = rendererHelpers.exports;
+const { formatLogPreview, shouldUsePlainTextPreview, textPreviewErrorMessage } = rendererHelpers.exports;
 
 function encoded(text, encoding, bom = true) {
   if (encoding === 'utf-8') return Buffer.concat([bom ? Buffer.from([0xef, 0xbb, 0xbf]) : Buffer.alloc(0), Buffer.from(text)]);
@@ -88,6 +88,38 @@ test('binary files cannot bypass the guard by being renamed txt or having a Unic
   assert.throws(() => decodeTextPreview(encoded('hello\0world', 'utf-16le'), 'binary.txt'), /text_preview_binary/);
   assert.throws(() => decodeTextPreview(Buffer.from([1, 2, 3, 4]), 'control.txt'), /text_preview_binary/);
   assert.equal(decodeTextPreview(Buffer.from('BLENDER Python reference'), 'readme.txt').content, 'BLENDER Python reference');
+});
+
+test('a text log can contain a bounded raw dump without losing the lines around it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'cardbush-mixed-log-'));
+  const file = join(directory, 'trace.LOG');
+  const source = '[17:01:02] INFO 已启动\r\n[17:01:03] DEBUG data=' + 'sample'.repeat(550) +
+    '\r\n' + '\0'.repeat(292) + '\x1b\x0e\x7f\x80\tend\r\n[17:01:04] WARN 已结束';
+  try {
+    await writeFile(file, source);
+    const result = await readTextPreview(file);
+    assert.equal(result.content, source);
+    const preview = formatLogPreview(result.content);
+    assert.equal(preview.escapedControls, true);
+    assert.ok(preview.content.endsWith('⟨0x00×292⟩⟨0x1B⟩⟨0x0E⟩⟨0x7F⟩⟨0x80⟩\tend\r\n[17:01:04] WARN 已结束'));
+    assert.equal(preview.content.split('\n').length, source.split('\n').length);
+    assert.equal(await readFile(file, 'utf8'), source);
+    assert.throws(() => decodeTextPreview(Buffer.from(source), 'renamed.txt'), /text_preview_binary/);
+    assert.deepEqual(formatLogPreview('\x1b[31mERROR\x1b[0m plain'), { content: 'ERROR plain', escapedControls: false });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a log extension alone cannot opt binary, corrupt or control-heavy data into preview', () => {
+  const prefix = Buffer.from('first text record\nsecond text record\n');
+  for (const bytes of [
+    Buffer.alloc(65536), Buffer.from('binary\0header' + 'sample'.repeat(100)),
+    Buffer.concat([prefix, Buffer.alloc(1024)]),
+    Buffer.concat([prefix, Buffer.from([0, 255, 255])]),
+    Buffer.concat([Buffer.from('%PDF-1.7\n'), prefix, Buffer.from('\0')]),
+    Buffer.from('a\0b\0c\0d\0\0\0', 'utf-16le'),
+  ]) assert.throws(() => decodeTextPreview(bytes, 'renamed.log'), /text_preview_binary/);
 });
 
 test('binary and malformed text cross the actual preload adapter as typed preview failures', async () => {

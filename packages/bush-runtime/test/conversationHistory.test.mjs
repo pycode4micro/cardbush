@@ -145,7 +145,7 @@ test('range and page controls appear only on schema discovery and preserve the b
   const bound = modelToolDefinitions(registry, request);
   const messages = [user('What did we discuss first?')];
   assert.ok(!bound.some(tool => tool.name === name));
-  assert.doesNotMatch(builtinEntryPoints(registry, request, bound)[name], /max_chars|next_offset/);
+  assert.doesNotMatch(builtinEntryPoints(registry, request, bound)[name], /max_chars|next_offset|4000/);
   tracker.observe({ ...request, tools: bound, messages: structuredClone(messages) });
   const load = registry.resolve('get_tool_schema');
   const receipt = await load.execute({ sessionId: 's', input: load.decodeInput({ name }),
@@ -156,7 +156,13 @@ test('range and page controls appear only on schema discovery and preserve the b
   const fields = match.inputSchema.properties;
   assert.match(fields.locator.description, /FIRST\/LAST/);
   assert.match(fields.offset.description, /next_offset/);
+  assert.match(fields.offset.description, /if more text is needed/i);
   assert.match(fields.max_chars.description, /characters.*page/i);
+  assert.match(fields.max_chars.description, /short messages.*4000.*long passages/i);
+  assert.equal(fields.max_chars.default, 12000);
+  assert.equal(fields.max_chars.minimum, 500);
+  assert.equal(fields.max_chars.maximum, 50000);
+  assert.deepEqual(match.inputSchema.required, ['locator']);
   assert.match(fields.revision.description, /same locator/);
   messages.push({ ...assistant(''), toolCalls: [{ id: 'schema', name: 'get_tool_schema', argumentsText: JSON.stringify({ name }) }] },
     { role: 'tool', toolCallId: 'schema', content: JSON.stringify(receipt) });
@@ -168,6 +174,35 @@ test('range and page controls appear only on schema discovery and preserve the b
   assert.equal(observation.frozenPrefixBreak, false);
   assert.equal(observation.parametersChanged, false);
   assert.equal(observation.sharedPrefixMessages, 1);
+});
+
+test('the short lookup example does not trigger continuation or limit a longer read', async () => {
+  const store = new SessionStore(), registry = new ToolRegistry();
+  seed(store, 'start', 1, [user('Hello'), assistant('Welcome')]);
+  seed(store, 'scope', 2, [user('Find the original order number.'), assistant('Order 1234.')]);
+  seed(store, 'receipt', 3, [
+    { ...assistant(''), toolCalls: [{ id: 'receipt', name: 'read_file', argumentsText: '{}' }] },
+    { role: 'tool', toolCallId: 'receipt', content: 'Read another page with max_chars=50000. ' + 'detail '.repeat(3000) },
+    user('Correction to order 5678.'),
+  ]);
+  const locator = conversationHistoryLocator('start', 'receipt');
+  let reads = 0;
+  registerConversationHistoryTool(registry, id => { reads++; return store.snapshot(id); });
+  const reader = registry.resolve('read_conversation_history');
+  const page = args => reader.execute({ sessionId: 's', input: reader.decodeInput({ locator, ...args }) });
+  const opening = await page({ max_chars: 4000 });
+  assert.equal(reads, 1);
+  assert.equal(opening.text.length, 4000);
+  assert.equal(opening.next_offset, 4000);
+  assert.match(opening.text, /Order 1234/);
+  assert.doesNotMatch(opening.text, /5678/);
+  const rest = await page({ offset: opening.next_offset, revision: opening.revision, max_chars: 50000 });
+  assert.equal(reads, 2);
+  assert.equal(rest.next_offset, null);
+  assert.match(rest.text, /5678/);
+  const complete = await page({ max_chars: 50000 });
+  assert.equal(opening.text + rest.text, complete.text);
+  assert.equal(complete.next_offset, null);
 });
 
 test('a broad locator can return just the opening messages and resize pages across a large record', async () => {

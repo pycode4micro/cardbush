@@ -615,11 +615,13 @@ runElectronFixture(app, async () => {
     if (!process.env.CARDBUSH_APP_VIEWS_CASE) {
       await require('./helpers/preview-language-stability.cjs')({ run, until, pause });
     }
-    for (const extension of ['txt', 'md']) {
+    for (const extension of ['txt', 'md', 'log']) {
       await run(`preview('D:/fixture/huge.${extension}')`);
       await until(`reads.some(read => read.path.endsWith('huge.${extension}'))`, 'large text read');
-      await run(`window.largePreviewText = '# many lines\\n'.repeat(20000); resolveReads('D:/fixture/huge.${extension}', largePreviewText, true)`);
+      const line = extension === 'log' ? '12:08:33 INFO worker started' : '# many lines';
+      await run(`window.largePreviewText = '${line}\\n'.repeat(20000); resolveReads('D:/fixture/huge.${extension}', largePreviewText, true)`);
       await until("!!document.querySelector('[data-render-mode=virtual] .source-code-line')", 'large text renders only nearby blocks');
+      if (extension === 'log') await until("!!document.querySelector('.source-virtual-block .token.log-info')", 'virtual log keeps severity colors');
       const largePreviewMetrics = await run(`(() => {
         const scroller = document.querySelector('.source-inspector-document, .markdown-inspector-document');
         return { rows: scroller.querySelectorAll('.source-code-line').length,
@@ -636,7 +638,7 @@ runElectronFixture(app, async () => {
       await until("!!document.querySelector('[data-source-line=\"20001\"]')", 'all byte-bounded text remains reachable at the tail');
       assert.ok(await run("document.querySelectorAll('.source-code-line').length") < 200);
     }
-    console.log('Large text previews passed: bounded TXT/Markdown viewports, fewer than 200 mounted rows and accessible line 20001.');
+    console.log('Large text previews passed: bounded TXT/Markdown/log viewports, fewer than 200 mounted rows and accessible line 20001.');
     await run("preview('D:/fixture/binary.txt')");
     await until("reads.some(read => read.path.endsWith('binary.txt'))", 'binary file read');
     const binaryDialogsBefore = await run('errorDialogs.length');

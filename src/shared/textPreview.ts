@@ -1,4 +1,16 @@
 import { uiText } from '../i18n';
+
+/** Present inert log text. Keep line breaks and tabs, and compact runs of
+ * identical control characters without interpreting terminal commands. */
+export function formatLogPreview(text: string) {
+  const plain = text.replace(/\x1b\[[\d;:]{0,64}m/g, '');
+  const content = plain.replace(/([\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f])\1*/g, run => {
+    const hex = run.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase();
+    return '⟨0x' + hex + (run.length > 1 ? '×' + run.length : '') + '⟩';
+  });
+  return { content, escapedControls: content !== plain };
+}
+
 // Bound parsing/DOM work without dropping the readable, already byte-bounded content.
 export function shouldUsePlainTextPreview(content: string): boolean {
   if (content.length > 200_000) return true;

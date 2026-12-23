@@ -1604,6 +1604,7 @@
     "textInspectorPreview.unableToReadPreview": "Unable to read preview",
     "textInspectorPreview.previewDecodedAsGb18030OriginalFileUnchanged": "Preview decoded as GB18030; original file unchanged.",
     "textInspectorPreview.largeFileShowingTheFirst2Mib": "Large file · showing the first 2 MiB",
+    "textInspectorPreview.logControls": "Control characters appear in hex. × indicates repetitions. The original file is unchanged.",
     "textInspectorPreview.localSourcePreviewIsUnavailable": "Local source preview is unavailable.",
     "useInspectorWorkspace.newPage": "New page",
     "permissionRequestCard.approvalRequired": "Approval required",
