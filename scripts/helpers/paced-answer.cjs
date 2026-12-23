@@ -40,7 +40,8 @@ module.exports = async ({ run, until }) => {
   assert.ok(result.suffixes.every((n, i, a) => i === 0 || n <= a[i - 1]), 'the visible prefix never retracts');
   await run("paintReply(replyText + '\\n\\n我：「看我正在保存的这个。」', false)");
   await until("document.querySelector('.assistant-final-answer')?.textContent.includes('正在保存') && !document.querySelector('.message-row.streaming')", 'final receipt renders immediately');
-  await until("!pendingReply()", 'final paint drains after the receipt');
+  // A full 120-character tail can take six seconds at the normal 20 characters/sec.
+  await until("!pendingReply()", 'final paint drains after the receipt', 7000);
   await run(`
     window.reportLabel = '打开从资产库取出的经营分析表';
     window.reportPath = 'D:/paced-fixture/经营分析表(终稿).xlsx';

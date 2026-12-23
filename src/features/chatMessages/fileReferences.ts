@@ -85,8 +85,11 @@ export function markdownLocalFileReference(href: string | undefined, workspaceRo
   const windowsPath = /^[a-z]:(?:[\\/]|%5c|%2f)/i.test(href);
   const fileUri = /^file:\/\//i.test(href);
   if (!windowsPath && !fileUri && !parseSshWorkspace(href) && /^[a-z][a-z0-9+.-]*:/i.test(href)) return null;
-  return localFileReference(href, workspaceRoot) ??
-    localFileReference(`./${href}`, workspaceRoot);
+  const reference = localFileReference(href, workspaceRoot);
+  // Only bare filenames need a relative prefix. A rejected absolute path
+  // must never be reinterpreted as a file under another workspace.
+  if (reference || fileUri || /[\\/]/.test(cleanFileReferenceValue(href))) return reference;
+  return localFileReference(`./${href}`, workspaceRoot);
 }
 
 type MarkdownNode = {

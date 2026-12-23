@@ -272,7 +272,11 @@ test('a local terminal execution deadline survives yield and delivers one failed
       yield* response(request, undefined, '');
     } else {
       assert.equal(observations.length, 1);
-      assert.match(observations[0].content, /deadline-fixture-started/);
+      // A fast shell can flush before the first yield. That output is consumed by
+      // the initial receipt and must not be repeated in the completion notice.
+      const delivered = request.messages.filter(m => m.role === 'tool' || m.name === 'background_tool_result')
+        .map(m => m.content).join('\n');
+      assert.equal(delivered.match(/deadline-fixture-started/g)?.length, 1, delivered);
       assert.match(observations[0].content, /"state":"failed"/);
       assert.match(observations[0].content, /"errorCode":"process_timeout"/);
       if (sessionId) assert.ok(observations[0].content.includes(sessionId));

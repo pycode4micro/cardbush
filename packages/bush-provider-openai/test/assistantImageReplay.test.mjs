@@ -72,7 +72,9 @@ async function replay(t, root, urls = []) {
       ...(action === 'turn' ? { entry: { id, role: 'user', source: 'text', content: id, createdAt: new Date().toISOString(), attachments } } : {}) });
   }
   async function idle() {
-    for (let i = 0; i < 500; i++) {
+    // The memory guard alone may spend five seconds waiting for admission.
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
       const state = await read('zh');
       if (!state.busy) return state;
       await delay(10);

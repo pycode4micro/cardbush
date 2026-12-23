@@ -13,9 +13,9 @@ test('a local child can use an approved host read without service actions, write
     async prepare(root) { await writeFile(root + '/scope.txt', 'LOCAL-ORDER-READ'); },
     serviceTurn(request) {
       if (!request.messages.some(m => m.toolCallId === 'read'))
-        return [{ id: 'read', name: 'read_file', input: { _display_title: 'Read assigned order', path: 'scope.txt' } }];
+        return [{ id: 'read', name: 'read_file', input: { display_title: 'Read assigned order', path: 'scope.txt' } }];
       if (!request.messages.some(m => m.toolCallId === 'write'))
-        return [{ id: 'write', name: 'write_file', input: { _display_title: 'Change order', path: 'scope.txt', content: 'changed' } }];
+        return [{ id: 'write', name: 'write_file', input: { display_title: 'Change order', path: 'scope.txt', content: 'changed' } }];
       return [];
     } });
   await ready(game);

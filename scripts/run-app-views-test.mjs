@@ -41,6 +41,7 @@
     "delete-focus",
     "file-drop",
     "guidance-rendering",
+    "guided-retry",
     "history-scroll",
     "html-diagnostics",
     "html-lifecycle",

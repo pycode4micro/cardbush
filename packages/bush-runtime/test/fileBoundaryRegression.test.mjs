@@ -17,10 +17,10 @@ import { CREATE_RUNTIME_SESSION_COMMAND, REVERT_RUNTIME_WORKSPACE_CHANGES_COMMAN
 
 const runtime = new URL('../dist/', import.meta.url);
 function fixture(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cardbush-boundary-regression-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'cardbush-boundary-regression-')));
   const work = join(root, 'work'), outside = join(root, 'outside'), safe = join(work, 'safe'), state = join(root, 'state');
   for (const path of [safe, outside, state]) mkdirSync(path, { recursive: true });
-  t.after(() => { assert.equal(dirname(root), realpathSync(tmpdir())); assert.ok(basename(root).startsWith('cardbush-boundary-regression-')); rmSync(root, { recursive: true, force: true, maxRetries: 10 }); });
+  t.after(() => { assert.equal(dirname(root), realpathSync.native(tmpdir())); assert.ok(basename(root).startsWith('cardbush-boundary-regression-')); rmSync(root, { recursive: true, force: true, maxRetries: 10 }); });
   return { root, work, outside, safe, state };
 }
 function runner(f, registry, onRunning, permissions) {

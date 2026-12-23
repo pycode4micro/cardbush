@@ -137,7 +137,12 @@ test('real sandbox execution and exact approvals preserve file boundaries and fu
   assert.equal((await readFile(target, 'utf8')).trim(), 'full'); assert.equal(prompts.length, before);
 
   if (windows) {
-    const callScript = name => `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & './${name}'`;
+    // Do not depend on module discovery through the host's PSModulePath in the sandbox.
+    const callScript = name => [
+      'Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1" -ErrorAction Stop',
+      'Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction Stop',
+      `& './${name}'`,
+    ].join('; ');
     const generated = join(work, 'generated.ps1');
     const created = await execute('write_file', { path: generated, content: "Write-Output 'generated script'" });
     assert.equal(created.kind, 'returned', JSON.stringify(created));

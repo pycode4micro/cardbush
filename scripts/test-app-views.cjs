@@ -290,8 +290,8 @@ runElectronFixture(app, async () => {
     try { return await window.webContents.executeJavaScript(code); }
     catch (error) { throw new Error(`${error.message}\nExecuting: ${code.slice(0,240)}`); }
   };
-  const until = async (condition, label) => {
-    for (let attempt = 0; attempt < 80; attempt += 1) {
+  const until = async (condition, label, timeoutMs = 2000) => {
+    for (let elapsed = 0; elapsed < timeoutMs; elapsed += 25) {
       if (await (typeof condition === 'function' ? condition() : run(condition))) return;
       await pause(25);
     }

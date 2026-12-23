@@ -52,6 +52,12 @@ for (const destination of ['', '#section', 'https://example.com/report.md', 'jav
   assert.equal(markdownLocalFileReference(destination, 'D:\\fixture'), null, `${destination} must not bypass standard URL sanitization`);
 }
 assert.equal(markdownLocalFileReference('report.md', 'D:\\fixture').path, 'D:\\fixture\\report.md');
+for (const target of ['/home/runner/chart.html', '%2Fhome%2Frunner%2Fchart.html', 'file:///home/runner/chart.html']) {
+  assert.equal(markdownLocalFileReference(target, 'D:\\fixture'), null, 'do not redirect POSIX paths into a Windows workspace');
+  assert.equal(markdownLocalFileReference(target, '/work')?.path, '/home/runner/chart.html');
+}
+assert.equal(markdownLocalFileReference('reports/chart.html', 'D:\\fixture')?.path, 'D:\\fixture\\reports\\chart.html');
+assert.equal(markdownLocalFileReference('report%20A.html', '/work')?.path, '/work/report A.html');
 const absoluteSkillDirectory =
   'C:\\Users\\fixture\\AppData\\Roaming\\cardbush\\skills\\transport-delivery';
 assert.equal(localFileReference(absoluteDocument)?.path, absoluteDocument);

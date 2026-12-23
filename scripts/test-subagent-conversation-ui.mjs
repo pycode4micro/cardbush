@@ -29,7 +29,7 @@ const permissionsFor=id=>id==='a'||id==='q'&&taskFor(id).childTurnId==='initial-
 localStorage.setItem('subagent:b:cardbush.permission_mode','all_free');
 const taskFor=id=>tasks[id]??(tasks[id]={protocol:'bush.subagent_task.v1',taskId:'task-'+id,parentSessionId:'parent',parentTurnId:'parent-turn',childSessionId:id,childTurnId:'initial-'+id,requestPrompt:'主 Agent 派发：检查布局 '+id,status:'running',terminal:false,createdAt:now(),updatedAt:now(),usage:{},raw:{}});
 const history=id=>histories[id]??=[{id:'previous-'+id,role:'assistant',conversationId:id,turnId:'previous-turn-'+id,content:'上一轮已核对文件范围。',status:'completed',createdAt:now()}];
-const conversation=id=>({id,title:'Child '+id,preview:'',updatedAt:now(),projectDir:'C:/fixture'});
+const conversation=id=>({id,title:'Child '+id,preview:'',updatedAt:now(),projectDir:id==='rich-remote'?'/project':${JSON.stringify(directory)}});
 const runtime={client:{getSessionHistory:async ({sessionId})=>({summary:await runtime.client.getSession(sessionId)}),
   getSession:async id=>({sessionId:id,turns:[],supersededMessageIds:[],metadata:{title:'Child '+id,agentRole:'child',parentSessionId:'parent',executionModel:executionFor(id),executionPermissions:permissionsFor(id),
   ...(id==='a'?{registeredAgent:{definition:{id:'fixture',name:'Saved fixture'},revision:2}}:{})},updatedAt:now()}),getCapabilities:async()=>({features:['subagent_conversations']}),

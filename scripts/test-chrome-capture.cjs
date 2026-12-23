@@ -12,6 +12,7 @@ app.on('window-all-closed', () => {});
   try {
     await app.whenReady();
     const { createCardbushBrowserServer } = await import('../packages/cardbush-chrome-mcp/dist/index.js');
+    const { modelRequestSchema } = await import('@cardbush/bush-protocol');
     const { RuntimeToolLoop, ToolRegistry, ToolExecutionStore, InMemoryRuntimeEventLog, ModelImageStore } = await import('@cardbush/bush-runtime');
     window = new BrowserWindow({ show: false, width: 1000, height: 800,
       webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, offscreen: true } });
@@ -96,10 +97,13 @@ app.on('window-all-closed', () => {});
       manifest: { effect_kind: 'observation', operation: 'mcp.call', risk: 'low', owner: 'test', dispatch_scope: 'process', mutating: false },
       decodeInput: value => value, execute: () => automatic,
       renderModelResult: value => JSON.stringify(value) });
-    const loop = new RuntimeToolLoop({ eventLog: new InMemoryRuntimeEventLog(), identity: { requestId: 'r', sessionId: 's', turnId: 't' },
+    const identity = { requestId: 'r', sessionId: 's', turnId: 't' };
+    const request = modelRequestSchema.parse({ protocol: 'bush.model_request.v1', ...identity, model: 'fixture',
+      messages: [], tools: registry.definitions(), requestCapabilities: { vision: true } });
+    const loop = new RuntimeToolLoop({ eventLog: new InMemoryRuntimeEventLog(), identity,
       registry, executionStore: new ToolExecutionStore(), modelImages: new ModelImageStore(path.join(root, 'model')) });
     const { messages } = await loop.execute([{ protocol: 'bush.tool_call.v1', id: 'capture', name: 'mcp__fixture__capture', argumentsText: '{}' }],
-      { round: 1, assistantMessageId: 'a', request: { requestCapabilities: { vision: true } } });
+      { round: 1, assistantMessageId: 'a', request });
     assert.equal(messages.at(-1).images.length, 1);
     assert.match(messages.at(-1).content, /"status":"attached"/);
     assert.ok(messages.at(-1).content.length < 4000);

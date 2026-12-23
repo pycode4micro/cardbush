@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,7 +16,9 @@ if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(values.name)) thr
 const tarball = resolve(values.tarball);
 await access(tarball);
 // Outside the checkout: Node must not accidentally find development dependencies.
-const temporary = await mkdtemp(join(tmpdir(), 'cardbush-npm-verify-'));
+// On Windows TEMP may use an 8.3 alias, while the installed tools resolve native paths.
+const tempRoot = await realpath(tmpdir());
+const temporary = await mkdtemp(join(tempRoot, 'cardbush-npm-verify-'));
 assert.ok(!temporary.startsWith(resolve(import.meta.dirname, '..') + sep));
 const prefix = join(temporary, 'installation with spaces');
 const workspace = join(temporary, 'workspace');
@@ -28,7 +30,8 @@ Object.assign(env, { CARDBUSH_CLI_DATA_DIR: localRoot, CARDBUSH_CLI_PROFILE_DIR:
   CARDBUSH_CLI_CONFIG: join(temporary, 'cli.json'), CARDBUSH_RUNTIME_PROVIDER_MAX_ATTEMPTS: '1' });
 await mkdir(workspace);
 let service, client, serviceLog = '', succeeded = false, calls = 0;
-let delegated = false;
+let delegationCallId, waited = false, delivered = false;
+const workerAnswer = 'INSTALLED_WORKER_RESULT_OK';
 const workerCalls = [];
 const answer = 'NPM_AGENT_CLI_SMOKE_OK';
 const model = createServer(async (request, response) => {
@@ -42,22 +45,36 @@ const model = createServer(async (request, response) => {
     if (body.model === 'smoke-worker') workerCalls.push(body);
     // Title generation also receives the user's text, but only the actual parent turn can delegate.
     const canDelegate = body.tools?.some(tool => tool.type === 'function' && tool.name === 'subagent');
-    const dispatch = canDelegate && body.model === 'smoke-parent' && !delegated && JSON.stringify(body.input).includes('npm registered worker conversation');
-    if (dispatch) delegated = true;
-    const item = dispatch
-      ? { id: `function-${calls}`, call_id: `call-${calls}`, type: 'function_call', name: 'subagent', status: 'completed',
-        arguments: JSON.stringify({ agent_id: 'npm-smoke-worker', prompt: 'Return NPM_AGENT_CLI_SMOKE_OK from the installed worker.',
-          display_title: { en: 'Verify worker installation', zh: '验证工作节点安装' } }) }
+    const parent = canDelegate && body.model === 'smoke-parent' && JSON.stringify(body.input).includes('npm registered worker conversation');
+    const callId = `call-${calls}`;
+    let call;
+    if (parent && !delegationCallId) {
+      delegationCallId = callId;
+      call = { name: 'subagent', arguments: { display_title: { en: 'Verify worker installation', zh: '验证工作节点安装' },
+        agent_id: 'npm-smoke-worker', prompt: 'Return the installed worker verification result.' } };
+    } else if (parent) {
+      // A final answer releases the parent turn. Await the actual task receipt first.
+      const receipt = body.input.find(item => item.type === 'function_call_output' && item.call_id === delegationCallId);
+      delivered = JSON.stringify(body.input).includes(workerAnswer);
+      if (receipt && !delivered && !waited) {
+        waited = true;
+        call = { name: 'wait', arguments: { task_ids: [JSON.parse(receipt.output).taskId] } };
+      }
+    }
+    const reply = body.model === 'smoke-worker' ? workerAnswer : answer;
+    const item = call
+      ? { id: `function-${calls}`, call_id: callId, type: 'function_call', name: call.name, status: 'completed',
+        arguments: JSON.stringify(call.arguments) }
       : { id: `message-${calls}`, type: 'message', role: 'assistant', status: 'completed',
-        content: [{ type: 'output_text', text: answer, annotations: [] }] };
+        content: [{ type: 'output_text', text: reply, annotations: [] }] };
     const result = { id: `response-${calls}`, object: 'response', model: body.model, status: 'in_progress', store: false, output: [] };
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const emit = value => response.write(`data: ${JSON.stringify(value)}\n\n`);
     emit({ type: 'response.created', response: result });
     emit({ type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } });
-    emit(dispatch
+    emit(call
       ? { type: 'response.function_call_arguments.delta', output_index: 0, delta: item.arguments }
-      : { type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: answer });
+      : { type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: reply });
     emit({ type: 'response.output_item.done', output_index: 0, item });
     emit({ type: 'response.completed', response: { ...result, status: 'completed', output: [item],
       usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } } });
@@ -72,9 +89,18 @@ async function until(check, description, timeout = 30_000) {
 const options = { cwd: workspace, env, windowsHide: true, timeout: 60_000, maxBuffer: 4 * 1024 * 1024 };
 try {
   console.log('Installing the tarball outside the checkout (no global user installation is changed)...');
-  const installation = await run(process.execPath, [process.env.npm_execpath, 'install', '--global', '--prefix', prefix,
-    '--ignore-scripts', '--no-audit', '--no-fund', tarball], { ...options, timeout: 300_000 });
-  await writeFile(join(temporary, 'installation.log'), installation.stdout + installation.stderr);
+  const installStarted = Date.now();
+  const installLog = join(temporary, 'installation.log');
+  try {
+    const installation = await run(process.execPath, [process.env.npm_execpath, 'install', '--global', '--prefix', prefix,
+      '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', tarball], { ...options, timeout: 600_000 });
+    await writeFile(installLog, installation.stdout + installation.stderr);
+  } catch (error) {
+    await writeFile(installLog, (error.stdout ?? '') + (error.stderr ?? ''));
+    console.error(`npm install failed after ${Date.now() - installStarted} ms. See ${installLog}`);
+    throw error;
+  }
+  console.log(`npm install completed in ${Date.now() - installStarted} ms.`);
   const installed = join(prefix, ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules', values.name);
   const manifest = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
   assert.equal(manifest.private, undefined); assert.equal(manifest.workspaces, undefined);
@@ -161,8 +187,9 @@ try {
   `);
   await run(process.execPath, [registration], options);
   assert.match((await cli(['--prompt', 'npm registered worker conversation'])).stdout, new RegExp(answer));
-  assert.equal(delegated, true, 'the parent must dispatch the registered role');
+  assert.ok(delegationCallId, 'the parent must dispatch the registered role');
   assert.equal(workerCalls.length, 1, 'the service must execute the delegated task exactly once');
+  assert.ok(delivered, 'the parent must receive the worker result before replying');
   const jobs = await client.call('chat.jobs', {});
   assert.equal(jobs.length, 1);
   assert.equal(jobs[0].status, 'completed');
@@ -195,7 +222,7 @@ try {
     catch (error) { if (error.code === 'ENOENT') return true; throw error; }
   }, 'local runtime idle shutdown').catch(error => { succeeded = false; process.exitCode = 1; console.error(error.message); });
   if (succeeded) {
-    assert.equal(dirname(resolve(temporary)), resolve(tmpdir()));
+    assert.equal(dirname(resolve(temporary)), tempRoot);
     assert.ok(temporary.includes('cardbush-npm-verify-'));
     await rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   } else console.error(`Verification files retained at: ${temporary}`);
