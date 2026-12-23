@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -102,6 +103,9 @@ try {
   }
   console.log(`npm install completed in ${Date.now() - installStarted} ms.`);
   const installed = join(prefix, ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules', values.name);
+  // Headless Unix requires a credential key. Share a fresh one only within
+  // this verification's service and CLI so the copied model config can be read.
+  if (process.platform !== 'win32') env.CARDBUSH_CREDENTIAL_KEY = randomBytes(32).toString('hex');
   const manifest = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
   assert.equal(manifest.private, undefined); assert.equal(manifest.workspaces, undefined);
   assert.ok(manifest.bundleDependencies.length > 0);
