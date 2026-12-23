@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -10,6 +10,12 @@ import { AssetLibrary, assetProjectScope } from '@cardbush/bush-runtime';
 /** Selections are issued by the native picker. Renderer-supplied paths never authorize a read. */
 export class DesktopAssetLibrary {
   private selection?: { token:string; paths:string[]; root:string; names:string[] };
+  private previewTemp?: string;
+  // Resolve only the host's own temporary directory. Windows TEMP can be an
+  // 8.3 alias, while workspace authorization requires the full native path.
+  private get previewParent() {
+    return this.previewTemp ??= realpathSync.native(tmpdir());
+  }
   private previewRoot?: string;
   private readonly previews = new Set<Promise<unknown>>();
   private readonly opened = new Map<string, AssetRef>();
@@ -41,7 +47,7 @@ export class DesktopAssetLibrary {
       case 'open': {
         this.shutdown.signal.throwIfAborted();
         const ref = assetRefSchema.parse({asset_id:input.asset_id,version:input.version});
-        this.previewRoot ??= mkdtempSync(join(tmpdir(),ASSET_PREVIEW_PREFIX));
+        this.previewRoot ??= mkdtempSync(join(this.previewParent,ASSET_PREVIEW_PREFIX));
         const preview = this.library.openFile(ref,this.previewRoot,input.path,this.shutdown.signal);
         this.previews.add(preview);
         try {
@@ -55,7 +61,8 @@ export class DesktopAssetLibrary {
         if (!isAbsolute(input.target)) return null;
         const key = this.previewKey(input.target), ref = this.opened.get(key);
         if (!ref || !this.previewRoot) {
-          if (key.startsWith(this.previewKey(join(tmpdir(),ASSET_PREVIEW_PREFIX)))) throw Error('asset_selection_expired');
+          if ([this.previewParent, tmpdir()].some(parent => key.startsWith(this.previewKey(join(parent,ASSET_PREVIEW_PREFIX)))))
+            throw Error('asset_selection_expired');
           return null;
         }
         const pending = this.library.previewReference(ref,this.previewRoot,input.target,this.shutdown.signal);

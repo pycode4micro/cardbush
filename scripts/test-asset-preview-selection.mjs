@@ -2,21 +2,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { DesktopAssetLibrary } from '../dist-electron/assetLibrary.mjs';
 import { AssetLibrary, CacheChainTracker, InMemoryRuntimeHost } from '@cardbush/bush-runtime';
 import { promptContextMetadata, promptModelContent, readUserPrompt, conversationEntrySchema } from '@cardbush/bush-protocol';
 import { regionPrompt } from '../src/features/inspector/regionSelection.ts';
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(),'cardbush-preview-selection-'));
+  const temp = await realpath(tmpdir());
+  const root = await mkdtemp(join(temp,'cardbush-preview-selection-'));
   const dataRoot = join(root,'data'), workspace = join(root,'work'), source = join(root,'source');
   const library = new AssetLibrary(join(dataRoot,'asset-library')), desktop = new DesktopAssetLibrary(library);
   t.after(async () => {
     await desktop.dispose();
-    assert.equal(dirname(root),resolve(tmpdir()));
+    assert.equal(dirname(root),temp);
     await rm(root,{recursive:true,force:true,maxRetries:5});
   });
   await mkdir(workspace); await mkdir(join(source,'deck'),{recursive:true});
@@ -35,8 +36,11 @@ async function fixture(t) {
 
 test('only an opened manifest member receives a pinned reference, including after an update',async t=>{
   const {source,library,actor,bytes,entry,ref,submission,open,target,lookup}=await fixture(t);
+  assert.equal(target,await realpath(target),'the preview uses the native path even under an aliased TEMP');
   assert.equal(await lookup(join(source,entry)),null);
-  await assert.rejects(lookup(join(dirname(dirname(target)),'notes.txt')),/asset_selection_expired/);
+  const unopened=join(dirname(dirname(target)),'notes.txt');
+  await assert.rejects(lookup(unopened),/asset_selection_expired/);
+  await assert.rejects(lookup(join(tmpdir(),relative(await realpath(tmpdir()),unopened))),/asset_selection_expired/);
   const expected={asset:ref,path:entry,sha256:createHash('sha256').update(bytes).digest('hex')};
   assert.deepEqual(await lookup(target),expected);
   const notes=await open(ref,'notes.txt');

@@ -9,7 +9,9 @@ const { launchElectronFixture } = require('./helpers/electron-test-lifecycle.cjs
 async function runDesktop() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cardbush-asset-ui-'));
   try {
-    const env = { ...process.env, CARDBUSH_ASSET_TEST_ROOT: root };
+    // The native picker supplies full paths. Keep the inherited spelling of TEMP
+    // for application-created previews, including a Windows runner's 8.3 alias.
+    const env = { ...process.env, CARDBUSH_ASSET_TEST_ROOT: fs.realpathSync.native(root) };
     for (const key of ['ELECTRON_RUN_AS_NODE','NODE_OPTIONS','CARDBUSH_ELECTRON_DEV_SERVER_URL','CARDBUSH_DEVELOPMENT_RUNTIME']) delete env[key];
     for (const key of ['APPDATA','LOCALAPPDATA','HOME','USERPROFILE','CODEX_HOME','TEMP','TMP']) {
       env[key] = path.join(root,'environment',key);
