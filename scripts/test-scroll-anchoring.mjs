@@ -19,7 +19,7 @@ function load(file) {
   return module.exports;
 }
 const { createChatScrollMotion } = load('src/features/chat/chatScrollMotion.ts');
-const { preserveScrollPositionForToggle } = load('src/features/preserveScrollPosition.ts');
+const { disclosureToggleEvent, preserveScrollPositionForToggle } = load('src/features/preserveScrollPosition.ts');
 
 for (const initial of ['', 'auto', 'none']) {
   for (const toggleFirst of [false, true]) {
@@ -31,12 +31,14 @@ for (const initial of ['', 'auto', 'none']) {
         cancelAnimationFrame(id) { frames.delete(id); },
         matchMedia: () => ({ matches: false }),
       };
-      const scroller = {
+      const scroller = Object.assign(new EventTarget(), {
         style: { overflowAnchor: initial }, dataset: {}, isConnected: true,
         scrollTop: 0, scrollHeight: 1000, clientHeight: 200,
         getBoundingClientRect: () => ({ top: 0 }), querySelector: () => null,
         scrollTo({ top }) { this.scrollTop = top; },
-      };
+      });
+      let disclosures = 0;
+      scroller.addEventListener(disclosureToggleEvent, () => disclosures++);
       const element = {
         isConnected: true, querySelector: () => null,
         closest: selector => selector === '.message-list' ? scroller : null,
@@ -52,8 +54,9 @@ for (const initial of ['', 'auto', 'none']) {
         assert.equal(frames.has(toggleFrame), false);
         toggleFrame = nextFrame;
       };
-      const move = () => motion.move(scroller, 100, 'jump');
+      const move = () => motion.move(scroller, 100);
       if (toggleFirst) { toggle(); move(); } else { move(); toggle(); }
+      assert.equal(disclosures, 2, 'only the two explicit toggles release auto-follow');
       assert.equal(scroller.style.overflowAnchor, 'none');
       const finishToggle = () => { frames.get(toggleFrame)(); frames.delete(toggleFrame); };
       if (toggleFinishesFirst) {
@@ -93,20 +96,23 @@ for (const initial of ['', 'auto', 'none']) {
     frames.clear();
     callbacks.forEach(callback => callback(now));
   };
-  motion.move(scroller, () => tail, 'jump');
+  let completed = 0;
+  motion.move(scroller, () => tail, () => completed++);
   tick(50);
   assert.ok(scroller.scrollTop > 500 && scroller.scrollTop < 700, 'explicit jumps animate');
   tail = 760;
   for (let n = 0; frames.size && n < 80; n++) tick(16);
   assert.equal(scroller.scrollTop, tail, 'retarget to the settled height');
+  assert.equal(completed, 1, 'navigation completes once after reaching the new target');
   assert.equal(frames.size, 0, 'integer scrollTop does not leave an endless animation');
   assert.equal(scroller.style.overflowAnchor, 'auto');
   const top = scroller.scrollTop;
   tail += 400;
-  motion.move(scroller, () => tail, 'submission');
+  motion.move(scroller, () => tail, () => completed++);
   motion.cancel();
   tick(500);
   assert.equal(scroller.scrollTop, top, 'manual reading cancels all pending follow frames');
+  assert.equal(completed, 1, 'cancelled motion does not report completion');
   assert.equal(frames.size, 0);
 }
 const { updateResponseSpacer, reconcileResponseLayout, releaseResponseSpacer, captureResponseSpacer, restoreResponseSpacer } = load('src/features/chat/responseSpacer.ts');

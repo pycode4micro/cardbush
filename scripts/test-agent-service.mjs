@@ -1143,8 +1143,9 @@ test('sandbox settings on the Agent enable installed isolation and persist an ex
 });
 
 test('Agent preserves an explicit host search executable through its Worker without falling back', async t => {
-  const root = await directory(t), missing = join(root, 'not-installed-rg.exe');
-  const model = await modelFixture(t, 20, { name: 'search_file_content', arguments: { path: root, query: 'needle' } });
+  // Searching the service data root would hit the private asset guard before reaching the Worker.
+  const root = await directory(t), workspace = await directory(t), missing = join(root, 'not-installed-rg.exe');
+  const model = await modelFixture(t, 20, { name: 'search_file_content', arguments: { path: workspace, query: 'needle' } });
   const previous = process.env.CARDBUSH_RG_PATH; process.env.CARDBUSH_RG_PATH = missing;
   let service;
   try { service = await AgentService.open({ dataRoot: root, env: { CARDBUSH_RUNTIME_PROVIDER_MAX_ATTEMPTS: '1' } }); }
@@ -1160,10 +1161,10 @@ test('Agent preserves an explicit host search executable through its Worker with
 });
 
 test('cloud Runtime retains the deployment sandbox policy even for a full-control turn', async t => {
-  const root = await directory(t);
-  const marker = join(root, 'must-not-exist.txt');
+  const root = await directory(t), workspace = await directory(t);
+  const marker = join(workspace, 'must-not-exist.txt');
   const model = await modelFixture(t, 20, { name: 'terminal_exec', arguments: {
-    command: 'echo unexpected>must-not-exist.txt', cwd: root, yield_time_ms: 1, shell: process.platform === 'win32' ? 'cmd' : 'posix',
+    command: 'echo unexpected>must-not-exist.txt', cwd: workspace, yield_time_ms: 1, shell: process.platform === 'win32' ? 'cmd' : 'posix',
   } });
   const previous = process.env.CARDBUSH_EXECUTION_SANDBOX;
   process.env.CARDBUSH_EXECUTION_SANDBOX = 'required';

@@ -59,9 +59,9 @@ assert(
 assertUiMessage(chatStatus, 'chatStatusViews.connectingToTheRuntime', { zh: '正在连接运行服务...', en: 'Connecting to the runtime...' });
 assertUiMessage(chatStatus, 'chatStatusViews.loadingConversation', { zh: '正在加载会话...', en: 'Loading conversation...' });
 assert(
-  app.includes('function RuntimeStatusBanner(') &&
-    app.includes("actionLabel={uiText(language)('common.retry')}") &&
-    app.includes('await refreshBackendWithFeedback({ silent: false })'),
+  chatStatus.includes('function RuntimeStatusBanner(') &&
+    chatPanel.includes("actionLabel={failedConnection || (!error && refreshError) ? uiText(language)('common.retry') : undefined}") &&
+    chatPanel.includes('await refreshBackendWithFeedback({ silent: false })'),
   'runtime errors must expose an inline localized retry action',
 );
 assert(

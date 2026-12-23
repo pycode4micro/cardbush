@@ -313,7 +313,7 @@ for (const assistant of [true, false]) test(`${assistant ? 'Assistant' : 'ordina
   const inspect = 'mcp__plugin_xlsx_documents__inspect_document';
   const approvals = [];
   const resultText = 'The workbook inspections are complete.';
-  let childRound = 0, dispatched = false, completion = false, childPath;
+  let childRound = 0, dispatched = false, completions = 0, childPath;
   const host = new InMemoryRuntimeHost({ dataRoot: join(f.root, 'runtime'), toolRegistry: registry, subagentTaskStore: tasks, sessionStore: sessions,
     loadPluginExtensions: async () => ({ skills: [], agents: [], hooks: [] }),
     provider: { async *stream(request) {
@@ -350,7 +350,7 @@ for (const assistant of [true, false]) test(`${assistant ? 'Assistant' : 'ordina
           calls = [{ id: 'dispatch', name: 'subagent', args: { prompt: 'Read the attached workbook in pages, then inspect the other workbook.', run_in_background: true } }];
         } else if (request.messages.some(message => ['background_task_result', 'subagent_result', 'plugin_hook_feedback'].includes(message.name) &&
           message.content.includes(resultText))) {
-          completion = true;
+          completions++;
           text = 'Delivered the workbook result.';
         } else text = 'The inspection is running.';
       }
@@ -365,8 +365,8 @@ for (const assistant of [true, false]) test(`${assistant ? 'Assistant' : 'ordina
   const content = 'Inspect the attached workbook by sheet and page.';
   const attachment = { id: 'attached-workbook', name: 'attached-workbook.xlsx', path: source, type: 'document' };
   const command = payload => host.sendCommand({ kind: 'runtime.assistant_conversation', payload: { sessionId, ...payload } });
-  const until = async (condition, message) => {
-    const deadline = Date.now() + 18000;
+  const until = async (condition, message, timeoutMs = 18_000) => {
+    const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (await condition()) return;
       await delay(20);
@@ -388,7 +388,8 @@ for (const assistant of [true, false]) test(`${assistant ? 'Assistant' : 'ordina
       assert.equal((await command({ action: 'read' })).error, '');
     } else assert.equal((await host.runSessionTurn(parent)).payload.status, 'completed');
     beginChild.resolve();
-    await until(() => tasks.list(sessionId).some(task => task.status !== 'running'), 'the delegated workbook task finishes');
+    // This phase runs 31 real MCP inspections and two approvals within the 60s test.
+    await until(() => tasks.list(sessionId).some(task => task.status !== 'running'), 'the delegated workbook task finishes', 45_000);
     const [task] = tasks.list(sessionId);
     assert.equal(task.status, 'completed', task.errorMessage);
     const events = host.events(task.childSessionId, task.childTurnId);
@@ -396,10 +397,10 @@ for (const assistant of [true, false]) test(`${assistant ? 'Assistant' : 'ordina
       /^(page-|other-file)/.test(event.payload.toolCallId));
     assert.equal(inspections.length, 31, JSON.stringify(events.flatMap(event => [event.payload.error, event.payload.resultError].filter(Boolean))));
     assert.deepEqual(approvals.map(notice => notice.resources.find(resource => resource.kind === 'filesystem_path').value), [childPath, other]);
-    if (!assistant) await host.runSessionTurn({ ...parent, requestId: 'follow-up', turnId: 'follow-up',
-      inputMessages: [{ messageId: 'follow-up-user', message: { role: 'user', content: 'Tell me the inspection result.' } }],
-    });
-    await until(() => completion, 'the child result still reaches its parent');
+    // Both entry points now wake the parent automatically. A synthetic user turn
+    // races that delivery and could hide a missing wakeup.
+    await until(() => completions > 0, 'the child result wakes its parent without another user message');
+    assert.equal(completions, 1);
   } finally {
     beginChild.resolve();
     await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
