@@ -1168,12 +1168,17 @@ function MessageBubbleView({
     (stoppedAssistantRound || (finalAssistantRound && !failedAssistantRound))
     ? completedTurnExecutions(message, changeSummaryMessages).flatMap(execution => execution.artifacts ?? [])
     : []);
-  const timeoutPresentation = assistantTimeoutPresentation(message, language);
+  const timeoutPresentation = guidanceBoundaryRound ? null : assistantTimeoutPresentation(message, language);
   const stopNotice = stoppedAssistantRound && !guidanceBoundaryRound
     ? unexpectedTurnStop(message.metadata?.stop_reason ?? message.metadata?.stopReason)
     : undefined;
-  const failurePresentation = assistantFailurePresentation(message, language);
-  const retryInStatus = showAssistantActions && activeMessageTurn && !readOnlyActions &&
+  const failurePresentation = guidanceBoundaryRound ? null : assistantFailurePresentation(message, language);
+  const retryError = typeof message.metadata?.retry_error === 'string' ? message.metadata.retry_error : '';
+  const failureDetails = retryError
+    ? [failurePresentation?.technicalDetails, uiText(language)('chatStatusViews.retryFailed'), retryError].filter(Boolean).join('\n')
+    : failurePresentation?.technicalDetails;
+  const retryAvailable = activeMessageTurn && !message.metadata?.historical_failure;
+  const retryInStatus = showAssistantActions && retryAvailable && !readOnlyActions &&
     (timeoutPresentation || (failurePresentation && failurePresentation.tone !== 'neutral'))
     ? <TranscriptSending.Consumer>{busy =>
         <ConversationRetryButton language={language} label={uiText(language)('messageBubble.retry')}
@@ -1354,7 +1359,7 @@ function MessageBubbleView({
             <div className="conversation-status assistant-timeout-notice" data-timeout-reason={timeoutPresentation.reason}
               role={failurePresentation ? 'alert' : 'status'}>
               <ConversationStatusText language={language} label={uiText(language)('chatStatusViews.responseTimeout')}
-                detail={<>{timeoutPresentation.title}<br/>{timeoutPresentation.detail}</>} technicalDetails={failurePresentation?.technicalDetails}>{retryInStatus}</ConversationStatusText>
+                detail={<>{timeoutPresentation.title}<br/>{timeoutPresentation.detail}</>} technicalDetails={failureDetails}>{retryInStatus}</ConversationStatusText>
             </div>
           ) : stopNotice ? (
             <div className="conversation-status assistant-stop-notice" data-stop-reason={stopNotice.reason} role="status">
@@ -1375,7 +1380,7 @@ function MessageBubbleView({
                   <small>{failurePresentation.detail}</small>
                 </div>
               </> : <ConversationStatusText language={language} label={failurePresentation.title}
-                detail={failurePresentation.detail} technicalDetails={failurePresentation.technicalDetails}>{retryInStatus}</ConversationStatusText>}
+                detail={failurePresentation.detail} technicalDetails={failureDetails}>{retryInStatus}</ConversationStatusText>}
             </div>
           )}
         </PacedAssistantBubble>
@@ -1414,7 +1419,7 @@ function MessageBubbleView({
             >
               <ThumbsDown size={14} />
             </button>
-            {activeMessageTurn && !retryInStatus && (
+            {retryAvailable && !retryInStatus && (
               <TranscriptActionButton
                 type="button"
                 title={uiText(language)('messageBubble.retry')}

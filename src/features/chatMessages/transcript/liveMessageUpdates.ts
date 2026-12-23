@@ -16,6 +16,7 @@ import {
   chatTurnStartedAt,
   runtimeTurnStartedAt,
   chatMessageTurnId,
+  isGuidanceSealedAssistantSegment,
   isSupersededLoopAssistant,
   normalizeLoopContent,
   timestampDurationMs,
@@ -810,7 +811,9 @@ export function applyTurnTerminalSnapshot(
     ) {
       return message;
     }
-    matchedAssistant = true;
+    // A sealed row owns only the work before guidance. A failure after the
+    // final guidance still needs a terminal row, even with no further output.
+    matchedAssistant = terminalStatus !== 'failed' || !isGuidanceSealedAssistantSegment(message);
     return {
       ...message,
       status: terminalStatus,
@@ -821,7 +824,8 @@ export function applyTurnTerminalSnapshot(
   if (!matchedAssistant && (terminalStatus === 'failed' ||
       (terminalStatus === 'stopped' && turnInterruptionReason(terminal.stopReason)))) {
     nextMessages.push({
-      id: fallbackAssistantId || `assistant-terminal-${turnId || completedAt}`,
+      id: fallbackAssistantId && !messages.some(item => item.id === fallbackAssistantId)
+        ? fallbackAssistantId : `assistant-terminal-${turnId || completedAt}`,
       role: 'assistant',
       content: '',
       conversationId: sessionId,

@@ -1864,7 +1864,7 @@ export function ChatPanel({
   const failureNotice = failure && <RuntimeStatusBanner language={language} tone="error"
     message={failure} summary={failedConnection && (connectionSummary(language, failedConnection.reason, failure)
       ?? uiText(language)('chatStatusViews.connectionFailed'))}
-    actionLabel={uiText(language)('common.retry')}
+    actionLabel={failedConnection || (!error && refreshError) ? uiText(language)('common.retry') : undefined}
     onAction={async () => { await refreshBackendWithFeedback({ silent: false }); onClearError(); }}
     onDismiss={() => { setRefreshError(''); onClearError(); }}/>;
   const connectionNotice = connectionRecovery && connectionRecovery.state !== 'recovered' && !(failure && failedConnection)

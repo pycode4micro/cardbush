@@ -271,7 +271,7 @@ import { RuntimeRecoveryCoordinator } from "./runtimeRecoveryCoordinator.js";
 import { InMemoryRuntimeCapabilityStore } from "./runtimeCapabilityStore.js";
 import { SessionStore } from "./sessionStore.js";
 import { executionHistoryScope, registerExecutionHistoryTool } from './executionHistory.js';
-import { registerConversationHistoryTool } from './conversationHistory.js';
+import { checkpointHistoryLocators, registerConversationHistoryTool } from './conversationHistory.js';
 import { ToolExecutionStore } from "./toolExecutionStore.js";
 import { TaskWorkspaceManager } from "./taskWorkspace.js";
 import {
@@ -2099,6 +2099,10 @@ export class InMemoryRuntimeHost {
     }
     return this.#withAgentExecution(input, options.signal, () => this.#withTurnAdmission(input.sessionId, async () => {
       const session = this.#sessions.snapshot(input.sessionId);
+      if (input.retryFailedTurnId && (this.#admissions.count(input.sessionId) > 1 || this.hasActiveSession(input.sessionId) ||
+          session?.turns.at(-1)?.turnId !== input.retryFailedTurnId || session.turns.at(-1)?.status !== 'failed' || input.supersession)) {
+        throw new RuntimeUiError('conversation.retryUnavailable');
+      }
       const isChild = session?.metadata?.agentRole === 'child' || typeof session?.metadata?.delegationOwner === 'string';
       if ((isChild || input.metadata?.agentRole === 'child') && (this.#admissions.count(input.sessionId) > 1 || this.hasActiveSession(input.sessionId))) {
         throw new Error('This child conversation already has a running turn. Send guidance or wait for it to finish.');
@@ -3463,6 +3467,7 @@ export class InMemoryRuntimeHost {
               isolateSources: isolateCheckpointSources, historyBatchLimit,
               originalSourceRanges: allSources,
               factSources: [...turns, { turnId: request.turnId, source: sourceGenerated, messageIds: sourceIds.get(request.turnId) }],
+              turnSequences: new Map(priorSession?.turns.map(turn => [turn.turnId, turn.turnSequence])),
               currentInputMessages: modelMemoryHistory(input.sessionCommit.inputMessages.map(item => item.message)),
               handoffEvidence: new Map(turns.flatMap(turn => turn.handoffEvidence ? [[turn.turnId, turn.handoffEvidence] as const] : [])),
               outputTokens: contextBudgetForPressure(pressure).compactionOutputTokens,
@@ -4137,6 +4142,7 @@ export class InMemoryRuntimeHost {
                 for (const id of prior.coveredMessageIds ?? []) coveredMessages.add(id);
               }
             }
+            const historyLocators = checkpointHistoryLocators(session, covered, coveredMessages);
             // Journal the real model output and its receipt together. The
             // checkpoint references these facts, so recovery and committed
             // history project the same exchange without inventing a role.
@@ -4160,6 +4166,7 @@ export class InMemoryRuntimeHost {
                     merged_turn_ids: compactionScope.summaryGroupTurnIds } : {}) } : {}),
                 ...compactionTransaction?.receiptEvidence,
                 ...committedReceipt,
+                ...(historyLocators.length ? { history_locators: historyLocators } : {}),
                 ...checkpointResult(checkpoint, session),
               }) },
             }];

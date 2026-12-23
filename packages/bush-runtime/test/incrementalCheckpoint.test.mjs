@@ -636,6 +636,33 @@ test('host completes compaction with a stray display title and resumes the task 
     assembleContext({ session: store.snapshot('s'), prefix: request().prefixMessages }));
 });
 
+test('ten recursive checkpoints protect the earliest excerpt even when every carrier prompt precedes its receipt', () => {
+  const first = 'Original question, unchanged.';
+  const turnSequences = new Map([['z-first', 1]]);
+  let carrier = [user(first)];
+  for (let i = 1; i <= 10; i++) {
+    const turnId = i === 1 ? 'z-first' : 'a-' + i;
+    turnSequences.set(turnId, i);
+    // Exhaust the existing excerpt budget. The model omits the original
+    // question every time. Only the authorized receipt can preserve it.
+    const recent = 'Correction ' + i + ' ' + 'q'.repeat(210);
+    const messages = [...carrier, ...Array.from({ length: 6 }, (_, j) => user(j + ' ' + 'f'.repeat(230))), user(recent)];
+    const options = { ...batchInput(), messages, turnSequences, prefixMessageCount: 0, currentInputMessages: [],
+      state: { revision: i, totalTurns: i, unsummarizedTurnIds: [turnId] },
+      sources: [{ turnId, target: 'source 0', startMessage: 0, endMessageExclusive: messages.length }] };
+    const tx = new ContextCompactionTransaction(options);
+    const summary = 'Model handoff ' + i;
+    assert.ok(tx.accept(result('c-' + i, { updates: [{ source: 0, summary }] })));
+    const saved = receipt(tx.incremental);
+    assert.equal(saved.summaries[0].summary, summary);
+    assert.deepEqual(saved.source_evidence.filter(e => e.user_excerpt === first), [{ turn_id: 'z-first', user_excerpt: first }]);
+    assert.ok(saved.source_evidence.some(e => e.turn_id === turnId && e.user_excerpt === recent));
+    const restored = new ContextCompactionTransaction({ ...options, continuation: structuredClone(tx.incremental.history) });
+    assert.deepEqual(restored.incremental.history, tx.incremental.history);
+    carrier = [user('Next request ' + i), ...restored.incremental.history.slice(-2)];
+  }
+});
+
 test('out-of-order batch updates keep their source, restrictions and pending work through reload and append', async t => {
   const { store, journal } = seeded();
   const seen = [];
@@ -660,6 +687,7 @@ test('out-of-order batch updates keep their source, restrictions and pending wor
   const call = resumed.messages.find(m => m.role === 'assistant' && m.toolCalls[0]?.id === 'batch-reversed').toolCalls[0];
   assert.deepEqual(JSON.parse(call.argumentsText).updates.map(row => row.source), [2, 1, 0]);
   const receipt = JSON.parse(resumed.messages.find(m => m.role === 'tool' && m.toolCallId === call.id).content);
+  assert.deepEqual(receipt.history_locators, ['conversation-history://turns/old_0/old_2']);
   assert.deepEqual(receipt.summaries.map(({ source, turn_id, summary }) => [source, turn_id, summary]),
     summaries.map((summary, i) => [i, 'old_' + i, summary]));
   const restored = new SessionStore({ persistence: { load: () => journal, append() {} } });

@@ -29,6 +29,8 @@ export interface CheckpointSkillEvidence {
 
 export interface CheckpointSkillContract {
   excerpts: CheckpointSkillExcerpt[];
+  /** Only the current fragment can establish this, never an inherited handoff. */
+  hasGuidance?: true;
   /** Local lookup only. Ordinary reads neither activate a Skill nor expand the prompt. */
   supportingReads?: CheckpointSkillExcerpt[];
 }
@@ -238,10 +240,33 @@ export function collectCheckpointSkillExcerpts(messages: ModelMessage[]): Checkp
 export function collectCheckpointSkillContract(messages: ModelMessage[], inherited: CheckpointSkillExcerpt[][] = []): CheckpointSkillContract {
   const { groups, pending } = collectSourceGroups(messages);
   const excerpts = mergeCheckpointSkillExcerpts([...groups, ...inherited]);
-  if (!excerpts.length || !pending.length) return { excerpts };
+  const contract: CheckpointSkillContract = { excerpts };
+  if (messages.some(message => message.role === 'user' && message.name === 'turn_guidance' &&
+    message.visibility !== 'internal' && message.content.trim())) contract.hasGuidance = true;
+  if (!excerpts.length || !pending.length) return contract;
   // Unread revisions still disambiguate the path, but never cover a line.
   const supportingReads = pending.flat().filter(item => item.revision && /^(?:[a-z]:)?[\\/]/i.test(item.path)).map(asReference);
-  return { excerpts, supportingReads };
+  return { ...contract, supportingReads };
+}
+
+/** A mixed source can have a plain lead note before a list of cited requirements.
+ * Preserve it verbatim as ordinary model text, never as a Skill, user instruction
+ * or receipt. No inference about its meaning or attribution. The caller validates
+ * the entire remaining block against the same source index before accepting it. */
+export function separateCheckpointLeadNote(summary: string, contract: CheckpointSkillContract): string {
+  if (!contract.hasGuidance) return summary;
+  const match = /<skill_constraints>\s*((?:[-*+] )[^\r\n]+)\r?\n(?=[-*+] )/.exec(summary);
+  if (!match || /[\[\]<>]|#L\d/i.test(match[1]!)) return summary;
+  const body = summary.slice(match.index + '<skill_constraints>'.length, summary.indexOf('</skill_constraints>')).trim();
+  const tree = fromMarkdown(body);
+  const list = tree.children[0];
+  if (tree.children.length !== 1 || list?.type !== 'list' || list.children.length < 2) return summary;
+  const lead = list.children[0]!;
+  const paragraph = lead.children[0];
+  if (lead.children.length !== 1 || paragraph?.type !== 'paragraph' ||
+    paragraph.position?.end.line !== 1 || paragraph.children.some(child => child.type !== 'text' && child.type !== 'inlineCode')) return summary;
+  return summary.slice(0, match.index) + '\n' + match[1] + '\n<skill_constraints>\n' +
+    summary.slice(match.index + match[0].length);
 }
 
 export function checkpointSkillContractNotice(contracts: ReadonlyMap<number, CheckpointSkillContract>): string {

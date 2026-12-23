@@ -159,12 +159,13 @@ export function projectRuntimeTurnMessages(
     };
   }).filter((message) => !(message.role === 'system' &&
     ['output_limit_continuation', 'tool_call_repair'].includes(String(message.metadata?.name))));
-  if (turn.status === 'stopped' && turnInterruptionReason(turn.reason) &&
+  if ((turn.status === 'failed' || (turn.status === 'stopped' && turnInterruptionReason(turn.reason))) &&
       (lastAssistantIndex < 0 || guidanceAfterAssistant.has(lastAssistantIndex))) {
     rows.push({
-      id: `assistant-terminal-${turn.turnId}`, role: 'assistant', content: '', status: 'stopped',
+      id: `assistant-terminal-${turn.turnId}`, role: 'assistant', content: '', status: turn.status,
       conversationId: sessionId, turnId: turn.turnId, turnSequence: turn.turnSequence,
-      createdAt: turn.completedAt ?? turn.createdAt, metadata: { stop_reason: turn.reason, stopped: true },
+      createdAt: turn.completedAt ?? turn.createdAt,
+      metadata: { stop_reason: turn.reason, stopped: turn.status === 'stopped', status: turn.status, transcript_kind: 'assistant_final' },
     });
   }
   return rows;

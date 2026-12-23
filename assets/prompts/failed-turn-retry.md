@@ -1,0 +1,1 @@
+The user requested a retry of the failed turn. Continue from the recorded progress with the original request and all subsequent user guidance. Reuse completed results. Verify uncertain outcomes before repeating any action with side effects. This retry grants no new permissions.

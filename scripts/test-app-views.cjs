@@ -760,6 +760,12 @@ runElectronFixture(app, async () => {
       };
       updateChat({});
     `);
+    if (process.env.CARDBUSH_APP_VIEWS_CASE === 'guided-retry') {
+      await require('./helpers/guided-retry.cjs')({ run, until });
+      assert.deepEqual(await run('failures'), []);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (process.env.CARDBUSH_APP_VIEWS_CASE === 'media-reveal') {
       await require('./helpers/media-reveal.cjs')({ run, until, pause, window, root });
       assert.deepEqual(await run('failures'), [], 'no media reveal renderer errors');
@@ -1182,6 +1188,7 @@ runElectronFixture(app, async () => {
     await until("!!document.querySelector('.message-list-content .runtime-status-action')", 'retry available');
     await run("document.querySelector('.message-list-content .runtime-status-action').click()");
     await until("refreshes===1 && !document.querySelector('.conversation-status.failed')", 'retry refreshes the session once');
+    await require('./helpers/guided-retry.cjs')({ run, until });
     await run(`updateChat({ ...beforeFailure, sending: false, messages: [{ id: 'context-failure', role: 'assistant', content: '', status: 'failed',
       metadata: { stop_reason: 'current_turn_context_limit_exceeded', stop_details: { estimatedPromptTokens: 225000, usableInputTokens: 224000 } } }] });`);
     await until("document.querySelector('[data-failure-reason=current_turn_context_limit_exceeded]')?.textContent.includes('225,000')", 'context failure explains the measured budget');

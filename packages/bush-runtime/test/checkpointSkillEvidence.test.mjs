@@ -104,6 +104,90 @@ test('file versions, line coverage and source membership are checked without cla
   assert.deepEqual(validateCheckpointSkillEvidence(block('none: User ended the workflow; no future execution remains.'), contract), { excerpts: [] });
 });
 
+test('mixed guidance: keep the uncited lead as prose, freeze the actual call, validate every remaining Skill link and restore the recorded repair', () => {
+  const item = recorded.cases[0];
+  const guidance = { ...user('An independent correction.'), name: 'turn_guidance' };
+  const input = { ...setup([[user(item.request), ...read(item), guidance], [user('Later request.')]]), isolateSources: true };
+  const original = structuredClone(input.messages);
+  const note = '- An unverified observation about `the task`.';
+  const rule = '- A requirement. ' + checkpointSkillSourceLink(rangeFor(item, item.rubric[0].quote));
+  const proposed = 'Original facts.\n' + block(note + '\n' + rule);
+  const first = result('first', [{ source: 0, summary: proposed }]);
+  const tx = new ContextCompactionTransaction(input);
+  tx.job();
+  assert.equal(tx.accept(first), false);
+  const partial = receipt(tx);
+  assert.deepEqual(partial.accepted, [0]);
+  assert.equal(partial.source_repairs[0].reason, 'uncited_note_outside_skill');
+  const resolved = partial.source_repairs[0].summary;
+  assert.equal(resolved.split(note).length, 2);
+  assert.ok(resolved.indexOf(note) < resolved.indexOf('<skill_constraints>'));
+  assert.ok(resolved.endsWith(block(rule)));
+  assert.equal(entries(tx).length, 1);
+  assert.equal(tx.incremental.history.at(-2).toolCalls[0].argumentsText, first.toolCalls[0].argumentsText);
+  const restored = new ContextCompactionTransaction({ ...input, continuation: structuredClone(tx.incremental.history) });
+  restored.job();
+  assert.equal(restored.accept(result('next', [{ source: 1, summary: 'Later.' }])), true);
+  assert.equal(receipt(restored).summaries[0].summary, resolved);
+  assert.deepEqual(input.messages, original);
+});
+
+test('ten sources: a guided active Turn completes once after history batches and retains both corrections in its own evidence', () => {
+  const item = recorded.cases[0];
+  const corrections = ['Keep the working draft.', 'Deliver the revised copy only.'];
+  const active = [user('Review the draft.'), ...read(item), ...corrections.map(content => ({ ...user(content), name: 'turn_guidance' }))];
+  const input = setup([...Array.from({ length: 9 }, (_, i) => [user('Earlier request ' + i)]), active]);
+  input.state.activeTurn = { turnId: input.state.unsummarizedTurnIds.pop(), throughMessageId: 'last-guidance' };
+  const options = { ...input, currentInputMessages: [active[0]], isolateSources: true, historyBatchLimit: 3 };
+  const tx = new ContextCompactionTransaction(options);
+  const submitted = new Set();
+  const rule = '- Cited rule. ' + checkpointSkillSourceLink(rangeFor(item, item.rubric[0].quote));
+  while (!tx.incremental.complete) {
+    const job = tx.job();
+    const updates = job.sourceRanges.map(range => {
+      const source = input.sources.findIndex(entry => entry.turnId === range.turnId);
+      assert.ok(source >= 0 && !submitted.has(source));
+      submitted.add(source);
+      return { source, summary: source === 9 ? block('- Other facts.\n' + rule) : 'History ' + source };
+    });
+    assert.ok(updates.length);
+    tx.accept(result('batch-' + submitted.size, updates));
+    assert.deepEqual(receipt(tx).rejected, []);
+  }
+  const saved = receipt(tx);
+  assert.equal(submitted.size, 10);
+  assert.deepEqual(saved.source_repairs.map(row => row.source), [9]);
+  assert.equal(saved.summaries[9].current, true);
+  assert.deepEqual(saved.source_evidence.filter(entry => corrections.includes(entry.user_excerpt)),
+    corrections.map(user_excerpt => ({ turn_id: 'turn-9', user_excerpt })));
+  const restored = new ContextCompactionTransaction({ ...options, continuation: structuredClone(tx.incremental.history) });
+  assert.deepEqual(restored.incremental.value, tx.incremental.value);
+});
+
+test('lead-note handling cannot grant Skill evidence, borrow another source, hide broken citations or repair ambiguous markup', () => {
+  const item = recorded.cases[0];
+  const guidance = { ...user('Correction.'), name: 'turn_guidance' };
+  const rule = '- Rule ' + checkpointSkillSourceLink(rangeFor(item, item.rubric[0].quote));
+  const mixed = block('- Note\n' + rule);
+  for (const [messages, summary] of [
+    [[], mixed], [[{ ...guidance, visibility: 'internal' }], mixed],
+    [[guidance], block('- Note')], [[guidance], block('- Note\n- Uncited\n' + rule)],
+    [[guidance], block('- Note\n- Bad [claim](file:///wrong#L1)')],
+    [[guidance], block('- Note\n' + rule.replace(/#L\d+(?:-L\d+)?/, '#L999999'))],
+    [[guidance], block('- [broken](#L0\n' + rule)],
+    [[guidance], block('- Parent\n  - Nested\n' + rule)],
+    [[guidance], block('- Note\n' + rule + '\n- Unlinked tail')],
+    [[guidance], mixed + mixed],
+  ]) {
+    const tx = new ContextCompactionTransaction(setup([[user(item.request), ...read(item), ...messages], [guidance]]));
+    tx.job();
+    tx.accept(result('bad', [{ source: 0, summary }]));
+    assert.deepEqual(receipt(tx).accepted, [], summary);
+    assert.equal(receipt(tx).source_repairs, undefined);
+    assert.equal(entries(tx).length, 0);
+  }
+});
+
 test('isolated repair identifies uncited paragraphs and keeps accepted Skill references separate from ordinary facts', () => {
   const item = recorded.cases[0];
   const input = { ...setup([[user('Earlier exchange.')], [user(item.request), ...read(item)], [user('Next exchange.')]]), isolateSources: true };

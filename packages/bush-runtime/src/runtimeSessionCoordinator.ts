@@ -19,6 +19,7 @@ import {
   type SessionModelContract,
 } from "@cardbush/bush-protocol";
 import { isDeepStrictEqual } from "node:util";
+import { RuntimeUiError } from './runtimeUiError.js';
 
 import {
   assembleContext,
@@ -265,6 +266,13 @@ export class RuntimeSessionCoordinator {
     const session = this.#store.ensureSession(request.sessionId, request.sessionMetadata);
     if (session.turns.some((turn) => turn.turnId === request.turnId)) {
       throw new Error(`Turn ${request.turnId} already exists in Session history.`);
+    }
+    if (request.retryFailedTurnId) {
+      const tail = session.turns.at(-1);
+      if (request.supersession || tail?.turnId !== request.retryFailedTurnId || tail.status !== 'failed' ||
+          tail.messages.some(entry => session.supersededMessageIds.includes(entry.messageId))) {
+        throw new RuntimeUiError('conversation.retryUnavailable');
+      }
     }
     if (request.supersession && request.supersession.expectedRevision !== session.revision) {
       throw new Error("Session changed before the replacement Turn was admitted. Refresh and retry the edit.");

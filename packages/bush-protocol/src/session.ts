@@ -368,6 +368,8 @@ export const runtimeSessionTurnRequestSchema = modelRequestSchema
     protocol: z.literal(BUSH_SESSION_TURN_REQUEST_PROTOCOL),
     prefixMessages: z.array(modelMessageSchema).default([]),
     inputMessages: z.array(runtimeSessionInputMessageSchema).min(1),
+    /** Append only if this is still the failed tail. Never forwarded to the provider. */
+    retryFailedTurnId: z.string().trim().min(1).optional(),
     sessionMetadata: z.record(z.string(), z.unknown()).default({}),
     supersession: sessionSupersessionSchema.extend({
       expectedRevision: z.number().int().positive(),

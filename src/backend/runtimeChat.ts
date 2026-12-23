@@ -1,4 +1,5 @@
 import { uiText } from '../i18n';
+import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { authoredPromptContent, readUserPrompt, promptContextMetadata } from '@cardbush/bush-protocol';
 import { conversationRuntime, conversationInteractions, type ConversationRuntime } from './conversationRuntime';
 import { publishFileEditEvent } from './fileEditEvents';
@@ -102,6 +103,14 @@ export async function prepareRuntimeAgentRequest(request: ChatStreamRequest, run
     runtime.client.getSession(request.sessionId, signal),
   ]);
   options.stageFinished?.('catalog-and-session');
+  const retry = request.retryFailedTurnId;
+  if (retry) {
+    const tail = existingSession?.turns.at(-1);
+    if (tail?.turnId !== retry || tail.status !== 'failed' || request.userInput || request.attachments?.length ||
+      request.files?.length || request.images?.length || request.promptContext?.length) {
+      throw new Error(uiText(request.uiLanguage)('conversation.retryUnavailable'));
+    }
+  }
   await prepareRuntimePluginTurn(request, catalog.map(entry => entry.definition));
   options.stageFinished?.('renderer-plugins');
   const permissionMode = request.permissionMode ?? 'ask_for_approval';
@@ -164,7 +173,8 @@ export async function prepareRuntimeAgentRequest(request: ChatStreamRequest, run
   const initialCreatedAt = Number.isFinite(submittedAt)
     ? new Date(submittedAt).toISOString()
     : new Date().toISOString();
-  const referencedInput = await resolvePromptReferenceContext(request.userInput, request.sessionId, existingSession, request.uiLanguage,
+  const referencedInput = retry ? { content: renderPromptTemplate('failed-turn-retry'), metadata: {} }
+    : await resolvePromptReferenceContext(request.userInput, request.sessionId, existingSession, request.uiLanguage,
     (turnId, messageId) => runtime.client.getUserMessage(request.sessionId, turnId, messageId, signal), maxContextTokens, undefined, runtime.resolveBrowserReferences, request.promptContext);
   const runtimeRequest = createProductAgentTurnRequest({
     ...sharedAgentInput,
@@ -179,6 +189,13 @@ export async function prepareRuntimeAgentRequest(request: ChatStreamRequest, run
     images: request.images?.map((image) => image.path),
     attachments: request.attachments,
   });
+  if (retry) {
+    // The original input, attachments, guidance and Tool receipts stay in the prefix.
+    const marker = runtimeRequest.inputMessages.find(entry => entry.messageId === userMessageId);
+    if (marker?.message.role !== 'user') throw new Error(uiText(request.uiLanguage)('conversation.retryUnavailable'));
+    marker.message = { ...marker.message, name: 'failed_turn_retry', visibility: 'internal' };
+    runtimeRequest.retryFailedTurnId = retry;
+  }
   if (!existingSession) runtimeRequest.sessionMetadata = { ...runtimeRequest.sessionMetadata, titleGeneration: 'pending' };
   if (request.allowedTools) {
     runtimeRequest.metadata.mcpCatalogUpdates = 'restricted';

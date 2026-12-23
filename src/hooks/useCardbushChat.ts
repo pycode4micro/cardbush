@@ -140,6 +140,7 @@ import {
 } from '../features/chatMessages/transcript/frameStreamBuffer';
 import {
   chatMessageTurnId,
+  failedTurnRetry,
   findUserMessageForAssistantRegenerate,
   persistedChatMessageId,
   messageIdentityMatches,
@@ -2939,6 +2940,7 @@ export function useCardbushChat(
       conversation,
       initialMessages,
       rollbackMessages,
+      retryTurnId,
       tempAssistant,
       startedMessageIds,
       temporaryMessageIds,
@@ -2947,6 +2949,7 @@ export function useCardbushChat(
       conversation: ConversationSummary;
       initialMessages: ChatMessage[];
       rollbackMessages: ChatMessage[];
+      retryTurnId?: string;
       tempAssistant: ChatMessage;
       startedMessageIds?: string[];
       temporaryMessageIds?: string[];
@@ -3242,13 +3245,14 @@ export function useCardbushChat(
           }
           return;
         }
+        const inlineFailure = retryTurnId && !streamStarted && !controller.signal.aborted && !isPendingInteractionConflictError(caught);
         if (!controller.signal.aborted && !isPendingInteractionConflictError(caught)) {
-          if (activeConversationIdRef.current === sessionId) setError(errorMessage(caught));
+          if (!inlineFailure && activeConversationIdRef.current === sessionId) setError(errorMessage(caught));
           markSessionAttention(
             sessionId,
             'error',
             errorMessage(caught),
-            activeTurnIdsRef.current[sessionId] ?? tempAssistant.turnId,
+            activeTurnIdsRef.current[sessionId] ?? tempAssistant.turnId ?? retryTurnId,
           );
         } else if (isPendingInteractionConflictError(caught)) {
           if (activeConversationIdRef.current === sessionId) setError(null);
@@ -3262,7 +3266,10 @@ export function useCardbushChat(
         if (!terminalAbort) {
           setMessagesByConversation((current) => ({
             ...current,
-            [sessionId]: rollbackMessages,
+            [sessionId]: inlineFailure ? rollbackMessages.map(item =>
+              item.role === 'assistant' && chatMessageTurnId(item) === retryTurnId
+                ? { ...item, metadata: { ...item.metadata, retry_error: errorMessage(caught) } }
+                : item) : rollbackMessages,
           }));
         }
       } finally {
@@ -3319,6 +3326,69 @@ export function useCardbushChat(
       }
       let messages = messagesByConversation[conversationId] ?? activeMessages;
       if (!messages.some((item) => messageIdentityMatches(item, message))) return;
+      const failed = (message.status ?? message.metadata?.status) === 'failed';
+      const retry = failed && !backend.scope ? failedTurnRetry(message, messages) : undefined;
+      if (failed && !backend.scope && !retry) {
+        setError(uiText(languageRef.current)('conversation.retryUnavailable'));
+        return;
+      }
+      const createdAt = new Date().toISOString();
+      const tempAssistant: ChatMessage = {
+        id: `assistant-regenerate-${crypto.randomUUID()}`,
+        role: 'assistant',
+        content: '',
+        toolExecutions: [],
+        taskPlan: undefined,
+        loopHistory: [],
+        conversationId,
+        createdAt,
+      };
+      const projectDir = conversationProjectRequestDir(conversation);
+      const workspaceDir = conversationWorkspaceRoot(conversation);
+      const optionsFor = (source?: ChatMessage) => {
+        const controlTeamId = teamIdFromMessage(source) || undefined;
+        return {
+          sessionId: conversationId,
+          model: selectedModelName(managedModelConfigs, selectedModel),
+          modelConfig: modelConfigFor(managedModelConfigs, selectedModel),
+          projectDir,
+          workspaceDir,
+          teamInstructions: controlTeamId ? teamReferenceInstructions(controlTeamId) : undefined,
+          uiLanguage: languageRef.current,
+          disabledSkills: [...(requestContext.disabledSkillNames ?? [])],
+          referencePlanMode,
+          permissionMode,
+          subagentPermissionRouting,
+          reasoningLevel,
+          reasoningTraceVisible: requestContext.reasoningTraceVisible === true,
+          interactiveRequestsEnabled:
+            requestContext.interactiveRequestsAvailable === true,
+          standardImageInputEnabled: requestContext.standardImageInputEnabled === true,
+          browserPrivacyMode: requestContext.browserPrivacyMode === true,
+          teamModeEnabled: Boolean(controlTeamId),
+          teamId: controlTeamId,
+          terminalRuntime: requestContext.terminalRuntime,
+          disabledTools: normalizeDisabledToolNames(requestContext.disabledToolNames),
+          sourceEnabled: source?.metadata?.sourceEnabled !== false,
+        };
+      };
+      if (retry) {
+        await runControlAssistantStream({
+          conversation,
+          initialMessages: [...messages, tempAssistant],
+          rollbackMessages: messages,
+          retryTurnId: retry.turnId,
+          tempAssistant,
+          stream: (controller, handlers) => streamChat({
+            ...optionsFor(retry.original),
+            userInput: '',
+            retryFailedTurnId: retry.turnId,
+            signal: controller.signal,
+            ...handlers,
+          }),
+        });
+        return;
+      }
       let sourceUserMessage = findUserMessageForAssistantRegenerate(message, messages);
       let messageId = persistedChatMessageId(sourceUserMessage);
       let refreshFailed = false;
@@ -3358,7 +3428,6 @@ export function useCardbushChat(
         return;
       }
       const keptMessages = messages.slice(0, userIndex);
-      const createdAt = new Date().toISOString();
       const replayedUser: ChatMessage = {
         id: `user-regenerate-${crypto.randomUUID()}`,
         role: 'user',
@@ -3372,22 +3441,7 @@ export function useCardbushChat(
         sourceUserMessage.attachments,
         requestContext.standardImageInputEnabled === true,
       );
-      const tempAssistant: ChatMessage = {
-        id: `assistant-regenerate-${crypto.randomUUID()}`,
-        role: 'assistant',
-        content: '',
-        toolExecutions: [],
-        taskPlan: undefined,
-        loopHistory: [],
-        conversationId,
-        createdAt,
-      };
       const initialMessages = [...keptMessages, replayedUser, tempAssistant];
-      const projectDir = conversationProjectRequestDir(conversation);
-      const workspaceDir = conversationWorkspaceRoot(conversation);
-      const controlTeamId = teamIdFromMessage(sourceUserMessage) || undefined;
-      const teamInstructions = controlTeamId ? teamReferenceInstructions(controlTeamId) : undefined;
-
       await runControlAssistantStream({
         conversation,
         initialMessages,
@@ -3401,34 +3455,13 @@ export function useCardbushChat(
         ]),
         stream: (controller, handlers) =>
           editMessage({
-            sessionId: conversationId,
+            ...optionsFor(sourceUserMessage),
             messageId,
             expectedTurnId,
             content: sourceUserMessage.content,
-            model: selectedModelName(managedModelConfigs, selectedModel),
-            modelConfig: modelConfigFor(managedModelConfigs, selectedModel),
-            projectDir,
-            workspaceDir,
-            teamInstructions,
-            uiLanguage: languageRef.current,
-            disabledSkills: [...(requestContext.disabledSkillNames ?? [])],
-            referencePlanMode,
-            permissionMode,
-            subagentPermissionRouting,
-            reasoningLevel,
-            reasoningTraceVisible: requestContext.reasoningTraceVisible === true,
-            interactiveRequestsEnabled:
-              requestContext.interactiveRequestsAvailable === true,
-            standardImageInputEnabled: requestContext.standardImageInputEnabled === true,
-            browserPrivacyMode: requestContext.browserPrivacyMode === true,
-            teamModeEnabled: Boolean(controlTeamId),
-            teamId: controlTeamId,
-            terminalRuntime: requestContext.terminalRuntime,
-            disabledTools: normalizeDisabledToolNames(requestContext.disabledToolNames),
             images: replayAttachments.images,
             files: replayAttachments.files,
             attachments: sourceUserMessage.attachments,
-            sourceEnabled: sourceUserMessage.metadata?.sourceEnabled !== false,
             signal: controller.signal,
             ...handlers,
           }),
@@ -3438,6 +3471,9 @@ export function useCardbushChat(
       activeConversation,
       activeConversationId,
       activeMessages,
+      backend.scope,
+      streamChat,
+      editMessage,
       beginHistoryRead,
       isHistoryReadCurrent,
       applyHistoryRead,

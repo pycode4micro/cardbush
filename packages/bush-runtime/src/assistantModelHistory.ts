@@ -7,7 +7,7 @@ import { modelFailureCategorySchema, modelMessageSchema, type IndividuationSetti
 import { taskResultKey, taskResultReferenceSchema, type TaskResultReference } from './taskResultDelivery.js';
 import { modelToolCallIds } from './modelReplay.js';
 import { assistantHistoryLocator, checkpointEvidence, omittedEnvironment, type AssistantHistoryEvidence, type ReceiptProjection } from './assistantHistoryProjection.js';
-import { visibleHistoryMessage, type HistoryReadInput } from './conversationHistory.js';
+import { isVisibleHistoryMessage, visibleHistoryMessage, type HistoryReadInput } from './conversationHistory.js';
 import { historyMemoryScope, isMemoryHistoryCall, memoryScope, projectMemoryEvidence, projectMemoryHistory } from './memoryHistoryProjection.js';
 
 const eventSchema = z.discriminatedUnion('type', [
@@ -217,7 +217,7 @@ export class AssistantModelHistory {
           }
           if (position < first) continue;
           const message = project ? projectMemoryHistory(call ? [call, original] : [original], project).at(-1)! : original;
-          if (!['assistant', 'tool', 'user'].includes(message.role) || ('visibility' in message && message.visibility === 'internal')) continue;
+          if (!isVisibleHistoryMessage(message)) continue;
           const row = JSON.stringify({ index: position, message: visibleHistoryMessage(message) }) + '\n';
           const offset = Math.max(0, input.offset - size);
           if (text.length < input.maxChars) text += row.slice(offset, offset + input.maxChars - text.length);

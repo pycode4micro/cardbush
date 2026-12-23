@@ -6,7 +6,7 @@ import { withoutToolDisplayTitle } from './toolDisplay.js';
 import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
 import { bindContextCheckpointInput, contextCheckpointSlots, type ContextCompactionState, type ContextCompactionSource } from './contextCompaction.js';
 import { checkpointSkillConstraintsIssue } from './checkpointSkillConstraints.js';
-import { checkpointSkillReceiptEvidence, packCheckpointSkillEvidence, validateCheckpointSkillEvidence,
+import { checkpointSkillReceiptEvidence, packCheckpointSkillEvidence, separateCheckpointLeadNote, validateCheckpointSkillEvidence,
   type CheckpointSkillContract, type CheckpointSkillExcerpt } from './checkpointSkillEvidence.js';
 
 export interface IncrementalCheckpointScope {
@@ -212,6 +212,7 @@ export class IncrementalCheckpoint {
     if (call.name !== 'checkpoint_context' || this.#calls.has(call.id)) throw new Error('Checkpoint calls must have unique identities.');
     const slots = contextCheckpointSlots(this.state);
     const accepted: number[] = [];
+    const movedNotes = new Set<number>();
     const rejected: Array<{ entry?: number; source?: number; reason: string }> = [];
     let input: unknown;
     this.#partitionable = false;
@@ -253,18 +254,32 @@ export class IncrementalCheckpoint {
           const constraintIssue = checkpointSkillConstraintsIssue(item.summary, requiredSkillConstraintSources.has(source));
           if (constraintIssue) { rejected.push({ entry, source, reason: constraintIssue }); continue; }
           const contract = skillContracts.get(source);
+          let summary = item.summary;
           if (contract?.excerpts.length) {
-            const checked = validateCheckpointSkillEvidence(item.summary, contract);
+            // Staged fragments are not authoritative and cannot record a local resolution.
+            if (!this.scope) summary = separateCheckpointLeadNote(summary, contract);
+            const checked = validateCheckpointSkillEvidence(summary, contract);
             if (checked.issue) { rejected.push({ entry, source, reason: checked.issue }); continue; }
+            if (summary !== item.summary) {
+              if (!checked.excerpts.length) {
+                rejected.push({ entry, source, reason: 'A separated note requires a verified Skill source.' }); continue;
+              }
+              movedNotes.add(source);
+            }
             this.#skillEvidence.set(source, checked.excerpts);
           }
-          this.#accepted.set(source, item.summary.trim()); accepted.push(source);
+          this.#accepted.set(source, summary.trim()); accepted.push(source);
         }
       }
     }
     this.failures = accepted.length ? 0 : this.failures + 1;
     const repairs = this.sourceFacts && suppliedSources && accepted.length
       ? this.sourceFacts.review(new Map(accepted.map(source => [source, this.#accepted.get(source)!])), suppliedSources) : [];
+    for (const source of movedNotes) {
+      if (!repairs.some(item => item.source === source)) {
+        repairs.push({ source, summary: this.#accepted.get(source)!, reason: 'uncited_note_outside_skill' });
+      }
+    }
     for (const repair of repairs) {
       this.#accepted.set(repair.source, repair.summary);
       this.#repairs.set(repair.source, repair.reason);

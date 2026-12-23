@@ -109,6 +109,7 @@
     "workspace.busy.exclusive": "Workspace actions require active Turns and other workspace actions to settle first.",
     "workspace.busy.turn": "A workspace action is in progress. Retry the Turn after it settles.",
     "workspace.busy.metadata": "A workspace switch is in progress. Retry the metadata update after it settles.",
+    "conversation.retryUnavailable": "The conversation has changed or is already running. No retry was started.",
     "storage.agentInUse": "This registration is used by a saved team or a retained team run. Update the team and review its run history before deleting the registration.",
     "storage.category.registeredAgents": "Agent configurations",
     "storage.category.teamDefinitions": "Team definitions",

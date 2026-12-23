@@ -153,7 +153,7 @@ export class CheckpointSourceFacts {
   readonly #evidence = new Map<string, Evidence>();
 
   constructor(state: ContextCompactionState, sources: ContextCompactionSource[], messages: ModelMessage[],
-    facts: CheckpointFactSource[] = []) {
+    facts: CheckpointFactSource[] = [], private readonly turnSequences?: ReadonlyMap<string, number>) {
     const byTurn = new Map(facts.map(item => [item.turnId, item]));
     const selected = new Map(sources.filter(item => item.target !== 'not_requested').map(item => [item.turnId, item]));
     this.#slots = contextCheckpointSlots(state).map(({ turnId }) => {
@@ -291,7 +291,13 @@ export class CheckpointSourceFacts {
     const kept = new Set<Evidence>();
     // The oldest request and the most recent observations outrank repeated
     // follow-ups. Reserve most space for native receipts, not free text.
+    // A carrier's own prompt precedes its checkpoint receipt in the projection.
+    // Order only already collected evidence, never fetch omitted messages.
+    // Stable ties preserve within-turn order. The active turn is uncommitted.
     const rows = [...this.#evidence];
+    const sequences = this.turnSequences;
+    if (sequences) rows.sort(([, a], [, b]) =>
+      (sequences.get(a.turn_id) ?? Number.MAX_SAFE_INTEGER) - (sequences.get(b.turn_id) ?? Number.MAX_SAFE_INTEGER));
     const first = rows.findIndex(([, item]) => 'user_excerpt' in item);
     if (first >= 0) rows.push(...rows.splice(first, 1));
     for (const [key, item] of rows.reverse()) {

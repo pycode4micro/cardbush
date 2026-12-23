@@ -636,7 +636,7 @@ export function contextPressureNotice(
   const inheritedGuidance = 'A source with history is inherited conversation memory, not merely the carrier Turn or its userRequest excerpt. ' +
     'Read every summary inside its checkpoint calls and receipts (summary_from_call references the paired native call) and retain still-applicable earlier facts, user corrections and pending work. ' +
     'A pause/acknowledgment does not cancel the history it carries. A merged_history source combines the indexed older Turns into ONE concise chronological handoff, not one recap per Turn. ' +
-    'Keep a short topic/reread reason and its supplied conversation-history:// locator for details. Use read_conversation_history (discover its schema if needed) when later work needs original records. ' +
+    'Distinguish the initial request from later corrections. A conversation-history:// locator identifies original records independently of your summary. ' +
     'The model decides relevance and supersession; Runtime does not score semantic accuracy.';
   const retentionReview = 'Before submitting, check that effective user requirements and corrections, verified conclusions with their evidence locators, completed side effects and exact identifiers, unresolved work, blockers and the next action remain explicit. ' +
     'The active loop may have no final reply or summary_for_user: carry the meaning of already-read Tool results and earlier checkpoints yourself. ' +

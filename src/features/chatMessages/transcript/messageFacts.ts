@@ -204,6 +204,23 @@ export function findPersistedEditableUserMessage(
   return contentMatches.length === 1 ? contentMatches[0] : undefined;
 }
 
+/** Retrying a failure appends to the committed tail. A guidance ID is never
+ * an edit target. A failed retry itself may have no visible user input. */
+export function failedTurnRetry(source: ChatMessage, messages: ChatMessage[]) {
+  const turnId = chatMessageTurnId(source);
+  if (!turnId || source.role !== 'assistant' || (source.status ?? source.metadata?.status) !== 'failed' ||
+    isGuidanceSealedAssistantSegment(source) || isBackendSupersededMessage(source)) return;
+  const index = messages.findIndex(item => messageIdentityMatches(item, source));
+  if (index < 0 || chatMessageTurnId(messages[index]) !== turnId || isBackendSupersededMessage(messages[index])) return;
+  const sameSession = (item: ChatMessage) =>
+    !item.conversationId || !source.conversationId || item.conversationId === source.conversationId;
+  if (!sameSession(messages[index]) || messages.slice(index + 1).some(item => sameSession(item) &&
+    !isBackendSupersededMessage(item) && (item.role === 'user' || (chatMessageTurnId(item) && chatMessageTurnId(item) !== turnId)))) return;
+  const original = messages.find(item => sameSession(item) && chatMessageTurnId(item) === turnId &&
+    item.role === 'user' && !isTurnGuidanceMessage(item) && !isBackendSupersededMessage(item));
+  return { turnId, original };
+}
+
 export function findUserMessageForAssistantRegenerate(
   source: ChatMessage,
   candidates: ChatMessage[],

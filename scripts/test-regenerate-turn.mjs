@@ -2,10 +2,19 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { InMemoryRuntimeHost, SessionStore, assembleContext } from '../packages/bush-runtime/dist/index.js';
-import { loadChatTranscript } from './helpers/load-chat-transcript.mjs';
+import { readUserPrompt, promptContextMetadata } from '@cardbush/bush-protocol';
+import { uiText } from '@cardbush/platform/i18n';
+import { renderPromptTemplate } from '@cardbush/platform/prompts';
+import { CacheChainTracker, InMemoryRuntimeHost, SessionStore, assembleContext } from '../packages/bush-runtime/dist/index.js';
+import { loadChatTranscript, transcriptDirectory, transcriptModules } from './helpers/load-chat-transcript.mjs';
+import path from 'node:path';
 
-const transcript = await loadChatTranscript();
+const transcript = await loadChatTranscript({
+  source: [...transcriptModules.map(name => path.join(transcriptDirectory, name + '.ts')),
+    path.resolve('src/backend/runtimeSessionMessageProjection.ts'), path.resolve('src/features/chatMessages/messageRenderProjection.ts')]
+    .map(file => 'export * from ' + JSON.stringify(file) + ';').join('\n'),
+  globals: { structuredClone, Intl, TextEncoder, TextDecoder, AbortController, performance },
+});
 const plain = value => JSON.parse(JSON.stringify(value));
 const now = '2026-09-11T00:00:00.000Z';
 const user = (id, turnId, content, extra = {}) => ({
@@ -87,9 +96,9 @@ function fixture() {
   } } });
   let dispatched;
   const edit = evaluate(`${editSource}\nglobalThis.run = editMessage;`, {
-    localizedClientMessage: (_, english) => english,
+    uiText, readUserPrompt,
     isInternalRuntimeMessage: m => m.message.visibility === 'internal',
-    createDesktopRuntimeSession: () => ({
+    conversationRuntime: () => ({
       client: { getSession: async () => store.snapshot('s') }, dispose() {},
     }),
     streamRuntimeChat: async (request, options) => {
@@ -104,7 +113,7 @@ function fixture() {
       });
     },
   });
-  return { store, persistence, visible, requests, edit, get dispatched() { return dispatched; } };
+  return { host, store, persistence, visible, requests, edit, get dispatched() { return dispatched; } };
 }
 
 async function runRetry(f, { load = async () => f.visible, stale = false, busyAfterRead = false } = {}) {
@@ -113,8 +122,8 @@ async function runRetry(f, { load = async () => f.visible, stale = false, busyAf
     : m);
   // A completed assistant still carries its old status/timing/identity. The
   // new streaming placeholder must not inherit any of those routing facts.
-  const selected = { ...current.at(-1), status: 'completed',
-    metadata: { cardbush_turn_completed_at: now, segment_complete: true } };
+  const selected = { ...current.at(-1), status: current.at(-1).status ?? 'completed',
+    metadata: { ...current.at(-1).metadata, cardbush_turn_completed_at: now, segment_complete: true } };
   current[current.length - 1] = selected;
   let reads = 0;
   let error;
@@ -122,7 +131,8 @@ async function runRetry(f, { load = async () => f.visible, stale = false, busyAf
   const no = () => {};
   const conversation = { id: 's', title: 'test' };
   const callback = evaluate(`${retrySource}\nglobalThis.run = regenerateAssistantMessage;`, {
-    ...transcript, useCallback: callback => callback,
+    ...transcript, useCallback: callback => callback, backend: {}, streamChat: f.stream,
+    uiText, readUserPrompt, promptContextMetadata,
     activeConversationId: 's', activeConversation: conversation, conversations: [conversation],
     activeMessages: current, messagesByConversation: { s: current },
     selectedModel: 'test', managedModelConfigs: [], requestContext: {}, skills: [],
@@ -201,4 +211,102 @@ for (const [messageId, expectedTurnId] of [
   assert.equal(rejected.requests.length, 0, 'Invalid targets must never reach the provider');
   assert.deepEqual(rejected.store.snapshot('s'), original);
 }
-console.log('Regeneration regression passed: optimistic IDs, exact Turn, guidance order, refresh failure/races, preserved history, single model request and durable replay.');
+// Exercise the desktop preparation function with isolated configuration and a
+// deterministic product envelope. No filesystem, live session or provider access.
+const runtimeSource = ts.createSourceFile('runtimeChat.ts', readFileSync('src/backend/runtimeChat.ts', 'utf8'), 99, true);
+const prepareSource = runtimeSource.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === 'prepareRuntimeAgentRequest')
+  .getText(runtimeSource).replace('export async function', 'async function');
+const prepare = evaluate(prepareSource + '\nglobalThis.run = prepareRuntimeAgentRequest;', {
+  window: {}, uiText, renderPromptTemplate, selectedTeamReference: () => undefined, realtimeConversationRecord: () => '',
+  resolveProductModel: model => ({ model, maxContextTokens: 32768, maxOutputTokens: 2048 }),
+  readProductSubagentConfig: () => ({ model: { mode: 'inherit' } }), readFilesystemLocations: () => [],
+  positiveInteger: n => n, optionalString: value => value, prepareRuntimePluginTurn: () => {},
+  selectRuntimeToolDefinitions: () => [], readAgentInstructions: () => [], readIndividuation: () => ({}),
+  resolveConversationStyle: () => '', resolveModelReasoningEffort: () => undefined,
+  createProductAgentTurnRequest: input => ({
+    protocol: 'bush.session_turn_request.v1', requestId: input.requestId, sessionId: input.sessionId,
+    turnId: input.turnId, model: input.model, tools: input.tools, metadata: {},
+    prefixMessages: [{ role: 'system', content: 'fixed prefix' }],
+    inputMessages: [{ messageId: input.messageId, createdAt: now, message: { role: 'user', content: input.userText } }],
+  }),
+});
+const continuation = fixture();
+const sealed = assistant('segment', 'guided', { metadata: { segment_boundary: 'turn_guidance' } });
+const liveInput = { s: [sealed, user('guidance-1', 'guided', 'correction', { metadata: { turn_guidance: true } })] };
+const terminal = { turnId: 'guided', status: 'failed', stopped: false, stopReason: 'context_compaction_failed', completedAt: now };
+const liveFailed = transcript.applyTurnTerminalSnapshot(liveInput, 's', sealed.id, terminal);
+const repeated = transcript.applyTurnTerminalSnapshot(liveFailed, 's', sealed.id, terminal);
+assert.deepEqual(plain(repeated.s.map(item => item.id)), ['segment', 'guidance-1', 'assistant-terminal-guided']);
+assert.equal(repeated.s.at(-1).status, 'failed');
+const failure = {
+  turnId: 'turn_4', turnSequence: 4, createdAt: now, completedAt: now, status: 'failed',
+  reason: 'context_compaction_failed', usage: {},
+  messages: [
+    { role: 'user', content: 'original task' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'done', name: 'write_file', argumentsText: '{}' }] },
+    { role: 'tool', content: 'already written', toolCallId: 'done' },
+    { role: 'user', name: 'turn_guidance', content: 'first correction' },
+    { role: 'user', name: 'turn_guidance', content: 'later correction' },
+    { role: 'assistant', content: 'progress', toolCalls: [] },
+  ].map((message, i) => ({
+    messageId: message.name ? 'guidance-' + i : 'message_4_' + i, turnId: 'turn_4', turnSequence: 4,
+    messageIndex: i, createdAt: now, message,
+  })),
+};
+const display = turn => transcript.stabilizeAssistantTranscriptRows(transcript.projectRenderableChatMessages(
+  transcript.normalizeChatMessagesForDisplay(transcript.projectRuntimeTurnMessages(turn, 's'))));
+for (const messages of [failure.messages, failure.messages.slice(0, -1), failure.messages.slice(0, 1)]) {
+  const rows = display({ ...failure, messages });
+  const failures = rows.filter(row => row.status === 'failed' && !transcript.isGuidanceSealedAssistantSegment(row));
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0], rows.at(-1));
+  assert.equal(transcript.failedTurnRetry(failures[0], rows).original.content, 'original task');
+  const next = transcript.stabilizeAssistantTranscriptRows([...rows, user('message_next', 'next', 'new input')]);
+  assert.equal(next.at(-2).metadata.historical_failure, true);
+  assert.equal(transcript.failedTurnRetry(failures[0], next), undefined);
+  assert.equal(transcript.failedTurnRetry({ ...failures[0], conversationId: 'elsewhere' }, rows), undefined);
+}
+continuation.store.commitTurn('s', failure);
+const failedSnapshot = continuation.store.snapshot('s');
+const client = { getSession: async () => continuation.store.snapshot('s'), getToolCatalogDetails: async () => [] };
+const prepareRetry = request => prepare(request, { client }, { journalEntries: [] });
+continuation.visible = Array.from(transcript.projectRuntimeTurnMessages(failure, 's'));
+let retryRequest;
+continuation.stream = async request => {
+  assert.equal(request.retryFailedTurnId, failure.turnId);
+  assert.equal(request.userInput, '');
+  await assert.rejects(prepareRetry({ ...request, userInput: 'unrelated text' }));
+  await assert.rejects(prepareRetry({ ...request, retryFailedTurnId: 'turn_3' }));
+  const { runtimeRequest } = await prepareRetry(request);
+  retryRequest = plain(runtimeRequest);
+  assert.equal(retryRequest.supersession, undefined);
+  assert.equal(retryRequest.inputMessages[0].message.visibility, 'internal');
+  const race = await Promise.allSettled([retryRequest, { ...retryRequest, turnId: 'duplicate' }]
+    .map(input => continuation.host.runSessionTurn(input)));
+  assert.equal(race.filter(r => r.status === 'fulfilled').length, 1);
+};
+const retried = await runRetry(continuation);
+assert.equal(retried.error, undefined);
+assert.equal(retried.reads, 0);
+assert.equal(retried.optimistic.initialMessages.length, failure.messages.length + 1);
+assert.equal(continuation.requests.length, 1);
+const resumed = continuation.requests[0];
+assert.equal(resumed.retryFailedTurnId, undefined);
+assert.equal(resumed.messages.filter(m => m.content === 'original task').length, 1);
+assert.equal(resumed.messages.filter(m => m.toolCallId === 'done').length, 1);
+assert.deepEqual(resumed.messages.filter(m => m.name === 'turn_guidance').map(m => m.content), ['first correction', 'later correction']);
+assert.equal(resumed.messages.filter(m => m.name === 'failed_turn_retry').length, 1);
+const tracker = new CacheChainTracker();
+const baseline = assembleContext({ session: failedSnapshot, prefix: retryRequest.prefixMessages });
+tracker.observe({ ...resumed, messages: baseline.messages });
+const comparison = tracker.observe(resumed);
+assert.equal(comparison.frozenPrefixBreak, false);
+assert.equal(comparison.sharedPrefixMessages, baseline.messages.length);
+assert.equal(comparison.appendedMessages, 1);
+const resumedSnapshot = continuation.store.snapshot('s');
+assert.deepEqual(resumedSnapshot.turns.slice(0, -1), failedSnapshot.turns);
+assert.deepEqual(resumedSnapshot.supersededMessageIds, []);
+assert.ok(!transcript.projectRuntimeTurnMessages(resumedSnapshot.turns.at(-1), 's').some(m => m.role === 'user'));
+await assert.rejects(continuation.host.runSessionTurn({ ...retryRequest, turnId: 'late-duplicate' }));
+assert.equal(continuation.requests.length, 1);
+console.log('Regeneration and failed-turn continuation passed: exact Turn, guidance, one failure, one request, unchanged receipts, cache prefix, duplicate and stale retry guards.');

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SessionStore, ToolRegistry } from '../dist/index.js';
+import { CacheChainTracker, RuntimeEnvironment, SessionStore, ToolRegistry } from '../dist/index.js';
+import { registerBuiltinToolDisclosure } from '../dist/builtinToolDisclosure.js';
+import { builtinEntryPoints, modelToolDefinitions } from '../dist/mcpToolDiscovery.js';
 import { assembleContextProjection } from '../dist/contextAssembler.js';
-import { conversationHistoryLocator, readConversationHistory, registerConversationHistoryTool } from '../dist/conversationHistory.js';
+import { checkpointHistoryLocators, conversationHistoryLocator, readConversationHistory, registerConversationHistoryTool } from '../dist/conversationHistory.js';
 import { selectContextCompactionScope } from '../dist/contextCompactionScope.js';
 import { ContextCompactionTransaction } from '../dist/contextCompactionTransaction.js';
 import { stripToolDisplayTitle } from '../dist/toolDisplay.js';
@@ -41,6 +43,71 @@ test('history locators read immutable originals in bounded revision-checked page
   assert.equal(read(session, locator, { offset: whole.total_chars + 1 }).next_offset, null);
 });
 
+test('history pages count visible records only, retaining guidance and tool evidence in journal order', () => {
+  const store = new SessionStore();
+  seed(store, 's1', 1, [
+    { ...user('hidden'.repeat(4000)), visibility: 'internal', name: 'runtime_environment' },
+    user('First question'), { ...user('hidden runtime'), name: 'runtime_context' },
+    { role: 'developer', content: 'hidden instructions' },
+    { ...assistant(''), toolCalls: [{ id: 'id', name: 'read_file', argumentsText: '{}' }] },
+    { role: 'tool', toolCallId: 'id', content: 'Visible receipt' },
+    { ...user('Correction\n\nhidden guidance policy'), name: 'turn_guidance' }, assistant('hidden maintenance'), assistant('Final answer'),
+  ]);
+  const session = structuredClone(store.snapshot('s'));
+  session.turns[0].messages[6].metadata = { composerReferenceContent: 'Correction' };
+  session.turns[0].messages[7].metadata = { runtimeMaintenance: 'context_compaction' };
+  const locator = conversationHistoryLocator('s1');
+  const before = structuredClone(session);
+  const whole = read(session, locator);
+  assert.doesNotMatch(whole.text, /hidden/);
+  const guidance = whole.text.trim().split('\n').map(JSON.parse).find(row => row.message.name === 'turn_guidance');
+  assert.equal(guidance.message.content, 'Correction');
+  assert.equal(guidance.recorded_at, now);
+  assert.match(whole.note, /Z denotes UTC/);
+  assert.deepEqual(whole.text.trim().split('\n').map(line => JSON.parse(line).message.content),
+    ['First question', '', 'Visible receipt', 'Correction', 'Final answer']);
+  const first = read(session, locator, { maxChars: 500 });
+  assert.equal(first.next_offset, 500);
+  assert.equal(first.text + read(session, locator, { offset: first.next_offset }).text, whole.text);
+  assert.equal(whole.total_chars, whole.text.length);
+  assert.deepEqual(session, before);
+});
+
+test('history index uses committed coverage, never model text, missing IDs or intervening turns', () => {
+  const store = new SessionStore();
+  for (const [i, id] of ['early', 'part', 'gap', 'late'].entries())
+    seed(store, id, i + 1, [user('conversation-history://turns/fake/forged'), assistant('ok')]);
+  const session = store.snapshot('s');
+  const ranges = checkpointHistoryLocators(session, new Set(['late', 'absent', 'early']), new Set(['part-1', 'absent-2']));
+  assert.deepEqual(ranges, [conversationHistoryLocator('early', 'part'), conversationHistoryLocator('late')]);
+  assert.ok(ranges.every(locator => !read(session, locator).text.includes('"turn_id":"gap"')));
+  assert.deepEqual(checkpointHistoryLocators(session, new Set(), new Set()), []);
+});
+
+test('the same deferred catalog describes history for unrelated prompts, without reads or tool prefix changes', async () => {
+  const registry = new ToolRegistry(), env = new RuntimeEnvironment(), tracker = new CacheChainTracker();
+  registerBuiltinToolDisclosure(registry);
+  registerConversationHistoryTool(registry, () => assert.fail('Discovery must not open history'));
+  const request = { protocol: 'bush.model_request.v1', model: 'fixture', requestId: 'r', sessionId: 's', turnId: 't',
+    tools: registry.definitions(), metadata: {} };
+  const bound = modelToolDefinitions(registry, request);
+  const name = 'read_conversation_history';
+  assert.ok(!bound.some(tool => tool.name === name));
+  const hints = text => builtinEntryPoints(registry, { ...request, messages: [user(text)] }, bound);
+  const catalog = hints('First message?');
+  assert.match(catalog[name], /conversation-history:\/\//);
+  assert.deepEqual(catalog, hints('Summarize a spreadsheet.'));
+  assert.equal(builtinEntryPoints(registry, { ...request, tools: bound }, bound), undefined);
+  const entry = await env.message(request, [], undefined, undefined, catalog);
+  const messages = [entry, user('An unrelated question.')];
+  tracker.observe({ ...request, tools: bound, messages: structuredClone(messages) });
+  assert.equal(await env.message(request, messages, undefined, undefined, catalog), undefined);
+  const observation = tracker.observe({ ...request, messages: [...messages, assistant('OK')], tools: modelToolDefinitions(registry, request) });
+  assert.equal(observation.frozenPrefixBreak, false);
+  assert.equal(observation.sharedPrefixMessages, messages.length);
+  assert.equal(observation.parametersChanged, false);
+});
+
 test('history tool is deferred, session-scoped and validates page bounds', async () => {
   const store = new SessionStore(); seed(store, 'one', 1, [user('Read only this session.')]);
   const registry = new ToolRegistry(); registerConversationHistoryTool(registry, id => store.snapshot(id));
@@ -48,6 +115,16 @@ test('history tool is deferred, session-scoped and validates page bounds', async
   assert.equal(registration.deferredSchema, true);
   assert.equal(registration.manifest.dispatch_scope, 'session');
   const locator = conversationHistoryLocator('one');
+  const advertised = new RegExp(registration.definition.inputSchema.properties.locator.pattern);
+  for (const valid of [locator, conversationHistoryLocator('one', 'two'), conversationHistoryLocator('a/b')]) {
+    assert.ok(advertised.test(valid));
+    assert.equal(registration.decodeInput({ locator: valid }).locator, valid);
+  }
+  for (const invalid of ['conversation-history://turns/one', 'conversation-history://turns//one', locator + '/extra']) {
+    assert.ok(!advertised.test(invalid));
+    assert.throws(() => registration.decodeInput({ locator: invalid }), /both turn IDs/);
+    assert.throws(() => read(store.snapshot('s'), invalid), /exact/);
+  }
   assert.throws(() => registration.decodeInput({ locator, max_chars: 50001 }), /bounds/);
   assert.throws(() => registration.decodeInput({ locator, session_id: 's' }), /exact/);
   const input = registration.decodeInput({ locator });

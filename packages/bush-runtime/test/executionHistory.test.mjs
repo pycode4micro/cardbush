@@ -78,6 +78,7 @@ test('search uses 1–3 clues plus a sentence and returns bounded summaries, not
   for (const input of [
     { ...query, keywords: [] }, { ...query, keywords: ['a', 'b', 'c', 'd'] }, { ...query, keywords: [' '] },
     { ...query, description: '' }, { ...query, description: 'two\nlines' }, { ...query, offset: -1 }, { ...query, full: true },
+    { ...query, limit: 5 },
   ]) assert.throws(() => tool.decodeInput(input), /1–3/);
 });
 

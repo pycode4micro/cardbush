@@ -642,24 +642,31 @@ export function normalizeActiveTurnTranscriptForDisplay(
 }
 
 const stableAssistantRows = new WeakMap<ChatMessage, ChatMessage>();
+const historicalFailureRows = new WeakMap<ChatMessage, ChatMessage>();
 
 /** A Turn's open assistant row has the same owner before and after the
  * persisted transcript takes over. Guidance-sealed replies keep their own rows. */
 export function stabilizeAssistantTranscriptRows(messages: ChatMessage[]) {
   const tails = new Set<string>();
+  let latestTurn = '';
   let stable: ChatMessage[] | undefined;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
+    if (!latestTurn && (message.role === 'user' || message.role === 'assistant') && !isBackendSupersededMessage(message)) {
+      latestTurn = chatMessageTurnId(message);
+    }
     if (message.role !== 'assistant' || isGuidanceSealedAssistantSegment(message)) continue;
     const turnId = chatMessageTurnId(message);
     if (!turnId || tails.has(turnId)) continue;
     tails.add(turnId);
     const renderKey = `assistant-turn:${turnId}`;
-    if (message.renderKey === renderKey) continue;
-    let row = stableAssistantRows.get(message);
+    const historicalFailure = turnId !== latestTurn && (message.status ?? message.metadata?.status) === 'failed';
+    if (message.renderKey === renderKey && !historicalFailure) continue;
+    const cache = historicalFailure ? historicalFailureRows : stableAssistantRows;
+    let row = cache.get(message);
     if (!row) {
-      row = { ...message, renderKey };
-      stableAssistantRows.set(message, row);
+      row = { ...message, renderKey, ...(historicalFailure ? { metadata: { ...message.metadata, historical_failure: true } } : {}) };
+      cache.set(message, row);
     }
     stable ??= messages.slice();
     stable[index] = row;

@@ -111,6 +111,7 @@ export interface BackendModelConfigsResult {
 }
 
 export interface ChatStreamRequest {
+  retryFailedTurnId?: string;
   promptContext?: PromptContext[];
   uiLanguage?: AppLanguage;
   sessionId: string;
@@ -1098,12 +1099,18 @@ export async function fetchSessionMessages(
       : new Set<string>();
     const messages = snapshot.turns.flatMap((turn) => {
       const restoredTurn = restoreRuntimeTurnAttachmentMetadata(turn);
+      // A synthetic terminal row has no durable message ID to mark superseded.
+      // Never regenerate a failure for an entirely replaced Turn.
+      const replaced = turn.status === 'failed' && turn.messages.length > 0 &&
+        turn.messages.every(entry => superseded.has(entry.messageId));
+      if (replaced && options.includeSuperseded === false) return [];
       const projected = projectRuntimeTurnMessages({
         ...restoredTurn,
         messages: restoredTurn.messages
           .filter((message) => !excludedSuperseded.has(message.messageId))
           .filter((message) => !isInternalRuntimeMessage(message)),
       }, snapshot.sessionId);
+      if (replaced) superseded.add(`assistant-terminal-${turn.turnId}`);
       return markRuntimeSupersededMessages(projected, superseded);
     });
     if (capabilities.supportedCommands.includes(ASSISTANT_CONVERSATION_COMMAND)) {

@@ -194,6 +194,7 @@ test('a Team artist can discover, load and submit through the normal gateway bef
   const before = requests[0].tools.find(t => t.name === 'team_submit');
   assert.match(before.description, /asset_submit/);
   assert.match(before.description, /not_checked/);
+  assert.doesNotMatch(before.description, /read_conversation_history/);
   const receipts = requests.at(-1).messages.filter(m => m.role === 'tool').map(m => m.content);
   assert.equal(receipts.length, 5);
   assert.match(receipts[0], /bush\.team_delivery_pending\.v1/);
@@ -207,9 +208,10 @@ test('a Team artist can discover, load and submit through the normal gateway bef
     assert.deepEqual(request.messages.slice(0, requests[0].messages.length), requests[0].messages);
     const hints = request.messages.filter(m => m.name === 'runtime_environment')
       .flatMap(m => JSON.parse(m.content).sections.builtinEntryPoints ?? []);
-    assert.deepEqual(hints.map(section => Object.keys(section.tools)), [names]);
+    const entries = [...names, 'read_conversation_history'];
+    assert.deepEqual(hints.map(section => Object.keys(section.tools)), [entries]);
     assert.deepEqual(request.tools, requests[0].tools);
-    assert.ok(!request.tools.some(tool => names.includes(tool.name)));
+    assert.ok(!request.tools.some(tool => entries.includes(tool.name)));
   }
   const library = new AssetLibrary(join(root, 'data', 'asset-library'));
   const { items } = library.search({});

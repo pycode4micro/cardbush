@@ -109,6 +109,7 @@
     "workspace.busy.exclusive": "请等待当前对话轮次和其他工作区操作结束后再试。",
     "workspace.busy.turn": "工作区操作正在进行，请在操作结束后重试此轮对话。",
     "workspace.busy.metadata": "正在切换工作区，请在切换完成后重试更新会话信息。",
+    "conversation.retryUnavailable": "会话已更新或正在执行，未重复发起重试。",
     "storage.agentInUse": "此注册仍被已保存的团队或保留的团队运行记录引用。请先调整团队并检查运行记录，再删除此注册。",
     "storage.category.registeredAgents": "Agent 配置",
     "storage.category.teamDefinitions": "团队定义",
