@@ -19,10 +19,13 @@ module.exports = async ({ run, until, click, choose, edit, pause, window, root }
   };
   const color = async (name, value) => {
     const selector = '[name=appearance-' + name + ']';
-    await run('document.querySelector(' + JSON.stringify(selector) + ').focus()');
+    const field = 'document.querySelector(' + JSON.stringify(selector) + ')';
+    await run(field + '.focus()');
+    await until('document.activeElement === ' + field);
     await edit(selector, value);
-    await pause(30);
-    await run('document.querySelector(' + JSON.stringify(selector) + ').dispatchEvent(new FocusEvent("focusout", {bubbles:true}))');
+    // A synthetic focusout leaves focus on the input, committing it again on the next focus.
+    await run(field + '.blur()');
+    await until('document.activeElement !== ' + field);
   };
   const checkColorFocus = async () => {
     const field = 'document.querySelector("[name=appearance-background]").closest(".appearance-color-field")';
@@ -64,6 +67,8 @@ module.exports = async ({ run, until, click, choose, edit, pause, window, root }
   await color('background', '#202124');
   await color('foreground', '#EEEEEE');
   await until("getComputedStyle(document.querySelector('.app')).color === 'rgb(238, 238, 238)'");
+  assert.equal(await run('settingsProps.settings.appearance.shared.background'), '#202124',
+    'editing the foreground does not revert a just-committed background');
   await run("document.documentElement.dataset.windowMaterial = 'none'");
   assert.equal(await run("getComputedStyle(document.querySelector('.appearance-material-fallback')).display"), 'block');
   await run("document.documentElement.dataset.windowMaterial = 'mica-alt'");
