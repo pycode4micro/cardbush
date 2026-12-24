@@ -13,16 +13,19 @@ function createDownloadManager(chrome) {
   });
   void ready.catch(() => {}); // Calls still receive restoration failures when awaiting ready.
   const persist = () => {
-    const snapshot = structuredClone([...tasks.values()]);
+    // Page observations cannot survive a debugger detach. Never recover them
+    // by searching the user's download history for a similar name or URL.
+    const snapshot = structuredClone([...tasks.values()].filter(task => !task.observed));
     persistence = persistence.catch(() => {}).then(() => chrome.storage.session.set({ [storageKey]: snapshot }));
     return persistence;
   };
   const changed = task => {
     task.updatedAt = Date.now();
     for (const resolve of waiters.get(task.taskId) || []) resolve();
-    void persist().catch(() => {}); // The durable start record can recover progress via Chrome's download ID/path.
+    if (!task.observed) void persist().catch(() => {}); // Durable starts recover via Chrome's download ID/path.
   };
   const publicTask = (task, reused = false) => ({ taskId: task.taskId, state: task.state, reused,
+    ...(task.observed ? { observed: true } : {}),
     ...(Number.isInteger(task.downloadId) ? { downloadId: task.downloadId } : {}),
     bytesReceived: task.bytesReceived || 0, totalBytes: task.totalBytes ?? -1,
     ...(task.state === 'complete' ? { filename: task.filename } : {}),
@@ -47,6 +50,7 @@ function createDownloadManager(chrome) {
     changed(task);
   };
   const refresh = async task => {
+    if (task.observed) return task;
     let items;
     if (Number.isInteger(task.downloadId)) items = await chrome.downloads.search({ id: task.downloadId });
     else {
@@ -76,7 +80,51 @@ function createDownloadManager(chrome) {
     }
     return name;
   };
+  // Page.download* events are associated with a specific debugger target.
+  // chrome.downloads.onCreated has no trustworthy tab identity.
+  const observing = new Map();
+  function finish(task, state, error) {
+    clearTimeout(task.timer);
+    observing.delete(task.tabId);
+    task.state = state;
+    task.error = error;
+    changed(task);
+  }
   return {
+    observe(scope, tabId) {
+      if (observing.has(tabId)) throw failure('download_observation_busy', 'This tab already has a pending download observation.');
+      const now = Date.now();
+      for (const [id, task] of tasks) {
+        if (task.observed && terminal(task) && now - task.updatedAt > 600000) tasks.delete(id);
+      }
+      if ([...tasks.values()].filter(t => t.observed && t.scopeId === scope.id).length >= 100)
+        throw failure('download_limit', 'Too many recent page download observations.');
+      const task = { taskId: 'click-' + crypto.randomUUID(), scopeId: scope.id, tabId, observed: true,
+        state: 'starting', updatedAt: now };
+      tasks.set(task.taskId, task);
+      observing.set(tabId, task);
+      task.timer = setTimeout(() => finish(task, 'interrupted', 'No download start observed within 10 seconds.'), 10000);
+      return publicTask(task);
+    },
+    event(scopeId, tabId, method, event) {
+      const task = observing.get(tabId);
+      if (!task || task.scopeId !== scopeId || !event?.guid) return;
+      if (method === 'Page.downloadWillBegin' && !task.guid) {
+        clearTimeout(task.timer);
+        task.guid = event.guid;
+        task.state = 'in_progress';
+        changed(task);
+      } else if (method === 'Page.downloadProgress' && event.guid === task.guid) {
+        task.bytesReceived = event.receivedBytes;
+        task.totalBytes = event.totalBytes;
+        if (event.state === 'completed') finish(task, 'complete');
+        else if (event.state === 'canceled') finish(task, 'cancelled');
+      }
+    },
+    detach(tabId) {
+      const task = observing.get(tabId);
+      if (task) finish(task, 'interrupted', 'Page observation ended. The browser transfer may still be running.');
+    },
     async start(scope, params) {
       await ready;
       requireApi();
@@ -114,10 +162,12 @@ function createDownloadManager(chrome) {
         });
       return publicTask(task);
     },
-    async status(scope, params) {
+    async status(scope, params, onPendingObservation) {
       await ready;
-      requireApi();
-      const task = await refresh(owned(scope, params.taskId));
+      const task = owned(scope, params.taskId);
+      if (task.observed && !terminal(task)) onPendingObservation?.(task.tabId);
+      if (!task.observed) requireApi();
+      await refresh(task);
       const waitMs = Math.max(0, Math.min(Number(params.waitMs) || 0, 20_000));
       if (!terminal(task) && waitMs) {
         await new Promise(resolve => {
@@ -139,8 +189,9 @@ function createDownloadManager(chrome) {
     },
     async cancel(scope, params) {
       await ready;
-      requireApi();
       const task = owned(scope, params.taskId);
+      if (task.observed) throw failure('download_not_owned', 'Use the browser to cancel a page-initiated transfer.');
+      requireApi();
       if (!terminal(task)) {
         task.cancelRequested = true;
         task.state = 'cancelling';

@@ -8,6 +8,7 @@ app.setPath('userData', path.join(directory, 'profile'));
 
 app.whenReady().then(async () => {
   const { createCardbushBrowserServer } = await import(pathToFileURL(path.resolve('packages/cardbush-chrome-mcp/dist/index.js')).href);
+  const { BrowserConnectorError } = await import(pathToFileURL(path.resolve('packages/cardbush-chrome-mcp/dist/bridgeClient.js')).href);
   const window = new BrowserWindow({ show: false, width: 1000, height: 800, useContentSize: true,
     webPreferences: { contextIsolation: true, backgroundThrottling: false, offscreen: true } });
   let tests = 0;
@@ -22,14 +23,20 @@ app.whenReady().then(async () => {
     await command('Emulation.setFocusEmulationEnabled', {enabled:true});
     const events = [], released = [];
     let failRelease = false;
+    const extraTabs = [];
+    let onRelease;
     const server = createCardbushBrowserServer({ artifactsDirectory: path.join(directory, 'artifacts'), browserConfigPath: path.join(directory, 'browser.json'),
       connector: async (method, params) => {
-        if (method === 'tabs.list') return [{ id: wc.id, active: true, title: 'Local fixture', url: wc.getURL() }];
+        if (method === 'tabs.list') return [{ id: wc.id, active: true, title: 'Local fixture', url: wc.getURL() }, ...extraTabs];
         if (method === 'tabs.activate') return { id: wc.id, active: false, title: 'Local fixture', url: wc.getURL() };
         if (method === 'debugger.detachScope') return {};
         assert.equal(method, 'debugger.command');
         if (params.command === 'Input.dispatchMouseEvent') {
           events.push(params.commandParams);
+          if (params.commandParams.type === 'mouseReleased' && onRelease) {
+            await command(params.command, params.commandParams);
+            return onRelease();
+          }
           if (failRelease && params.commandParams.type === 'mouseReleased') { failRelease = false; throw new Error('simulated transport loss'); }
         }
         if (params.command === 'Runtime.releaseObject') released.push(params.commandParams.objectId);
@@ -74,6 +81,63 @@ app.whenReady().then(async () => {
       assert.equal((await evaluate('audit')).clicks, 0);
       tests++;
     }
+
+    await load('<input id="edit" value="original"><select id="choice"><option value="a">Alpha</option><option value="b">Beta</option><option disabled>Off</option><option>Duplicate</option><option>Duplicate</option></select>',
+      'window.keys=[]; edit.focus(); document.addEventListener("keydown", e=>keys.push([e.key,e.ctrlKey,e.shiftKey])); window.changes=0; choice.onchange=()=>changes++;');
+    for (const key of ['PageDown','Ctrl+A','End','Shift+Tab']) {
+      assert.ok(!(await invoke('press_key',{key})).isError);
+    }
+    assert.equal(await evaluate('edit.value'), 'original');
+    assert.deepEqual(await evaluate('keys'), [['PageDown',false,false],['a',true,false],['End',false,false],['Tab',false,true]]);
+    assert.equal((await invoke('press_key',{key:'NotAKey'})).isError,true);
+    assert.equal(await evaluate('keys.length'),4);
+    tests++;
+    const choose = async (value, by) => invoke('fill',{uid:await selectorUid('#choice'),value,by});
+    assert.equal((await choose('Beta')).structuredContent.value,'b');
+    assert.equal((await choose('a','value')).structuredContent.label,'Alpha');
+    for (const value of ['Duplicate','Off','Missing']) assert.equal((await choose(value)).isError,true);
+    assert.deepEqual(await evaluate('[choice.value,changes]'),['a',2]);
+    await evaluate('choice.onchange=()=>choice.value="a";void 0');
+    assert.equal((await choose('Beta','label')).structuredContent.error.code,'selection_changed');
+    await evaluate('edit.focus();choice.onfocus=()=>choice.options[1].remove();void 0');
+    assert.equal((await choose('Beta','label')).structuredContent.error.details.reason,'option_changed');
+    tests++;
+
+    await load('<div id="list" style="height:100px;overflow:auto"><div style="height:600px"></div></div><div style="height:3000px"></div>');
+    const scrollList = async () => invoke('scroll',{uid:await selectorUid('#list'),direction:'bottom'});
+    assert.equal((await scrollList()).structuredContent.atBottom,true);
+    assert.equal((await scrollList()).structuredContent.moved,false);
+    assert.equal(await evaluate('scrollY'),0);
+    assert.equal((await invoke('scroll',{direction:'down',pixels:300})).structuredContent.y,300);
+    assert.equal((await invoke('scroll',{direction:'top'})).structuredContent.atTop,true);
+    tests++;
+    const waitSelector = (selector,present=true) => invoke('wait_for',{conditions:[{kind:'selector',selector,present}],timeout:1500});
+    await evaluate('setTimeout(()=>list.id="loaded",80);void 0');
+    assert.equal((await waitSelector('#loaded')).structuredContent.matched,true);
+    assert.equal((await waitSelector('#list',false)).structuredContent.matched,true);
+    assert.equal((await waitSelector('[')).structuredContent.error.code,'invalid_selector');
+    tests++;
+    await load('<button id="combo">Select</button>', 'combo.onclick=e=>audit.mods=[e.ctrlKey,e.shiftKey]');
+    await succeeds(await click('#combo',{modifiers:['Control','Shift']}));
+    assert.deepEqual(await evaluate('audit.mods'),[true,true]);
+    tests++;
+    extraTabs.push({id:10001, openerPageId:wc.id});
+    onRelease = () => { extraTabs.push({id:10002,openerPageId:wc.id},{id:10003,openerPageId:10001}); };
+    const opened = await click('#combo',{expect:'new_page'});
+    await succeeds(opened);
+    assert.deepEqual(opened.structuredContent.newPages.map(tab=>tab.id),[10002]);
+    assert.equal(opened.structuredContent.pageId,wc.id);
+    extraTabs.length=0;
+    tests++;
+    onRelease = () => { throw new BrowserConnectorError('browser_dialog_open','Dialog',{dialogType:'confirm'}); };
+    events.length=0;
+    const modal = await click('#combo',{doubleClick:true});
+    await succeeds(modal);
+    assert.deepEqual(modal.structuredContent.postState,{status:'dialog_open',dialogType:'confirm'});
+    assert.match(modal.content[0].text,/handle_dialog/);
+    assert.equal(events.filter(e=>e.type==='mousePressed').length,1);
+    onRelease=undefined;
+    tests++;
 
     await load('<button id="button"><span>Real target child</span></button>');
     await succeeds(await click('#button'));

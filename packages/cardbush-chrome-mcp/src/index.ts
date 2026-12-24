@@ -3,14 +3,18 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { DEFAULT_BROWSER_START_PAGE, browserPageReference, browserPageLink } from '@cardbush/bush-protocol';
 import { BrowserArtifacts, digest, exportedImage, type BrowserArtifact } from './imageArtifacts.js';
 import { prepareCapture, captureClip, setViewport, evaluate, canvasExportExpression, type Viewport } from './pageCapture.js';
+import { readElement } from './pageInspection.js';
 import { dispatchPointer } from './pagePointer.js';
 import { uploadFiles } from './pageUpload.js';
 import { PageSnapshots, pageTargetFields, snapshotSchema, validatePageTarget } from './pageSnapshot.js';
 import { waitForPage, waitSchema } from './pageWait.js';
+import { fillElement, keyboardDescriptor, modifierMask, scrollElement } from './pageInput.js';
+import { pageResources, resourceSchema } from './pageResources.js';
 
 import {
   BrowserConnectorError,
@@ -20,6 +24,7 @@ import {
 
 type BrowserPage = {
   id: number;
+  openerPageId?: number;
   title: string;
   url: string;
   active: boolean;
@@ -93,7 +98,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
       'When directing the user to an opened page, copy its returned reference URL into a Markdown link. Clicking this tab reference reveals the existing tab without reopening or navigating it. Do not invent references or substitute a website URL for a tab reference.',
       'Call release_browser when browser work is complete; it detaches control and collapses external session groups the user is not viewing, without closing tabs.',
       'For visual verification use take_screenshot (viewport/selector supported) or export_image; images are attached to the model and saved automatically. Do not trigger a browser download or open a popup merely to inspect an image.',
-      'Tracked file downloads (download_file/download_status) are currently supported only in Chrome/Edge. Integrated tabs return an explicit unsupported error, never redirect to another browser. Reuse pending download taskIds instead of starting repeated downloads.',
+      'URL downloads via download_file are Chrome/Edge only. For a download button use click with expect=download, then download_status. Reuse pending taskIds; never repeat a click to check its outcome.',
       'For local file uploads use upload_file with absolute filePaths and a file-input uid or observed CSS selector (hidden inputs supported). Do not build a localhost file server or inject file bytes/Base64 to select files. For native file dialogs, crop/drag controls or other UI the browser interface cannot operate, discover Computer Use and observe the same authorized browser window before mouse/keyboard input; preserve the browser/profile and verify the result before continuing.',
       'For navigation, snapshots, and JavaScript evaluation, prefer pageId from a page receipt and pass its current URL as expectedUrl when reading a particular source. No select_page call is needed. take_snapshot returns bounded accessibility text with a nextCursor. Prefer rootUid/query/roles to narrow the page. Click receipts confirm checked targeting and dispatched input, not that the page completed the requested operation; observe the relevant state afterwards.',
     ].join(' '),
@@ -147,6 +152,11 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
         throw new BrowserConnectorError(error.code, error.message, { ...error.details, availability: bridgeAvailability(error.code),
           ...(error.code.startsWith('bridge_config_') ? { execution: 'not_dispatched' } : {}) });
       }
+      if (error instanceof BrowserConnectorError && ((method === 'downloads.press' && error.code === 'unsupported_method') ||
+          (params.command === 'Page.handleJavaScriptDialog' && error.code === 'unsupported_debugger_command'))) {
+        throw new BrowserConnectorError('extension_update_required',
+          'Reload CardBush Browser Use 1.6.0 or later for click downloads and dialog handling. Do not repeat the triggering action.');
+      }
       if (method.startsWith('downloads.') && error instanceof BrowserConnectorError && error.code === 'unsupported_method') {
         throw new BrowserConnectorError('extension_update_required',
           'Reload CardBush Browser Use 1.2.0 or later in chrome://extensions or edge://extensions to enable tracked downloads. Do not fall back to repeated download clicks. Screenshots and export_image do not require browser downloads.');
@@ -190,6 +200,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
       if (remember && id != null) rememberPageTarget(scope.id, id, value);
       return id == null ? [] : [{
         id,
+        ...(integer(value.openerPageId) != null ? { openerPageId: integer(value.openerPageId) } : {}),
         title: string(value.title),
         url: string(value.url),
         active: value.active === true,
@@ -397,38 +408,62 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
   server.registerTool('click', toolDefinition(
     'Click page element',
     'Send a real mouse click to a uid from take_snapshot. Scroll into view, verify stable bounds (animation frames, or bounded host-clock layout samples when background frames pause), and check the actual hit target after hover and before every press. A hidden or zero-area enabled control may use its explicitly associated visible label. Failures report observed reason (or unknown), target/hit facts, scrolling, hover and possibly dispatched presses; no automatic overlay dismissal, ancestor hover, JavaScript click or Enter fallback. No press does not imply no side effects: scrolling/hover may have happened. postState is immediate evidence, not proof of business success. Use wait_for with explicit result conditions or a fresh snapshot before continuing or retrying; possibly dispatched input must never be blindly repeated.',
-    z.object({ uid: z.string().regex(/^cb_\d+$/), doubleClick: z.boolean().optional() }),
+    z.object({ uid: z.string().regex(/^cb_\d+$/), doubleClick: z.boolean().optional(),
+      modifiers: z.array(z.enum(['Control', 'Shift', 'Alt', 'Meta'])).max(4).optional(),
+      expect: z.enum(['download', 'new_page']).optional().describe('For a single click. Track the next page download via download_status, or briefly look for a new authorized Chrome/Edge tab with this opener. Does not switch pages.'),
+    }),
     false,
   ), async (input, context) => withToolResult(async () => {
-    const target = await pageId(context);
-    const result = await dispatchPointer(commandFor(target, context), input.uid, 'click', input.doubleClick);
+    if (input.doubleClick && input.expect) throw new BrowserConnectorError('invalid_click', 'Expectations require a single click.');
+    const page = await selectedPage(context);
+    const target = page.id;
+    if (input.expect === 'new_page' && page.browser === 'cardbush')
+      throw new BrowserConnectorError('unsupported_click_expectation', 'New tab observation requires Chrome or Edge. No click was sent.');
+    const modifiers = modifierMask(input.modifiers ?? []);
+    const previous = input.expect === 'new_page' ? new Set((await pages(context, false)).listed.map(tab => tab.id)) : undefined;
+    let download: Record<string, unknown> | undefined;
+    const send = commandFor(target, context);
+    const result = await dispatchPointer(async (command, params) => {
+      if (command !== 'Input.dispatchMouseEvent') return send(command, params);
+      const commandParams = modifiers ? { ...params, modifiers } : params;
+      if (input.expect !== 'download' || params?.type !== 'mousePressed') return send(command, commandParams);
+      // Observation and the one verified press are one operation on the host.
+      download = record(await request('downloads.press', { tabId: target, commandParams }, context));
+      return {};
+    }, input.uid, 'click', input.doubleClick);
+    let newPages: BrowserPage[] = [];
+    if (previous) {
+      const end = Date.now() + 1500;
+      do {
+        const next = await pages(context, false).catch(() => undefined);
+        context.mcpReq.signal.throwIfAborted();
+        if (!next) break;
+        newPages = next.listed.filter(tab => !previous.has(tab.id) && tab.openerPageId === target);
+        if (newPages.length) break;
+        await delay(150, undefined, { signal: context.mcpReq.signal });
+      } while (Date.now() < end);
+    }
+    const dialogNotice = record(result.postState).status === 'dialog_open'
+      ? ' A page dialog opened. Use handle_dialog when authorized. Do not repeat the click.' : '';
+    const observation = download ? ` Check download_status for ${download.taskId}; do not repeat the click.`
+      : previous ? ` Newly authorized tabs from this opener: ${newPages.map(tab => tab.id).join(', ') || 'none observed'}.` : '';
     return {
-      text: `Click input dispatched to ${input.uid}${result.target === 'associated_label' ? ` via associated label ${result.targetUid}` : ''}. Hit target checked; page outcome not verified. Observe the page to confirm the intended result.`,
-      structured: { pageId: target, ...result },
+      text: `Click input dispatched to ${input.uid}${result.target === 'associated_label' ? ` via associated label ${result.targetUid}` : ''}. Hit target checked; page outcome not verified. Observe the page to confirm the intended result.${dialogNotice}${observation}`,
+      structured: { pageId: target, ...result, ...(download && { download }), ...(previous && { newPages }) },
     };
   }));
 
   server.registerTool('fill', toolDefinition(
     'Fill page element',
-    'Replace the value of a text input, textarea, or editable element identified by uid. For file inputs use upload_file with local filePaths.',
-    z.object({ uid: z.string().regex(/^cb_\d+$/), value: z.string() }),
+    'Fill a text input, textarea or editable element. For a native single select, match an exact option value, then a unique label. Use by to require a specific match. For file inputs use upload_file.',
+    z.object({ uid: z.string().regex(/^cb_\d+$/), value: z.string(), by: z.enum(['auto', 'value', 'label']).default('auto') }),
     false,
   ), async (input, context) => withToolResult(async () => {
     const target = await pageId(context);
-    const result = await callOnNode(target, input.uid, [input.value], `function(value) {
-      this.scrollIntoView({ block: 'center', inline: 'center' });
-      this.focus?.();
-      if (this.isContentEditable) this.textContent = value;
-      else {
-        const prototype = this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
-        if (setter) setter.call(this, value); else this.value = value;
-      }
-      this.dispatchEvent(new Event('input', { bubbles: true }));
-      this.dispatchEvent(new Event('change', { bubbles: true }));
-      return { tag: this.tagName, value: this.value ?? this.textContent };
-    }`, context, request);
-    return { text: `Filled ${input.uid}.`, structured: record(result) };
+    const result = await readElement(commandFor(target, context), input.uid, fillElement, [input.value, input.by ?? 'auto'], true);
+    if (result.error) throw new BrowserConnectorError('fill_target_invalid', 'No input sent. Check the control and its available options.', { reason: result.error });
+    if (result.verified === false) throw new BrowserConnectorError('selection_changed', 'The selection was dispatched but did not persist. Observe the page before retrying.');
+    return { text: `Filled ${input.uid}.`, structured: result };
   }));
 
   server.registerTool('upload_file', toolDefinition(
@@ -453,7 +488,7 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
   ), async (input, context) => withToolResult(async () => {
     const target = await pageId(context);
     if (input.uid) {
-      await callOnNode(target, input.uid, [], `function() { this.scrollIntoView({ block: 'center' }); this.focus(); }`, context, request);
+      await readElement(commandFor(target, context), input.uid, `function() { this.scrollIntoView({ block: 'center' }); this.focus(); }`, [], true);
     }
     await request('debugger.command', {
       tabId: target,
@@ -465,12 +500,12 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
 
   server.registerTool('press_key', toolDefinition(
     'Press key in page',
-    'Dispatch a keyboard key to the selected browser tab, such as Enter, Tab, Escape, ArrowDown, or a single character.',
+    'Send a key (Enter, PageDown, Home, End, F1-F24, arrows or a character) or a chord such as Control+A or Shift+Tab. Use type_text for strings.',
     z.object({ key: z.string().min(1).max(40) }),
     false,
   ), async (input, context) => withToolResult(async () => {
-    const target = await pageId(context);
     const key = keyboardDescriptor(input.key);
+    const target = await pageId(context);
     await request('debugger.command', {
       tabId: target,
       command: 'Input.dispatchKeyEvent',
@@ -479,9 +514,44 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
     await request('debugger.command', {
       tabId: target,
       command: 'Input.dispatchKeyEvent',
-      commandParams: { type: 'keyUp', ...key },
+      commandParams: { type: 'keyUp', ...key, text: undefined, unmodifiedText: undefined },
     }, context);
     return { text: `Pressed ${input.key}.`, structured: { pageId: target, key: input.key } };
+  }));
+
+  server.registerTool('scroll', toolDefinition(
+    'Scroll the page or a container',
+    'Scroll the selected document, or the scrollable container identified by uid. Omit pixels for a viewport step. Check moved and atBottom, then observe lazy content with wait_for.',
+    z.object({ uid: z.string().regex(/^cb_\d+$/).optional(), direction: z.enum(['up', 'down', 'left', 'right', 'top', 'bottom']),
+      pixels: z.number().int().positive().max(100000).optional() }).strict(), false,
+  ), async (input, context) => withToolResult(async () => {
+    const target = await pageId(context);
+    const args = [input.direction, input.pixels ?? null];
+    const result = record(input.uid
+      ? await readElement(commandFor(target, context), input.uid, scrollElement, args)
+      : await evaluate(commandFor(target, context), `(${scrollElement}).apply(document.scrollingElement, ${JSON.stringify(args)})`));
+    return { text: JSON.stringify(result), structured: { pageId: target, ...result } };
+  }));
+
+  server.registerTool('handle_dialog', toolDefinition(
+    'Handle an open page dialog',
+    'Accept or dismiss an existing JavaScript alert, confirm, prompt or beforeunload on the selected page. Only accept when authorized. Never repeats the triggering action.',
+    z.object({ action: z.enum(['accept', 'dismiss']), promptText: z.string().max(4096).optional() }).strict(), false, { destructive: true },
+  ), async (input, context) => withToolResult(async () => {
+    if (input.action === 'dismiss' && input.promptText != null) throw new BrowserConnectorError('invalid_dialog_action', 'Only accepting a prompt can supply text.');
+    const target = await pageId(context);
+    await commandFor(target, context)('Page.handleJavaScriptDialog', { accept: input.action === 'accept', promptText: input.promptText });
+    return { text: 'Handled the current dialog.', structured: { pageId: target, action: input.action } };
+  }));
+
+  server.registerTool('list_network_requests', toolDefinition(
+    'Inspect recent page resource timings',
+    'Bounded diagnostic sample of completed HTTP(S) resources in the selected document. Newest first. Status is null when unknown or cross-origin. No URLs, headers or bodies. Use observedAt and timeOrigin to wait for later resources.',
+    resourceSchema, true,
+  ), async (input, context) => withToolResult(async () => {
+    const target = await pageId(context);
+    const result = await pageResources(commandFor(target, context), resourceSchema.parse(input));
+    return { text: JSON.stringify(result), structured: { pageId: target, ...result } };
   }));
 
   server.registerTool('hover', toolDefinition(
@@ -641,9 +711,13 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
           { taskId: result.taskId, state: 'complete', filename: result.filename, reason: errorMessage(error) });
       }
     }
+    const stopped = result.state === 'interrupted' || result.state === 'cancelled';
+    const advice = result.state === 'complete' ? 'The transfer completed, but no local path was verified.'
+      : stopped ? 'The download stopped. Do not automatically start it again.'
+      : 'Use download_status with this taskId; do not create another download.';
     return { text: artifact ? `Download complete. Saved to ${artifact.path}`
-      : `Download ${string(result.taskId)}: ${string(result.state)}. ${result.state === 'interrupted' || result.state === 'cancelled'
-        ? 'The download stopped. Do not automatically start it again.' : 'Use download_status with this taskId; do not create another download.'}`,
+      : result.observed ? `Page download ${result.taskId}: ${result.state}. ${result.error || advice} Do not repeat the click.`
+      : `Download ${string(result.taskId)}: ${string(result.state)}. ${advice}`,
       structured: { ...result, ...(artifact ? { path: artifact.path, artifacts: [artifact] } : {}) } };
   };
   server.registerTool('download_file', toolDefinition(
@@ -658,19 +732,19 @@ export function createCardbushBrowserServer(options: { connector?: typeof reques
   }));
   server.registerTool('download_status', toolDefinition(
     'Read download status',
-    'Read or briefly wait for this session’s download task. complete includes a saved artifact; starting/in_progress are pending, not failures. Do not infer completion from a .tmp file or PNG signature. Waiting never starts another download.',
+    'Read or briefly wait for a download_file or click task in this session. starting/in_progress are pending. Only a returned artifact confirms a usable local copy. Observed external clicks report transfer status only. Waiting never starts another download.',
     z.object({ taskId: z.string().min(1), waitMs: z.number().int().min(0).max(20_000).default(0) }), true,
   ), async (input, context) => withToolResult(async () => downloadResult(context,
     record(await request('downloads.status', { taskId: input.taskId, waitMs: input.waitMs }, context)))));
   server.registerTool('cancel_download', toolDefinition(
-    'Cancel download', 'Cancel only a tracked download belonging to the current session. A cancelled task is not automatically restarted.',
+    'Cancel download', 'Cancel only a download_file task belonging to the current session. Observed click tasks cannot be cancelled. A cancelled task is not automatically restarted.',
     z.object({ taskId: z.string().min(1) }), false,
   ), async (input, context) => withToolResult(async () => downloadResult(context,
     record(await request('downloads.cancel', { taskId: input.taskId }, context)))));
 
   server.registerTool('wait_for', toolDefinition(
     'Wait for page conditions',
-    'Observe explicit results without repeating actions. Pass text for page text appearance, or conditions (all checked in one polling pass): text presence/absence, exact uid value, visible, enabled, state (busy/expanded/checked/selected), or URL equality/includes. visible means connected with visible style and area, not unobscured or in the viewport. Missing ARIA states are unknown, not false. Uids come from take_snapshot; navigation invalidates targeted waits. Timeout includes last observations. This does not infer business success from DOM changes or network idle.',
+    'Observe explicit results without repeating actions. Pass text for page text appearance, or conditions (all checked in one polling pass): text presence/absence, CSS selector presence (kind=selector, present=false for absence), completed resource timings (kind=resource, use after and timeOrigin from list_network_requests), exact uid value, visible, enabled, state (busy/expanded/checked/selected), or URL equality/includes. visible means connected with visible style and area, not unobscured or in the viewport. Missing ARIA states are unknown, not false. Uids come from take_snapshot; navigation invalidates targeted waits. Timeout includes last observations. This does not infer business success from DOM changes or network idle.',
     waitSchema,
     true,
   ), async (input, context) => withToolResult(async () => {
@@ -759,65 +833,6 @@ async function withToolResult(operation: () => Promise<{
       isError: true,
     };
   }
-}
-
-async function resolveObjectId(
-  tabId: number,
-  uid: string,
-  context: ToolContext,
-  request: (method: string, params: Record<string, unknown>, context: ToolContext) => Promise<unknown>,
-): Promise<string> {
-  const backendNodeId = Number(uid.slice(3));
-  const result = record(await request('debugger.command', {
-    tabId,
-    command: 'DOM.resolveNode',
-    commandParams: { backendNodeId },
-  }, context));
-  const objectId = string(record(result.object).objectId);
-  if (!objectId) throw new BrowserConnectorError('element_not_found', `The page element ${uid} is no longer available. Take a new snapshot.`);
-  return objectId;
-}
-
-async function callOnNode(
-  tabId: number,
-  uid: string,
-  arguments_: unknown[],
-  functionDeclaration: string,
-  context: ToolContext,
-  request: (method: string, params: Record<string, unknown>, context: ToolContext) => Promise<unknown>,
-): Promise<unknown> {
-  const objectId = await resolveObjectId(tabId, uid, context, request);
-  const result = record(await request('debugger.command', {
-    tabId,
-    command: 'Runtime.callFunctionOn',
-    commandParams: {
-      objectId,
-      functionDeclaration,
-      arguments: arguments_.map((value) => ({ value })),
-      awaitPromise: true,
-      returnByValue: true,
-      userGesture: true,
-    },
-  }, context));
-  if (result.exceptionDetails) throw new BrowserConnectorError('page_action_failed', JSON.stringify(result.exceptionDetails));
-  return record(result.result).value;
-}
-
-function keyboardDescriptor(input: string): Record<string, unknown> {
-  const aliases: Record<string, { key: string; code: string; windowsVirtualKeyCode: number }> = {
-    Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
-    Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
-    Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
-    Backspace: { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
-    Delete: { key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 },
-    ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
-    ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
-    ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 },
-    ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 },
-  };
-  if (aliases[input]) return aliases[input];
-  const key = [...input][0] ?? input;
-  return { key, text: key, unmodifiedText: key };
 }
 
 function record(value: unknown): Record<string, unknown> {

@@ -1,6 +1,8 @@
 // Private properties shared by the presentation worker and capture processes.
 // They identify our child surfaces; application controls are never hidden.
 export const controlLayerMarker = 'CardBush.ControlLayer.v1';
+// The frame is pointer-transparent. Only the interactive bar blocks input.
+export const controlBarMarkerValue = 2;
 export const controlLayerEnabled = 'CardBush.ControlLayer.Enabled.v1';
 export const controlLayerCapture = 'CardBush.ControlLayer.Capture.v1';
 

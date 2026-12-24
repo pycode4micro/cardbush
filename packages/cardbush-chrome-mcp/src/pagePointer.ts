@@ -268,6 +268,7 @@ export async function dispatchPointer(command: PageCommand, uid: string, action:
     mouseMoveAttempted = true;
     await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
     mouseMoved = true;
+    let dialog: Record<string, unknown> | undefined;
     if (action === 'click') {
       const clicks = doubleClick ? 2 : 1;
       for (let clickCount = 1; clickCount <= clicks; clickCount++) {
@@ -276,12 +277,20 @@ export async function dispatchPointer(command: PageCommand, uid: string, action:
         if (!await hitsTarget(point)) throw new BrowserConnectorError('element_changed', `${uid} changed or became covered before the click. Take a fresh snapshot.`, { uid, hitUid: lastHitUid });
         attemptedPresses++;
         await command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount });
-        await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount });
+        try {
+          await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount });
+        } catch (error) {
+          if (!(error instanceof BrowserConnectorError) || error.code !== 'browser_dialog_open') throw error;
+          // The modal may have interrupted acknowledgement. Never send a second press.
+          dialog = { status: 'dialog_open', dialogType: error.details?.dialogType };
+          break;
+        }
         completedClicks++;
       }
     }
-    const postState = await callElement(command, sourceId, `function(){return {url:location.href,observedAt:new Date().toISOString(),target:(${inspectElement}).call(this)}}`)
-      .catch(() => ({ status: 'unavailable' }));
+    const postState = dialog ?? await callElement(command, sourceId, `function(){return {url:location.href,observedAt:new Date().toISOString(),target:(${inspectElement}).call(this)}}`)
+      .catch(error => error instanceof BrowserConnectorError && error.code === 'browser_dialog_open'
+        ? { status: 'dialog_open', dialogType: error.details?.dialogType } : { status: 'unavailable' });
     return { uid, targetUid, target: targetKind, ...point, autoScrolled, mouseMoved, stability, postState,
       clicks: completedClicks, status: 'input_dispatched', inputDispatched: true, hitTargetVerified: true, outcomeVerified: false };
   } catch (error) {

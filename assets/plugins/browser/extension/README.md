@@ -68,6 +68,15 @@ are never returned as finished artifacts. Browser interruptions and cancellation
 do not trigger automatic retries. Task ownership and request keys survive worker
 restarts in `chrome.storage.session`; unrelated downloads are not tracked.
 
+Version 1.6.0 supports explicit JavaScript dialog handling and page-initiated
+downloads without additional extension permissions. Reload the unpacked extension
+after updating. A single click with `expect: "download"` observes the next download
+from that managed tab for 10 seconds, then tracks its progress while attached.
+Use `download_status` with `download.taskId`. Completion confirms browser transfer
+only. The extension never guesses a file path from global download history and
+cannot cancel this kind of task. `expect: "new_page"` reports only new managed
+tabs with the clicked tab as their opener. Neither operation changes selection.
+
 Production releases should publish reviewed extensions through the Chrome Web Store / Edge Add-ons.
 After the first store upload, copy the store public key into `manifest.json`
 and verify that its derived id matches `browserConnectorExtensionId`; if the

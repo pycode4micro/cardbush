@@ -32,6 +32,42 @@ function fixture() {
 const start = manager => manager.start(scope, { url: 'https://example.test/report.pdf', filename: 'report.pdf', requestKey: 'request-one' });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test('page observations use only their debugger target and guid, never global download history', async () => {
+  const f = fixture();
+  f.chrome.downloads.search = () => { throw Error('must not search personal downloads'); };
+  const a = f.manager.observe(scope, 42);
+  const status = () => f.manager.status(scope, a);
+  const active = [];
+  await f.manager.status(scope,a,id=>active.push(id));
+  assert.deepEqual(active,[42]);
+  assert.throws(() => f.manager.observe(scope, 42), {code:'download_observation_busy'});
+  await assert.rejects(f.manager.status(other, a), {code:'download_task_missing'});
+  await assert.rejects(f.manager.cancel(scope, a), {code:'download_not_owned'});
+  const event = { guid:'owned', url:'https://private.invalid/?token=secret' };
+  f.manager.event(scope.id, 41, 'Page.downloadWillBegin', event);
+  f.manager.event(other.id, 42, 'Page.downloadWillBegin', event);
+  assert.equal((await status()).state, 'starting');
+  f.manager.event(scope.id, 42, 'Page.downloadWillBegin', event);
+  f.manager.event(scope.id, 42, 'Page.downloadProgress', {guid:'foreign', state:'completed'});
+  assert.equal((await status()).state, 'in_progress');
+  const waiting = f.manager.status(scope,{...a,waitMs:1000});
+  await flush();
+  f.manager.event(scope.id, 42, 'Page.downloadProgress', {...event,state:'completed',receivedBytes:99,totalBytes:99});
+  const result = await waiting;
+  await f.manager.status(scope,a,id=>active.push(id));
+  assert.deepEqual(active,[42],'completed observations must not prolong browser control');
+  assert.equal(result.state, 'complete');
+  assert.equal(result.bytesReceived, 99);
+  assert.equal(result.filename, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /private|secret|owned/);
+  const b = f.manager.observe(scope, 42);
+  f.manager.detach(42);
+  f.manager.event(scope.id, 42, 'Page.downloadWillBegin', event);
+  assert.equal((await f.manager.status(scope,b)).state, 'interrupted');
+  assert.deepEqual(f.launches, []);
+  assert.deepEqual(f.cancellations, []);
+});
+
 test('pending starts are durable, deduplicated and never report a temporary path as a completed file', async () => {
   const f = fixture();
   const [a, b] = await Promise.all([start(f.manager), start(f.manager)]);

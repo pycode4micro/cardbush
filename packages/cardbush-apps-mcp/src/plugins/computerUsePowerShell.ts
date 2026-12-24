@@ -22,6 +22,11 @@ const timingPrefix = 'CARDBUSH_NATIVE_TIMINGS:';
 export function computerUsePowerShellParameters(values: Record<string, string>): string {
   return Object.entries(values).map(([key, value]) => {
     if (!/^CARDBUSH_[A-Z0-9_]+$/.test(key)) throw new Error('Invalid Computer Use parameter name.');
+    // Windows PowerShell also accepts smart quotes as string delimiters.
+    // Preserve localized text literally instead of passing it to its parser.
+    if (/[\u2018-\u201b]/u.test(value)) {
+      return `$script:${key} = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(value).toString('base64')}'))`;
+    }
     return `$script:${key} = '${value.replaceAll("'", "''")}'`;
   }).join('\n');
 }
@@ -34,6 +39,7 @@ export async function runComputerUsePowerShell(script: string, options: {
   parameters?: Record<string, string>;
   signal?: AbortSignal;
   timeoutMs: number;
+  onSample?: (sample: Record<string, unknown>) => Promise<boolean>;
   afterAction?: (acknowledgement: Record<string, unknown>) => Promise<void>;
   beforeExecute?: (processId: number) => Promise<Record<string, string>>;
 }): Promise<string> {
@@ -66,6 +72,17 @@ export async function runComputerUsePowerShell(script: string, options: {
   let callbackError: unknown;
   const outputLines = createInterface({ input: execution.child.stdout! });
   outputLines.on('line', (line) => {
+    if (options.onSample && line.startsWith('CARDBUSH_WAIT_SAMPLE:')) {
+      void (async () => {
+        try {
+          const again = await options.onSample!(JSON.parse(line.slice('CARDBUSH_WAIT_SAMPLE:'.length)));
+          if (execution.child.killed || !execution.child.stdin?.writable) return;
+          if (again) execution.child.stdin.write('again\n');
+          else execution.child.stdin.end('stop\n');
+        } catch (error) { callbackError = error; execution.child.kill(); }
+      })();
+      return;
+    }
     if (!line.startsWith(actionPrefix)) return;
     if (acknowledged || !options.afterAction) { execution.child.kill(); return; }
     acknowledged = true;
@@ -102,7 +119,7 @@ ${script}
       options.signal?.throwIfAborted();
       if (execution.child.killed) throw new Error('Native worker terminated before dispatch.');
       const data = Object.keys(extra).length ? Buffer.from(computerUsePowerShellParameters(extra) + '\n' + wrapped, 'utf8').toString('base64') + '\n' : source;
-      if (options.afterAction) stdin.write(data, 'utf8', sent);
+      if (options.afterAction || options.onSample) stdin.write(data, 'utf8', sent);
       else stdin.end(data, 'utf8', sent);
     };
     if (options.beforeExecute) void ready!.then(() => {
@@ -115,6 +132,7 @@ ${script}
   try {
     const [{ stdout }] = await Promise.all([execution, input]);
     if (callbackError) throw callbackError;
+    if (options.onSample) return '';
     return stdout.split(/\r?\n/).filter(line => !line.startsWith(actionPrefix)).join('\n');
   } catch (error) {
     if (callbackError) throw callbackError;

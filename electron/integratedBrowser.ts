@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
 import { browserNavigation } from './browserNavigation';
+import { BrowserClickDownloads } from './browserClickDownloads';
 
 type Reference = { tabId: string; pageId?: string; url?: string };
 type Entry = { tabId: string; ownerId: number; guestId: number; targetKey: string };
@@ -15,7 +16,7 @@ const pageCommands = new Set([
   'Accessibility.enable', 'Accessibility.getFullAXTree', 'DOM.resolveNode', 'DOM.describeNode', 'DOM.getContentQuads',
   'DOM.getFrameOwner', 'DOM.getNodeForLocation', 'DOM.setFileInputFiles', 'Runtime.evaluate', 'Runtime.callFunctionOn', 'Runtime.releaseObject',
   'Page.getFrameTree', 'Page.getLayoutMetrics', 'Page.captureScreenshot', 'Input.insertText', 'Input.dispatchKeyEvent',
-  'Input.dispatchMouseEvent',
+  'Input.dispatchMouseEvent', 'Page.handleJavaScriptDialog',
 ]);
 const agentTabLimit = 8;
 
@@ -40,6 +41,8 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal | undefined, ca
 
 /** Only registered inspector guests, never the application renderer or unrelated previews. */
 export class IntegratedBrowser {
+  private readonly clickDownloads = new BrowserClickDownloads();
+  private readonly dialogInterrupt = new Map<number, AbortController>();
   private readonly entries = new Map<string, Entry>();
   private readonly agentTabs = new Map<string, AgentTab>();
   private readonly reusingTabs = new Set<string>();
@@ -132,15 +135,20 @@ export class IntegratedBrowser {
     const key = this.key(owner.id, input.tabId);
     const previous = this.entries.get(key);
     if (previous?.guestId === guest.id) return;
-    if (previous) this.agentTabs.delete(key);
+    if (previous) {
+      this.clickDownloads.detach(previous.guestId);
+      this.agentTabs.delete(key);
+    }
     const entry = { tabId: input.tabId, ownerId: owner.id, guestId: guest.id, targetKey: `cardbush:${randomUUID()}` };
     this.entries.set(key, entry);
     guest.once('destroyed', () => {
+      this.clickDownloads.detach(entry.guestId);
       if (this.entries.get(key) === entry) {
         this.entries.delete(key);
         this.agentTabs.delete(key);
       }
       this.attached.delete(guest.id);
+      this.dialogInterrupt.delete(guest.id);
     });
   }
   unregister(ownerId: number, input: { tabId: string; guestWebContentsId: number }): void {
@@ -286,6 +294,7 @@ export class IntegratedBrowser {
     }
   }
   private detach(id: number): void {
+    this.clickDownloads.detach(id);
     if (!this.attached.delete(id)) return;
     const guest = this.options.getContents(id);
     if (guest && !guest.isDestroyed() && guest.debugger.isAttached()) guest.debugger.detach();
@@ -313,7 +322,10 @@ export class IntegratedBrowser {
           signal?.throwIfAborted();
           // Repurposing an Agent tab for new work invalidates its old citations.
           // Explicit navigation preserves the existing tab's citation identity.
-          if (this.guest(entry).getURL() !== url) entry.targetKey = `cardbush:${randomUUID()}`;
+          if (this.guest(entry).getURL() !== url) {
+            this.clickDownloads.detach(entry.guestId);
+            entry.targetKey = `cardbush:${randomUUID()}`;
+          }
           scope.selected = entry.tabId;
           scope.bindingRevision++;
           return { ...await this.navigateTo(scopeId, scope, entry, url, signal), reused: true };
@@ -363,6 +375,11 @@ export class IntegratedBrowser {
     const scopeId = String(params.scopeId ?? ''), scope = this.scopes.get(scopeId);
     if (!scope) unavailable('Select CardBush with select_browser before using its pages.', 'cardbush_browser_unselected');
     if (method === 'debugger.detachScope') { this.release(scopeId); return { released: true, browser: 'cardbush' }; }
+    if (method === 'downloads.status' && String(params.taskId).startsWith('click-')) {
+      return this.clickDownloads.status(scopeId, String(params.taskId), Number(params.waitMs), (id, targetKey) =>
+        [...scope.entries.values()].some(entry => entry.guestId === id && entry.targetKey === targetKey &&
+          this.entries.get(this.key(entry.ownerId, entry.tabId)) === entry), signal);
+    }
     if (method === 'tabs.create') return this.openPage(scopeId, scope, params, signal);
     if (method === 'tabs.list') {
       // Listing is discovery, not target admission: stale selection must not
@@ -431,8 +448,11 @@ export class IntegratedBrowser {
       if (!target) unavailable('The requested history entry changed. List pages before retrying.', 'browser_target_changed');
       return this.navigateTo(scopeId, scope, entry, pageUrl(target.url), signal, () => back ? history.goBack() : history.goForward());
     }
-    if (method === 'debugger.command') {
-      const command = String(params.command ?? '');
+    if (method === 'debugger.command' || method === 'downloads.press') {
+      const observe = method === 'downloads.press';
+      const command = observe ? 'Input.dispatchMouseEvent' : String(params.command ?? '');
+      const commandParams = params.commandParams as Record<string, unknown> ?? {};
+      if (observe && commandParams.type !== 'mousePressed') throw new Error('Expected mousePressed.');
       // Page-scoped CDP only: no Target/Browser commands that can reach other guests or the app.
       if (!pageCommands.has(command)) throw new Error('Unsupported CardBush page command.');
       if (command === 'Page.captureScreenshot') {
@@ -441,7 +461,7 @@ export class IntegratedBrowser {
           'The selected CardBush tab is not visible. Show its conversation and select the existing tab before taking a screenshot. Do not create a replacement or alter the website DOM.'),
           { code: 'cardbush_page_not_visible', details: { pageId: guest.id, sessionId: this.actionSession(scopeId), inputDispatched: false } });
       }
-      if (command.startsWith('Input.')) {
+      if (command.startsWith('Input.') || command === 'Page.handleJavaScriptDialog') {
         const [presentation] = await this.inspect(scopeId, scope, [entry], signal);
         if (!this.page(entry, scope, presentation).visible) throw Object.assign(new Error(
           'The selected CardBush tab is hidden and cannot receive native input. No input was sent. Ask the user to show the existing tab before interacting; do not open a replacement or bring it forward automatically.'),
@@ -451,10 +471,26 @@ export class IntegratedBrowser {
       if (pendingAttachment) await abortable(pendingAttachment, signal, () => this.detach(guest.id));
       if (!guest.debugger.isAttached()) {
         guest.debugger.attach('1.3'); this.attached.add(guest.id);
-        guest.debugger.once('detach', () => this.attached.delete(guest.id));
+        // An input command may stay pending until a modal is resolved. Let the
+        // caller handle it explicitly without detaching or replaying the input.
+        this.dialogInterrupt.set(guest.id, new AbortController());
+        const onMessage = (_event: Electron.Event, method: string, params: {type?: string}, sessionId?: string) => {
+          if (sessionId) return;
+          if (method === 'Page.javascriptDialogOpening') this.dialogInterrupt.get(guest.id)?.abort(
+            Object.assign(new Error('A page dialog is open. Use handle_dialog when authorized. Do not repeat the triggering action.'),
+              { code: 'browser_dialog_open', details: { dialogType: params.type } }));
+          if (method === 'Page.javascriptDialogClosed') this.dialogInterrupt.set(guest.id, new AbortController());
+        };
+        guest.debugger.on('message', onMessage);
+        guest.debugger.once('detach', () => {
+          guest.debugger.removeListener('message', onMessage);
+          this.dialogInterrupt.delete(guest.id);
+          this.attached.delete(guest.id);
+        });
         // Renderer focus emulation keeps background page work live; it does not
         // change inspector selection or focus the app. Input still checks visibility.
-        const ready = guest.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+        const ready = guest.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+          .then(() => guest.debugger.sendCommand('Page.enable'));
         this.attachmentReady.set(guest.id, ready);
         try { await abortable(ready, signal, () => this.detach(guest.id)); }
         catch (error) { this.detach(guest.id); throw error; }
@@ -463,7 +499,14 @@ export class IntegratedBrowser {
       else if (!this.attached.has(guest.id)) unavailable('This tab is being debugged elsewhere. Close its developer tools before controlling it.', 'cardbush_debugger_busy');
       signal?.throwIfAborted();
       verifyExpectedUrl();
-      return abortable(guest.debugger.sendCommand(command, params.commandParams as Record<string, unknown> ?? {}), signal, () => this.detach(guest.id));
+      const dialog = command === 'Page.handleJavaScriptDialog' ? undefined : this.dialogInterrupt.get(guest.id)?.signal;
+      dialog?.throwIfAborted();
+      const watcher = observe ? this.clickDownloads.observe(scopeId, guest, entry.targetKey) : undefined;
+      try {
+        const operation = abortable(guest.debugger.sendCommand(command, commandParams), dialog, () => {});
+        const response = await abortable(operation, signal, () => this.detach(guest.id));
+        return watcher?.receipt ?? response;
+      } catch (error) { watcher?.stop(); throw error; }
     }
     unavailable('This operation is not available in the CardBush browser. The request was not redirected to Chrome or Edge.', 'cardbush_browser_unsupported_method');
   }

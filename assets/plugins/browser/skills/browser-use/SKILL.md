@@ -1,6 +1,6 @@
 ---
 name: browser-use
-description: 在 Windows 10 / 11 上通过 Browser Use 操作 CardBush 内置标签或已授权的 Chrome、Edge。本机首次确认后自动重连，配对码用于手动连接或远程 Agent 配对。尊重 @ 标签页的真实身份，支持网页读取、点击、表单、本地文件上传和截图；外部浏览器另支持跟踪下载，原生窗口与特殊控件可衔接 Computer Use。
+description: 在 Windows 10 / 11 上通过 Browser Use 操作 CardBush 内置标签或已授权的 Chrome、Edge。本机首次确认后自动重连，配对码用于手动连接或远程 Agent 配对。尊重 @ 标签页的真实身份，支持网页读取、点击、滚动、表单、弹窗、上传、截图、资源计时和点击下载跟踪。原生窗口与特殊控件可衔接 Computer Use。
 ---
 
 # Browser Use
@@ -12,7 +12,7 @@ description: 在 Windows 10 / 11 上通过 Browser Use 操作 CardBush 内置标
 - 用户 `@` CardBush 标签页时，宿主已绑定真实内置页面；先 `list_pages` 和新的 `take_snapshot`，再操作返回的页面和元素。不能把相同网址的 Chrome / Edge 页面视为同一标签，不能重新打开网址替代原页面。
 - `selected` 只表示 Agent 的操作目标，`visible` 才表示网页当前显示在 CardBush 中。`new_page` 默认后台创建，`select_page` 默认只选择操作目标，均不切走用户当前标签或窗口。读取、导航、点击和输入优先在后台完成；仅在用户要求展示时用 `new_page(background:false)` 或 `select_page(bringToFront:true)`。内置页面截图仍要求页面实际可见，后台会话需要用户显示其所在会话。不要根据 DOM 有内容宣称用户已看到，也不要删除网站的隐藏属性来“修复”宿主展示问题。
 - 主动使用内置浏览器时，`select_browser` 传 `connectionId: cardbush`，再 `new_page`；无需扩展或配对。会话的浏览器使用能力会在重启后自动恢复；先用 `list_pages` 查看当前页面，新任务可直接新建页面，无需请用户重新 @。旧页面/元素 ID 失效时不要复用；只有任务确实需要那个已有页面、且无法从当前会话页面识别时，才请用户指定。不要把旧页面失效说成整个浏览器不可用，也不自动回退到外部浏览器。远程 Agent 不能控制本机内置标签。
-- 内置模式支持快照、点击、输入、导航、截图和页面脚本。隐藏页可读取和导航；原生输入与截图要求页面实际显示。收到 `cardbush_page_not_interactive` 时没有发送输入，请用户显示已有标签，不自动抢焦点。暂不支持跟踪下载工具，收到明确的不支持错误时不要换浏览器重试。
+- 内置模式支持快照、点击、输入、导航、截图、页面脚本和点击下载跟踪。隐藏页可读取和导航。原生输入、对话框处理与截图要求页面实际显示。收到 `cardbush_page_not_interactive` 时没有发送输入，请用户显示已有标签，不自动抢焦点。内置模式不支持按 URL 发起 `download_file`，不要换浏览器重试。
 
 - 用户指定 Chrome、Edge 或某个账号配置时，先 `list_browsers`，再用返回的连接 ID 调用 `select_browser`。多个同类连接时按用户提供的连接名称判断；仍有歧义再询问。
 - 未指定时使用设置中的默认连接。首次页面调用会固定会话归属；修改默认值不改变已绑定会话。
@@ -33,7 +33,11 @@ description: 在 Windows 10 / 11 上通过 Browser Use 操作 CardBush 内置标
 - `click` 自动滚入视图，检查两帧稳定性、可见性、禁用状态和真实命中，在鼠标移入后及每次按下前复查。零面积控件仅可经明确关联的可见 label 点击，不自动 hover 祖先、关闭遮挡或强行执行 JavaScript click。失败回执包含原因或 `unknown`、目标与命中元素事实、滚动/悬停和按下次数；没有按下不代表页面无变化。`input_dispatched` 和即时 `postState` 都不证明业务成功，`outcomeVerified:false` 保持明确；若输入可能已生效，先观察，不能盲目重试或换成 Enter。
 - 用同一个 `wait_for` 等待明确结果：简单文字出现传 `text`；复合要求传 `conditions`，支持 `text` 的 `present:false`、`value` 的精确值、`visible`、`enabled`、`state`（busy/expanded/checked/selected）和 `url`（equals/includes）。条件逐一检查，不是原子快照。例：`{"conditions":[{"kind":"value","uid":"cb_101","value":"2026-10-18"},{"kind":"state","uid":"cb_102","name":"busy","value":false}],"timeout":10000}`，节点必须替换为实际观察所得。`visible` 不证明无遮挡，缺失 ARIA 状态不能视为 false，首次找不到节点不能证明已消失。页面或子 frame 导航后重新获取 uid；超时看最后观察，不用网络空闲或任意 DOM 变化推断成功。
 - 截图使用 `take_screenshot`，图片提取使用 `export_image`；结果自动附图并保存，无需通过下载来查看图片。
-- 文件下载使用 `download_file`，保留 taskId 后用 `download_status` 查询或 `cancel_download` 取消。pending 不代表失败，不重复提交同一下载。
+- `press_key` 支持 PageDown、Home、End、Control+A、Shift+Tab 等。点击时可传 `modifiers`。原生单选下拉框用 `fill`，默认先匹配值再匹配唯一标签。滚动页面或指定 uid 的容器用 `scroll`，懒加载后用 `wait_for` 的 `selector` 检查节点是否存在。
+- 遇到 `dialog_open` 或 `browser_dialog_open` 时，不重复触发操作。仅在获得授权后用 `handle_dialog` 接受或取消网页对话框。Chrome/Edge 点击可传 `expect:"new_page"`，仅列出当前范围内以该页为来源的新标签，不自动切换。
+- `list_network_requests` 仅返回当前页面近期资源的类型、计时及可用的同源状态码。操作前保留 `observedAt` 和 `timeOrigin`，操作后用 `wait_for` 的 `resource` 条件传 `after: observedAt` 和相同的 `timeOrigin`。资源完成不证明业务成功。
+- 网页按钮或 Blob 下载用 `click` 传 `expect:"download"`，保留返回的 `download.taskId` 并用 `download_status` 查询该页随后发起的下载。Chrome/Edge 只报告传输状态，内置页在取得已保存文件后返回产物。只有返回 `artifacts` 才确认拿到本地副本。未观察到开始或状态未知时不重复点击。
+- Chrome/Edge 的直链下载用 `download_file`，保留 taskId 后用 `download_status` 查询。仅此类任务支持 `cancel_download`。pending 不代表失败，不重复提交同一下载。
 - 本地图片、视频、文档上传使用 `upload_file`：传宿主上的绝对路径数组 `filePaths`，以及文件输入框的 `uid` 或页面观察得到的唯一 `selector`（二选一）。隐藏的 `input[type=file]` 也支持；看不到 uid 时可用 `evaluate_script` 查明控件的 id/name/accept/multiple，再选择具体控件，不能盲选多个控件中的第一个。多文件需控件支持 `multiple`。无需先点击以打开系统文件窗口，也无需启动本地 HTTP 服务、传 Base64 或注入 DataTransfer。
 - 上传回执只表示文件已交给控件，网站可能随即开始上传。检查文件名、预览及上传进度/成功状态；保存、发布按用户任务继续执行。页面清空或移除 input 不代表上传失败；断线或状态不明时先观察，不重复选文件。
 - 完成浏览器工作后调用 `release_browser`；它只释放本会话组的控制，不关闭用户浏览器。

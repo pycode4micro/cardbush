@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { runComputerUsePowerShell } from '../dist/plugins/computerUsePowerShell.js';
+import { controlBarMarkerValue, controlLayerMarker } from '../dist/plugins/computerUseCaptureLayers.js';
 import { computerUseFailure, formatComputerUseError, nativeInputPreflightPrefix } from '../dist/plugins/computerUseErrors.js';
 
 const windowsOnly = { skip: process.platform !== 'win32' };
@@ -17,8 +18,14 @@ async function productionInputScript() {
   const source = await readFile(new URL('../src/plugins/computerUseRuntime.ts', import.meta.url), 'utf8');
   const script = source.match(/const computerInputScript = String.raw`([\s\S]*?)`;/)?.[1];
   assert.ok(script);
-  return script.replace('${nativeInputPreflightPrefix}', nativeInputPreflightPrefix);
+  return script.replace('${nativeInputPreflightPrefix}', nativeInputPreflightPrefix)
+    .replace('${controlLayerMarker}', controlLayerMarker).replace('${controlBarMarkerValue}', String(controlBarMarkerValue));
 }
+
+test('smart quotes in localized native parameters stay literal', windowsOnly, async () => {
+  const text = 'You’re in control · ‘Esc’ ‛ $env:USERPROFILE';
+  assert.equal((await execute('$script:CARDBUSH_STATUS', {parameters:{CARDBUSH_STATUS:text}})).trim(),text);
+});
 
 test('large native scripts execute intact over stdin, with Unicode, here-strings and environment data', windowsOnly, async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'cardbush-powershell 中文 '));
@@ -76,7 +83,7 @@ test('a foreground owner cannot dispatch a click whose point hits its search pop
     .replace('[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();', 'public static IntPtr GetForegroundWindow(){return new IntPtr(100);}')
     .replace('[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);',
       'public static bool GetWindowRect(IntPtr hwnd,out RECT rect){rect=new RECT{Left=80,Top=100,Right=860,Bottom=760};return hwnd.ToInt64()==100;}')
-    .replace(/public static long RootWindowAt\(int x,int y\)\{[^\n]+/, 'public static long RootWindowAt(int x,int y){return x==370 && y==320 ? 200 : 100;}')
+    .replace(/public static long RootWindowAt\(int x,int y\)\{[\s\S]*?\n  \}/, 'public static long RootWindowAt(int x,int y){return x==370 && y==320 ? 200 : 100;}')
     .replace('  switch ($p.action) {', "  throw 'Fixture reached input dispatch'\n  switch ($p.action) {");
   assert.ok(script.includes("throw 'Fixture reached input dispatch'"));
   const payload = { action: 'click', hwnd: 100, x: 290, y: 220, observed_bounds: { x: 80, y: 100, width: 780, height: 660 } };

@@ -134,6 +134,9 @@ async function run() {
     assert.equal(catalog.ok,true,JSON.stringify(catalog));
     assert.ok(catalog.result.some(tool=>tool.name==='mcp__browser_use__click'));
     assert.ok(catalog.result.some(tool=>tool.name==='mcp__browser_use__upload_file'),'native uploads are exposed through the real Runtime catalog');
+    for (const name of ['scroll', 'handle_dialog', 'list_network_requests']) {
+      assert.ok(catalog.result.some(tool => tool.name === 'mcp__browser_use__'+name), name);
+    }
     const select=catalog.result.find(tool=>tool.name==='mcp__browser_use__select_browser');
     assert.ok(select);assert.match(JSON.stringify(select.inputSchema),/cardbush/);
     assert.ok(routedLocally>0,'HTTP MCP discovery used the desktop network route');
@@ -182,6 +185,68 @@ async function run() {
     const selected=await guest.debugger.sendCommand('DOM.querySelector',{nodeId:root.root.nodeId,selector});
     return 'cb_'+(await guest.debugger.sendCommand('DOM.describeNode',{nodeId:selected.nodeId})).node.backendNodeId;
   }
+  const sample = success(await call('list_network_requests'));
+  await guest.executeJavaScript("fetch('/fixture-private?token=sentinel').then(r=>r.text()).then(()=>true)");
+  const network = success(await call('wait_for', {conditions:[{kind:'resource', resourceType:'fetch', status:200,
+    after:sample.observedAt, timeOrigin:sample.timeOrigin}],timeout:2000}));
+  assert.equal(network.observations[0].resource.sameOrigin,true);
+  const timings = success(await call('list_network_requests',{resourceType:'fetch',limit:1}));
+  assert.equal(timings.items.length,1);
+  assert.doesNotMatch(JSON.stringify(timings),/fixture-private|sentinel|token=|https?:/);
+  failure(await call('wait_for',{conditions:[{kind:'resource',timeOrigin:sample.timeOrigin-10}]}),'wait_document_changed');
+  await guest.executeJavaScript(`const link=document.createElement('a');
+    link.id='save-blob';link.download='sample.txt';link.textContent='Save sample';
+    link.href=URL.createObjectURL(new Blob(['owned fixture']));document.body.prepend(link);void 0`);
+  guest.session.once('will-download', (_event,item,source) => {
+    assert.equal(source,guest);
+    item.setSavePath(path.join(directory,'saved-blob.txt'));
+  });
+  const blobUid=await nodeUid('#save-blob');
+  failure(await call('click',{uid:blobUid,expect:'new_page'}),'unsupported_click_expectation');
+  const clicked = success(await call('click',{uid:blobUid,expect:'download'}));
+  assert.match(clicked.download.taskId,/^click-/);
+  let completed;
+  await until(async () => {
+    completed = success(await call('download_status',{taskId:clicked.download.taskId,waitMs:500}));
+    return completed.state==='complete';
+  },'page-initiated download did not finish');
+  assert.equal(require('node:fs').readFileSync(completed.path,'utf8'),'owned fixture');
+  const repeated = success(await call('download_status',{taskId:clicked.download.taskId}));
+  assert.equal(repeated.path,completed.path);
+  assert.equal(repeated.artifacts.length,1);
+  await guest.executeJavaScript("document.getElementById('save-blob').remove()");
+  // Simulate Chromium withholding input acknowledgement without opening a
+  // native dialog on the developer's desktop. Use the real router and MCP.
+  const originalCommand = guest.debugger.sendCommand;
+  let resolveModal, releaseCount=0;
+  guest.debugger.sendCommand = function (command,params) {
+    if (command==='Input.dispatchMouseEvent' && params.type==='mouseReleased') {
+      releaseCount++;
+      return new Promise(resolve=>{
+        resolveModal=resolve;
+        this.emit('message',{},'Page.javascriptDialogOpening',{type:'confirm',message:'private'});
+      });
+    }
+    if (command==='Page.handleJavaScriptDialog') {
+      assert.equal(params.accept,false);
+      this.emit('message',{},'Page.javascriptDialogClosed',{});
+      resolveModal({});
+      return Promise.resolve({});
+    }
+    return originalCommand.call(this,command,params);
+  };
+  try {
+    const modal = success(await call('click',{uid:await nodeUid('#schedule'),doubleClick:true}));
+    assert.equal(modal.postState.status,'dialog_open');
+    assert.equal(modal.postState.dialogType,'confirm');
+    assert.equal(releaseCount,1);
+    failure(await call('press_key',{key:'Enter'}),'browser_dialog_open');
+    success(await call('handle_dialog',{action:'dismiss'}));
+  } finally {
+    guest.debugger.sendCommand=originalCommand;
+    resolveModal?.({});
+  }
+  await guest.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseReleased',x:0,y:0,button:'left',clickCount:1});
   for (const id of ['schedule','ai-disclosure']) {
     const receipt=success(await call('click',{uid:await nodeUid('#'+id)}));
     assert.equal(receipt.target,'associated_label');
@@ -240,9 +305,11 @@ async function run() {
   success(await call('take_snapshot',{limit:3}));
   assert.equal(await guest.executeJavaScript('window.clicks'),1,'cancellation never repeats a prior action');
   success(await call('select_browser',{connectionId:'cardbush'},otherScope));
+  failure(await call('download_status',{taskId:clicked.download.taskId},otherScope),'download_task_missing');
   failure(await call('select_page',{pageId},otherScope),'cardbush_page_not_authorized');
   success(await call('release_browser'));
   assert.equal(guest.debugger.isAttached(),false);
+  failure(await call('download_status',{taskId:clicked.download.taskId}),'download_task_missing');
   success(await call('take_snapshot',{limit:3}));
   const assistantChild=await require('./helpers/assistant-browser.cjs')({router,ui,call,success,failure,guest,pageId,url,directory,until});
   assert.equal(externalCalls.length,externalBefore,'assistant delegation never switches to Chrome');
@@ -259,6 +326,7 @@ async function run() {
   const hiddenClick = await call('click',{uid:backgroundUid});
   failure(hiddenClick,'cardbush_page_not_interactive');
   assert.equal(hiddenClick.structuredContent.error.details.inputDispatched,false);
+  failure(await call('handle_dialog',{action:'dismiss'}),'cardbush_page_not_interactive');
   assert.equal(await webContents.fromId(newTab.id).executeJavaScript('window.clicks'),0);
   assert.equal(await ui('browserFixture.activeId'), selectedBefore, 'hidden input is rejected without presenting the page');
   assert.equal(await ui('document.activeElement.id'), 'conversation-draft');
@@ -293,7 +361,10 @@ async function run() {
   assert.equal(externalCalls.length,externalBefore,'closed targets never fall back to Chrome');
   // An old @ with the same inspector identity cannot retarget a newly created guest.
   await ui(`browserFixture.open({target:${JSON.stringify(url)}})`);
-  await until(()=>ui(`Boolean(browserFixture.navigation[${JSON.stringify(url)}]?.guestWebContentsId!==${pageId})`),'Replacement page not ready');
+  await until(async()=>{
+    const replacement=await ui(`browserFixture.navigation[${JSON.stringify(url)}]?.guestWebContentsId`);
+    return replacement && replacement!==pageId && webContents.fromId(replacement)?.getURL()===url;
+  },'Replacement page not ready');
   await assert.rejects(router.bindReferences(window.webContents,scope,[{tabId:url,pageId:String(pageId)}]),/closed or replaced/);
   success(await call('select_browser',{connectionId:externalId}));
   assert.equal(success(await call('list_pages')).selectedPageId,637760547);

@@ -7,11 +7,13 @@ import type { ComputerUsePluginConfig } from '../config.js';
 import { computerUseFailure, formatComputerUseError } from './computerUseErrors.js';
 import { failedComputerUseTimings } from './computerUseTimings.js';
 import { computerUseTakeoverRecovery } from './computerUseTakeover.js';
+import { waitFields, validateWaitOptions } from './computerUseWait.js';
 
 const inputSchema = z.object({
   action: z.enum([
     'observe',
     'screenshot',
+    'wait_for',
     'click',
     'invoke',
     'set_value',
@@ -82,14 +84,17 @@ const inputSchema = z.object({
   scale: z.number().int().min(1).max(3).optional().describe('Screenshot magnification, default 1. Use 2 for dense controls. Enlarging does not create more source detail.'),
   grid: z.boolean().optional().describe('Optional coordinate grid on the returned image, labelled in original window pixels. Default false.'),
   observe_after: z.boolean().optional().describe('Automatically return a fresh observation and one-use state after a window/input action. Default true. False requires an explicit observe before further input.'),
+  ...waitFields,
   settle_ms: z.number().int().min(0).max(1000).optional().describe('Bounded delay before the post-action observation. Default 120 ms. Does not assert application readiness.'),
 }).superRefine((input, context) => {
+  const issue = validateWaitOptions(input);
+  if (issue) context.addIssue({ code: 'custom', message: issue });
   if (input.display_id && (!['observe', 'screenshot'].includes(input.action) || input.hwnd != null || input.app || input.title_pattern || input.include_screenshot === false)) {
     context.addIssue({ code: 'custom', path: ['display_id'], message: 'display_id requires a screenshot observation without a window selector.' });
   }
   if (input.region || input.scale != null || input.grid != null) {
     if (input.hwnd == null || input.include_screenshot === false ||
-        !['observe', 'screenshot', 'click', 'invoke', 'set_value', 'type', 'clipboard', 'key', 'scroll', 'drag', 'window'].includes(input.action) ||
+        !['observe', 'screenshot', 'wait_for', 'click', 'invoke', 'set_value', 'type', 'clipboard', 'key', 'scroll', 'drag', 'window'].includes(input.action) ||
         (!['observe', 'screenshot'].includes(input.action) && input.observe_after === false)) {
       context.addIssue({ code: 'custom', path: ['region'], message: 'Image options require an exact hwnd and a screenshot observation.' });
     }
@@ -175,7 +180,7 @@ const inputSchema = z.object({
     });
   }
   if (
-    ['click', 'invoke', 'set_value', 'type', 'clipboard', 'key', 'scroll', 'drag', 'window'].includes(input.action)
+    ['wait_for', 'click', 'invoke', 'set_value', 'type', 'clipboard', 'key', 'scroll', 'drag', 'window'].includes(input.action)
   ) {
     if (!input.state_id?.trim()) {
       context.addIssue({
@@ -211,6 +216,7 @@ export function registerComputerUsePlugin(
       'CardBush itself is a protected target. For CardBush settings and plugin management, consult cardbush-docs and use available CardBush management tools. If the required operation is unavailable, report the missing capability and direct the user to the product entry point.',
       'Also use for browser system file dialogs, crop/canvas/drag controls and interactions Browser Use cannot operate. Prefer Browser Use upload_file for ordinary local file selection. Preserve the authorized browser/profile/tab, observe its exact window, and verify the page after input; do not switch tools to bypass a permission refusal or user stop.',
       "Input shares the user's mouse and keyboard, yields while the user is active, and restores the pointer after mouse actions by default.",
+      'Use wait_for with hwnd, state_id and condition for one bounded local wait, or attach wait_after to an action. Check wait.status and the new observation before proceeding. Never repeat an action just because waiting timed out.',
       'Call observe once to discover windows, then observe an exact hwnd to receive a one-use state_id and a screenshot directly as an image. Set include_text=true to also receive accessibility elements.',
       'Discovery also returns connected displays with physical bounds and scale. Request screenshot with an exact display_id for a single-screen overview. display_id is valid only for the current connected layout. Window/input coordinates remain physical window pixels; do not multiply them by Windows display scale. After a display layout or DPI change, observe again.',
       'Every action against an existing window must include that state_id and hwnd. The state is consumed after one action and becomes stale if another turn changes the desktop.',

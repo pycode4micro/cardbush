@@ -128,6 +128,7 @@ test('MV3 worker isolates sessions and recovers screenshot timeouts without over
       consentWindows.push(options); return { id: 9, tabs: [{ id: 9000 + consentWindows.length }] };
     }, update: async (id, update) => { focusedWindows.push({ id, ...update }); } },
     debugger: {
+      onEvent: event(),
       onDetach: event(),
       attach: async ({ tabId }) => { attached.add(tabId); },
       detach: async ({ tabId }) => { attached.delete(tabId); },
@@ -213,6 +214,12 @@ test('MV3 worker isolates sessions and recovers screenshot timeouts without over
   assert.equal(focusedWindows.length, 0);
   groupA.collapsed = true;
   const second = await nativeRequest(nativeMessages, posted, 'tabs.create', { ...SCOPE_A, url: 'https://a.example/second' });
+  const opened = requiredTab(tabs, second.result.id);
+  opened.openerTabId = tabA.id;
+  const listOpened = async () => (await nativeRequest(nativeMessages, posted, 'tabs.list', SCOPE_A)).result.find(t => t.id === opened.id);
+  assert.equal((await listOpened()).openerPageId,tabA.id);
+  opened.openerTabId = 22;
+  assert.equal((await listOpened()).openerPageId,undefined,'an unmanaged opener is not disclosed');
   assert.equal(groupA.collapsed, true, 'background additions preserve collapsed groups');
   await nativeRequest(nativeMessages, posted, 'tabs.close', { ...SCOPE_A, tabId: second.result.id });
   await nativeRequest(nativeMessages, posted, 'tabs.activate', { ...SCOPE_A, tabId: tabA.id, bringToFront: true });
@@ -242,6 +249,42 @@ test('MV3 worker isolates sessions and recovers screenshot timeouts without over
   completeAttachment({});
   assert.ok((await Promise.all([firstRead, secondRead])).every(reply => reply.result.accepted));
   chrome.debugger.sendCommand = originalCommand;
+  const press = { ...SCOPE_A, tabId:tabA.id, commandParams:{type:'mousePressed',button:'left',x:12,y:18,clickCount:1} };
+  const presses = () => debuggerCommands.filter(item=>item.command==='Input.dispatchMouseEvent').length;
+  const before = presses();
+  assert.equal((await nativeRequest(nativeMessages,posted,'downloads.press',{...press,tabId:22})).error.code,'unmanaged_tab');
+  assert.equal((await nativeRequest(nativeMessages,posted,'downloads.press',{...press,commandParams:{type:'mouseReleased'}})).error.code,'invalid_download_press');
+  const watched = (await nativeRequest(nativeMessages,posted,'downloads.press',press)).result;
+  assert.equal((await nativeRequest(nativeMessages,posted,'downloads.press',press)).error.code,'download_observation_busy');
+  assert.equal(presses(),before+1);
+  const eventForTab = (method,params) => chrome.debugger.onEvent.emit({tabId:tabA.id},'Page.'+method,params);
+  const status = scope => nativeRequest(nativeMessages,posted,'downloads.status',{...scope,taskId:watched.taskId});
+  chrome.debugger.onEvent.emit({tabId:tabA.id,sessionId:'unrelated'},'Page.downloadWillBegin',{guid:'foreign'});
+  eventForTab('downloadWillBegin',{guid:'local',url:'https://fixture.invalid/private'});
+  eventForTab('downloadProgress',{guid:'local',state:'completed',receivedBytes:9,totalBytes:9});
+  assert.equal((await status(SCOPE_B)).error.code,'download_task_missing');
+  const report = (await status(SCOPE_A)).result;
+  assert.equal(report.state,'complete');
+  assert.doesNotMatch(JSON.stringify(report),/private|filename|fixture.invalid/);
+  // Chromium withholds the acknowledgement until the user resolves a modal.
+  let release;
+  chrome.debugger.sendCommand = (target,command,params) => {
+    if (command !== 'Input.dispatchMouseEvent') return originalCommand(target,command,params);
+    return new Promise(resolve=>{release=resolve;eventForTab('javascriptDialogOpening',{type:'confirm',message:'private'});});
+  };
+  const blockedByDialog = await nativeRequest(nativeMessages,posted,'debugger.command',{
+    ...SCOPE_A,tabId:tabA.id,command:'Input.dispatchMouseEvent',commandParams:{type:'mouseReleased'}});
+  assert.equal(blockedByDialog.error.code,'browser_dialog_open');
+  assert.equal(blockedByDialog.error.details.dialogType,'confirm');
+  assert.doesNotMatch(JSON.stringify(blockedByDialog),/private/);
+  assert.equal((await debug(nativeMessages,posted,SCOPE_A,tabA.id)).error.code,'browser_dialog_open');
+  const dismiss = { ...SCOPE_A,tabId:tabA.id,command:'Page.handleJavaScriptDialog',commandParams:{accept:false} };
+  assert.equal((await nativeRequest(nativeMessages,posted,'debugger.command',{...dismiss,tabId:22})).error.code,'unmanaged_tab');
+  assert.equal((await nativeRequest(nativeMessages,posted,'debugger.command',dismiss)).result.accepted,true);
+  eventForTab('javascriptDialogClosed',{});
+  release({});
+  chrome.debugger.sendCommand = originalCommand;
+  assert.equal((await debug(nativeMessages,posted,SCOPE_A,tabA.id)).result.accepted,true);
   await nativeRequest(nativeMessages, posted, 'debugger.detach', { ...SCOPE_A, tabId: tabA.id });
   let captures = 0;
   let completeCapture;

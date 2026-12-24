@@ -6,7 +6,10 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import type { ComputerUsePluginConfig } from '../config.js';
 import { computerUsePresentation } from './computerUsePresentation.js';
-import { computerUseCaptureLayersScript } from './computerUseCaptureLayers.js';
+import { computerUseCaptureLayersScript, controlBarMarkerValue, controlLayerMarker } from './computerUseCaptureLayers.js';
+import { validateWaitOptions, checkWaitTarget, waitMatcher, type WaitCondition } from './computerUseWait.js';
+import { computerUseFocusScript } from './computerUseFocus.js';
+import { waitProbeScript } from './computerUseWaitNative.js';
 import { computerUseAccessibilityScript } from './computerUseAccessibility.js';
 import { ComputerUseFailure, computerUseFailure, nativeInputPreflightPrefix, type ComputerUseFailureInfo } from './computerUseErrors.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -76,6 +79,7 @@ export type ComputerUseObservationBinding = {
   displaySignature?: string;
   windowDpi?: number;
   visualVerified?: boolean;
+  visualFingerprint?: string;
 };
 
 type ComputerUseSafetyState = {
@@ -422,6 +426,8 @@ async function executeComputerUseRequest(
   throwIfAborted(signal);
   ensureWindows();
   const action = String(input.action ?? '').trim();
+  const waitIssue = validateWaitOptions(input);
+  if (waitIssue) throw new ComputerUseFailure('invalid_action', waitIssue);
   if (action === 'finish') {
     await computerUsePresentation.finish(scopeId);
     computerUseSafety.releaseObservation(scopeId);
@@ -457,6 +463,7 @@ async function executeComputerUseRequest(
     if (previous.processId === Number(process.env.CARDBUSH_DESKTOP_PROCESS_ID) || isCardbushApplicationName(previous.processName)) {
       throw new ComputerUseFailure('cardbush_target_blocked', cardbushTargetBlocked);
     }
+    if (input.wait_after) checkWaitTarget(previous, input.wait_after as WaitCondition);
     return { input, config, previous, acknowledge: acknowledgeAction };
   };
   const completeAction = async (output: Record<string, unknown>): Promise<ComputerUseResult> => {
@@ -464,6 +471,12 @@ async function executeComputerUseRequest(
     return observeAfterAction(input, config, scopeId, actionObservation!, output, requestSignal, nativeAction);
   };
   try {
+    if (action === 'wait_for') {
+      const previous = computerUseSafety.claimObservation(scopeId, input);
+      prepareAction(previous);
+      const result = await waitAndObserve(input, config, scopeId, previous, input.condition as WaitCondition, signal);
+      return { ...result, output: { action, ...record(result.output) } };
+    }
     if (action === 'observe' || action === 'screenshot') {
       if (hasWindowSelector(input)) {
         const exactHwnd = optionalInteger(input.hwnd);
@@ -474,7 +487,7 @@ async function executeComputerUseRequest(
               input,
             );
         // Keep the desktop lease and cleanup until the capture actually settles.
-        const observation = await observeWindow(input, config, scopeId, target, signal);
+        const observation = await observeWindow(input, config, scopeId, target, signal, { language });
         const activation = await computerUsePresentation.activationStatus(scopeId);
         if (activation?.state && activation.state !== 'idle') observation.output = { ...recordOrEmpty(observation.output), activation_handoff: activation };
         return observation;
@@ -974,6 +987,7 @@ async function captureWindowState(
     focusedBounds,
     displaySignature: optionalString(rawOutput.display_signature),
     windowDpi: optionalInteger(rawOutput.window_dpi),
+    visualFingerprint,
     visualVerified: rawOutput.visual_evidence_verified !== false,
   };
   return {
@@ -992,13 +1006,15 @@ async function captureWindowState(
 
 async function observeWindow(
   input: Record<string, unknown>, config: ComputerUsePluginConfig, scopeId: string,
-  target: Record<string, unknown>, signal?: AbortSignal, previous?: ComputerUseObservationBinding,
-  prepared?: PreparedWindowCapture,
+  target: Record<string, unknown>, signal?: AbortSignal,
+  { previous, prepared, followOwnedWindow = Boolean(previous), language }: {
+    previous?: ComputerUseObservationBinding; prepared?: PreparedWindowCapture; followOwnedWindow?: boolean; language?: string;
+  } = {},
 ): Promise<ComputerUseResult> {
   const includeScreenshot = input.include_screenshot !== false;
   const capture = await captureWindowState(config.screenshotDirectory, target,
     input.include_text === true, optionalInteger(input.max_elements) ?? 80, signal, {
-      includeScreenshot, followOwnedWindow: Boolean(previous),
+      includeScreenshot, followOwnedWindow,
       expectedProcessId: previous?.processId, ownerHwnd: previous?.ownerHwnd,
       elementQuery: input.element_query, elementOffset: optionalInteger(input.element_offset),
       region: input.region, scale: input.scale, grid: input.grid,
@@ -1014,7 +1030,7 @@ async function observeWindow(
     interrupted?.info.code !== 'user_takeover' && interrupted?.info.code !== 'user_stopped';
   let stateId: string | undefined;
   if (canBind) {
-    await computerUsePresentation.observe(scopeId, capture.binding.hwnd);
+    await computerUsePresentation.observe(scopeId, capture.binding.hwnd, language);
     if (!computerUsePresentation.isPaused(scopeId)) stateId = computerUseSafety.bindObservation(scopeId, capture.binding);
   }
   const paused = computerUsePresentation.isPaused(scopeId);
@@ -1045,9 +1061,13 @@ async function observeAfterAction(
     const interruption = computerUsePresentation.interruption(scopeId);
     if (interruption?.info.code === 'user_takeover' || interruption?.info.code === 'user_stopped') throw interruption;
     if (nativeAction?.observationError) throw nativeAction.observationError;
+    if (input.wait_after) {
+      const result = await waitAndObserve(input, config, scopeId, previous, input.wait_after as WaitCondition, signal);
+      return { ...result, output: { ...output, ...record(result.output) } };
+    }
     if (!nativeAction?.capture) await delay(Math.max(0, Math.min(1000, optionalInteger(input.settle_ms) ?? 120)), undefined, { signal });
     const observed = await observeWindow({ ...input, action: 'observe', hwnd: previous.hwnd }, config, scopeId,
-      { hwnd: previous.hwnd }, signal, previous, nativeAction?.capture);
+      { hwnd: previous.hwnd }, signal, { previous, prepared: nativeAction?.capture });
     return { ...observed, output: { ...output, observation: observed.output } };
   } catch (error) {
     if (signal?.aborted || isAbortError(error)) throw error;
@@ -1063,7 +1083,7 @@ async function observeAfterAction(
   }
 }
 
-export const windowStateCaptureScript = String.raw`
+const windowCaptureTypes = String.raw`
 ${computerUseTargetPolicyScript}
 ${computerUseDisplaysScript}
 ${computerUseImageScript}
@@ -1106,7 +1126,8 @@ public static class CardBushWindowCapture {
 }
 
 '@
-[CardBushWindowCapture]::EnableDpiAwareness()
+[CardBushWindowCapture]::EnableDpiAwareness()`;
+const windowCaptureBody = String.raw`
 $h = [IntPtr]([Int64]$script:CARDBUSH_WINDOW_HWND)
 $foreground = [CardBushWindowCapture]::GetForegroundWindow()
 $relation = 'target'
@@ -1225,6 +1246,7 @@ elseif ([CardBushWindowCapture]::IsOwnedBy($h, $finalForeground)) { $foregroundR
   }
 } | ConvertTo-Json -Depth 8 -Compress`;
 
+export const windowStateCaptureScript = `${windowCaptureTypes}\n${windowCaptureBody}`;
 const windowObservationScript = `${computerUseCaptureLayersScript}\n${computerUseVisualProgressScript}\n${windowStateCaptureScript}`;
 
 const windowListScript = String.raw`
@@ -1266,6 +1288,67 @@ public static class CardBushWindowList {
 
 async function listWindows(signal?: AbortSignal): Promise<unknown[]> {
   return (await readDesktopState(signal)).windows;
+}
+
+const waitScript = waitProbeScript(
+  [computerUseCaptureLayersScript, computerUseVisualProgressScript, windowCaptureTypes].join('\n'),
+  windowListScript, windowCaptureBody,
+);
+
+async function waitAndObserve(input: Record<string, unknown>, config: ComputerUsePluginConfig, scopeId: string,
+  previous: ComputerUseObservationBinding, condition: WaitCondition, signal?: AbortSignal): Promise<ComputerUseResult> {
+  checkWaitTarget(previous, condition);
+  const budget = Number(input.timeout_ms ?? 5000);
+  const match = waitMatcher(previous, condition);
+  const elementQuery = condition.kind === 'element'
+    ? { name: condition.name, automation_id: condition.automation_id, control_type: condition.control_type } : undefined;
+  const { parameters } = prepareWindowCapture(config.screenshotDirectory, previous.hwnd, Boolean(elementQuery), 20,
+    { includeScreenshot: false, expectedProcessId: previous.processId, elementQuery });
+  const started = performance.now();
+  let matched = false, probes = 0, closed = false, matchedHwnd: number | undefined;
+  let watch: Awaited<ReturnType<typeof computerUsePresentation.watch>> | undefined;
+  try {
+    watch = await computerUsePresentation.watch(scopeId, previous.hwnd, previous.processId, signal);
+    const { pulse, signal: active } = watch;
+    await powershell(waitScript, {
+      ...parameters, CARDBUSH_WAIT_KIND: condition.kind,
+      CARDBUSH_WAIT_TITLE: condition.kind === 'window' ? condition.title_pattern : '',
+      CARDBUSH_WAIT_VALUE: condition.kind === 'element' && condition.value != null ? '1' : '0',
+      CARDBUSH_DISPLAY_SIGNATURE: previous.displaySignature ?? '', CARDBUSH_DISPLAY_HWND: String(previous.hwnd),
+      CARDBUSH_WINDOW_DPI: String(previous.windowDpi ?? 0),
+    }, active, budget + 5000, undefined, async sample => {
+      active.throwIfAborted();
+      probes++;
+      const now = performance.now();
+      closed = sample.closed === true;
+      matched = match(sample, now) && now - started <= budget;
+      if (matched) matchedHwnd = optionalInteger(sample.matched_hwnd);
+      if (matched || closed || now - started >= budget) return false;
+      await pulse.next(Math.min(450, budget - (now - started)), active);
+      // Bound the probe rate even during an event storm.
+      const remaining = Math.min(150 - (performance.now() - now), budget - (performance.now() - started));
+      if (remaining > 0) await delay(remaining, undefined, { signal: active });
+      return performance.now() - started < budget;
+    });
+    active.throwIfAborted();
+    if (!probes) throw new ComputerUseFailure('control_unavailable', 'Wait worker returned no samples.');
+  } catch (error) {
+    signal?.throwIfAborted();
+    const reason = watch?.signal.reason ?? error;
+    if (!(reason instanceof ComputerUseFailure && reason.info.code === 'window_unavailable' &&
+        reason.info.details?.source === 'window_closed')) throw reason;
+    closed = true;
+    matched = condition.kind === 'window_closed' && performance.now() - started <= budget;
+  } finally { await watch?.release().catch(() => undefined); }
+  const wait = { kind: condition.kind, status: matched ? 'matched' : closed ? 'window_closed' : 'timeout',
+    matched, probes, elapsed_ms: Math.round(performance.now() - started), ...(matchedHwnd ? { matched_hwnd: matchedHwnd } : {}) };
+  if (closed) {
+    await computerUsePresentation.finish(scopeId).catch(() => undefined);
+    return plain({ wait, actionable: false });
+  }
+  const observed = await observeWindow({ ...input, action: 'observe', hwnd: previous.hwnd }, config, scopeId,
+    { hwnd: previous.hwnd }, signal, { previous, followOwnedWindow: condition.kind === 'owned_popup' });
+  return { ...observed, output: { wait, observation: observed.output } };
 }
 
 async function readDesktopState(signal?: AbortSignal): Promise<{ windows: unknown[]; displays: unknown[]; display_signature: string }> {
@@ -1450,6 +1533,9 @@ async function runAccessibilityAction(
     hwnd: observation.hwnd,
     element_index: elementIndex,
     observed_process_id: observation.processId,
+    preserve_focus: input.preserve_focus === true,
+    focus_pattern: (action === 'set_value' ? ['Value','RangeValue'] : ['Invoke','Toggle','SelectionItem','ExpandCollapse'])
+      .find(pattern => element.patterns.includes(pattern)),
     element_runtime_id: element.runtimeId,
     element_name: element.name,
     element_automation_id: element.automationId,
@@ -1467,10 +1553,12 @@ async function runAccessibilityAction(
     CARDBUSH_EXPECTED_INPUT_TICK: String(expectedInputTick ?? 0),
   }, signal, 15_000, nativeAction);
   if (result.yielded_to_user === true) throw new ComputerUseUserActiveError();
+  if (input.preserve_focus === true) result.auto_set_focus = false;
   return result;
 }
 
 const accessibilityActionScript = String.raw`
+${computerUseFocusScript}
 $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($script:CARDBUSH_UIA_ACTION_BASE64))
 $p = $json | ConvertFrom-Json
 Add-Type -AssemblyName UIAutomationClient
@@ -1583,9 +1671,19 @@ if ([bool]$p.has_observed_state) {
 
 $usedPattern = $null
 $inputTimer = [Diagnostics.Stopwatch]::StartNew()
-[CardBushUiaWindow]::CheckTarget($h, [uint32]$p.observed_process_id)
-${computerUseDisplayGuardScript}
-if ($p.action -eq 'set_value') {
+try {
+  if ($p.preserve_focus) {
+    $focusAction = [CardBushFocusAction]::Prepare($h, [int]$p.observed_process_id, [string]$p.element_runtime_id,
+      [int]$current.ControlType.Id, [string]$p.element_automation_id, [string]$p.element_name, [string]$p.focus_pattern,
+      [string]$p.value, [bool]$p.has_observed_value, [string]$p.observed_value, [string]$p.observed_state)
+  }
+  ${computerUseDisplayGuardScript}
+  [CardBushUiaWindow]::CheckTarget($h, [uint32]$p.observed_process_id)
+} catch { throw "${nativeInputPreflightPrefix}$($_.Exception.Message)" }
+if ($p.preserve_focus) {
+  $focusAction.SendOnce()
+  $usedPattern = $p.focus_pattern
+} elseif ($p.action -eq 'set_value') {
   $pattern = $null
   if ($target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
     $valuePattern = [System.Windows.Automation.ValuePattern]$pattern
@@ -1711,7 +1809,7 @@ ${script}`;
   // Only one action is dispatched. Its ACK reaches Node before capture starts:
   // Node records it and releases the active input lease, then permits observation.
   // Failure/cancellation after the ACK never turns into a replay of that action.
-  const combined = `
+  const dispatch = `
 $cardbushAckJson = (& {
 ${script}
 }) -join [Environment]::NewLine
@@ -1720,7 +1818,9 @@ if ($cardbushAck.yielded_to_user) { $cardbushAckJson; return }
 [Console]::Out.WriteLine('CARDBUSH_ACTION_COMPLETED:' + $cardbushAckJson)
 [Console]::Out.Flush()
 if ([Console]::In.ReadLine() -ne 'observe') { throw 'The action was acknowledged but observation was cancelled.' }
-try {
+`;
+  // Conditional waits use a read-only worker after this same input ACK.
+  const combined = dispatch + (input.wait_after ? '[PSCustomObject]@{ acknowledgement=$cardbushAck } | ConvertTo-Json -Depth 6 -Compress' : `try {
   $cardbushSettle = [Diagnostics.Stopwatch]::StartNew()
   if (${settle} -gt 0) { Start-Sleep -Milliseconds ${settle} }
   $script:CardBushTimings.settle_ms += $cardbushSettle.ElapsedMilliseconds
@@ -1731,7 +1831,7 @@ ${windowObservationScript}
   [PSCustomObject]@{ acknowledgement=$cardbushAck; capture=($cardbushCaptureJson | ConvertFrom-Json) } | ConvertTo-Json -Depth 12 -Compress
 } catch {
   [PSCustomObject]@{ acknowledgement=$cardbushAck; observation_error=$_.Exception.Message } | ConvertTo-Json -Depth 6 -Compress
-}`;
+}`);
   try {
     const result = record(json(await powershell(combined, parameters, signal, timeoutMs + 15_000, async acknowledgement => {
       context.acknowledgement = acknowledgement;
@@ -1739,7 +1839,7 @@ ${windowObservationScript}
     })));
     if (result.yielded_to_user) return result;
     if (result.capture) context.capture = { path: request.path, raw: record(result.capture) };
-    else context.observationError = new ComputerUseFailure('observation_failed', optionalString(result.observation_error) || 'The action completed without an observation.', 'dispatched');
+    else if (!input.wait_after) context.observationError = new ComputerUseFailure('observation_failed', optionalString(result.observation_error) || 'The action completed without an observation.', 'dispatched');
     return record(result.acknowledgement);
   } catch (error) {
     if (!context.acknowledgement || signal?.aborted) throw error;
@@ -1914,7 +2014,13 @@ public static class CardBushInput {
   public static uint LastInputTick(){LASTINPUTINFO info=new LASTINPUTINFO{cbSize=(uint)Marshal.SizeOf(typeof(LASTINPUTINFO))};if(!GetLastInputInfo(ref info))return 0;return info.dwTime;}
   public static uint IdleMilliseconds(){unchecked{return (uint)Environment.TickCount-LastInputTick();}}
   public static long ForegroundWindow(){return GetForegroundWindow().ToInt64();}
-  public static long RootWindowAt(int x,int y){POINT point=new POINT{x=x,y=y};IntPtr found=WindowFromPoint(point);if(found==IntPtr.Zero)return 0;IntPtr root=GetAncestor(found,2);return (root==IntPtr.Zero?found:root).ToInt64();}
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr h,string name);
+  public static long RootWindowAt(int x,int y){
+    IntPtr found=WindowFromPoint(new POINT{x=x,y=y});
+    if(found==IntPtr.Zero || GetProp(found,"${controlLayerMarker}").ToInt64()==${controlBarMarkerValue})return 0;
+    IntPtr root=GetAncestor(found,2);
+    return (root==IntPtr.Zero?found:root).ToInt64();
+  }
   public static readonly UIntPtr InputTag=new UIntPtr(0x43425553);
   public static IntPtr ExpectedWindow;
   public static uint ExpectedProcessId;
@@ -1982,7 +2088,27 @@ public static class CardBushInput {
     if(SendInput(1,new INPUT[]{item},Marshal.SizeOf(typeof(INPUT)))!=1)
       throw new InvalidOperationException("Pointer input failed.");
   }
-  public static void Drag(int x,int y,int tx,int ty,int steps,int duration){CheckTarget();MovePointer(x,y);mouse_event(2,0,0,0,InputTag);try{for(int i=1;i<=steps;i++){CheckTarget();int nx=x+(tx-x)*i/steps,ny=y+(ty-y)*i/steps;if(RootWindowAt(nx,ny)!=ExpectedWindow.ToInt64())throw new InvalidOperationException("The drag path is covered by another window. Input stopped.");MovePointer(nx,ny);if(duration>0)Thread.Sleep(duration/steps);}}finally{mouse_event(4,0,0,0,InputTag);}}
+  // Hover can reveal a popup between the first hit test and a button down.
+  public static void CheckPointer(int x,int y){
+    CheckTarget();
+    POINT actual;
+    if(!GetCursorPos(out actual) || actual.x!=x || actual.y!=y || RootWindowAt(x,y)!=ExpectedWindow.ToInt64())
+      throw new InvalidOperationException("Pointer or target window changed before input. Observe again.");
+  }
+  public static void Drag(int x,int y,int tx,int ty,int steps,int duration){
+    CheckTarget();MovePointer(x,y);CheckPointer(x,y);
+    mouse_event(2,0,0,0,InputTag);
+    try{
+      for(int i=1;i<=steps;i++){
+        CheckTarget();
+        int nx=x+(tx-x)*i/steps,ny=y+(ty-y)*i/steps;
+        if(RootWindowAt(nx,ny)!=ExpectedWindow.ToInt64())throw new InvalidOperationException("The drag path is covered by another window. Input stopped.");
+        MovePointer(nx,ny);
+        if(duration>0)Thread.Sleep(duration/steps);
+      }
+      CheckPointer(tx,ty);
+    }finally{mouse_event(4,0,0,0,InputTag);}
+  }
 }
 '@
 [CardBushInput]::EnableDpiAwareness()
@@ -2068,8 +2194,23 @@ $expectedPointerY = $pointer.y
 $inputTimer = [Diagnostics.Stopwatch]::StartNew()
 try {
   switch ($p.action) {
-    'click' { $expectedPointerX=$screenX;$expectedPointerY=$screenY;$b=if($p.button -eq 'right'){@(8,16)}elseif($p.button -eq 'middle'){@(32,64)}else{@(2,4)};$clicks=if($null -ne $p.clicks){[int]$p.clicks}else{1};[CardBushInput]::MovePointer($screenX,$screenY);1..$clicks|%{[CardBushInput]::mouse_event($b[0],0,0,0,[CardBushInput]::InputTag);[CardBushInput]::mouse_event($b[1],0,0,0,[CardBushInput]::InputTag)} }
-    'scroll' { $expectedPointerX=$screenX;$expectedPointerY=$screenY;[CardBushInput]::MovePointer($screenX,$screenY);[CardBushInput]::mouse_event(2048,0,0,([int]$p.delta)*120,[CardBushInput]::InputTag) }
+    'click' {
+      $expectedPointerX=$screenX; $expectedPointerY=$screenY
+      $b=if($p.button -eq 'right'){@(8,16)}elseif($p.button -eq 'middle'){@(32,64)}else{@(2,4)}
+      $clicks=if($null -ne $p.clicks){[int]$p.clicks}else{1}
+      [CardBushInput]::MovePointer($screenX,$screenY)
+      1..$clicks | ForEach-Object {
+        [CardBushInput]::CheckPointer($screenX,$screenY)
+        [CardBushInput]::mouse_event($b[0],0,0,0,[CardBushInput]::InputTag)
+        [CardBushInput]::mouse_event($b[1],0,0,0,[CardBushInput]::InputTag)
+      }
+    }
+    'scroll' {
+      $expectedPointerX=$screenX; $expectedPointerY=$screenY
+      [CardBushInput]::MovePointer($screenX,$screenY)
+      [CardBushInput]::CheckPointer($screenX,$screenY)
+      [CardBushInput]::mouse_event(2048,0,0,([int]$p.delta)*120,[CardBushInput]::InputTag)
+    }
     'drag' { $expectedPointerX=$screenToX;$expectedPointerY=$screenToY;$steps=if($null -ne $p.steps){[int]$p.steps}else{20};$duration=if($null -ne $p.duration_ms){[int]$p.duration_ms}else{400};[CardBushInput]::Drag($screenX,$screenY,$screenToX,$screenToY,$steps,$duration) }
     'type' { [CardBushInput]::Text([string]$p.text) }
     'clipboard' { if ($null -ne $p.files) { [CardBushInput]::ClipboardFiles([string[]]$p.files) } else { [CardBushInput]::ClipboardText([string]$p.text) } }
@@ -2139,6 +2280,7 @@ async function powershell(
   signal?: AbortSignal,
   timeoutMs = 15_000,
   afterAction?: (acknowledgement: Record<string, unknown>) => Promise<void>,
+  onSample?: (sample: Record<string, unknown>) => Promise<boolean>,
 ): Promise<string> {
   throwIfAborted(signal);
   try {
@@ -2150,7 +2292,7 @@ async function powershell(
       cwd: powerShellWorkingDirectory(),
       env: process.env,
       parameters,
-      afterAction,
+      afterAction, onSample,
       beforeExecute: parameters.CARDBUSH_WINDOW_OPERATION === 'focus' ? pid => computerUsePresentation.grantForeground(pid) : undefined,
     });
   } catch (error) {
@@ -2161,7 +2303,7 @@ async function powershell(
 }
 
 export async function precompileComputerUseNativeCode(directory?: string): Promise<void> {
-  for (const script of [windowObservationScript, computerInputScript, accessibilityActionScript, windowControlScript, windowListScript, desktopIdleScript]) {
+  for (const script of [windowObservationScript, waitScript, computerInputScript, accessibilityActionScript, windowControlScript, windowListScript, desktopIdleScript]) {
     await prepareComputerUseNativeCode(script, directory);
   }
 }
@@ -2189,12 +2331,12 @@ function isAbortError(error: unknown): boolean {
 }
 
 function isObservationAction(action: string): boolean {
-  return action === 'observe' || action === 'screenshot';
+  return action === 'observe' || action === 'screenshot' || action === 'wait_for';
 }
 
 function actionFingerprint(input: Record<string, unknown>): string {
   const stableInput = Object.fromEntries(
-    Object.entries(input).filter(([key]) => !['state_id', 'observe_after', 'include_text', 'include_screenshot', 'max_elements', 'element_query', 'element_offset', 'settle_ms', 'region', 'scale', 'grid'].includes(key)),
+    Object.entries(input).filter(([key]) => !['state_id', 'wait_after', 'timeout_ms', 'preserve_focus', 'observe_after', 'include_text', 'include_screenshot', 'max_elements', 'element_query', 'element_offset', 'settle_ms', 'region', 'scale', 'grid'].includes(key)),
   );
   return JSON.stringify(canonicalValue(stableInput));
 }

@@ -12,6 +12,10 @@
     "build": "tsc -p tsconfig.json && node scripts/build-computer-use.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs",
+    "test:native:wait": "npm run build && powershell.exe -NoProfile -NonInteractive -File test/helpers/privateDesktop.ps1 -TestFile test/computerUseWait.native.mjs",
+    "test:native:bar": "npm run build && powershell.exe -NoProfile -NonInteractive -File test/helpers/privateDesktop.ps1 -TestFile test/computerUseControlBar.native.mjs",
+    "test:native:bar:foreground": "npm run build && node test/computerUseControlBar.foreground.mjs",
+    "test:native:bar:charmap": "npm run build && node test/computerUseControlBar.native.mjs --foreground",
     "test:native": "npm run build && node test/computerUseProtectedTargets.native.mjs && node test/computerUseCapabilities.native.mjs && node test/computerUseAccessibility.native.mjs && node test/computerUseFlow.native.mjs && node test/computerUsePresentation.native.mjs && node test/computerUseAdversarial.native.mjs && node test/computerUseTerminal.native.mjs && node test/computerUseDisplays.native.mjs && node test/computerUseForegroundHandoff.native.mjs"
   },
   "dependencies": {

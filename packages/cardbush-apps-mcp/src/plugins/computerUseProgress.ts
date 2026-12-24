@@ -15,7 +15,7 @@ export type ProgressEvidence = {
 /** Compare detail near the action as well as broad changes. A blinking caret
  * alone is too small to count; a changed word must not disappear into the
  * average brightness of a large application window. */
-export function hasVisualProgress(left: string, right: string, bounds?: ProgressBounds, region?: ProgressBounds): boolean {
+export function hasVisualProgress(left: string, right: string, bounds?: ProgressBounds, region?: ProgressBounds, restrictToRegion = false): boolean {
   if (!left || !right) return false;
   const a = Buffer.from(left, 'base64'), b = Buffer.from(right, 'base64');
   if (!a.length || a.length !== b.length) return false;
@@ -23,7 +23,7 @@ export function hasVisualProgress(left: string, right: string, bounds?: Progress
   if (!Number.isInteger(side)) return false;
   let total = 0;
   for (let i = 0; i < a.length; i++) total += Math.abs(a[i]! - b[i]!);
-  if (total / a.length > 6) return true;
+  if ((!region || !restrictToRegion) && total / a.length > 6) return true;
   // Detailed production signatures use 128x128 pixels. Coarse
   // samples do not contain enough evidence to infer local text changes.
   if (side < 64) return false;

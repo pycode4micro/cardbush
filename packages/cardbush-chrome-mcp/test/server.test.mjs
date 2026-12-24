@@ -32,6 +32,9 @@ test('keeps the established Chrome DevTools tool vocabulary', () => {
     'upload_file',
     'type_text',
     'press_key',
+    'scroll',
+    'handle_dialog',
+    'list_network_requests',
     'hover',
     'resize_page',
     'take_screenshot',
@@ -45,6 +48,53 @@ test('keeps the established Chrome DevTools tool vocabulary', () => {
   ]);
   assert.equal(createCardbushBrowserServer()._registeredTools.list_pages.annotations.readOnlyHint, true);
   assert.equal(createCardbushBrowserServer()._registeredTools.close_page.annotations.destructiveHint, true);
+  assert.equal(createCardbushBrowserServer()._registeredTools.handle_dialog.annotations.destructiveHint, true);
+  assert.equal(createCardbushBrowserServer()._registeredTools.list_network_requests.annotations.readOnlyHint, true);
+});
+
+test('key and dialog input is explicit, scoped and never falls back to a first character', async () => {
+  const commands = [];
+  const tools = createCardbushBrowserServer({ connector: async (method, input) => {
+    if (method === 'tabs.list') return [{id: 9, active: true}];
+    assert.equal(input.tabId, 9);
+    assert.equal(input.scopeId, 'unit');
+    commands.push(input);
+    return {};
+  } })._registeredTools;
+  const context = { mcpReq: { signal: new AbortController().signal, _meta: { cardbush_session_id: 'unit' } } };
+  for (const key of ['NotAKey', 'Ctrl+', 'Control+Ctrl+A', 'Shift+Unknown', 'constructor', 'F25']) {
+    assert.equal((await tools.press_key.handler({key}, context)).isError, true);
+  }
+  assert.equal((await tools.handle_dialog.handler({action:'dismiss',promptText:'ignored'}, context)).isError, true);
+  assert.equal(commands.length, 0);
+  for (const [key,code,mods] of [['Ctrl+A','KeyA',2], ['End','End',0], ['Ctrl+Shift+K','KeyK',10], ['F5','F5',0], ['PageDown','PageDown',0]]) {
+    await tools.press_key.handler({key}, context);
+    assert.deepEqual(commands.splice(0).map(x=>[x.commandParams.type,x.commandParams.code,x.commandParams.modifiers,x.commandParams.text]),
+      [['keyDown',code,mods,undefined],['keyUp',code,mods,undefined]]);
+  }
+  await tools.handle_dialog.handler({action:'accept',promptText:'ok'}, context);
+  assert.equal(commands[0].command,'Page.handleJavaScriptDialog');
+  assert.deepEqual(commands[0].commandParams,{accept:true,promptText:'ok'});
+});
+
+test('resource diagnostics recheck page-supplied data, strip sensitive fields and reject stale markers', async () => {
+  const item = { sameOrigin:false,resourceType:'fetch',start:16,duration:3,status:200,url:'private',headers:'private' };
+  let response = { result:{ value:{timeOrigin:10,observedAt:20,items:[item,item],cookie:'private'} } };
+  const tools = createCardbushBrowserServer({connector:async method => method==='tabs.list' ? [{id:1,active:true}] : response})._registeredTools;
+  const context = { mcpReq:{signal:new AbortController().signal,_meta:{cardbush_session_id:'unit'}} };
+  const observe = args => tools.list_network_requests.handler(args,context);
+  const result = await observe({limit:1});
+  assert.doesNotMatch(JSON.stringify(result),/private/);
+  assert.equal(result.structuredContent.items.length,1);
+  assert.equal(result.structuredContent.items[0].status,null);
+  for(const filter of [{resourceType:'img'},{status:200},{after:17,timeOrigin:10}])
+    assert.deepEqual((await observe(filter)).structuredContent.items,[]);
+  assert.equal((await observe({after:1})).structuredContent.error.code,'network_marker_incomplete');
+  assert.equal((await observe({after:1,timeOrigin:9})).structuredContent.error.code,'wait_document_changed');
+  response = { exceptionDetails:{text:'private'} };
+  const invalid = await observe({});
+  assert.equal(invalid.structuredContent.error.code,'network_observation_invalid');
+  assert.doesNotMatch(JSON.stringify(invalid),/private/);
 });
 
 test('screenshot failure feedback is scoped, preserves native images, and resets after recovery', async t => {

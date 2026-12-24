@@ -3,9 +3,12 @@ import { z } from 'zod';
 import { BrowserConnectorError } from './bridgeClient.js';
 import { evaluate, type PageCommand } from './pageCapture.js';
 import { inspectElement, readElement, record } from './pageInspection.js';
+import { pageResources, resourceFilter } from './pageResources.js';
 
 const uid = z.string().regex(/^cb_\d+$/);
 const condition = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('selector'), selector: z.string().trim().min(1).max(1000), present: z.boolean().default(true) }).strict(),
+  z.object({ kind: z.literal('resource'), ...resourceFilter }).strict(),
   z.object({ kind: z.literal('text'), text: z.string().min(1).max(2000), present: z.boolean().default(true), uid: uid.optional() }).strict(),
   z.object({ kind: z.literal('value'), uid, value: z.string().max(2000) }).strict(),
   z.object({ kind: z.literal('visible'), uid, value: z.boolean() }).strict(),
@@ -50,7 +53,8 @@ export async function waitForPage(command: PageCommand, input: z.infer<typeof wa
       throw error;
     }
   };
-  const targeted = conditions.some(item => 'uid' in item && item.uid);
+  const targeted = conditions.some(item => ('uid' in item && item.uid) ||
+    (conditions.length > 1 && (item.kind === 'selector' || item.kind === 'resource')));
   const seen = new Set<string>();
   const identity = async () => {
     const root = record(record(await command('Page.getFrameTree')).frameTree);
@@ -76,6 +80,14 @@ export async function waitForPage(command: PageCommand, input: z.infer<typeof wa
           if (!seen.has(item.uid)) throw new BrowserConnectorError('wait_target_missing', `${item.uid} could not be resolved. Its disappearance cannot be confirmed; take a fresh snapshot.`);
           observation = { connected: false, matched: item.kind === 'visible' && item.value === false };
         }
+      } else if (item.kind === 'selector') {
+        const present = await evaluate(command, `(() => { try { return !!document.querySelector(${JSON.stringify(item.selector)}); } catch { return null; } })()`);
+        if (typeof present !== 'boolean') throw new BrowserConnectorError('invalid_selector', 'Supply a valid CSS selector.');
+        observation = { matched: present === item.present, present };
+      } else if (item.kind === 'resource') {
+        const { kind, ...filter } = item;
+        const { items, timeOrigin } = await pageResources(command, { ...filter, limit: 1 });
+        observation = { matched: items.length > 0, timeOrigin, resource: items[0] };
       } else if (item.kind === 'text') {
         const value = await evaluate(command, `(document.body?.innerText || '').includes(${JSON.stringify(item.text)})`);
         observation = { matched: value === (item.present !== false) };
@@ -85,7 +97,7 @@ export async function waitForPage(command: PageCommand, input: z.infer<typeof wa
       } else throw new BrowserConnectorError('invalid_wait_condition', 'This condition requires a uid.');
       observations[index] = observation;
     }
-    // A navigation between reads must not turn a stale uid into a successful wait.
+    // A navigation between reads must not combine observations across documents.
     if (targeted && document !== await identity()) throw new BrowserConnectorError('wait_document_changed', 'The document changed while checking conditions. Take a fresh snapshot.');
     signal?.throwIfAborted();
     const remaining = deadline - Date.now();

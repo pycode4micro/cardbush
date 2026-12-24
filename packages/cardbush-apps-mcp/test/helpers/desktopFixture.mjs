@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { controlBarMarkerValue, controlLayerMarker } from '../../dist/plugins/computerUseCaptureLayers.js';
 
 // The fixture owns all windows and controls touched by the adversarial suite.
 // Its independent IPC reports application state, rather than trusting tool ACKs.
@@ -15,11 +17,12 @@ using System.Windows.Automation;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-public static class DesktopFixture {
+public static partial class DesktopFixture {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
   delegate bool EnumProc(IntPtr h,IntPtr p);
   [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h,EnumProc p,IntPtr l);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr hwnd,string name);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out RECT r);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int l,t,r,b; }
@@ -35,6 +38,9 @@ public static class DesktopFixture {
   static Border drag;
   static int count, dragMoves, wheels, switchAfter;
   static bool dragging, popupOnClick;
+  static int presses, releases, wheelEvents, deactivations, movesWithButton;
+  static Action<string> probe=null;
+  static Func<object> probeState=null;
   static DataObject clipboardBackup;
   static string expectedClipboardText, clipboardRestore="not_requested";
   static string[] expectedClipboardFiles;
@@ -48,6 +54,7 @@ public static class DesktopFixture {
       popupVisible=popup!=null && popup.IsVisible, foreground=GetForegroundWindow().ToInt64(),
       text=input.Text, fileName=fileName==null?"":fileName.Text, coverText=coverInput.Text, readOnly=readOnly.Text, passwordLength=password.Password.Length,
       count=count, windowState=main.WindowState.ToString(), toggled=toggle.IsChecked, slider=slider.Value, dragMoves=dragMoves,
+      presses,releases,wheelEvents,deactivations,movesWithButton,bar=probeState==null?null:probeState(),
       scroll=scroll.VerticalOffset, wheels=wheels, x=cursor.x, y=cursor.y, pastedFiles=pastedFiles, clipboardRestore=clipboardRestore });
   }
   static void RestoreClipboard() {
@@ -64,6 +71,11 @@ public static class DesktopFixture {
   [STAThread] public static void Run() {
     Application app=new Application(); app.ShutdownMode=ShutdownMode.OnMainWindowClose;
     main=new Window {Title="CardBush isolated adversarial fixture",Left=80,Top=100,Width=780,Height=660};
+    main.PreviewMouseDown+=(s,e)=>presses++;
+    main.PreviewMouseUp+=(s,e)=>releases++;
+    main.PreviewMouseWheel+=(s,e)=>wheelEvents++;
+    main.PreviewMouseMove+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)movesWithButton++;};
+    main.Deactivated+=(s,e)=>deactivations++;
     main.PreviewKeyDown+=(s,e)=>{
       if(e.Key==Key.Escape && popup!=null && popup.IsVisible && !popup.ShowActivated){popup.Close();e.Handled=true;}
     };
@@ -110,6 +122,7 @@ public static class DesktopFixture {
           string op=Convert.ToString(v["op"]);
           try {
             if(op=="quit"){main.Close();return;}
+            if(probe!=null)probe(op);
             if(op=="saveClipboard") {
               var original=Clipboard.GetDataObject();var saved=new DataObject();
               if(original!=null)foreach(string format in original.GetFormats(false)) {
@@ -162,7 +175,13 @@ public static class DesktopFixture {
             if(op=="closePopup" && popup!=null) popup.Close();
             if(op=="stopControl") {
               IntPtr target=new WindowInteropHelper(main).Handle;
-              EnumChildWindows(target,(h,p)=>{RECT r;GetWindowRect(h,out r);if(r.b-r.t==32)PostMessage(h,0x202,IntPtr.Zero,new IntPtr((16<<16)|(r.r-r.l-20)));return true;},IntPtr.Zero);
+              EnumChildWindows(target,(h,p)=>{
+                if(GetProp(h,"${controlLayerMarker}").ToInt64()!=${controlBarMarkerValue})return true;
+                RECT r; GetWindowRect(h,out r);
+                int height=r.b-r.t;
+                var point=new IntPtr(((height/2)<<16)|(r.r-r.l-height));
+                PostMessage(h,0x201,new IntPtr(1),point); PostMessage(h,0x202,IntPtr.Zero,point); return false;
+              },IntPtr.Zero);
             }
             if(op=="reset"){input.Text="";input.Focus();}
             State("ack",op);
@@ -175,10 +194,11 @@ public static class DesktopFixture {
   }
 }`;
 
-export function launchDesktopFixture() {
-  const script = "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CB_FIXTURE_SOURCE))) -ReferencedAssemblies PresentationFramework,PresentationCore,WindowsBase,System.Xaml,System.Web.Extensions; [DesktopFixture]::Run()";
+export function launchDesktopFixture({ foregroundBar = false } = {}) {
+  const script = "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CB_FIXTURE_SOURCE))) -ReferencedAssemblies PresentationFramework,PresentationCore,WindowsBase,System.Xaml,System.Web.Extensions; " + (foregroundBar ? `[DesktopFixture]::StartBarTest('${controlLayerMarker}',${controlBarMarkerValue})` : '[DesktopFixture]::Run()');
+  const driver = foregroundBar ? readFileSync(new URL('./foregroundBar.cs', import.meta.url), 'utf8') : '';
   const child = spawn('powershell.exe', ['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')], {
-    windowsHide:true, stdio:'pipe', env:{...process.env,CB_FIXTURE_SOURCE:Buffer.from(source).toString('base64')},
+    windowsHide:true, stdio:'pipe', env:{...process.env,CB_FIXTURE_SOURCE:Buffer.from(source + driver).toString('base64')},
   });
   let stderr=''; const queued=[]; const waiting=[];
   child.stderr.on('data',b=>{stderr=(stderr+b).slice(-5000);});

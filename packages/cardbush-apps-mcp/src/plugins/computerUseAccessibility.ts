@@ -86,7 +86,7 @@ if ($script:CARDBUSH_INCLUDE_ACCESSIBILITY -eq '1') {
         if ($null -ne $query.focused -and $current.HasKeyboardFocus -ne [bool]$query.focused) { continue }
         $priority = if ($current.HasKeyboardFocus) { 0 } elseif ($controlType -in @('Edit','ComboBox')) { 1 } elseif ($controlType -in @('Button','CheckBox','RadioButton')) { 2 } else { 3 }
         $candidates.Add([PSCustomObject]@{ element=$element; source_index=$sourceIndex; priority=$priority })
-      } catch { continue }
+      } catch { $scanTruncated=$true; continue }
     }
     # Scan before truncating so a file list cannot bury File name / Open.
     $ordered = @($candidates.ToArray() | Sort-Object priority,source_index)

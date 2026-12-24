@@ -1,6 +1,8 @@
 // Private Windows presentation worker. This source travels with the plugin's
 // compiled JS, so packaging does not depend on Electron or extra host assets.
-import { controlLayerCapture, controlLayerEnabled, controlLayerMarker } from './computerUseCaptureLayers.js';
+import { controlBarMarkerValue, controlLayerCapture, controlLayerEnabled, controlLayerMarker } from './computerUseCaptureLayers.js';
+import { computerUseControlPolicy } from './computerUseControlPolicy.js';
+import { computerUseControlView } from './computerUseControlView.js';
 import { computerUseAppearance as appearance } from '@cardbush/bush-protocol';
 import { computerUseUserIdleMs } from './computerUseTakeover.js';
 import { computerUseForegroundHandoffNative } from './computerUseForegroundHandoffNative.js';
@@ -25,6 +27,8 @@ public static class CardBushPresentation {
   }
 ${computerUseForegroundHandoffNative}
 ${computerUseForegroundHandoffView}
+${computerUseControlPolicy}
+${computerUseControlView}
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] struct MOUSE { public POINT pt; public uint data, flags, time; public UIntPtr extra; }
@@ -40,6 +44,11 @@ ${computerUseForegroundHandoffView}
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
   [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+  [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+  [DllImport("user32.dll")] static extern IntPtr GetMessageExtraInfo();
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -73,12 +82,25 @@ ${computerUseForegroundHandoffView}
       && GetAncestor(WindowFromPoint(new POINT{X=x,Y=y}),2)==hwnd;
   }
   static Layer frame, badge;
+  static int dock;
+  static BarLayout bar;
+  static Dictionary<string,object> labels;
   static IntPtr target;
   static string scope = "";
+  static bool watching;
+  static IntPtr changeHook;
+  static void EndWatch() {
+    watching=false;
+    if(changeHook!=IntPtr.Zero) { UnhookWinEvent(changeHook); changeHook=IntPtr.Zero; }
+  }
+  static DateTime lastPulse;
   static bool paused, suspended, pointer, active, closing, windowAction, contextChanged, acting;
-  static DateTime touched, entered, lastHuman = DateTime.MinValue, fadeStarted;
+  static DateTime touched, lastHuman = DateTime.MinValue, fadeStarted;
   static float pointerX, pointerY;
   static bool click;
+  static DateTime guardUntil;
+  static string stoppedScope;
+  static uint guardedButtons;
   static readonly JavaScriptSerializer json = new JavaScriptSerializer();
   static readonly object outputLock = new object();
   static readonly List<IntPtr> eventHooks = new List<IntPtr>();
@@ -104,6 +126,10 @@ ${computerUseForegroundHandoffView}
   static long Number(Dictionary<string,object> v, string key) { return v.ContainsKey(key) && v[key] != null ? Convert.ToInt64(v[key]) : 0; }
   static void Stop(string reason) {
     if (!active) return;
+    if(badge!=null)badge.CancelPress();
+    if(reason=="button" || reason=="escape")stoppedScope=scope;
+    if(reason=="button")guardUntil=DateTime.UtcNow.AddMilliseconds(SystemInformation.DoubleClickTime);
+    EndWatch();
     SettleActivation("cancelled");
     Emit(new { kind="stopped", scope=scope, reason=reason });
     active = false; acting = false; pointer = false; closing = true; fadeStarted = DateTime.UtcNow;
@@ -127,6 +153,7 @@ ${computerUseForegroundHandoffView}
   }
   static void ContextChanged(string reason) {
     if(!active || contextChanged) return;
+    if(badge!=null)badge.CancelPress();
     contextChanged=true; acting=false; pointer=false;
     ReleaseInput();
     Emit(new { kind="context_changed", scope=scope, reason=reason, target_hwnd=target.ToInt64(), foreground_hwnd=GetForegroundWindow().ToInt64() });
@@ -137,9 +164,15 @@ ${computerUseForegroundHandoffView}
     if(frame!=null) { SetLayeredWindowAttributes(frame.Handle,0xFF00FF,opacity,3); frame.Invalidate(); }
     // Form.Text updates managed Form styles, which can hide our native child
     // surface. Set only its native accessible text; keep style/lifetime stable.
-    if(badge!=null) { SetWindowText(badge.Handle,StatusText()); SetLayeredWindowAttributes(badge.Handle,0xFF00FF,opacity,3); badge.Invalidate(); }
+    if(badge!=null && labels!=null) {
+      SetWindowText(badge.Handle,Text(CurrentLabel(),"accessible"));
+      SetLayeredWindowAttributes(badge.Handle,0,opacity,2); badge.Invalidate();
+    }
   }
-  static string StatusText() { return paused ? "CardBush · 已暂停" : contextChanged ? "CardBush · 等待观察" : acting ? "CardBush 操作中" : "CardBush · 待命"; }
+  static Dictionary<string,object> CurrentLabel() {
+    return (Dictionary<string,object>)labels[paused?"paused":contextChanged?"waiting":acting?"active":"idle"];
+  }
+  static Color Tone() {return paused?pausedColor:contextChanged?waitingColor:liveColor;}
   static void EnableLayers(bool enabled) {
     foreach(Layer layer in new Layer[]{frame,badge}) if(layer!=null && !layer.IsDisposed) {
       if(enabled) SetProp(layer.Handle,"${controlLayerEnabled}",new IntPtr(1));
@@ -149,7 +182,10 @@ ${computerUseForegroundHandoffView}
   static void RestoreCaptureLayers() {
     foreach(Layer layer in new Layer[]{frame,badge}) if(layer!=null && !layer.IsDisposed) RemoveProp(layer.Handle,"${controlLayerCapture}");
   }
-  static void HideLayers() { if(frame!=null) frame.Hide(); if(badge!=null) badge.Hide(); }
+  static void HideLayers() {
+    if(frame!=null)frame.Hide();
+    if(badge!=null){badge.CancelPress();badge.Hide();}
+  }
   static void SyncWindow() {
     if (frame==null || badge==null) return;
     if (!IsWindow(target)) { Stop("window_closed"); HideLayers(); return; }
@@ -163,9 +199,49 @@ ${computerUseForegroundHandoffView}
     RECT r;
     if(!GetClientRect(target,out r) || r.Right<80 || r.Bottom<40) { HideLayers(); return; }
     SetWindowPos(frame.Handle,IntPtr.Zero,0,0,r.Right,r.Bottom,0x0010|0x0040);
-    int width=Math.Min(244,r.Right-12);
-    SetWindowPos(badge.Handle,IntPtr.Zero,Math.Max(6,r.Right-width-12),10,width,32,0x0010|0x0040);
+    int dpi=(int)GetDpiForWindow(target);
+    if(bar==null || r.Right!=bar.Client.Width || r.Bottom!=bar.Client.Height || dpi!=bar.Dpi) {
+      badge.CancelPress();
+      bar=new BarLayout(r.Right,r.Bottom,dpi);
+      using(var path=Capsule(new Rectangle(Point.Empty,bar.Position(dock).Size)))badge.Region=new Region(path);
+    }
+    Rectangle pos=bar.Position(dock);
+    SetWindowPos(badge.Handle,IntPtr.Zero,pos.X,pos.Y,pos.Width,pos.Height,0x0010|0x0040);
     Redraw();
+  }
+  static bool ButtonHeld() {
+    return heldMouse!=0 || badge.Capture || GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0 || GetAsyncKeyState(4)<0;
+  }
+  static void PlaceBeforeInput(Dictionary<string,object> v) {
+    RECT wr; POINT origin=new POINT(),cursor;
+    if(!GetWindowRect(target,out wr) || !ClientToScreen(target,ref origin))
+      throw new Exception("Target window changed before input. Observe again.");
+    int dx=wr.Left-origin.X,dy=wr.Top-origin.Y;
+    Point start=new Point(checked((int)Number(v,"x")+dx),checked((int)Number(v,"y")+dy));
+    pointerX=start.X;pointerY=start.Y;
+    if(!IsWindowVisible(badge.Handle) || bar==null)
+      throw new Exception("Target window changed or is too small for safe control. Observe again.");
+    Point end=Text(v,"action")=="drag" ? new Point(checked((int)Number(v,"to_x")+dx),checked((int)Number(v,"to_y")+dy)) : start;
+    var element=Rectangle.Empty;
+    if(v.ContainsKey("element") && v["element"] is Dictionary<string,object>) {
+      var value=(Dictionary<string,object>)v["element"];
+      element=new Rectangle((int)Number(value,"x")+dx,(int)Number(value,"y")+dy,(int)Number(value,"width"),(int)Number(value,"height"));
+    }
+    Point? mouse=GetCursorPos(out cursor)?new Point(cursor.X-origin.X,cursor.Y-origin.Y):(Point?)null;
+    int next=bar.Avoid(dock,start,end,element,mouse,ButtonHeld());
+    // Semantic actions already resolve their exact UIA element. If an element
+    // fills the client, avoid its interaction point instead of its whole area.
+    if(next<0 && !element.IsEmpty)next=bar.Avoid(dock,start,end,Rectangle.Empty,mouse,ButtonHeld());
+    if(next<0)throw new Exception("Target window changed or the control bar cannot move safely. Observe again before input.");
+    if(next==dock)return;
+    badge.CancelPress();
+    dock=next;
+    SyncWindow();
+    RECT actual;
+    var expected=bar.Position(dock);
+    if(!GetWindowRect(badge.Handle,out actual) || actual.Left!=origin.X+expected.Left || actual.Top!=origin.Y+expected.Top ||
+       actual.Right-actual.Left!=expected.Width || actual.Bottom-actual.Top!=expected.Height)
+      throw new Exception("Target window bounds changed while moving the control bar. Observe again.");
   }
   static Layer MakeLayer(bool isBadge) {
     Layer layer=new Layer(isBadge);
@@ -176,14 +252,14 @@ ${computerUseForegroundHandoffView}
       layer.Dispose();
       throw new Exception("Cannot attach Computer Use presentation to this window. Control was not started.");
     }
-    if(!SetProp(handle,"${controlLayerMarker}",new IntPtr(1))) { layer.Dispose(); throw new Exception("Cannot mark the Computer Use presentation surface."); }
+    if(!SetProp(handle,"${controlLayerMarker}",new IntPtr(isBadge?${controlBarMarkerValue}:1))) { layer.Dispose(); throw new Exception("Cannot mark the Computer Use presentation surface."); }
     return layer;
   }
   static void Bind(IntPtr hwnd) {
     if(target==hwnd && frame!=null) return;
     SettleActivation("superseded");
     if(frame!=null) frame.Dispose(); if(badge!=null) badge.Dispose();
-    target=hwnd; entered=DateTime.UtcNow;
+    target=hwnd; dock=0; bar=null;guardUntil=DateTime.MinValue;
     frame=MakeLayer(false); badge=MakeLayer(true);
   }
   static void Command(Dictionary<string,object> v) {
@@ -194,13 +270,17 @@ ${computerUseForegroundHandoffView}
       else if(op=="restore") { suspended=false; RestoreCaptureLayers(); SyncWindow(); }
       else if(op=="finish") {
         if(scope==requestScope) SettleActivation("cancelled");
-        if(scope==requestScope) { ReleaseInput(); active=false; acting=false; pointer=false; EnableLayers(false); closing=true; fadeStarted=DateTime.UtcNow; timer.Interval=30; }
+        if(scope==requestScope) { EndWatch(); ReleaseInput(); active=false; acting=false; pointer=false; EnableLayers(false); closing=true; fadeStarted=DateTime.UtcNow; timer.Interval=30; }
       } else if(op=="observe") {
+        if(requestScope==stoppedScope)throw new Exception("Desktop control was stopped for this turn.");
         if (active && scope!=requestScope) throw new Exception("Another session owns the Computer Use window. Finish that control session first.");
         if (!IsWindow(new IntPtr(Number(v,"hwnd")))) throw new Exception("The target window no longer exists.");
         bool newScope=scope!=requestScope;
-        if(newScope) paused=false;
-        scope=requestScope; active=true; acting=false; closing=false; suspended=false; pointer=false; windowAction=false; contextChanged=false;
+        if(v.ContainsKey("labels"))labels=(Dictionary<string,object>)v["labels"];
+        if(labels==null)throw new Exception("Missing presentation labels.");
+        if(newScope) { paused=false;dock=0; }
+        if(badge!=null)badge.CancelPress();
+        EndWatch(); scope=requestScope; active=true; acting=false; closing=false; suspended=false; pointer=false; windowAction=false; contextChanged=false;
         Bind(new IntPtr(Number(v,"hwnd")));
         EnableLayers(true);
         if (paused && RemainingUserIdleMs()==0) paused=false;
@@ -218,6 +298,20 @@ ${computerUseForegroundHandoffView}
         bool granted=AllowSetForegroundWindow((uint)processId);
         int error=granted?0:Marshal.GetLastWin32Error();
         Emit(new { kind="ack", id=id, foreground_granted=granted, grant_error=error }); return;
+      } else if(op=="watch") {
+        if(!active || acting || paused || scope!=requestScope || target.ToInt64()!=Number(v,"hwnd"))
+          throw new Exception("Observe the exact target window before waiting.");
+        if(!IsWindow(target)) { Stop("window_closed"); throw new Exception("The target window no longer exists."); }
+        uint watchPid;
+        GetWindowThreadProcessId(target,out watchPid);
+        if(watchPid==0 || watchPid!=Number(v,"process_id")) throw new Exception("Target window identity changed.");
+        EndWatch();
+        // Scope additional name/value notifications to this process and wait.
+        // Missing provider events are covered by the same bounded recheck.
+        changeHook=SetWinEventHook(0x800C,0x800E,IntPtr.Zero,onWindow,watchPid,0,2);
+        touched=DateTime.UtcNow; watching=true;
+      } else if(op=="unwatch") {
+        if(scope==requestScope) EndWatch();
       } else if(op=="action") {
         if(!active || scope!=requestScope || target.ToInt64()!=Number(v,"hwnd")) throw new Exception("Observe the exact target window before control.");
         if(paused) throw new Exception("User has taken over. Observe again after the user finishes.");
@@ -231,13 +325,13 @@ ${computerUseForegroundHandoffView}
           shellClick=ShellPoint(target,shellX,shellY);
         }
         if(!windowAction && !shellClick && GetAncestor(GetForegroundWindow(),2)!=target) throw new Exception("The target window is not foreground; no input was sent.");
-        pointer=v.ContainsKey("x") && v["x"]!=null && v.ContainsKey("y") && v["y"]!=null;
-        if(pointer) {
-          RECT wr; POINT origin=new POINT(); GetWindowRect(target,out wr); ClientToScreen(target,ref origin);
-          pointerX=Number(v,"x")+wr.Left-origin.X; pointerY=Number(v,"y")+wr.Top-origin.Y;
-        }
+        suspended=false; SyncWindow();
+        bool hasPoint=!windowAction && v.ContainsKey("x") && v["x"]!=null && v.ContainsKey("y") && v["y"]!=null;
+        if(hasPoint)PlaceBeforeInput(v);
+        if(!active || paused || contextChanged)throw new Exception("Target window changed before input. Observe again.");
+        pointer=hasPoint;
         click=Text(v,"action")=="click" || Text(v,"action")=="invoke";
-        acting=true; touched=DateTime.UtcNow; suspended=false; Redraw(); SyncWindow();
+        acting=true; touched=DateTime.UtcNow; Redraw();
       } else if(op=="idle") { if(scope==requestScope) { ReleaseInput(); acting=false; pointer=false; windowAction=false; touched=DateTime.UtcNow; Redraw(); } }
       // An error report can arrive after the physical hook already paused us.
       // It must not extend the quiet period as if the user just touched input.
@@ -246,11 +340,38 @@ ${computerUseForegroundHandoffView}
       Emit(new { kind="ack", id=id, paused=paused, user_idle_ms=${computerUseUserIdleMs}, retry_after_ms=RemainingUserIdleMs() });
     } catch(Exception ex) { Emit(new { kind="ack", id=id, error=ex.Message }); }
   }
+  static bool BarAt(POINT p) {
+    RECT rect;
+    return badge!=null && !badge.IsDisposed && GetWindowRect(badge.Handle,out rect) &&
+      p.X>=rect.Left && p.X<rect.Right && p.Y>=rect.Top && p.Y<rect.Bottom;
+  }
+  // Capture temporarily hides both surfaces. During that short interval, and
+  // through the second click of a Stop double-click, don't pass a press to the
+  // application. Never swallow a release for a press we didn't suppress.
+  static bool GuardMaskedBar(long message,POINT p,bool up) {
+    uint button=message==0x201 || message==0x202?1u:message==0x204 || message==0x205?2u:message==0x207 || message==0x208?4u:0u;
+    if(up) {
+      if((guardedButtons&button)==0)return false;
+      guardedButtons&=~button;return true;
+    }
+    if(button==0 && message!=0x20a && message!=0x20e)return false;
+    if(!BarAt(p) || !IsWindowVisible(target) || IsIconic(target))return false;
+    IntPtr hit=WindowFromPoint(p);
+    if(button==0 && hit==badge.Handle)return true;
+    if(DateTime.UtcNow>=guardUntil && !(active && (suspended || GetProp(badge.Handle,"${controlLayerCapture}")!=IntPtr.Zero)))return false;
+    if(GetAncestor(hit,2)!=target)return false;
+    guardedButtons|=button;return true;
+  }
   public static void Run() {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
     Application.EnableVisualStyles();
     dispatcher=new Form(); IntPtr handle=dispatcher.Handle;
     onWindow=(hook,evt,hwnd,obj,child,thread,time)=> {
+      if(active && watching && !paused && (evt==3 || hwnd==target || (hwnd!=IntPtr.Zero && GetAncestor(hwnd,2)==target))
+          && (DateTime.UtcNow-lastPulse).TotalMilliseconds>=120) {
+        lastPulse=DateTime.UtcNow;
+        Emit(new { kind="changed", scope=scope, target_hwnd=target.ToInt64() });
+      }
       if(evt==3 && active && !windowAction && !(acting && shellClick && shellClickDispatched) && GetAncestor(GetForegroundWindow(),2)!=target) ContextChanged("foreground_changed");
       if(evt==3 || (hwnd==target && obj==0)) SyncWindow();
     };
@@ -261,6 +382,10 @@ ${computerUseForegroundHandoffView}
         MOUSE input=(MOUSE)Marshal.PtrToStructure(data,typeof(MOUSE));
         long inputMessage=msg.ToInt64();
         bool buttonUp=inputMessage==0x202 || inputMessage==0x205 || inputMessage==0x208;
+        if(input.extra==inputTag && !buttonUp && inputMessage!=0x200 && BarAt(input.pt) && IsWindowVisible(badge.Handle)) {
+          ContextChanged("control_bar_overlap");
+          return new IntPtr(1);
+        }
         bool shellAllowed=acting && shellClick && !shellClickDispatched && GetForegroundWindow()==shellForeground
           && ShellPoint(target,shellX,shellY) && input.pt.X==shellX && input.pt.Y==shellY;
         if(input.extra==inputTag && !buttonUp && (!active || paused || contextChanged || (!shellAllowed && GetAncestor(GetForegroundWindow(),2)!=target))) {
@@ -275,7 +400,10 @@ ${computerUseForegroundHandoffView}
           if(message==0x204) heldMouse|=16; else if(message==0x205) heldMouse&=~16u;
           if(message==0x207) heldMouse|=64; else if(message==0x208) heldMouse&=~64u;
         }
-        if(input.extra!=inputTag && (input.flags&1)==0) Human(false,"mouse");
+        if(input.extra!=inputTag && (input.flags&1)==0) {
+          Human(false,"mouse");
+          if(GuardMaskedBar(inputMessage,input.pt,buttonUp))return new IntPtr(1);
+        }
       }
       return CallNextHookEx(IntPtr.Zero,code,msg,data);
     };
@@ -304,7 +432,6 @@ ${computerUseForegroundHandoffView}
         if((DateTime.UtcNow-fadeStarted).TotalMilliseconds>=180) { closing=false; HideLayers(); timer.Interval=250; }
         else Redraw();
       } else if(active && (DateTime.UtcNow-touched).TotalSeconds>120) Stop("idle_timeout");
-      else if(active && (DateTime.UtcNow-entered).TotalMilliseconds<1000) Redraw();
     };
     timer.Start();
     Thread reader=new Thread(()=> {
@@ -323,15 +450,18 @@ ${computerUseForegroundHandoffView}
       SettleActivation("cancelled");
       ReleaseInput();
       timer.Dispose(); UnhookWindowsHookEx(mouseHook); UnhookWindowsHookEx(keyHook);
+      EndWatch();
       foreach(IntPtr hook in eventHooks) UnhookWinEvent(hook);
       if(frame!=null) frame.Dispose(); if(badge!=null) badge.Dispose(); dispatcher.Dispose();
     }
   }
   sealed class Layer : Form {
     readonly bool isBadge;
+    readonly StopGesture press=new StopGesture();
     public Layer(bool value) {
       isBadge=value; FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false;
-      BackColor=Color.Magenta; TransparencyKey=Color.Magenta;
+      if(isBadge)BackColor=barColor;
+      else { BackColor=Color.Magenta; TransparencyKey=Color.Magenta; }
       SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
     }
     protected override bool ShowWithoutActivation { get { return true; } }
@@ -341,39 +471,57 @@ ${computerUseForegroundHandoffView}
     protected override void WndProc(ref Message m) {
       if(m.Msg==0x21) { m.Result=new IntPtr(3); return; }
       if(!isBadge && m.Msg==0x84) { m.Result=new IntPtr(-1); return; }
+      if(isBadge) {
+        if(m.Msg==0x1f || m.Msg==0x215 || (m.Msg==0x18 && m.WParam==IntPtr.Zero) ||
+           (press.Armed && (m.Msg==0x3 || m.Msg==0x5 || m.Msg==0x2a3)))CancelPress();
+        if(m.Msg==0x7b || m.Msg==0x20a || m.Msg==0x20e) {m.Result=IntPtr.Zero;return;}
+        if(m.Msg>=0x200 && m.Msg<=0x209) {
+          // Own the whole bar, including its passive status area. Neither the
+          // form nor its parent should receive a second, synthesized click.
+          if(active && bar!=null && GetMessageExtraInfo().ToInt64()!=(long)inputTag.ToUInt64()) {
+            int xy=unchecked((int)m.LParam.ToInt64());
+            var point=new Point((short)xy,(short)(xy>>16));
+            if(m.Msg==0x201) {
+              Capture=true;
+              press.Begin(bar,point,Capture && m.WParam.ToInt64()==1);
+              Invalidate();
+            } else if(m.Msg==0x200) {
+              if(press.Armed) {
+                if(m.WParam.ToInt64()!=1)press.Cancel();
+                else press.Move(bar,point);
+                if(!press.Armed)Invalidate();
+              }
+            } else if(m.Msg==0x202) {
+              bool confirmed=press.End(bar,point,Capture && m.WParam==IntPtr.Zero && IsWindowVisible(Handle));
+              CancelPress();
+              if(confirmed)Stop("button");
+            } else CancelPress();
+          }
+          m.Result=IntPtr.Zero;return;
+        }
+      }
       base.WndProc(ref m);
     }
-    protected override void OnMouseUp(MouseEventArgs e) { if(isBadge && e.Button==MouseButtons.Left && e.X>=Width-55) Stop("button"); }
+    public void CancelPress() {
+      press.Cancel();
+      if(Capture)Capture=false;
+      Invalidate();
+    }
     protected override void OnPaint(PaintEventArgs e) {
       var g=e.Graphics; g.SmoothingMode=SmoothingMode.None;
-      Color cyan=(DateTime.UtcNow-entered).TotalMilliseconds<450 ? Color.FromArgb(63,212,207) : Color.FromArgb(47,116,117);
+      Color cyan=Tone();
       if(isBadge) {
-        using(var bg=new SolidBrush(Color.FromArgb(20,29,31))) g.FillRoundedRectangle(bg,0,0,Width,Height,12);
-        using(var pen=new Pen(cyan)) g.DrawRectangle(pen,0,0,Width-1,Height-1);
-        using(var font=new Font("Segoe UI",9)) {
-          TextRenderer.DrawText(g,StatusText(),font,new Point(10,7),Color.FromArgb(212,226,225));
-          TextRenderer.DrawText(g,"停止",font,new Point(Width-43,7),Color.FromArgb(90,223,215));
-        }
+        if(bar!=null && labels!=null)PaintBar(g,bar,ClientRectangle,Text(CurrentLabel(),"status"),Text(labels,"stop"),cyan,press.Armed);
       } else {
         using(var pen=new Pen(cyan,2)) g.DrawRectangle(pen,1,1,Math.Max(0,Width-3),Math.Max(0,Height-3));
         if(pointer && !paused && pointerX>=0 && pointerY>=0 && pointerX<Width && pointerY<Height) {
           float x=pointerX,y=pointerY;
           var points=new PointF[]{${appearance.points.map(([dx, dy]) => `new PointF(x+${dx},y+${dy})`).join(',')}};
-          using(var fill=new SolidBrush(Color.FromArgb(${appearance.pointer.join(',')}))) g.FillPolygon(fill,points);
+          using(var fill=new SolidBrush(cyan)) g.FillPolygon(fill,points);
           using(var pen=new Pen(Color.FromArgb(${appearance.outline.join(',')}),1.4f)) g.DrawPolygon(pen,points);
-          float labelX=Math.Max(3,Math.Min(Width-84,x+15)); float labelY=y+22;
-          if(labelY+24>Height) labelY=Math.Max(3,y-27);
-          using(var fill=new SolidBrush(Color.FromArgb(${appearance.label.join(',')}))) g.FillRoundedRectangle(fill,labelX,labelY,80,24,11);
-          using(var font=new Font("Segoe UI",8,FontStyle.Bold)) g.DrawString("CardBush",font,Brushes.White,labelX+8,labelY+5);
-          if(click) { using(var pen=new Pen(Color.FromArgb(47,116,117),1)) g.DrawEllipse(pen,x-6,y-6,12,12); }
+          if(click) { using(var pen=new Pen(cyan,1)) g.DrawEllipse(pen,x-12,y-12,24,24); }
         }
       }
-    }
-  }
-  static void FillRoundedRectangle(this Graphics g, Brush brush,float x,float y,float w,float h,float r) {
-    using(var path=new GraphicsPath()) {
-      path.AddArc(x,y,r,r,180,90); path.AddArc(x+w-r,y,r,r,270,90);
-      path.AddArc(x+w-r,y+h-r,r,r,0,90); path.AddArc(x,y+h-r,r,r,90,90); path.CloseFigure(); g.FillPath(brush,path);
     }
   }
 }

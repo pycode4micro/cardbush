@@ -1,3 +1,4 @@
+import { WaitPulse } from './computerUseWait.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { computerUsePresentationNative } from './computerUsePresentationNative.js';
@@ -10,6 +11,16 @@ export function prepareComputerUsePresentation(directory?: string): Promise<stri
   return prepareComputerUseNativeExecutable(computerUsePresentationNative, ['System.Windows.Forms', 'System.Drawing', 'System.Web.Extensions'], directory);
 }
 
+export function computerUseControlLabels(language?: string) {
+  const t = uiText(resolveUiLanguage(language));
+  const label = (status: string) => ({ status, accessible: t('computerUse.control.accessible', { status }) });
+  return {
+    active: label(t('computerUse.control.active')), idle: label(t('computerUse.control.idle')),
+    paused: label(t('computerUse.control.paused')), waiting: label(t('computerUse.control.waiting')),
+    stop: t('computerUse.control.stop'),
+  };
+}
+
 export type ComputerUseNotice = { kind: string; scope?: string; reason?: string; id?: number; error?: string; paused?: boolean; target_hwnd?: number; foreground_hwnd?: number; retry_after_ms?: number; user_idle_ms?: number; foreground_granted?: boolean; grant_error?: number; activation?: Record<string, unknown> };
 type Notice = ComputerUseNotice;
 
@@ -18,7 +29,9 @@ export function computerUseNoticeFailure(notice: Notice): ComputerUseFailure {
   if (notice.kind === 'paused') return new ComputerUseFailure('user_takeover', 'Computer Use yielded to user input. Observe again after 1 second without user input.', 'not_dispatched', {
     ...details, user_idle_ms: computerUseUserIdleMs, retry_after_ms: Math.max(0, Math.min(computerUseUserIdleMs, notice.retry_after_ms ?? computerUseUserIdleMs)),
   });
-  if (notice.kind === 'context_changed') return new ComputerUseFailure('window_changed', 'The foreground window changed. Remaining input stopped; inspect the new observation before continuing.', 'not_dispatched', details);
+  if (notice.kind === 'context_changed') return new ComputerUseFailure('window_changed', notice.reason === 'control_bar_overlap'
+    ? 'The control bar covered the target. Input stopped. Observe again before continuing.'
+    : 'The foreground window changed. Remaining input stopped; inspect the new observation before continuing.', 'not_dispatched', details);
   if (notice.reason === 'escape' || notice.reason === 'button') return new ComputerUseFailure('user_stopped', 'Desktop control was stopped for this turn. Do not retry; return to the user.', 'not_dispatched', details);
   if (notice.reason === 'window_closed') return new ComputerUseFailure('window_unavailable', 'The target window no longer exists. Discover or observe the intended related window.', 'not_dispatched', details);
   return new ComputerUseFailure('control_unavailable', 'Computer Use control worker closed or its lease expired. Observe again before continuing.', 'not_dispatched', details);
@@ -36,6 +49,7 @@ export class ComputerUsePresentation {
   #stopped = new Set<string>();
   #paused = new Set<string>();
   #interruptions = new Map<string, ComputerUseFailure>();
+  #watch?: { pulse: WaitPulse; hwnd: number };
   #controller?: AbortController;
   #idleTimer?: ReturnType<typeof setTimeout>;
 
@@ -44,12 +58,13 @@ export class ComputerUsePresentation {
     if (this.#owner && this.#owner !== scope) throw new Error('Another Computer Use session owns the window. Wait for it to finish.');
   }
 
-  async observe(scope: string, hwnd: number): Promise<void> {
+  async observe(scope: string, hwnd: number, language?: string): Promise<void> {
     this.assertAvailable(scope);
     const previous = this.#owner;
     this.#owner = scope;
     try {
-      const result = await this.#send({ op: 'observe', scope, hwnd });
+      const labels = previous !== scope || language !== undefined ? computerUseControlLabels(language) : undefined;
+      const result = await this.#send({ op: 'observe', scope, hwnd, labels });
       this.assertAvailable(scope);
       if (result.paused) {
         this.#paused.add(scope);
@@ -83,15 +98,17 @@ export class ComputerUsePresentation {
   async action(scope: string, input: Record<string, unknown>, target: Target, signal?: AbortSignal) {
     this.assertAvailable(scope);
     if (this.#paused.has(scope)) throw this.#interruptions.get(scope) ?? computerUseNoticeFailure({ kind: 'paused' });
-    const element = target.elements.find((item) => item.index === input.element_index) ??
-      target.elements.find((item) => item.focused);
-    const bounds = element?.bounds;
-    const x = typeof input.x === 'number' ? input.x : bounds ? Math.round(bounds.x + bounds.width / 2) : undefined;
-    const y = typeof input.y === 'number' ? input.y : bounds ? Math.round(bounds.y + bounds.height / 2) : undefined;
+    const coordinate = input.action === 'drag' || input.action === 'scroll' || (input.action === 'click' && input.element_index == null);
+    const semantic = input.action === 'invoke' || input.action === 'set_value' || (input.action === 'click' && !coordinate);
+    const bounds = semantic ? target.elements.find((item) => item.index === input.element_index)?.bounds : undefined;
+    const x = coordinate ? input.x : bounds ? Math.round(bounds.x + bounds.width / 2) : undefined;
+    const y = coordinate ? input.y : bounds ? Math.round(bounds.y + bounds.height / 2) : undefined;
     const controller = new AbortController();
     this.#controller = controller;
     try {
       await this.#send({ op: 'action', scope, hwnd: target.hwnd, action: input.action, button: input.button, clicks: input.clicks, x, y,
+        ...(input.action === 'drag' ? { to_x: input.to_x, to_y: input.to_y } : {}),
+        element: bounds,
         coordinate_click: input.action === 'click' && input.element_index == null && typeof input.x === 'number' && typeof input.y === 'number' ? 1 : 0 });
       // Long paced input is active work. Native input activity maintains its
       // own watchdog; release/finish re-arms this process's idle cleanup.
@@ -108,6 +125,32 @@ export class ComputerUsePresentation {
     } catch (error) {
       if (this.#controller === controller) this.#controller = undefined;
       throw error;
+    }
+  }
+
+  async watch(scope: string, hwnd: number, processId: number, signal?: AbortSignal) {
+    this.assertAvailable(scope);
+    const interruption = this.interruption(scope);
+    if (interruption && interruption.info.code !== 'window_changed') throw interruption;
+    if (this.#owner !== scope || this.#controller || !this.#child)
+      throw new ComputerUseFailure('observation_required', 'Observe the exact window before waiting.');
+    const controller = this.#controller = new AbortController();
+    const pulse = new WaitPulse();
+    this.#watch = { pulse, hwnd };
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const release = async () => {
+      if (this.#controller !== controller) return;
+      this.#controller = undefined;
+      this.#watch = undefined;
+      if (this.#child && this.#owner === scope) await this.#send({ op: 'unwatch', scope });
+    };
+    try {
+      await this.#send({ op: 'watch', scope, hwnd, process_id: processId });
+      combined.throwIfAborted();
+      return { signal: combined, pulse, release };
+    } catch (error) {
+      await release().catch(() => undefined);
+      throw combined.reason ?? this.interruption(scope) ?? error;
     }
   }
 
@@ -136,6 +179,7 @@ export class ComputerUsePresentation {
     this.#paused.delete(scope);
     if (!this.#stopped.has(scope)) this.#interruptions.delete(scope);
     this.#controller = undefined;
+    this.#watch = undefined;
   }
 
   dispose(): void {
@@ -200,6 +244,11 @@ export class ComputerUsePresentation {
       return;
     }
     if (!notice.scope || notice.scope !== this.#owner) return;
+    if (this.#watch && notice.target_hwnd === this.#watch.hwnd &&
+        (notice.kind === 'changed' || notice.kind === 'context_changed')) {
+      this.#watch.pulse.notify();
+      return;
+    }
     if (notice.kind === 'paused' || notice.kind === 'stopped' || notice.kind === 'context_changed') {
       const error = computerUseNoticeFailure(notice);
       // A foreground transition (including an application's own popup) is not

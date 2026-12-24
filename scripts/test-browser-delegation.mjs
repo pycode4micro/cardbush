@@ -243,26 +243,27 @@ test('distinct tabs are bounded across siblings; explicit references and the use
 });
 
 test('concurrent integrated commands wait for background renderer initialization and detach clears control', async () => {
-  const f = fixture(), page = await f.create('conversation'), calls = [], onDetach = [];
+  const f = fixture(), page = await f.create('conversation'), calls = [];
   let attached = false, ready;
-  f.guests.get(page.id).debugger = {
+  const transport = f.guests.get(page.id).debugger = Object.assign(new EventEmitter(), {
     isAttached: () => attached, attach() { attached = true; },
-    once(event, callback) { assert.equal(event, 'detach'); onDetach.push(callback); },
-    detach() { attached = false; onDetach.splice(0).forEach(callback => callback()); },
+    detach() { attached = false; this.emit('detach'); },
     sendCommand(command) {
       calls.push(command);
       return command === 'Emulation.setFocusEmulationEnabled' ? new Promise(resolve => { ready = resolve; }) : Promise.resolve({value:'read'});
     },
-  };
+  });
   const first = f.call('conversation', 'debugger.command', {tabId:page.id, command:'Runtime.evaluate'});
   const second = f.call('conversation', 'debugger.command', {tabId:page.id, command:'Runtime.evaluate'});
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['Emulation.setFocusEmulationEnabled']);
   ready({});
   await Promise.all([first,second]);
-  assert.deepEqual(calls, ['Emulation.setFocusEmulationEnabled','Runtime.evaluate','Runtime.evaluate']);
+  assert.deepEqual(calls, ['Emulation.setFocusEmulationEnabled','Page.enable','Runtime.evaluate','Runtime.evaluate']);
+  assert.equal(transport.listenerCount('message'),1);
   await f.call('conversation','debugger.detachScope');
   assert.equal(attached,false);
+  assert.equal(transport.listenerCount('message'),0);
 });
 
 test('cancelling a presentation wait ignores a late reply and allows the next request', async () => {

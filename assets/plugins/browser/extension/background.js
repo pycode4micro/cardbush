@@ -34,7 +34,7 @@ const PAGE_DEBUGGER_COMMANDS = new Set([
   'DOM.getContentQuads', 'DOM.getFrameOwner', 'DOM.getNodeForLocation', 'DOM.resolveNode',
   'DOM.setFileInputFiles', 'Emulation.setDeviceMetricsOverride', 'Emulation.clearDeviceMetricsOverride',
   'Input.dispatchKeyEvent', 'Input.dispatchMouseEvent', 'Input.insertText',
-  'Page.captureScreenshot', 'Page.getFrameTree', 'Page.getLayoutMetrics',
+  'Page.captureScreenshot', 'Page.getFrameTree', 'Page.getLayoutMetrics', 'Page.handleJavaScriptDialog',
   'Runtime.callFunctionOn', 'Runtime.evaluate', 'Runtime.releaseObject',
 ]);
 
@@ -55,6 +55,7 @@ let hasReconnectPairing = false;
 let pairingRequired = false;
 let activeScope = null;
 const attachedTabs = new Map();
+const tabDialogs = new Map();
 const attachmentReady = new Map();
 const viewportTabs = new Set();
 const downloadManager = createDownloadManager(chrome);
@@ -119,6 +120,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  tabDialogs.delete(tabId);
+  downloadManager.detach(tabId);
   void managedScopesReady.then(async () => {
     if (tabReferenceKeys.delete(tabId)) { tabReferenceKeysDirty = true; await persistTabReferenceKeys(); }
   });
@@ -128,7 +131,24 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void managedScopesReady.then(() => publishStatus());
 });
 
+chrome.tabs.onUpdated?.addListener((tabId, changes) => {
+  if ('groupId' in changes) downloadManager.detach(tabId);
+});
+chrome.debugger.onEvent?.addListener((source, method, params) => {
+  if (source.tabId == null || source.sessionId || !attachedTabs.has(source.tabId)) return;
+  const dialog = tabDialogs.get(source.tabId);
+  if (dialog && method === 'Page.javascriptDialogOpening') {
+    dialog.error = connectorError('browser_dialog_open',
+      'A page dialog is open. Use handle_dialog when authorized. Do not repeat the triggering action.', { dialogType: params.type });
+    for (const reject of dialog.waiters) reject(dialog.error);
+  }
+  if (dialog && method === 'Page.javascriptDialogClosed') dialog.error = null;
+  if (method === 'Page.downloadWillBegin' || method === 'Page.downloadProgress')
+    downloadManager.event(attachedTabs.get(source.tabId), source.tabId, method, params);
+});
 chrome.debugger.onDetach.addListener((source) => {
+  tabDialogs.delete(source.tabId);
+  downloadManager.detach(source.tabId);
   if (source.tabId != null) viewportTabs.delete(source.tabId);
   if (source.tabId != null) interruptScreenshot(source.tabId);
   if (source.tabId != null) attachedTabs.delete(source.tabId);
@@ -557,7 +577,11 @@ async function dispatch(method, params, progress = () => {}) {
     await requireTabAccess(scope, requiredTabId(params.tabId));
     return downloadManager.start(scope, params);
   }
-  if (method === 'downloads.status') return downloadManager.status(scope, params);
+  if (method === 'downloads.status') return downloadManager.status(scope, params, tabId => {
+    // Explicit status checks count as activity. Progress events alone must
+    // never keep the debugger attached to an idle session.
+    if (attachedTabs.get(tabId) === scope.id) touchControlTimer(scope.id);
+  });
   if (method === 'downloads.cancel') return downloadManager.cancel(scope, params);
   if (method === 'tabs.list') return await listScopeTabs(scope);
   if (method === 'tabs.activate') {
@@ -616,8 +640,10 @@ async function dispatch(method, params, progress = () => {}) {
     }
     return publicTab(await chrome.tabs.get(tabId));
   }
-  if (method === 'debugger.command') {
-    const command = String(params.command || '');
+  if (method === 'debugger.command' || method === 'downloads.press') {
+    const observe = method === 'downloads.press';
+    const command = observe ? 'Input.dispatchMouseEvent' : String(params.command || '');
+    if (observe && params.commandParams?.type !== 'mousePressed') throw connectorError('invalid_download_press', 'Expected mousePressed.');
     if (!PAGE_DEBUGGER_COMMANDS.has(command)) throw connectorError('unsupported_debugger_command',
       CardBushExtensionI18n.uiText(chrome.i18n.getUILanguage())('browser.extension.authorization.unsupportedCommand'));
     const tabId = requiredTabId(params.tabId);
@@ -629,13 +655,32 @@ async function dispatch(method, params, progress = () => {}) {
     progress('debugger_ready');
     touchControlTimer(scope.id);
     progress('command_pending');
-    const run = () => chrome.debugger.sendCommand(
+    const send = () => chrome.debugger.sendCommand(
       { tabId },
       command,
       params.commandParams && typeof params.commandParams === 'object'
         ? params.commandParams
         : {},
     );
+    // Chromium can defer the mouseReleased acknowledgement until the dialog
+    // closes. Release the caller so it can decide how to handle the dialog.
+    const run = async () => {
+      const dialog = tabDialogs.get(tabId);
+      if (!dialog || command === 'Page.handleJavaScriptDialog') return send();
+      if (dialog.error) throw dialog.error;
+      let interrupt;
+      const opened = new Promise((_, reject) => { interrupt = reject; });
+      dialog.waiters.add(interrupt);
+      try { return await Promise.race([opened, send()]); }
+      finally { dialog.waiters.delete(interrupt); }
+    };
+    if (observe) {
+      verifyExpectedPage(await requireTabAccess(scope, tabId), params);
+      if (attachedTabs.get(tabId) !== scope.id) throw connectorError('browser_target_changed', 'The controlled tab changed.');
+      const task = downloadManager.observe(scope, tabId);
+      try { await run(); } catch (error) { downloadManager.detach(tabId); throw error; }
+      return task;
+    }
     const result = command === 'Page.captureScreenshot' ? await captureScreenshot(tabId, run) : await run();
     if (command === 'Emulation.setDeviceMetricsOverride') viewportTabs.add(tabId);
     if (command === 'Emulation.clearDeviceMetricsOverride') viewportTabs.delete(tabId);
@@ -750,10 +795,12 @@ async function listScopeTabs(scope) {
   if (groupIds.size === 0) return [];
   const tabs = await chrome.tabs.query({});
   const [focused] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  return tabs
-    .filter((tab) => tab.id != null && groupIds.has(tab.groupId))
+  const authorized = tabs.filter(tab => tab.id != null && groupIds.has(tab.groupId));
+  const ids = new Set(authorized.map(tab => tab.id));
+  return authorized
     .map((tab) => ({
       ...publicTab(tab),
+      ...(ids.has(tab.openerTabId) ? { openerPageId: tab.openerTabId } : {}),
       active: tab.id === focused?.id,
     }));
 }
@@ -805,9 +852,11 @@ async function ensureAttached(scope, tabId) {
     try {
       await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
       attachedTabs.set(tabId, scope.id);
+      tabDialogs.set(tabId, { waiters: new Set(), error: null });
       // Keep the controlled renderer live without activating its tab/window.
       // Chrome clears this page-scoped override when the debugger detaches.
       await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+      await chrome.debugger.sendCommand({ tabId }, 'Page.enable');
     } catch (error) {
       if (attachedTabs.get(tabId) === scope.id) await detachTab(tabId);
       throw connectorError('debugger_attach_failed', errorMessage(error), { tabId });
@@ -819,6 +868,8 @@ async function ensureAttached(scope, tabId) {
 }
 
 async function detachTab(tabId) {
+  tabDialogs.delete(tabId);
+  downloadManager.detach(tabId);
   interruptScreenshot(tabId);
   if (viewportTabs.delete(tabId) && attachedTabs.has(tabId)) {
     // A renderer may stop responding during capture/navigation. Detach must not

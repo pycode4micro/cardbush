@@ -5,13 +5,12 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { computerUsePresentationNative } from '../dist/plugins/computerUsePresentationNative.js';
-import { ComputerUsePresentation, computerUsePresentation } from '../dist/plugins/computerUsePresentation.js';
+import { ComputerUsePresentation, computerUsePresentation, computerUseControlLabels, prepareComputerUsePresentation } from '../dist/plugins/computerUsePresentation.js';
 import { executeComputerUse } from '../dist/plugins/computerUseRuntime.js';
 import { defaultAppsRuntimeConfig } from '../dist/config.js';
 import sharp from 'sharp';
 import { runComputerUsePowerShell } from '../dist/plugins/computerUsePowerShell.js';
-import { computerUseCaptureLayersScript } from '../dist/plugins/computerUseCaptureLayers.js';
+import { computerUseCaptureLayersScript, controlBarMarkerValue, controlLayerMarker } from '../dist/plugins/computerUseCaptureLayers.js';
 
 if (process.platform !== 'win32') throw new Error('This smoke test requires Windows.');
 const fixture = String.raw`
@@ -28,6 +27,7 @@ public static class Fixture {
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int l,t,r,b; }
   [StructLayout(LayoutKind.Sequential)] struct POINT { public int x,y; }
   [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h,EnumProc p,IntPtr l);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr h,string name);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder text,int capacity);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -64,8 +64,19 @@ public static class Fixture {
           if(op=="activate") { f.WindowState=FormWindowState.Normal; f.Activate(); }
           if(op=="background") { cover.Show(); cover.Activate(); }
           var children=new List<object>(); IntPtr stop=IntPtr.Zero; RECT stopRect=new RECT();
-          EnumChildWindows(f.Handle,(h,p)=> { RECT r; GetWindowRect(h,out r); if(r.b-r.t==32){stop=h;stopRect=r;} var text=new StringBuilder(256);GetWindowText(h,text,text.Capacity);children.Add(new {hwnd=h.ToInt64(), text=text.ToString(), visible=IsWindowVisible(h),x=r.l,y=r.t,width=r.r-r.l,height=r.b-r.t}); return true; },IntPtr.Zero);
-          if(op=="stop" && stop!=IntPtr.Zero) PostMessage(stop,0x202,new IntPtr(0),new IntPtr((16<<16)|(stopRect.r-stopRect.l-20)));
+          EnumChildWindows(f.Handle,(h,p)=> {
+            RECT r; GetWindowRect(h,out r);
+            long role=GetProp(h,"${controlLayerMarker}").ToInt64();
+            if(role==${controlBarMarkerValue} && IsWindowVisible(h)){stop=h;stopRect=r;}
+            var text=new StringBuilder(256);GetWindowText(h,text,text.Capacity);
+            children.Add(new {hwnd=h.ToInt64(),role=role,text=text.ToString(),visible=IsWindowVisible(h),x=r.l,y=r.t,width=r.r-r.l,height=r.b-r.t}); return true;
+          },IntPtr.Zero);
+          if(op=="stop" && stop!=IntPtr.Zero) {
+            int height=stopRect.b-stopRect.t;
+            var pos=new IntPtr(((height/2)<<16)|(stopRect.r-stopRect.l-height));
+            PostMessage(stop,0x201,new IntPtr(1),pos);
+            PostMessage(stop,0x202,IntPtr.Zero,pos);
+          }
           if(op=="capture") {
             RECT r; GetWindowRect(f.Handle,out r);
             using(Bitmap b=new Bitmap(r.r-r.l,r.b-r.t)) using(Graphics g=Graphics.FromImage(b)) {
@@ -73,7 +84,8 @@ public static class Fixture {
               b.Save(Convert.ToString(v["path"]),System.Drawing.Imaging.ImageFormat.Png);
             }
           }
-          POINT cursor; GetCursorPos(out cursor); Emit(new {kind="ack",op=op,children=children,x=cursor.x,y=cursor.y,foreground=GetForegroundWindow().ToInt64(),count=count});
+          RECT window; GetWindowRect(f.Handle,out window);
+          POINT cursor; GetCursorPos(out cursor); Emit(new {kind="ack",op=op,children=children,left=window.l,top=window.t,x=cursor.x,y=cursor.y,foreground=GetForegroundWindow().ToInt64(),count=count});
         }));
       }
       try { f.BeginInvoke(new Action(()=>f.Close())); } catch {}
@@ -82,11 +94,13 @@ public static class Fixture {
   }
 }`;
 
-function launch(source, entry, name) {
-  const script = `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CB_SOURCE))) -ReferencedAssemblies System.Windows.Forms,System.Drawing,System.Web.Extensions; [${entry}]::Run()`;
-  const child = spawn('powershell.exe', ['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')], {
-    windowsHide:true, stdio:'pipe', env:{...process.env,CB_SOURCE:Buffer.from(source).toString('base64')},
+function launchFixture() {
+  const script = `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CB_SOURCE))) -ReferencedAssemblies System.Windows.Forms,System.Drawing,System.Web.Extensions; [Fixture]::Run()`;
+  return spawn('powershell.exe', ['-NoProfile','-NonInteractive','-STA','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')], {
+    windowsHide:true, stdio:'pipe', env:{...process.env,CB_SOURCE:Buffer.from(fixture).toString('base64')},
   });
+}
+function connect(child,name) {
   const notices=[]; const waiting=[]; let stderr='';
   child.stderr.on('data', b=>{stderr+=b;});
   const lines=createInterface({input:child.stdout});
@@ -101,12 +115,13 @@ function launch(source, entry, name) {
   }};
 }
 const wait = ms=>new Promise(r=>setTimeout(r,ms));
-const target=launch(fixture,'Fixture','fixture');
-const overlay=launch(computerUsePresentationNative,'CardBushPresentation','overlay');
+const executable=await prepareComputerUsePresentation();
+const target=connect(launchFixture(),'fixture');
+const overlay=connect(spawn(executable,[],{stdio:'pipe'}),'overlay');
 let bridge;
 let id=0;
 async function command(op,extra={}) {
-  overlay.send({op,id:++id,scope:'native-test',...extra});
+  overlay.send({op,id:++id,scope:'native-test',...(op==='observe'?{labels:computerUseControlLabels('zh')}:{}),...extra});
   let value=await overlay.next();
   while(value.kind!=='ack') value=await overlay.next();
   return value;
@@ -121,8 +136,10 @@ try {
   assert.equal((await command('observe',{hwnd})).error,undefined);
   const normal=await inspect();
   const frame=normal.children.find(x=>x.width>700 && x.height>300);
-  const badge=normal.children.find(x=>x.height===32);
+  const badge=normal.children.find(x=>x.role===controlBarMarkerValue);
   assert.ok(frame?.visible && badge?.visible,`frame and Stop are visible children of the fixture: ${JSON.stringify(normal)}`);
+  assert.ok(Math.abs(2*(badge.x-frame.x)+badge.width-frame.width)<=1);
+  assert.ok(badge.y>frame.y+frame.height/2 && badge.y+badge.height<=frame.y+frame.height);
   const assertRetained=async(label,status)=>{
     const state=await inspect();
     assert.ok(state.children.find(x=>x.hwnd===frame.hwnd)?.visible,`${label}: same frame remains visible`);
@@ -146,13 +163,13 @@ try {
   const minimized=await inspect(); assert.ok(minimized.children.filter(x=>x.hwnd===frame.hwnd || x.hwnd===badge.hwnd).every(x=>!x.visible));
   await inspect('activate'); await wait(100);
   await command('pause');
-  await assertRetained('user takeover',/已暂停/);
+  await assertRetained('user takeover',/已接管/);
   const pausedAction=await command('action',{hwnd,action:'click',x:100,y:100});
   assert.match(pausedAction.error,/taken over/);
   await command('hold');
-  await assertRetained('rejected input preserves pause',/已暂停/);
+  await assertRetained('rejected input preserves pause',/已接管/);
   await inspect('background'); await wait(100);
-  await assertRetained('foreground loss retains attached surfaces',/已暂停/);
+  await assertRetained('foreground loss retains attached surfaces',/已接管/);
   await inspect('activate'); await wait(1250);
   assert.equal((await command('observe',{hwnd})).paused,false);
   await assertRetained('resume reuses the same surfaces',/待命/);
@@ -205,7 +222,8 @@ $handles.Length`,{env:{...process.env},timeoutMs:10000});
   assert.notEqual(background.foreground,hwnd,'only the second disposable fixture takes foreground');
   let observed=await executeComputerUse({action:'observe',hwnd,include_text:true},config,undefined,'runtime-smoke');
   const cleanCapture=observed.paths[0];
-  const runtimeLayers=(await inspect()).children.filter(x=>x.height===32 || x.width>700 && x.height>300).map(x=>x.hwnd);
+  const withLayers=await inspect();
+  const runtimeLayers=withLayers.children.filter(x=>x.role && x.visible).map(x=>x.hwnd);
   assert.equal(runtimeLayers.length,2);
   const assertRuntimeRetained=async()=>{
     const state=await inspect();
@@ -226,7 +244,8 @@ $handles.Length`,{env:{...process.env},timeoutMs:10000});
   }
   // Both shots have identical application content; only the second has an
   // attached presentation. Compare the client pixels containing its badge.
-  const crop={left:450,top:45,width:275,height:40};
+  const actualBar=withLayers.children.find(x=>x.role===controlBarMarkerValue && x.visible);
+  const crop={left:actualBar.x-withLayers.left,top:actualBar.y-withLayers.top,width:actualBar.width,height:actualBar.height};
   const pixels=path=>sharp(path).extract(crop).removeAlpha().raw().toBuffer();
   assert.deepEqual(await pixels(observed.paths[0]),await pixels(cleanCapture),'capture excludes the retained badge');
   assert.equal((await inspect()).count,0,'rejected actions have not clicked the fixture');

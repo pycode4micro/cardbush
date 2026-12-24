@@ -150,7 +150,10 @@ try {
     }],
   });
   assert.equal(applied.servers[0].health, 'ready', applied.servers[0].lastError);
-  assert.equal(applied.servers[0].tools.length, 23);
+  assert.equal(applied.servers[0].tools.length, 26);
+  for (const tool of ['scroll', 'handle_dialog', 'list_network_requests']) {
+    assert.ok(registry.resolve('mcp__browser_use__' + tool), tool);
+  }
   assert.ok(registry.resolve('mcp__browser_use__list_browsers'));
   assert.ok(registry.resolve('mcp__browser_use__select_browser'));
   assert.ok(registry.resolve('mcp__browser_use__upload_file'));

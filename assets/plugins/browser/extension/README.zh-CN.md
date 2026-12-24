@@ -47,6 +47,8 @@ turn 结束挂起 debugger 并折叠后台管理组，不撤销连接授权。�
 
 ## 图像与下载
 
+1.6.0 支持显式处理网页对话框和跟踪点击下载，未增加扩展权限。更新后请重新加载扩展。单次点击传 `expect: "download"` 时，在 10 秒内等待该受管标签发起下一次下载，随后在保持连接期间跟踪进度。用 `download.taskId` 查询 `download_status`。完成仅表示浏览器传输完成，不从全局下载记录猜测文件路径，也不支持取消这类任务。`expect: "new_page"` 只报告以当前页为来源的新受管标签，不自动切换。
+
 用 `take_screenshot/resize_page/export_image` 验证视觉。非明确指定的小于 320×180 CSS 像素视口在截取前修复；显式尺寸保留。`fullPage` 按文档边界，`selector` 截取元素；释放/挂起 debugger 清除视口模拟。`export_image` 导出 canvas 或捕获 SVG/HTML；`evaluate_script` 的显式图像值（含 JSON 字符串 `{url:dataURL}`）也自动附图，确需原 JSON 时才 `resultType:"json"`。视觉检查无需浏览器下载。原图按会话保存到 browser-connector artifact 目录，Runtime 另生成有预算的视觉副本。
 
 `downloads` 权限支持 `download_file` 在 `Downloads/CardBush/<task-id>/` 创建 `saveAs:false` 任务；`download_status/cancel_download` 跟踪/取消。重复请求复用任务（即使 Chrome 尚未确认开始），只有 Chrome `complete` 才提升为正式产物，`.tmp` 不算完成。中断/取消不自动重试，任务归属和请求键在 `chrome.storage.session` 跨 worker 重启，不追踪无关下载。

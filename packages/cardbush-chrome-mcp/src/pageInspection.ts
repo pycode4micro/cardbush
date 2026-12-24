@@ -44,18 +44,19 @@ export const inspectElement = `function() {
     focused:element.getRootNode().activeElement===element};
 }`;
 
-export async function callElement(command: PageCommand, objectId: string, declaration = inspectElement, args: unknown[] = []) {
+export async function callElement(command: PageCommand, objectId: string, declaration = inspectElement, args: unknown[] = [], userGesture = false) {
   const response = record(await command('Runtime.callFunctionOn', { objectId, functionDeclaration: declaration,
-    arguments: args.map(value => ({ value })), returnByValue: true, awaitPromise: true }));
+    arguments: args.map(value => ({ value })), returnByValue: true, awaitPromise: true, ...(userGesture && { userGesture }) }));
+  if (response.exceptionDetails && userGesture) throw new BrowserConnectorError('page_action_failed', 'Page action failed. Check the page before retrying.');
   if (response.exceptionDetails) throw new BrowserConnectorError('element_inspection_failed', 'The element could not be inspected. Take a fresh snapshot.');
   return record(record(response.result).value);
 }
 
-export async function readElement(command: PageCommand, uid: string, declaration = inspectElement, args: unknown[] = []) {
+export async function readElement(command: PageCommand, uid: string, declaration = inspectElement, args: unknown[] = [], userGesture = false) {
   const response = record(await command('DOM.resolveNode', { backendNodeId: Number(uid.slice(3)) }));
   const objectId = record(response.object).objectId;
   if (typeof objectId !== 'string') throw new BrowserConnectorError('element_not_found', `${uid} is no longer available. Take a fresh snapshot.`);
-  try { return await callElement(command, objectId, declaration, args); }
+  try { return await callElement(command, objectId, declaration, args, userGesture); }
   finally { await command('Runtime.releaseObject', { objectId }).catch(() => {}); }
 }
 
