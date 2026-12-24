@@ -1200,6 +1200,13 @@
   border: 0;
 }
 
+.tool-single-batch {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
 .tool-call-tree {
   --tool-tree-rail: color-mix(in srgb, var(--text) 20%, transparent);
   --tool-tree-indent: 22px;

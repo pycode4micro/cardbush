@@ -9,6 +9,23 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {inspectServiceProcess,processExists,serviceUrl} from '../dist-electron/agentServiceProcess.mjs';
+import {finishVerificationChild} from './lib/verification-process.mjs';
+
+test('npm verification waits for a clean exit and only terminates its own hung child', { timeout: 15000 }, async t => {
+  const start = code => {
+    const child = spawn(process.execPath, ['-e', code], { windowsHide: true, stdio: 'ignore' });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+    return child;
+  };
+  const unrelated = start('setInterval(() => {}, 10000)');
+  const hung = start('setInterval(() => {}, 10000)');
+  const healthy = start('setTimeout(() => {}, 100)');
+  await finishVerificationChild(healthy, 'healthy');
+  assert.equal(healthy.exitCode, 0);
+  await assert.rejects(finishVerificationChild(hung, 'hung', 50), /shutdown timed out.*terminated/);
+  assert.equal(processExists(hung.pid), false);
+  assert.equal(processExists(unrelated.pid), true);
+});
 
 const exec=promisify(execFile),base=resolve('tmp/agent-service-process-tests'),bin=resolve('bin/cardbush.mjs');
 async function cli(args,{env,...options}={}){

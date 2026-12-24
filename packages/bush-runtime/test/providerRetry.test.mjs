@@ -103,6 +103,63 @@ test("retries past five attempts without replaying tools or changing the frozen 
   assert.equal(events.filter(item => item.kind === "assistant_segment_completed").at(-1).payload.content, "recovered");
 });
 
+test('automatic turns bound transient failures per request and respect a stricter provider limit', { timeout: 10000 }, async () => {
+  for (const [metadata, options, limit] of [
+    [{ peerMessageWake: true }, { maxAttempts: null }, 5],
+    [{ automationRunId: 'periodic' }, { maxAttempts: null, backgroundMaxAttempts: 2 }, 2],
+    [{ friendsExecution: true }, { maxAttempts: 8, backgroundMaxAttempts: 3 }, 3],
+    [{ peerMessageWake: true }, { maxAttempts: 1, backgroundMaxAttempts: 4 }, 1],
+  ]) {
+    const requests = [];
+    const host = new InMemoryRuntimeHost({ ...options, registerDefaultWorkspaceTools: false, wait: async () => {},
+      provider: { async *stream(input) {
+        requests.push(structuredClone(input));
+        if (requests.length > limit) { yield event(1, 'response_completed', { finishReason: 'stop' }); return; }
+        yield failed({ code: 'provider_http_502', status: 502 });
+      } } });
+    try {
+      const result = await host.runModelTurn({ ...request, metadata, tools: [] });
+      assert.equal(result.payload.status, 'failed');
+      assert.equal(requests.length, limit);
+      const events = host.events(request.sessionId, request.turnId);
+      const retries = events.filter(e => e.kind === 'provider_retry');
+      assert.equal(retries.length, limit - 1);
+      assert.ok(retries.every(e => e.payload.maxAttempts === limit));
+      assert.equal(events.filter(e => e.kind === 'turn_terminal').length, 1);
+      assert.equal(host.hasActiveWork(), false);
+      for (const retry of requests.slice(1)) assert.deepEqual(retry, requests[0]);
+    } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
+  }
+});
+
+test('a recovered background request does not replay prior tools or spend the next request budget', async t => {
+  let calls = 0, executions = 0;
+  const registry = new ToolRegistry().register({
+    definition, decodeInput: value => value,
+    manifest: { effect_kind: 'observation', operation: 'fixture.count', risk: 'low', owner: 'fixture', dispatch_scope: 'turn', mutating: false },
+    execute() { executions++; return { result: 'once' }; },
+  });
+  const host = new InMemoryRuntimeHost({ maxAttempts: null, backgroundMaxAttempts: 2,
+    toolRegistry: registry, wait: async () => {}, provider: { async *stream() {
+      calls++;
+      if (calls === 1 || calls === 3) { yield failed(); return; }
+      if (calls === 2) {
+        yield event(1, 'tool_call_delta', { index: 0, toolCallId: 'background-once', nameDelta: definition.name, argumentsDelta: '{}' });
+        yield event(2, 'response_completed', { finishReason: 'tool_calls' });
+      } else {
+        yield event(1, 'text_delta', { delta: 'recovered' });
+        yield event(2, 'response_completed', { finishReason: 'stop' });
+      }
+    } } });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const result = await host.runModelTurn({ ...request, metadata: { peerMessageWake: true } });
+  assert.equal(result.payload.status, 'completed');
+  assert.equal(calls, 4);
+  assert.equal(executions, 1);
+  const observations = host.events(request.sessionId, request.turnId).filter(e => e.kind === 'cache_chain_observed');
+  assert.ok(observations.length > 0 && observations.every(e => !e.payload.frozenPrefixBreak));
+});
+
 test("Stop interrupts a long backoff immediately and prevents another request", { timeout: 3000 }, async (context) => {
   let calls = 0;
   const host = new InMemoryRuntimeHost({

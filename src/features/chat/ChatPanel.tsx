@@ -72,6 +72,7 @@ import { cancelConversationWheel, scrollConversationByWheel } from './conversati
 import { suspendScrollAnchoring } from '../scrollAnchoring';
 import { observeConversationReflow } from './conversationReflow';
 import { watchRichBlockOpening } from '../chatMessages/richBlockReveal';
+import { disclosureToggleEvent } from '../preserveScrollPosition';
 import { reconcileResponseLayout, releaseResponseSpacer, responseFollowScrollTop, updateResponseSpacer } from './responseSpacer';
 import {
   captureConversationScrollPosition,
@@ -780,13 +781,24 @@ export function ChatPanel({
     shouldShowScrollBottomForScroller,
   ]);
 
-  const retainRichBlock = useRef(markUserDetachedFromBottom);
-  useLayoutEffect(() => { retainRichBlock.current = markUserDetachedFromBottom; }, [markUserDetachedFromBottom]);
+  const retainReadingPosition = useRef(markUserDetachedFromBottom);
+  useLayoutEffect(() => { retainReadingPosition.current = markUserDetachedFromBottom; }, [markUserDetachedFromBottom]);
   useLayoutEffect(() => {
     const scroller = listScrollerRef.current;
-    if (scroller) return watchRichBlockOpening(scroller, () => {
-      if (autoFollowStreamRef.current && !scrollMotion.isActive()) retainRichBlock.current('rich-block-opening');
+    if (!scroller) return;
+    const onToggle = () => {
+      assistantStageAnchorRef.current = scroller.querySelector<HTMLElement>('.assistant-response-spacer')?.dataset.anchorKey ?? '';
+      lastScrollTopRef.current = scroller.scrollTop;
+      retainReadingPosition.current('disclosure-toggle');
+    };
+    scroller.addEventListener(disclosureToggleEvent, onToggle);
+    const stopWatching = watchRichBlockOpening(scroller, () => {
+      if (autoFollowStreamRef.current && !scrollMotion.isActive()) retainReadingPosition.current('rich-block-opening');
     });
+    return () => {
+      scroller.removeEventListener(disclosureToggleEvent, onToggle);
+      stopWatching();
+    };
   }, [scrollMountRevision, scrollMotion]);
 
   const handleListWheelCapture = useCallback(

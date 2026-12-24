@@ -6,6 +6,7 @@ import { uiText } from '@cardbush/platform/i18n';
 
 const api = await loadChatTranscript({ source: [
   ['src/backend/runtimeTranscriptEvents.ts', 'toolLifecycle'],
+  ['src/backend/contextCompactionPresentation.ts', 'contextCompactionPresentationExecution, contextCompactionPresentationExecutions'],
   ['src/backend/api.ts', 'runtimeHistoryToolExecution'],
   ['src/backend/historyToolAssociation.ts', 'attachHistoryToolExecutions'],
   ['src/features/chatMessages/transcript/toolExecutionMerge.ts', 'mergeToolExecutionUpdate'],
@@ -210,6 +211,42 @@ test('JSON-encoded legacy locale titles follow language switching; malformed JSO
 test('opaque IDs never reorder calls with equal ordering facts', () => {
   const calls = ['job-9', 'job-10', 'job-11'].map(id => ({ ...api.toolLifecycle(event(1, 'tool_returned')), id }));
   assert.deepEqual(calls.sort(api.compareToolExecutionOrder).map(row => row.id), ['job-9', 'job-10', 'job-11']);
+});
+
+test('compaction keeps its first event slot during streaming, retries and history hydration', () => {
+  const maintenance = (kind, sequence, round) => ({
+    ...event(sequence, kind), payload: { compactionId: 'compact', round, attempt: 1,
+      assistantMessageId: 'before', assistantContentOffset: 0 },
+  });
+  const start = maintenance('context_compaction_started', 424, 20);
+  const retry = maintenance('context_compaction_retrying', 432, 22);
+  const done = maintenance('context_compaction_completed', 457, 27);
+  const tool = (id, sequence, kind) => api.toolLifecycle({ ...event(sequence, kind),
+    payload: { toolCallId: id, toolName: 'read_file', assistantMessageId: id } });
+  let messages = { s: [] };
+  const append = row => { messages = api.appendToolExecution(messages, 's', 'placeholder', row); };
+  const order = rows => Array.from(rows.slice().sort(api.compareToolExecutionOrder), row => row.id);
+  const live = () => api.coalesceAssistantTranscript(messages.s)[0].toolExecutions;
+  append(tool('before', 421, 'tool_queued'));
+  let row;
+  for (const edge of [start, retry, done]) {
+    row = api.contextCompactionPresentationExecution(edge, row);
+    append(row);
+    assert.deepEqual(order(live()), ['before', 'compact']);
+  }
+  append(tool('after', 486, 'tool_queued'));
+  append(tool('before', 490, 'tool_returned'));
+  append(api.contextCompactionPresentationExecution(retry));
+  assert.deepEqual(order(live()), ['before', 'compact', 'after']);
+  assert.equal(live().find(item => item.id === 'compact').state, 'completed');
+  assert.equal(api.contextCompactionPresentationExecution(retry, row), row);
+  const history = api.contextCompactionPresentationExecutions([done, retry, start, done]);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].state, 'completed');
+  assert.equal(history[0].loopIndex, 20);
+  assert.equal(history[0].sequence, 424);
+  assert.deepEqual(order([{ id: 'after', loopIndex: 28, sequence: 0 }, ...history,
+    { id: 'before', loopIndex: 19, sequence: 0 }]), ['before', 'compact', 'after']);
 });
 
 test('reloaded tool-only rounds sort by round before ordinal and respect explicit top-level calls', () => {

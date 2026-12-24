@@ -23,6 +23,8 @@ export function contextCompactionPresentationExecution(
   event: RuntimeContextCompactionEvent,
   current?: ChatToolExecution,
 ): ChatToolExecution {
+  const lastSequence = current?.metadata.lifecycleSequence;
+  if (current && typeof lastSequence === 'number' && lastSequence >= event.sequence) return current;
   const terminal = event.kind === 'context_compaction_completed' ||
     event.kind === 'context_compaction_failed' ||
     event.kind === 'context_compaction_cancelled';
@@ -50,6 +52,7 @@ export function contextCompactionPresentationExecution(
     ...previousMetadata,
     runtimeMaintenance: 'context_compaction',
     runtimeMaintenanceEvent: event.kind,
+    lifecycleSequence: event.sequence,
     compactionId: payload.compactionId,
     round: payload.round,
     attempt: payload.attempt,
@@ -96,8 +99,9 @@ export function contextCompactionPresentationExecution(
     ...(current?.contentOffsetExplicit || payload.assistantContentOffset !== undefined
       ? { contentOffsetExplicit: true }
       : {}),
+    // Live tools share the event sequence and have no loopIndex. Adding one
+    // here would put maintenance ahead of every live call in the group.
     sequence: current?.sequence ?? event.sequence,
-    loopIndex: current?.loopIndex ?? payload.round,
     turnId: event.turnId,
     assistantMessageId:
       current?.assistantMessageId ?? payload.assistantMessageId,
@@ -109,9 +113,15 @@ export function contextCompactionPresentationExecutions(
   events: RuntimeContextCompactionEvent[],
 ): ChatToolExecution[] {
   const byId = new Map<string, ChatToolExecution>();
-  for (const event of events) {
+  for (const event of [...events].sort((a, b) => a.sequence - b.sequence)) {
     const id = event.payload.compactionId;
-    byId.set(id, contextCompactionPresentationExecution(event, byId.get(id)));
+    const previous = byId.get(id);
+    // Stored tools use round + ordinal. A compaction can span multiple
+    // rounds, but its position is always the round in which it started.
+    byId.set(id, {
+      ...contextCompactionPresentationExecution(event, previous),
+      loopIndex: previous?.loopIndex ?? event.payload.round,
+    });
   }
   return [...byId.values()].sort((left, right) =>
     (left.sequence ?? Number.MAX_SAFE_INTEGER) -

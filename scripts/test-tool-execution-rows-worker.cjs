@@ -360,9 +360,14 @@ app.whenReady().then(async () => {
     await run('clickStep(0)'); await pause();
     const firstOutput='result-batch:child:0';
     assert.equal(await run('document.querySelector(".tool-execution-output").textContent'),firstOutput);
+    await run(`window.openStep=document.querySelector(".tool-execution-output");
+      window.openButton=document.querySelector(".tool-execution-detail.expanded .tool-execution-row");
+      openButton.focus({preventScroll:true})`);
     await run("executions=[...executions,step('next','terminal_exec','running')];renderFixture()"); await pause();
     assert.equal(await run('document.querySelector(".tool-batch-toggle").getAttribute("aria-expanded")'),'true');
     assert.equal(await run('document.querySelector(".tool-execution-output").textContent'),firstOutput);
+    assert.equal(await run('openStep === document.querySelector(".tool-execution-output") && document.activeElement === openButton'),true,
+      'a new sibling must keep the original output node and keyboard focus');
     const beforeGrowth=await run('requests.length');
     for(let n=2;n<8;n++){
       await run(`executions=[...executions,deferredStep(${n})];renderFixture()`); await pause();

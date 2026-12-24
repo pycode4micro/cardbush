@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, fork, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -9,31 +9,42 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { finishVerificationChild } from './lib/verification-process.mjs';
 
 const run = promisify(execFile);
-const { values } = parseArgs({ options: { tarball: { type: 'string' }, name: { type: 'string', default: 'cardbush' } } });
+const { values } = parseArgs({ options: { tarball: { type: 'string' }, name: { type: 'string', default: 'cardbush' },
+  'simulate-worker-failure': { type: 'boolean' } } });
 if (!values.tarball || !process.env.npm_execpath) throw new Error('Usage: npm run verify:npm-package -- --tarball /absolute/path/cardbush.tgz');
 if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(values.name)) throw new Error('Invalid package name.');
 const tarball = resolve(values.tarball);
 await access(tarball);
 // Outside the checkout: Node must not accidentally find development dependencies.
 // On Windows TEMP may use an 8.3 alias, while the installed tools resolve native paths.
-const tempRoot = await realpath(tmpdir());
-const temporary = await mkdtemp(join(tempRoot, 'cardbush-npm-verify-'));
+// Unix peers derive and validate socket paths from tmpdir(). Keep these
+// short even when the CI runner has a long TMPDIR.
+const windows = process.platform === 'win32';
+const tempRoot = await realpath(windows ? tmpdir() : '/tmp');
+const verifyPrefix = windows ? 'cardbush-npm-verify-' : 'cb-npm-';
+const temporary = await mkdtemp(join(tempRoot, verifyPrefix));
 assert.ok(!temporary.startsWith(resolve(import.meta.dirname, '..') + sep));
 const prefix = join(temporary, 'installation with spaces');
 const workspace = join(temporary, 'workspace');
 const serviceRoot = join(temporary, 'service');
 const localRoot = join(temporary, 'local-agent');
 const profile = join(temporary, 'no-app-profile');
-const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:CARDBUSH_|NODE_PATH$|NODE_OPTIONS$|ELECTRON_)/i.test(key)));
+const scratch = join(temporary, 'temp');
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:CARDBUSH_|NODE_PATH$|NODE_OPTIONS$|NODE_COMPILE_CACHE$|ELECTRON_|TEMP$|TMP$|TMPDIR$)/i.test(key)));
 Object.assign(env, { CARDBUSH_CLI_DATA_DIR: localRoot, CARDBUSH_CLI_PROFILE_DIR: profile,
+  TEMP: scratch, TMP: scratch, TMPDIR: scratch,
   CARDBUSH_CLI_CONFIG: join(temporary, 'cli.json'), CARDBUSH_RUNTIME_PROVIDER_MAX_ATTEMPTS: '1' });
-await mkdir(workspace);
-let service, client, serviceLog = '', succeeded = false, calls = 0;
+let service, client, localHost, lease, report, serviceLog = '', calls = 0;
 let delegationCallId, waited = false, delivered = false;
 const workerAnswer = 'INSTALLED_WORKER_RESULT_OK';
 const workerCalls = [];
+// Adversarial smoke run: let the parent finish first, then fail both the
+// outstanding worker and its automatic return. This mode must never publish a pass.
+const failure = values['simulate-worker-failure'] ? Promise.withResolvers() : undefined;
+let failedWakes = 0, parentFinished = false;
 const answer = 'NPM_AGENT_CLI_SMOKE_OK';
 const model = createServer(async (request, response) => {
   try {
@@ -47,6 +58,12 @@ const model = createServer(async (request, response) => {
     // Title generation also receives the user's text, but only the actual parent turn can delegate.
     const canDelegate = body.tools?.some(tool => tool.type === 'function' && tool.name === 'subagent');
     const parent = canDelegate && body.model === 'smoke-parent' && JSON.stringify(body.input).includes('npm registered worker conversation');
+    if (failure && (body.model === 'smoke-worker' || (parent && parentFinished))) {
+      if (parent) failedWakes++;
+      await failure.promise;
+      response.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: 'Simulated outage' } }));
+      return;
+    }
     const callId = `call-${calls}`;
     let call;
     if (parent && !delegationCallId) {
@@ -57,7 +74,7 @@ const model = createServer(async (request, response) => {
       // A final answer releases the parent turn. Await the actual task receipt first.
       const receipt = body.input.find(item => item.type === 'function_call_output' && item.call_id === delegationCallId);
       delivered = JSON.stringify(body.input).includes(workerAnswer);
-      if (receipt && !delivered && !waited) {
+      if (!failure && receipt && !delivered && !waited) {
         waited = true;
         call = { name: 'wait', arguments: { task_ids: [JSON.parse(receipt.output).taskId] } };
       }
@@ -89,16 +106,15 @@ async function until(check, description, timeout = 30_000) {
 }
 const options = { cwd: workspace, env, windowsHide: true, timeout: 60_000, maxBuffer: 4 * 1024 * 1024 };
 try {
+  await mkdir(workspace);
+  await mkdir(scratch);
   console.log('Installing the tarball outside the checkout (no global user installation is changed)...');
   const installStarted = Date.now();
-  const installLog = join(temporary, 'installation.log');
   try {
-    const installation = await run(process.execPath, [process.env.npm_execpath, 'install', '--global', '--prefix', prefix,
+    await run(process.execPath, [process.env.npm_execpath, 'install', '--global', '--prefix', prefix,
       '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', tarball], { ...options, timeout: 600_000 });
-    await writeFile(installLog, installation.stdout + installation.stderr);
   } catch (error) {
-    await writeFile(installLog, (error.stdout ?? '') + (error.stderr ?? ''));
-    console.error(`npm install failed after ${Date.now() - installStarted} ms. See ${installLog}`);
+    console.error(`npm install failed after ${Date.now() - installStarted} ms.`);
     throw error;
   }
   console.log(`npm install completed in ${Date.now() - installStarted} ms.`);
@@ -177,6 +193,23 @@ try {
   assert.match(connectionId, /^[a-f0-9-]{36}$/);
   assert.match((await cli(['worker', 'verify', connectionId])).stdout, new RegExp(info.id));
   assert.ok((await cli(['worker', 'list'])).stdout.includes(connectionId));
+  // Keep an actual child handle for the emergency path. The installed CLI
+  // attaches normally, and one private lease spans all the short CLI calls.
+  const bundled = await realpath(join(installed, 'assets'));
+  localHost = fork(join(installed, 'dist-electron/agentLocalRuntimeHost.mjs'), [localRoot, profile, bundled], {
+    cwd: installed, env, windowsHide: true, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const [ready] = await once(localHost, 'message', { signal: AbortSignal.timeout(60_000) });
+  assert.ok(ready.ready, ready.error);
+  const { connectLocalRuntime } = await import(moduleUrl('dist-electron/agentLocalRuntime.mjs'));
+  const priorTmp = process.env.TMPDIR;
+  if (!windows) process.env.TMPDIR = scratch;
+  try { lease = await connectLocalRuntime(localRoot, profile, bundled); }
+  finally {
+    if (priorTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = priorTmp;
+  }
+  assert.equal((await readFile(join(localRoot, 'agent.lock'), 'utf8')).trim(), String(localHost.pid));
   const registration = join(temporary, 'register-worker.mjs');
   await writeFile(registration, `
     import { openLocalChatClient } from ${JSON.stringify(moduleUrl('dist-electron/agentLocalChat.mjs'))};
@@ -192,6 +225,11 @@ try {
   await run(process.execPath, [registration], options);
   assert.match((await cli(['--prompt', 'npm registered worker conversation'])).stdout, new RegExp(answer));
   assert.ok(delegationCallId, 'the parent must dispatch the registered role');
+  if (failure) {
+    parentFinished = true;
+    await until(() => workerCalls.length > 0, 'in-flight worker');
+    throw Error('Simulated verification failure with an outstanding worker');
+  }
   assert.equal(workerCalls.length, 1, 'the service must execute the delegated task exactly once');
   assert.ok(delivered, 'the parent must receive the worker result before replying');
   const jobs = await client.call('chat.jobs', {});
@@ -210,24 +248,49 @@ try {
   assert.equal((await client.info()).id, info.id, 'exiting the CLI must not stop the service');
   const state = JSON.parse(await readFile(join(localRoot, 'agent.json'), 'utf8'));
   assert.ok(state.jobs.some(job => job.status === 'completed'));
-  const report = { tarball, version: manifest.version, platform: process.platform, installedOutsideCheckout: true,
+  report = { tarball, version: manifest.version, platform: process.platform, installedOutsideCheckout: true,
     bundledWorkspaces: manifest.bundleDependencies.length, nativeAssets: 'passed', registeredWorkerDelegation: 'passed', workerHistoryRetention: 'passed',
     bundledMcpDiscovery: 'passed', independentLocalChat: 'passed', provider: 'local mock only', modelCalls: calls };
-  await writeFile(join(dirname(tarball), 'verification-report.json'), JSON.stringify(report, null, 2) + '\n');
-  console.log(JSON.stringify(report, null, 2)); succeeded = true;
 } finally {
-  client?.close();
-  if (service && service.exitCode === null && service.signalCode === null) {
-    const closed = once(service, 'exit'); service.kill(); await closed;
+  // Drain the local Runtime while its Worker and model are still reachable.
+  // Always attempt later releases and preserve the original verification error.
+  const cleanup = async action => {
+    try { await action(); }
+    catch (error) { process.exitCode = 1; console.error('Verification cleanup failed:', error.message); }
+  };
+  failure?.resolve();
+  await cleanup(() => lease?.close());
+  await cleanup(() => finishVerificationChild(localHost, 'Local Runtime'));
+  if (failure) {
+    console.error(`Outage simulation: worker requests=${workerCalls.length}, automatic wake requests=${failedWakes}`);
+    await cleanup(() => {
+      assert.equal(workerCalls.length, 1, 'worker should not retry');
+      assert.equal(failedWakes, 1, 'one automatic wake, without retries');
+    });
   }
+  if (service?.pid && service.exitCode === null && service.signalCode === null) {
+    await cleanup(async () => {
+      if (!client) throw Error('Installed service did not publish its authenticated endpoint.');
+      const response = await client.localRequest('stop', AbortSignal.timeout(5000));
+      await response.body?.cancel();
+    });
+  }
+  client?.close();
+  await cleanup(() => finishVerificationChild(service, 'Installed service', client ? 30_000 : 0));
   if (model.listening) { model.closeAllConnections(); await new Promise(done => model.close(done)); }
-  await until(async () => {
-    try { await access(join(localRoot, 'agent.lock')); return false; }
-    catch (error) { if (error.code === 'ENOENT') return true; throw error; }
-  }, 'local runtime idle shutdown').catch(error => { succeeded = false; process.exitCode = 1; console.error(error.message); });
-  if (succeeded) {
+  await cleanup(async () => {
+    await assert.rejects(access(join(localRoot, 'agent.lock')), { code: 'ENOENT' });
+    await assert.rejects(access(join(serviceRoot, 'agent.lock')), { code: 'ENOENT' });
+  });
+  await cleanup(async () => {
     assert.equal(dirname(resolve(temporary)), tempRoot);
-    assert.ok(temporary.includes('cardbush-npm-verify-'));
+    assert.equal(await realpath(temporary), temporary);
+    assert.ok(temporary.startsWith(join(tempRoot, verifyPrefix)));
+    assert.match(temporary.slice(join(tempRoot, verifyPrefix).length), /^[a-zA-Z0-9]{6}$/);
     await rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  } else console.error(`Verification files retained at: ${temporary}`);
+  });
+}
+if (!process.exitCode) {
+  await writeFile(join(dirname(tarball), 'verification-report.json'), JSON.stringify(report, null, 2) + '\n');
+  console.log(JSON.stringify(report, null, 2));
 }

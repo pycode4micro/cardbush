@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { terminalScreen } from './helpers/agent-chat-terminal-screen.mjs';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -716,7 +717,12 @@ async function fixture(t) {
       text = compactConversationTitle(body.input.find(message => message.role === 'user')?.content ?? '');
     } else {
       calls.push(body); index = calls.length;
-      if (nextFailure) { const message = nextFailure; nextFailure = undefined; res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message, type: 'invalid_request_error' } })); return; }
+      if (nextFailure) {
+        const { message, status } = nextFailure; nextFailure = undefined;
+        res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
+          message, type: status === 400 ? 'invalid_request_error' : 'server_error' } }));
+        return;
+      }
       selected = nextTool ?? toolQueue.shift(); nextTool = undefined;
       if (typeof selected === 'function') selected = selected(body);
       text = nextText ?? `fixture-answer-${index}`; nextText = undefined;
@@ -764,7 +770,7 @@ async function fixture(t) {
   http = await serveAgentHttp(service, { host: '127.0.0.1', port: 0, token });
   const env = { CARDBUSH_TEST_AGENT_URL: `http://127.0.0.1:${http.port}`, CARDBUSH_TEST_AGENT_TOKEN: token, CARDBUSH_CLI_CONFIG: join(root, 'cli.json') };
   const cwd = join(root, '当前工作区 with spaces'); await mkdir(cwd);
-  return { root, cwd, service, calls, env, tokenFile, release, setText: text => { nextText = text; }, setTool: tool => { nextTool = tool; }, tools: (...tools) => toolQueue.push(...tools), block: value => { blocked = value; }, failNext: message => { nextFailure = message; },
+  return { root, cwd, service, calls, env, tokenFile, release, setText: text => { nextText = text; }, setTool: tool => { nextTool = tool; }, tools: (...tools) => toolQueue.push(...tools), block: value => { blocked = value; }, failNext: (message, status = 400) => { nextFailure = { message, status }; },
     stopService: async () => { await http.close(); http = undefined; await service.close(); } };
 }
 
@@ -1816,6 +1822,16 @@ test('simultaneous local windows share one host, run independent sessions, and f
   await client.close(); await localStopped(f.service.root);
 });
 
+test('local CLI passes the provider attempt limit through the isolated host and releases it after a 502', { timeout: 60000 }, async t => {
+  const f = await fixture(t); await f.stopService();
+  const env = { ...await sharedCliEnv(f), CARDBUSH_RUNTIME_PROVIDER_MAX_ATTEMPTS: '1' };
+  f.failNext('fixture outage', 502);
+  const first = await cli(t, ['--prompt', 'provider limit'], { env, cwd: f.cwd }).result;
+  assert.notEqual(first.code, 0, first.stdout);
+  assert.equal(f.calls.length, 1);
+  await localStopped(f.service.root);
+});
+
 test('local host survives an abruptly lost client, rejects a different profile, and resumes after idle shutdown', { timeout: 90000 }, async t => {
   const f = await fixture(t); await f.stopService(); const env = await sharedCliEnv(f);
   const a = cli(t, [], { env, cwd: f.cwd, interactive: true });
@@ -1937,7 +1953,13 @@ test('shared local sessions exchange room messages and retain stale-file protect
   f.setTool({ name: 'write_file', arguments: { path: file, content: 'stale overwrite' } });
   await run('alpha attempts stale write', a.sessionId);
   assert.equal(await readFile(file, 'utf8'), 'changed by another editor');
-  assert.match(JSON.stringify(f.calls.at(-1).input.filter(item => item.type === 'function_call_output')), /workspace_revision_not_observed/);
+  const result = f.calls.at(-1).input.findLast(item => item.type === 'function_call_output');
+  const { runtimeError } = JSON.parse(result.output);
+  assert.equal(runtimeError.code, 'workspace_revision_conflict');
+  assert.equal(runtimeError.details.expectedSha256, createHash('sha256').update('original').digest('hex'));
+  assert.equal(runtimeError.details.currentSha256, createHash('sha256').update('changed by another editor').digest('hex'));
+  assert.equal(runtimeError.details.targetCommitted, false);
+  assert.equal(runtimeError.details.execution.effects, 'none');
   await client.close();
 });
 

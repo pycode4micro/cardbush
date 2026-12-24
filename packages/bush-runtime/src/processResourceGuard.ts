@@ -3,9 +3,10 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { promisify } from 'node:util';
 import { commandNotStarted, withToolFailureFacts, toolFailureFacts } from './toolFailureFacts.js';
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { freemem, tmpdir, totalmem } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { freemem, totalmem } from "node:os";
+import { join } from "node:path";
+import { createProcessReceipt, releaseProcessReceipt } from './processReceipts.js';
 import { runtimeDistributionRoot } from './distributionRoot.js';
 import { ProcessResourceObserver, type ResourceSample } from './processResourceObserver.js';
 import { LinuxProcessMemory } from './linuxProcessMemory.js';
@@ -443,7 +444,7 @@ export async function spawnResourceManagedProcess(input: ManagedProcessOptions):
       catch (error) { lifecycle.stop(); await completion; throw error; }
       return { child, resourceId: lease.id, protected: false, markReady: lease.markReady, sandbox: sandbox?.status, stop: lifecycle.stop, complete: () => completion };
     }
-    reportDirectory = await mkdtemp(join(tmpdir(), "cardbush-process-"));
+    reportDirectory = await createProcessReceipt();
     // Cancellation can arrive while the receipt directory is being created.
     input.signal?.throwIfAborted();
     const reportPath = join(reportDirectory, "result.json");
@@ -493,7 +494,7 @@ export async function spawnResourceManagedProcess(input: ManagedProcessOptions):
       } finally {
         lease.release();
         // This directory contains only our receipt, never task input/output.
-        await removeReceiptDirectory(reportDirectory!);
+        await releaseProcessReceipt(reportDirectory!);
       }
     })();
     void complete();
@@ -509,8 +510,8 @@ export async function spawnResourceManagedProcess(input: ManagedProcessOptions):
       memoryLimits: { taskMemoryBytes: lease.taskMemoryBytes, totalMemoryBytes: lease.totalMemoryBytes } };
   } catch (error) {
     lease.release();
-    await sandbox?.dispose(!nativeStarted);
-    if (reportDirectory) await removeReceiptDirectory(reportDirectory);
+    try { await sandbox?.dispose(!nativeStarted); }
+    finally { if (reportDirectory) await releaseProcessReceipt(reportDirectory); }
     throw !nativeStarted && error instanceof Error && !toolFailureFacts(error) ? withToolFailureFacts(error,
       { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'correct_input' }) : error;
   }
@@ -556,12 +557,4 @@ function manageLifecycle(child: ChildProcessWithoutNullStreams, protectedTree: b
 function resourceError(code: string, message: string, details?: Record<string, unknown>): Error & { code: string } {
   return withToolFailureFacts(Object.assign(new Error(message), { code, ...(details ? { details } : {}) }),
     { dispatch: 'not_started', effects: 'none', result: 'known', recovery: code === 'resource_protection_unavailable' ? 'do_not_retry' : 'retry' });
-}
-
-async function removeReceiptDirectory(directory: string): Promise<void> {
-  const target = resolve(directory);
-  if (dirname(target).toLowerCase() !== resolve(tmpdir()).toLowerCase() || !basename(target).startsWith("cardbush-process-")) {
-    throw new Error("Refusing to remove a directory outside the process receipt root.");
-  }
-  await rm(target, { recursive: true, force: true }).catch(() => {});
 }

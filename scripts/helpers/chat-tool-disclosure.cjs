@@ -119,6 +119,23 @@ module.exports = async ({ run, until, pause, window, root }) => {
       assert.equal(await run('document.querySelector(".assistant-response-spacer").dataset.anchorKey'), '');
       await captureCollapse('detached', 'disclosureHeader.click()');
       assert.equal(await run('document.querySelector(".assistant-response-spacer").getBoundingClientRect().height'), 0);
+
+      // Reading at the end of a restored conversation has no submission
+      // reservation. Shrinking the tree must not move the clicked header.
+      await run(`
+        if (disclosureHeader.getAttribute('aria-expanded') !== 'true') disclosureHeader.click();
+        disclosureList.scrollTop = disclosureList.scrollHeight;
+      `);
+      await pause(320);
+      assert.equal(await run('document.querySelector(".assistant-response-spacer").dataset.anchorKey'), '');
+      await captureCollapse('unreserved-tail', 'disclosureHeader.click()');
+      await run(`
+        disclosureList.dispatchEvent(new WheelEvent('wheel', { deltaY: -480, bubbles: true, cancelable: true }));
+        disclosureList.scrollTop -= 480;
+      `);
+      await pause(320);
+      assert.equal(await run('document.querySelector(".assistant-response-spacer").getBoundingClientRect().height'), 0,
+        'temporary collapse space retires as the reader scrolls away');
     }
   } finally {
     await run('cancelAnimationFrame(window.disclosureFrame); window.viewTheme = disclosureTheme; updateChat(disclosureSaved);');

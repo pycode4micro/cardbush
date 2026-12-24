@@ -133,6 +133,31 @@ app.whenReady().then(async () => {
   await until('document.hasFocus()', 'one transient failed handoff is rechecked'); await settled();
   assert.equal(calls.length, beforeRetry + 2, 'one bounded retry after an ineffective native response');
 
+  const beforeBackground = calls.length, priorDebug = debug.length;
+  native.focused = false;
+  window.blurWebView();
+  await pause(510);
+  assert.equal(calls.length, beforeBackground + 1, 'background refusal does not poll native focus');
+  assert.equal(calls.at(-1).passive, true);
+  assert.equal(debug.length, priorDebug, 'an intentional refusal is not a lost widget');
+  native.focused = true;
+  await run('editorFocus.focusEditor(plain)');
+  await until('document.hasFocus()', 'explicit editor activation after a passive refusal');
+  await settled();
+
+  // The native side can accept a repair without actually restoring the widget.
+  const beforeLost = calls.length;
+  skippedRepairs = 3;
+  window.blurWebView();
+  const unresolved = () => debug.some(item => item.payload?.stage === 'editor-focus-unresolved'
+    && item.payload.passive && item.payload.attempts === 3);
+  for (let i = 0; !unresolved() && i < 100; i++) await pause(20);
+  assert.ok(unresolved(), 'accepted but ineffective repairs are still diagnosed');
+  assert.equal(calls.length, beforeLost + 3, 'an unresponsive widget gets only three attempts');
+  await run('editorFocus.focusEditor(plain)');
+  await until('document.hasFocus()', 'explicit activation after bounded recovery');
+  await settled();
+
   // Delayed requests must not focus an editor that the user already left.
   const beforeLate = widgetCalls;
   deferNext = true;

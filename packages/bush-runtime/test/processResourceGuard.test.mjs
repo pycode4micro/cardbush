@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -267,6 +267,7 @@ test('stopping during process creation closes every stream without terminating a
 });
 
 test('exiting a Runtime parent cleans up its managed work automatically', native, async t => {
+  const receipts = mkdtempSync(join(fixtureRoot, 'receipts-'));
   const intermediary = join(fixtureRoot, 'parent.mjs');
   const moduleUrl = pathToFileURL(join(root, 'packages/bush-runtime/dist/processResourceGuard.js')).href;
   writeFileSync(intermediary, `
@@ -277,7 +278,8 @@ task.child.stdout.on('data', chunk => {
 });
 task.child.stderr.resume();
 `);
-  const parent = spawn(process.execPath, [intermediary, fixture], { cwd: fixtureRoot, windowsHide: true, stdio: 'pipe' });
+  const parent = spawn(process.execPath, [intermediary, fixture], { cwd: fixtureRoot, windowsHide: true, stdio: 'pipe',
+    env: { ...process.env, TEMP: receipts, TMP: receipts } });
   let stdout = '';
   parent.stdout.on('data', chunk => { stdout += chunk; });
   parent.stderr.resume();
@@ -287,7 +289,48 @@ task.child.stderr.resume();
   const pid = Number(stdout.match(/ready=(\d+)/)?.[1]);
   assert.ok(pid > 0, stdout);
   await assertGone(pid);
+  assert.deepEqual(readdirSync(receipts).filter(name => name.startsWith('cardbush-process-')), []);
 });
+
+test('a replacement worker only reclaims dead-owned receipts, preserving live, unknown and contaminated directories',
+  { timeout: 15000 }, async t => {
+    const base = mkdtempSync(join(fixtureRoot, 'owned-'));
+    const env = { ...process.env, TEMP: base, TMP: base, TMPDIR: base };
+    const moduleUrl = new URL('../dist/processReceipts.js', import.meta.url).href;
+    const init = `import { createProcessReceipt, releaseProcessReceipt } from ${JSON.stringify(moduleUrl)};
+      import {writeFileSync} from 'node:fs'; import {join} from 'node:path';
+      const receipt = await createProcessReceipt();
+      writeFileSync(join(receipt, 'result.json.phase'), 'executing');`;
+    const owner = spawn(process.execPath, ['--input-type=module', '-e',
+      init + "process.stdout.write(receipt + '\\n'); setInterval(() => {}, 10000);"], { env, windowsHide: true });
+    t.after(() => { if (owner.exitCode === null && owner.signalCode === null) owner.kill(); });
+    const receipt = (await once(owner.stdout, 'data'))[0].toString().trim();
+    const phase = join(receipt, 'result.json.phase');
+    const other = mkdtempSync(join(base, 'cardbush-process-'));
+    const unmarked = mkdtempSync(join(dirname(receipt), owner.pid + '-'));
+    const sentinel = join(receipt, 'keep.txt');
+    const recover = () => {
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', init + 'await releaseProcessReceipt(receipt);'],
+        { env, windowsHide: true, encoding: 'utf8', timeout: 5000 });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stderr;
+    };
+    recover();
+    assert.equal(readFileSync(phase, 'utf8'), 'executing');
+    const exited = once(owner, 'exit');
+    owner.kill('SIGKILL');
+    await exited;
+    writeFileSync(sentinel, 'untouched');
+    writeFileSync(join(unmarked, 'result.json'), 'foreign');
+    assert.match(recover(), /process_receipt_cleanup_failed/);
+    assert.equal(readFileSync(sentinel, 'utf8'), 'untouched');
+    assert.equal(readFileSync(phase, 'utf8'), 'executing');
+    rmSync(sentinel);
+    recover();
+    assert.equal(existsSync(receipt), false);
+    assert.equal(existsSync(other), true);
+    assert.equal(readFileSync(join(unmarked, 'result.json'), 'utf8'), 'foreign');
+  });
 
 test('CPU hard cap limits a saturated worker without polling from the runtime', native, async t => {
   const task = await start(t, ['cpu'], governor({ cpuPercent: 10 }));

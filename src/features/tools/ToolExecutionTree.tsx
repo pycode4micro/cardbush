@@ -51,16 +51,16 @@ function BatchRows({ branch: { root, steps }, renderRow }: Pick<TreeProps, 'rend
   </ul>;
 }
 
-function BatchBranch({ branch, language, active, renderRow, selectedExecutionId, initiallyOpen }: TreeProps & {
-  branch: Branch; initiallyOpen: boolean;
+function BatchBranch({ branch, language, active, renderRow, selectedExecutionId, sole }: TreeProps & {
+  branch: Branch; sole: boolean;
 }) {
-  const [open, setOpen] = useState(() => initiallyOpen || branch.root.id === selectedExecutionId ||
+  const [open, setOpen] = useState(() => sole || branch.root.id === selectedExecutionId ||
     branch.steps.some(step => step.id === selectedExecutionId));
   const id = useId();
   const current = selectToolActivityExecution(branch.steps);
   const status = active && current && activeToolStatusLabel(current, language);
   return <>
-    <button type="button" className="tool-execution-row tool-batch-toggle" data-branch-id={branch.root.id}
+    {!sole && <button type="button" className="tool-execution-row tool-batch-toggle" data-branch-id={branch.root.id}
       aria-expanded={open} aria-controls={open ? id : undefined}
       onClick={event => preserveScrollPositionForToggle(event.currentTarget, () => setOpen(value => !value))}>
       <ToolLogo name={branch.root.name} size={14} />
@@ -70,26 +70,19 @@ function BatchBranch({ branch, language, active, renderRow, selectedExecutionId,
         {status && <span className="tool-execution-row-status">{status}</span>}
       </span>
       <ChevronDown size={13} className={open ? 'expanded' : ''} />
-    </button>
-    {open && <div id={id}><BatchRows branch={branch} renderRow={renderRow} /></div>}
+    </button>}
+    {(sole || open) && <div id={id}><BatchRows branch={branch} renderRow={renderRow} /></div>}
   </>;
 }
 
 export function ToolExecutionTree({ branches, ...props }: TreeProps & { branches: Branch[] }) {
-  // When the batch is the entire group, the existing activity button IS its
-  // disclosure. Don't repeat the same title or require a second click.
-  const [first] = branches;
-  // A sole batch is already open. Preserve that disclosure when a later
-  // tool-only round adds a sibling and gives this batch its own toggle.
-  const [initialBatch] = useState(() =>
-    branches.length === 1 && first?.root.name === 'exec' ? first.root.id : undefined);
-  if (branches.length === 1 && first?.root.name === 'exec') {
-    return <BatchRows branch={first} renderRow={props.renderRow} />;
-  }
-  return <ul className="tool-call-tree">
-    {branches.slice().reverse().map(branch => <li key={branch.root.id}>
-      {branch.steps.length
-        ? <BatchBranch branch={branch} initiallyOpen={branch.root.id === initialBatch} {...props} />
+  // Keep a batch under the same keyed parent when the first sibling arrives.
+  // Only its toggle and indentation change, preserving selection and focus.
+  const sole = branches.length === 1 && branches[0].root.name === 'exec';
+  return <ul className={sole ? 'tool-single-batch' : 'tool-call-tree'} role={sole ? 'presentation' : undefined}>
+    {branches.slice().reverse().map(branch => <li key={branch.root.id} role={sole ? 'presentation' : undefined}>
+      {sole || branch.steps.length
+        ? <BatchBranch branch={branch} sole={sole} {...props} />
         : props.renderRow(branch.root, 'direct')}
     </li>)}
   </ul>;

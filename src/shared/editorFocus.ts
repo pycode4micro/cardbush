@@ -60,12 +60,15 @@ function requestEditorFocus(element: HTMLElement, passive = false): void {
     if (!(event.target instanceof Node) || !element.contains(event.target)) cancel();
   };
   const attempt = async () => {
-    if (cancelled || !activeEditor(element)) { cancel(); return; }
+    if (cancelled || !activeEditor(element) || (passive && document.hasFocus())) { cancel(); return; }
     element.setAttribute('data-editor-focus-request', String(requestId));
     attempts++;
     try {
-      await restore({ requestId, documentFocused: document.hasFocus(), passive });
+      const restored = await restore({ requestId, documentFocused: document.hasFocus(), passive });
       if (cancelled) return;
+      // The native owner can decline a passive repair (background window,
+      // preview or modal). Wait for the next focus event, not a retry loop.
+      if (passive && !restored) { cancel(); return; }
       // Electron's response is not proof that the renderer can receive keys.
       // Recheck after the native/guest transition; retry at most twice.
       timer = window.setTimeout(() => {

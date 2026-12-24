@@ -30,7 +30,7 @@ export class ToolExecutionDetails extends Component<Props, {}, Snapshot> {
     }
     if (!anchor) return null;
     const restore = captureScrollPosition(scroller, anchor);
-    // A sole batch can gain a sibling, remounting its steps under a toggle.
+    // A late dispatch parent can move an existing step into another branch.
     const id = anchor.dataset.executionId;
     return () => restore(!anchor.isConnected && id
       ? root.querySelector<HTMLElement>(`[data-execution-id="${CSS.escape(id)}"]`) : null);

@@ -1115,6 +1115,7 @@ host = new InMemoryRuntimeHost({
   maxAttempts: process.env.CARDBUSH_RUNTIME_PROVIDER_MAX_ATTEMPTS?.trim()
     ? positiveInteger(process.env.CARDBUSH_RUNTIME_PROVIDER_MAX_ATTEMPTS, 5)
     : null,
+  backgroundMaxAttempts: positiveInteger(process.env.CARDBUSH_RUNTIME_BACKGROUND_PROVIDER_MAX_ATTEMPTS, undefined),
   onRecoveryError: (error) => {
     process.stderr.write(
       `${JSON.stringify({ code: 'runtime_checkpoint_cleanup_failed', message: error.message })}\n`,
@@ -1292,5 +1293,5 @@ function positiveInteger(
   fallback: number | undefined,
 ): number | undefined {
   const value = Number(input);
-  return Number.isInteger(value) && value > 0 ? value : fallback;
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }

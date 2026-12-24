@@ -24,11 +24,12 @@ export function preserveScrollPositionForToggle(
     return;
   }
   cancelConversationWheel(scroller);
-  // Release auto-follow only on an explicit user toggle, never on live updates.
-  scroller.dispatchEvent(new Event(disclosureToggleEvent));
   const restore = captureScrollPosition(scroller, element);
   flushSync(update);
-  restore();
+  restore(undefined, true);
+  // Publish the settled reading position, including any new tail reserve.
+  // Live tool insertions also use captureScrollPosition, but never detach.
+  scroller.dispatchEvent(new Event(disclosureToggleEvent));
 }
 
 export function disclosureScroller(element: HTMLElement) {
@@ -61,7 +62,7 @@ export function captureScrollPosition(scroller: HTMLElement, element: HTMLElemen
     pendingToggleGuards.delete(scroller);
   }
   scroller.dataset.cardbushPreserveScroll = '1';
-  return (replacement?: HTMLElement | null) => {
+  return (replacement?: HTMLElement | null, userToggle = false) => {
     // A disclosure changes only its own React state, so ChatPanel's layout effect
     // does not run. Refill/consume the existing response space before measuring
     // the anchor: waiting for ResizeObserver lets collapse clamp scrollTop to a
@@ -82,14 +83,20 @@ export function captureScrollPosition(scroller: HTMLElement, element: HTMLElemen
     const scale = nextScrollerRect.height / scroller.offsetHeight || 1;
     const delta = (nextOffset - beforeOffset) / scale;
     if (Math.abs(delta) > 0.5) {
-      const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      scroller.scrollTop = Math.max(
-        0,
-        Math.min(maxScrollTop, scroller.scrollTop + delta),
-      );
+      const requested = scroller.scrollTop + delta;
+      // Restored or manually scrolled conversations may have spent their
+      // entire reserve. Only refill the deficit caused by this user collapse.
+      const key = messageItem?.dataset.messageRenderKey;
+      if (userToggle && key && spacer && !spacer.dataset.anchorKey &&
+          beforeTop >= scrollerRect.top && beforeTop < scrollerRect.bottom &&
+          requested > scroller.scrollHeight - scroller.clientHeight + 0.5) {
+        updateResponseSpacer(scroller, key, { preserveTop: requested });
+      }
+      scroller.scrollTop = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, requested));
     }
     const nextMessageTop = messageItem?.getBoundingClientRect().top ?? nextTop;
-    if (Math.abs(delta) > 24) {
+    const finalDelta = (target.getBoundingClientRect().top - beforeTop) / scale;
+    if (Math.abs(finalDelta) > 24) {
       void window.cardbushDesktop
         ?.writeDebugLog?.('scroll', {
           label: 'toggle-anchor-restore',
@@ -99,7 +106,7 @@ export function captureScrollPosition(scroller: HTMLElement, element: HTMLElemen
           beforeOffset: Math.round(beforeOffset),
           beforeMessageTop: Math.round(beforeMessageTop),
           nextMessageTop: Math.round(nextMessageTop),
-          finalDelta: Math.round(delta),
+          finalDelta: Math.round(finalDelta),
           frames: 0,
         })
         .catch(() => undefined);

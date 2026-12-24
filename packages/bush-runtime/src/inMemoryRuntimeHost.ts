@@ -314,6 +314,8 @@ export interface InMemoryRuntimeHostOptions {
   runtimeVersion?: string;
   /** null keeps retryable provider requests alive until Stop; omitted defaults to one attempt. */
   maxAttempts?: number | null;
+  /** Additional per-request ceiling for automatic wakes, independent of tool rounds and duration. */
+  backgroundMaxAttempts?: number;
   retryDelayMs?: (context: RuntimeRetryContext) => number;
   wait?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
   eventLog?: InMemoryRuntimeEventLog;
@@ -401,6 +403,7 @@ export class InMemoryRuntimeHost {
   readonly #eventLog: InMemoryRuntimeEventLog;
   readonly #capabilities: RuntimeCapabilities;
   readonly #maxAttempts: number | null;
+  readonly #backgroundMaxAttempts: number;
   readonly #retryDelayMs: (context: RuntimeRetryContext) => number;
   readonly #wait: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
   readonly #projectorOptions: RuntimeEventProjectorOptions;
@@ -533,11 +536,16 @@ export class InMemoryRuntimeHost {
     if (
       options.maxAttempts !== undefined &&
       options.maxAttempts !== null &&
-      (!Number.isInteger(options.maxAttempts) || options.maxAttempts < 1)
+      (!Number.isSafeInteger(options.maxAttempts) || options.maxAttempts < 1)
     ) {
       throw new Error("maxAttempts must be a positive integer or null.");
     }
     this.#maxAttempts = options.maxAttempts === undefined ? 1 : options.maxAttempts;
+    const backgroundLimit = options.backgroundMaxAttempts ?? 5;
+    if (!Number.isSafeInteger(backgroundLimit) || backgroundLimit < 1) {
+      throw new Error("backgroundMaxAttempts must be a positive integer.");
+    }
+    this.#backgroundMaxAttempts = Math.min(this.#maxAttempts ?? backgroundLimit, backgroundLimit);
     this.#retryDelayMs = options.retryDelayMs ?? defaultRuntimeRetryDelayMs;
     this.#wait = options.wait ?? wait;
     this.#projectorOptions = options.projectorOptions ?? {};
@@ -3641,7 +3649,10 @@ export class InMemoryRuntimeHost {
             cacheChainState: cacheChain.snapshot(), sessionCommit: sessionCommitCheckpoint() });
           retryAfterModelRecovery = true;
         };
-        const maxAttempts = input.internalTask?.maxProviderAttempts ?? this.#maxAttempts;
+        const automatic = request.metadata.peerMessageWake === true || request.metadata.friendsExecution === true ||
+          Boolean(request.metadata.automationRunId);
+        const maxAttempts = input.internalTask?.maxProviderAttempts ??
+          (automatic ? this.#backgroundMaxAttempts : this.#maxAttempts);
         const modelAttempts = new ModelRequestAttempts(maxAttempts);
         for (let attempt = 1; maxAttempts === null || attempt <= maxAttempts; attempt += 1) {
           if (input.signal?.aborted) return await stop();
