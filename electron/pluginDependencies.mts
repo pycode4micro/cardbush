@@ -1,3 +1,5 @@
+import { installBudget } from './pluginInstallBudget.js';
+import type { PluginInstallTrace, InstallPhase } from './pluginInstallTrace.js';
 import { activePluginRuntime, pluginRuntimeCommand, pluginRuntimeExecutable } from '@cardbush/platform';
 import { runResourceManagedCommand } from '@cardbush/bush-runtime/processes';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
@@ -35,10 +37,12 @@ async function pythonPlanScript() {
   return readFile(path, 'utf8');
 }
 
-function failure(kind: Runtime, code: string, diagnostic: string, source?: ReturnType<typeof packageSource>) {
-  const detail = { status: 'failed', stage: 'dependencies', runtime: kind, source: source?.receipt, code,
+function failure(kind: Runtime, code: string, diagnostic: string, source?: ReturnType<typeof packageSource>,
+  phase: InstallPhase = `${kind}_prepare`) {
+  const detail = { status: 'failed', stage: 'dependencies', phase, runtime: kind, source: source?.receipt, code,
     diagnostic: diagnostic.replace(/[\w+.-]+:\/\/\S+/gi, '<url>').slice(-1000),
     hint: code === 'managed_runtime_required' ? 'Use ensure_managed_runtime, then retry installation.'
+      : code === 'dependency_prepare_timeout' ? 'Local environment preparation timed out before the installer ran. Check host load and runtime availability.'
       : 'Check the manifest, wheel or lockfile and registry availability. For network errors use a trusted mirrors entry for this runtime.' };
   return Object.assign(new Error(detail.diagnostic), { code, detail });
 }
@@ -61,7 +65,9 @@ export async function dependencyCopyFilter(source: string, servers: Record<strin
 
 /** Prepare dependencies in the staged package, before its atomic publication. */
 export async function preparePluginDependencies(root: string, servers: Record<string, unknown>,
-  { signal, mirrors, manifest }: { signal?: AbortSignal; mirrors?: PluginMirrors; manifest?: Record<string, unknown> } = {},
+  { signal, mirrors, manifest, trace }: {
+    signal?: AbortSignal; mirrors?: PluginMirrors; manifest?: Record<string, unknown>; trace?: PluginInstallTrace;
+  } = {},
   runtime = activePluginRuntime, run = runResourceManagedCommand) {
   const aliases = runtimeAliases(servers);
   let declared;
@@ -92,6 +98,8 @@ export async function preparePluginDependencies(root: string, servers: Record<st
   const prepared: Partial<Record<Runtime, Preparation>> = {};
   for (const kind of kinds) {
     signal?.throwIfAborted();
+    let phase: InstallPhase = `${kind}_prepare`;
+    trace?.enter(phase);
     const selected = runtime(kind);
     if (!selected) throw failure(kind, 'managed_runtime_required', 'A CardBush-managed ' + kind + ' runtime is required to install plugin dependencies.');
     const scratch = await mkdtemp(join(dirname(root), '.deps-'));
@@ -105,7 +113,8 @@ export async function preparePluginDependencies(root: string, servers: Record<st
       if (kind === 'python') {
         const userBase = join(directory, 'python');
         const plan = await run({ executable, args: ['-I', '-S', '-B', '-X', 'utf8', '-', root, userBase, JSON.stringify(extras)], input: await pythonPlanScript(),
-          env, cwd, signal, timeoutMs: 15_000, maxOutputBytes: 256 * 1024 });
+          env, cwd, signal, timeoutMs: installBudget.pythonPrepare, maxOutputBytes: 256 * 1024 });
+        signal?.throwIfAborted();
         if (plan.exitCode !== 0) throw Error(plan.stderr.trim().split('\n').at(-1) || 'Cannot determine Python dependencies.');
         const { site, requirements, installProject } = JSON.parse(plan.stdout);
         const subdirectory = relative(userBase, site);
@@ -133,8 +142,11 @@ export async function preparePluginDependencies(root: string, servers: Record<st
         if (npm.command !== executable) throw Error('The selected Node runtime has no npm CLI.');
         args = npm.args;
       }
+      signal?.throwIfAborted();
+      phase = `${kind}_install`;
+      trace?.enter(phase);
       code = 'dependency_install_failed';
-      const result = await run({ executable, args, env, cwd, signal, timeoutMs: 300_000, maxOutputBytes: 64 * 1024, outputLimit: 'truncate' });
+      const result = await run({ executable, args, env, cwd, signal, timeoutMs: installBudget.dependencyInstall, maxOutputBytes: 64 * 1024, outputLimit: 'truncate' });
       signal?.throwIfAborted();
       if (result.exitCode !== 0) throw Error(result.stderr || 'Dependency installer exited with code ' + result.exitCode);
       if (kind === 'python') {
@@ -162,8 +174,10 @@ export async function preparePluginDependencies(root: string, servers: Record<st
       versions[kind] = selected.version;
     } catch (error) {
       signal?.throwIfAborted();
-      throw failure(kind, (error as NodeJS.ErrnoException).code === 'process_timeout' ? 'dependency_install_timeout' : code,
-        error instanceof Error ? error.message : String(error), source);
+      if ((error as NodeJS.ErrnoException).code === 'process_timeout') {
+        code = phase === 'python_prepare' ? 'dependency_prepare_timeout' : 'dependency_install_timeout';
+      }
+      throw failure(kind, code, error instanceof Error ? error.message : String(error), source, phase);
     } finally {
       await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
     }

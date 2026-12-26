@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,6 +103,18 @@ test('hot update drains a real call and transfers its fixed port without waiting
   assert.equal(JSON.parse((await call).content[0].text).pid, old.pid, 'original call returns from its original process');
   await until(() => f.manager.snapshot().applicationState === 'applied', 'replacement publishes in the same turn');
   const records = await f.records(); assert.equal(records.length, 2); assert.equal(records[1].port, old.port);
+  await gone(old.pid); await gone(old.childPid);
+});
+
+test('a plugin removed mid-handshake releases its working directory before apply resolves', native, async t => {
+  const f = await setup(t, {}, { FIXTURE_NO_HANDSHAKE: '1' });
+  const cwd = await mkdtemp(join(f.receipts, '..', 'plugin-'));
+  f.manager.submit(snapshot([{ ...f.server, pluginId: 'fixture', transport: { ...f.server.transport, cwd } }]));
+  await until(async () => (await f.records()).length === 1, 'fixture holds the plugin directory');
+  const [old] = await f.records();
+  const result = await f.manager.apply(snapshot([], 2));
+  assert.equal(result.applicationState, 'applied');
+  await rename(cwd, cwd + '-replaced');
   await gone(old.pid); await gone(old.childPid);
 });
 

@@ -12,7 +12,7 @@ export { attachMcpResultFallback, McpResultValidationError } from "./resultFallb
 import { createHash } from "node:crypto";
 import { StringDecoder } from 'node:string_decoder';
 import { isDeepStrictEqual } from 'node:util';
-import { McpInteractiveCalls, ScopedMcpClient, type McpElicitationHandler } from './elicitation.js';
+import { McpInteractiveCalls, McpToolTimeoutError, ScopedMcpClient, type McpElicitationHandler } from './elicitation.js';
 import { McpOAuthCoordinator, McpAuthenticationRequired, McpOAuthConfigurationRequired, credentialKey } from './oauth.js';
 import { mcpHeaderFetch } from './headerHelper.js';
 import { createOpenAiTransport, scopeOpenAiClient, attachOpenAiCatalogAdapter, type OpenAiTokenProvider } from './openaiHosted.js';
@@ -91,6 +91,7 @@ interface ConnectionUpdate {
   config: McpServerSnapshot;
   controller: AbortController;
   state: 'queued' | 'connecting' | 'waiting_for_resources' | 'waiting_for_catalog' | 'failed';
+  startup?: Promise<void>;
   retryAt?: number;
   connection?: ConnectedServer;
   error?: string;
@@ -429,7 +430,8 @@ export class McpClientManager {
             if (update.config.required) this.#failUpdate(error);
             else { update.state = 'failed'; update.error = errorMessage(error); }
           }
-        }).finally(() => { this.#running.delete(work); this.#pump(); });
+        }).finally(() => { update.startup = undefined; this.#running.delete(work); this.#pump(); });
+        update.startup = work;
         this.#running.add(work);
       }
     }
@@ -534,6 +536,9 @@ export class McpClientManager {
   #discardUpdate(id: string, update: ConnectionUpdate): void {
     this.#updates.delete(id);
     update.controller.abort(new Error('MCP connection update was superseded or cancelled.'));
+    // A cancelled handshake can still own the plugin directory. Include teardown
+    // in apply()'s cleanup barrier without blocking submit() or unrelated startups.
+    if (update.startup) this.#trackCleanup(update.startup);
     if (update.connection) this.#trackCleanup(this.#retireConnections([update.connection]));
   }
 
@@ -767,6 +772,7 @@ export class McpClientManager {
       }
       return this.#useConnection(connection, operation);
     };
+    const toolTimeoutMs = tool.policy.toolTimeoutMs ?? connection.config.toolTimeoutMs ?? 60_000;
     const meta = tool.remote._meta ?? {};
     const entryPoints = meta['cardbush/entry_points'];
     const desktopControl = this.#options.turnControlServers?.includes(connection.config.id) &&
@@ -833,7 +839,7 @@ export class McpClientManager {
           startControl(context, validated);
           try {
             const result = await this.#interactive.run(connection.client, { serverId: connection.config.id, sessionId: options.request.sessionId, turnId: options.request.turnId, signal: options.signal },
-              Math.min(options.timeoutMs, connection.config.toolTimeoutMs ?? 60_000), signal => connection.client.callTool({ name: tool.remote.name, arguments: validated,
+              Math.min(options.timeoutMs, toolTimeoutMs), signal => connection.client.callTool({ name: tool.remote.name, arguments: validated,
                 _meta: mcpRequestMetadata(context, connection.config.id, tool.remote) },
               { signal, timeout: 2_147_483_647, toolDefinition: tool.remote }));
             recordControl(context, validated, result);
@@ -920,7 +926,7 @@ export class McpClientManager {
         const invoke = () => {
           startControl(context, context.input);
           return this.#interactive.run(activeClient, { serverId: connection.config.id, sessionId: context.sessionId, turnId: context.turnId, toolCallId: context.toolCall.id, signal: context.signal },
-            connection.config.toolTimeoutMs ?? 60_000, signal => activeClient.callTool(
+            toolTimeoutMs, signal => activeClient.callTool(
             {
               name: tool.remote.name,
               arguments: input,
@@ -950,6 +956,9 @@ export class McpClientManager {
           if (authentication) throw authentication.error;
           if (context.signal?.aborted || isAbortError(error)) {
             throw abortErrorFromSignal(context.signal, error);
+          }
+          if (error instanceof McpToolTimeoutError) {
+            throw codedMcpError(error.code, error.message, { ...error.details, resource, serverId: connection.config.id });
           }
           if (!isMcpConnectionFailure(error)) {
             throw codedMcpError(

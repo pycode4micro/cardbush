@@ -87,7 +87,7 @@ test('execution-specific guidance is discoverable on the tool or its parameter',
   const mode = subagent.inputSchema.properties.mode;
   assert.match(mode.description, /fork starts from a snapshot/);
   assert.match(mode.description, /clean starts an independent thread.*agent_id or an explicit system_prompt/);
-  assert.match(mode.description, /use task_id to continue an existing thread/i);
+  assert.match(mode.description, /task_id continues an existing thread/i);
   assert.match(subagent.inputSchema.properties.prompt.description, /original user's communication language/);
   assert.match(tool('tasks').description, /Automatic delivery does not require polling/);
   assert.equal(registry.resolve('await'), undefined);

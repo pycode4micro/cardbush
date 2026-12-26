@@ -8,7 +8,7 @@ license: Apache-2.0
 
 按任务读取对应的文档，以当前宿主实际暴露的工具、配置和回执为准。需要找可调用的工具时，用 `search_plugins` 的 `mcp` 模式；查本机安装包用 `plugins`，找说明用 `skill`。文档中的内部 API 不代表当前会话已获得调用入口。
 
-本机 Assistant 和启用了子 Agent 的桌面普通会话可通过 `subagent` 派发桌面外观、资产发布、主页组件、插件及 MCP 配置任务给内置 `builtin.cardbush`。该角色按需以 `clean` 启动，沿用子 Agent 审批与回执流程。见 [内置 CardBush Agent](references/assistant.md#内置-cardbush-agent)。
+本机 Assistant 和桌面普通会话在授权范围内可凭目录或 ZIP 的绝对路径[直接安装插件](references/plugin-management.md#安装与更新)。启用了子 Agent 的会话也可通过 `subagent` 派发桌面外观、资产发布、主页组件、插件及 MCP 配置任务给内置 `builtin.cardbush`。该角色按需以 `clean` 启动，沿用子 Agent 审批与回执流程。见 [内置 CardBush Agent](references/assistant.md#内置-cardbush-agent)。
 
 | 任务 | 读取文档 |
 |---|---|

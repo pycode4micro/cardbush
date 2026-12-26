@@ -155,4 +155,15 @@ test('native plugin additions and revisions are recalled through results while d
   assert.ok(host.events('s', 't').filter(e => e.kind === 'cache_chain_observed').every(e => !e.payload.frozenPrefixBreak));
   const saved = journal.get('s', 't', 'op3');
   assert.equal(saved.toolCall.name, 'native_save'); assert.deepEqual(saved.result, { version: 1, executed: 1 });
+  const rows = journal.diagnostics('s', 't');
+  const success = rows.find(row => row.toolCallId === 'op3');
+  assert.equal(success.modelCall.name, 'call_tool');
+  assert.equal(success.tool, 'native_save');
+  assert.equal(success.nested, false);
+  assert.equal(success.handlerEntered, true);
+  assert.equal(success.dispatch, 'returned');
+  const stale = rows.find(row => row.toolCallId === 'op5');
+  assert.equal(stale.handlerEntered, false);
+  assert.equal(stale.errorCode, 'builtin_schema_required');
+  assert.equal(stale.dispatch, 'not_started');
 });

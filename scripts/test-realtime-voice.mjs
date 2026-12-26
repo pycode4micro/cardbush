@@ -131,6 +131,9 @@ test('CardBush compatible provider negotiates the version and preserves live mod
   assert.match(create.session.instructions,/use it to leave a file link or written material in the conversation as requested/);
   assert.doesNotMatch(create.session.instructions,/report generation and verification|verified file link/);
   assert.match(create.session.instructions,/pass the requested format and scope to the executing child/);
+  assert.match(create.session.instructions,/With task_id and prompt, a running child receives guidance.*finished child resumes/);
+  assert.match(create.session.instructions,/Without task_id, subagent starts a new task/);
+  assert.doesNotMatch(create.session.instructions,/prefer the existing subagent|Omit task_id only for new work/i);
   assert.deepEqual(connected,{url:'ws://127.0.0.1:8765/realtime',headers:{}});
   socket.event({type:'session.created',protocol:CARDBUSH_REALTIME_PROTOCOL});await pending;
   t.mock.timers.tick(1000);

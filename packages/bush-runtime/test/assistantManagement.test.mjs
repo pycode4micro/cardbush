@@ -591,6 +591,11 @@ test('Assistant plans use task-specific revision checks and clear durably on res
   assert.equal(reported.revision, 2);
   const reportRequest = f.requests.find(request => request.metadata.assistantReportId);
   assert.ok(f.executions.listTurn(id, reportRequest.turnId).some(record => record.toolCall.name === 'update_task_plan'));
+  const plan = f.executions.diagnostics(id, reportRequest.turnId).find(row => row.tool === 'update_task_plan');
+  assert.equal(plan.modelCall.name, 'update_task_plan');
+  assert.equal(plan.modelCall.eventTurnId, reportRequest.turnId);
+  assert.ok(plan.modelCall.observationSequence > 0);
+  assert.equal(plan.dispatch, 'returned');
   assert.equal((await f.read()).management.plan.plan.plan_id, other.plan.plan_id);
   const sameTask = { replyTo: { messageId: 'input-1' } };
   const updated = await f.invoke('update_task_plan', { action: 'patch', expected_revision: 2, active: false,
@@ -604,6 +609,61 @@ test('Assistant plans use task-specific revision checks and clear durably on res
   assert.equal((await f.read()).management.plan, undefined); assert.equal(reloaded(), undefined);
   const replacement = await f.invoke('update_task_plan', { nodes: [{ step: 'New task', status: 'in_progress' }] });
   assert.equal(replacement.revision, 1); assert.notEqual(replacement.plan.plan_id, first.plan.plan_id);
+});
+
+test('local Assistant installer requires schema, parent grant and live approval, including after a previous successful call', async t => {
+  const f = await fixture(t), writes = [];
+  const name = 'mcp__cardbush_management__install_plugin';
+  const args = { source: { kind: 'local', path: f.root } };
+  const invoke = { name: 'call_tool', args: { name, arguments: args } };
+  f.registry.register({
+    definition: { name, description: 'Install the fixture', inputSchema: { type: 'object',
+      properties: { source: { type: 'object' } }, required: ['source'], additionalProperties: false } },
+    registrationOwner: 'runtime_mcp',
+    manifest: { effect_kind: 'external_mcp', operation: 'mcp.cardbush_management.install_plugin',
+      risk: 'requires_user_permission', owner: 'mcp:cardbush_management', dispatch_scope: 'external', mutating: true },
+    mcpHook: { server: 'cardbush_management', tool: 'install_plugin', modelVisible: true, call: async () => ({}) },
+    decodeInput: input => input,
+    authorize: () => ({ kind: 'ask', request: { reason: 'Install requires approval', actions: ['external_tool_call'],
+      targets: [{ kind: 'mcp_resource', value: name }], capabilityIds: ['install-fixture'] } }),
+    execute: ({ input }) => { writes.push(input); return { status: 'installed', plugin_id: 'fixture' }; },
+  });
+  const target = f.registry.resolve(name);
+  const { presetAllows } = await import('../dist/registeredAgentPresets.js');
+  const desktop = { ...f.parent(), sessionId: 'local-test', metadata: { desktopConversation: true } };
+  assert.equal(presetAllows(desktop, target), true);
+  for (const metadata of [{ agentRole: 'child', subagentMode: 'fork' }, { agentRole: 'child', subagentMode: 'clean' },
+    { botSourceRef: 'external' }, { botSourceRefs: ['external'] }, { remoteDelegation: true }, { automationRunId: 'job' },
+    { toolExecutionPolicy: 'web_restricted' }, { toolExecutionPolicy: 'none' }, { disabledTools: [name] },
+    { excludedPluginTools: [name] }, { assistantReportId: 'report' }, { pluginHookEvaluation: true },
+    { runtimeTask: 'internal' }, { runtimeMaintenance: true }]) {
+    assert.equal(presetAllows({ ...desktop, metadata: { ...desktop.metadata, ...metadata } }, target), false, JSON.stringify(metadata));
+  }
+  for (const spoof of [{ registrationOwner: 'extension:untrusted' }, { mcpHook: undefined },
+    { mcpHook: { ...target.mcpHook, server: 'other' } }, { mcpHook: { ...target.mcpHook, modelVisible: false } }]) {
+    assert.equal(presetAllows(desktop, { ...target, ...spoof }), false);
+  }
+  assert.equal((await f.invoke(name, args)).code, 'tool_not_exposed');
+  assert.equal((await f.invoke(invoke.name, invoke.args)).code, 'mcp_discovery_required');
+  for (const decision of ['deny', 'allow_once']) {
+    const call = await f.begin('get_tool_schema', { name }, {}, [invoke]);
+    await until(async () => (await f.read()).management.permissions.length === 1);
+    const [permission] = (await f.read()).management.permissions;
+    assert.deepEqual(permission.request.requestedCapabilityIds, ['install-fixture']);
+    assert.equal(writes.length, 0);
+    await f.answer(permission, decision);
+    await f.complete(call);
+    assert.equal(f.results.get(call).matches[0].name, name);
+    assert.equal(writes.length, decision === 'deny' ? 0 : 1);
+  }
+  for (const patch of [{ tools: f.parent().tools.filter(t => t.name !== name) },
+    { metadata: { ...f.parent().metadata, disabledTools: [name] } },
+    { metadata: { ...f.parent().metadata, excludedPluginTools: [name] } }]) {
+    assert.equal((await f.invoke(invoke.name, invoke.args, patch)).code, 'tool_not_exposed');
+  }
+  assert.deepEqual(writes, [args]);
+  assert.deepEqual((await f.read()).management.permissions, []);
+  assert.ok(f.requests.every(r => !r.tools.some(tool => tool.name === name)));
 });
 
 test('Assistant cannot invoke a migrated plugin lifecycle tool through a stale catalog or a recalled schema', async t => {

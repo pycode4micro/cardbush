@@ -89,3 +89,65 @@ test('human status reads do not consume output, start a model request, or contro
   const stopped = await control('stop'); assert.equal(stopped.state, 'stopped'); assert.match(stopped.stdout, /kept-output/);
   assert.equal(rounds, 2);
 });
+
+for (const scenario of ['delayed', 'stalled', 'natural exit past deadline']) test(
+  `terminal cleanup (${scenario}) retains resources until one final receipt`,
+  { timeout: 20000 }, async t => {
+    const root = temporary(t), manager = new TerminalSessionManager();
+    const natural = scenario === 'natural exit past deadline';
+    const started = await manager.start({ ownerSessionId: 's', cwd: root, shell, yieldTimeMs: 1,
+      command: command(natural ? 'setTimeout(()=>{},120)' : 'setTimeout(()=>{},10000)'), timeoutMs: 15000 });
+    const id = started.terminalSessionId;
+    const emit = ChildProcess.prototype.emit;
+    const { promise: exited, resolve } = Promise.withResolvers();
+    let closes = 0, notifications = 0, release;
+    t.mock.method(ChildProcess.prototype, 'emit', function(event, ...args) {
+      if (this.pid === started.pid && event === 'close') {
+        closes++;
+        resolve();
+        const finish = () => emit.call(this, event, ...args);
+        if (scenario !== 'delayed') release = finish;
+        else setTimeout(finish, 1350);
+        return true;
+      }
+      return emit.call(this, event, ...args);
+    });
+    try {
+      const completion = manager.waitForCompletion('s', id).then(result => { notifications++; return result; });
+      const stopped = natural ? undefined : manager.stop('s', id);
+      await Promise.race([exited, stopped ?? completion]);
+      const pending = manager.status('s', id);
+      assert.equal(pending.phase, 'finalizing');
+      assert.ok(pending.processExitedAt);
+      assert.equal(manager.hasRunningWithin(root), true);
+      assert.equal(notifications, 0);
+      await assert.rejects(manager.write('s', { sessionId: id, chars: 'x', yieldTimeMs: 1 }),
+        { code: 'terminal_session_not_writable' });
+      if (natural) {
+        // Advancing the clock while the output pipe drains must not time out a finished command.
+        const now = Date.now;
+        const clock = t.mock.method(Date, 'now', () => now() + 180000);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        clock.mock.restore();
+        release();
+        release = undefined;
+      } else if (scenario === 'stalled') {
+        await assert.rejects(stopped, { code: 'terminal_cleanup_pending' });
+        assert.equal(manager.hasRunningWithin(root), true);
+        assert.equal(notifications, 0);
+        release();
+        release = undefined;
+      } else {
+        assert.equal((await stopped).state, 'stopped');
+      }
+      assert.equal((await completion).state, natural ? 'exited' : 'stopped');
+      assert.equal(notifications, 1);
+      assert.equal(closes, 1);
+      assert.equal(manager.hasActiveProcesses(), false);
+    } finally {
+      release?.();
+      t.mock.restoreAll();
+      await manager.close();
+    }
+  },
+);

@@ -134,6 +134,29 @@ test('failed required additions settle parallel work and preserve the previous c
   assert.deepEqual(registry.definitions().map(tool => tool.name), ['mcp__old__echo']);
 });
 
+test('removing a starting plugin waits for transport cleanup while discovery stays responsive', async t => {
+  const started = deferred(), closing = deferred(), release = deferred(), registry = new ToolRegistry();
+  const manager = new McpClientManager({ registry, createTransport: () => ({ async send() {} }),
+    createClient: s => s.id === 'peer' ? client() : {
+      ...client(async () => { started.resolve(); await release.promise; }),
+      async close() { closing.resolve(); await release.promise; },
+    } });
+  t.after(async () => { release.resolve(); await manager.close(); });
+  const peer = server('peer');
+  await manager.apply(snapshot([peer]));
+  manager.submit(snapshot([peer, server('starting', { pluginId: 'fixture' })], 2));
+  await started.promise;
+  let applied = false;
+  const removal = manager.apply(snapshot([peer], 3)).then(result => { applied = true; return result; });
+  await closing.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(registry.resolve('mcp__peer__echo'));
+  assert.equal(applied, false, 'file operations must not race the cancelled startup');
+  release.resolve();
+  assert.equal((await removal).applicationState, 'applied');
+  assert.deepEqual(registry.definitions().map(tool => tool.name), ['mcp__peer__echo']);
+});
+
 test('queued reconnect requests are not consumed by the previous apply', async t => {
   const gate = deferred(), started = deferred(), attempts = {};
   let hold = false;

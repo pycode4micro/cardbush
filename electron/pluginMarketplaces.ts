@@ -1,3 +1,4 @@
+import { installBudget } from './pluginInstallBudget';
 import { createHash, randomUUID } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, lstat, realpath, writeFile, rm, rename } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute, basename } from 'node:path';
@@ -322,7 +323,7 @@ export class PluginMarketplaceService {
             await extractPluginArchiveFile(archive, path, root, signal);
             await rm(archive);
           } else {
-            const acquisitionSignal = AbortSignal.any([signal, AbortSignal.timeout(600_000)]);
+            const acquisitionSignal = AbortSignal.any([signal, AbortSignal.timeout(installBudget.acquisition)]);
             await withGitSnapshot(prepared.download.url, prepared.preview.revision, this.options.dataRoot, async (repository, revision, run) => {
               const archive = await gitPluginArchiveFile(repository, revision, path, run);
               acquisitionSignal.throwIfAborted(); phase('extracting');

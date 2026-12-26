@@ -242,7 +242,8 @@ async function run() {
     const wrongId = await client.callTool({ name: 'install_plugin', arguments: { plugin_id: 'wrong-id', source: { kind: 'local', path: archive } } });
     assert.equal(wrongId.isError, true);
     assert.equal(existsSync(join(pluginRoot, 'local-zip')), false);
-    const local = await invoke('install_plugin', { plugin_id: 'local-zip', source: { kind: 'local', path: archive } });
+    const local = await invoke('install_plugin', { source: { kind: 'local', path: archive } });
+    assert.equal(local.plugin_id, 'local-zip');
     assert.equal(local.status, 'installed');
     assert.equal(local.format, 'claude');
     assert.deepEqual(local.mcp, []);

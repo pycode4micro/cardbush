@@ -165,7 +165,7 @@ export function createProductMcpManagementServer(getHost: () => ProductMcpManage
   }
   if (runtimes) {
     server.registerTool('list_managed_runtimes', {
-      description: 'List installed CardBush-managed Node.js and Python versions, active versions and local plugin pins. Preserve active and pinned versions. Unknown receipts require inspection. This offline check does not scan system installations or remote workers.',
+      description: 'Inspect host-wide managed Python and Node.js versions, active versions and local plugin pins offline. Excludes plugin-private packages, process environment, system installs and remote workers. Preserve active and pinned versions. Unknown receipts require inspection.',
       inputSchema: z.strictObject({}),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async () => result(() => runtimes.list()));
@@ -179,7 +179,7 @@ export function createProductMcpManagementServer(getHost: () => ProductMcpManage
     }, async ({ kind, version }, context) => result(() => runtimes.ensure(kind, version, context.mcpReq.signal)));
   }
   server.registerTool('list_mcp_servers', {
-    description: 'Read configured MCP services and actual connection state, including disabled and unavailable services. Defaults to compact identities, health, errors and tool counts. Filter by serverId; detail=true includes discovered tool names. Missing search results alone do not establish that a service is unconfigured. Configuration and Runtime revisions remain distinct; pending is not ready. Stored credentials are omitted.',
+    description: 'Check current MCP health, errors and tool counts by serverId, including disabled or unavailable services. Use detail=true for discovered tool names. Discovery cannot verify a business operation or reveal the running process environment. Missing search results alone do not establish that a service is unconfigured. Configuration and Runtime revisions differ; pending is not ready. Stored credentials are omitted.',
     inputSchema: observationSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async (input) => result(async () => mcpManagementView(await getHost().listMcpServers(), input)));
@@ -189,7 +189,7 @@ export function createProductMcpManagementServer(getHost: () => ProductMcpManage
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async ({ id }, context) => result(() => getHost().reconnectMcpServer(id, context.mcpReq.signal)));
   server.registerTool('list_plugin_connections', {
-    description: 'Read installed plugin connections with compact identities, selected source, configuration revision, health, errors and tool counts. Filter by pluginId or exact serverId. Use detail=true for connection settings, available sources, authorization URLs and tool names before editing configuration. Available sources indicate host support, not authorization; OpenAI sign-in and service access grants are separate. Credential values are never returned.',
+    description: 'Inspect saved plugin connection settings and revisions by pluginId or exact serverId. This cannot show effective process environment values or credentials. Includes selected source, health, errors and tool counts. Use detail=true for settings, available sources, authorization URLs and tool names before editing. Available sources indicate host support, not authorization; OpenAI sign-in and service access grants are separate.',
     inputSchema: { pluginId: z.string().optional(), ...observationSchema },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ pluginId, ...input }) => result(async () => mcpManagementView(await getHost().listPluginConnections(pluginId), input)));

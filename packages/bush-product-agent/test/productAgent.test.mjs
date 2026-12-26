@@ -93,7 +93,7 @@ test("builds one stable explicit product Turn for desktop and transport callers"
     assert.match(instructions, /do not repeat external side effects/);
     assert.doesNotMatch(instructions, /context_pressure|updates are supported/);
   }
-  assert.match(request.prefixMessages[0].content, /Continue existing work under its original task identity/);
+  assert.match(request.prefixMessages[0].content, /results and pending actions linked to their original task identity/);
   assert.doesNotMatch(
     request.prefixMessages[0].content,
     /last-resort|prefer any purpose-built|use the direct read_file|chrome_devtools Tools as the primary route/i,

@@ -1,5 +1,6 @@
 import { memoryCacheEntry, type CacheEntry } from './cacheMaintenance.js';
 import { historicalAction } from './workspaceToolAction.js';
+import { executionDiagnostic } from './toolExecutionDiagnostics.js';
 import { summarizeExecution, type ExecutionHistoryPage } from './executionHistory.js';
 import { isAbsolute, resolve } from 'node:path';
 import {
@@ -107,6 +108,8 @@ export class ToolExecutionStore {
       turnId: identity.turnId,
       round: identity.round,
       ordinal: identity.ordinal,
+      ...(identity.modelCall && { modelCall: identity.modelCall }),
+      ...(outcome.handlerEntered !== undefined && { handlerEntered: outcome.handlerEntered }),
       recordedAt: this.#now(),
       toolCall,
       display: identity.display,
@@ -200,6 +203,11 @@ export class ToolExecutionStore {
     if (!snapshotId && this.hasImageArtifact(sessionId, path)) return { kind: 'capture' };
   }
 
+  /** Receipt order, including late completions, without copying arguments or result bodies. */
+  diagnostics(sessionId: string, turnId: string) {
+    return this.#load(sessionId).filter(row => row.turnId === turnId).map(executionDiagnostic);
+  }
+
   listTurn(sessionId: string, turnId: string): ToolExecutionRecord[] {
     return this.#fullRecords(sessionId, this.#load(sessionId)
       .filter((record) => record.turnId === turnId))
@@ -233,7 +241,9 @@ export class ToolExecutionStore {
     for (const source of this.#fullRecords(sourceSessionId, this.#load(sourceSessionId).filter(record => turnIds.has(record.turnId)))) {
       // Preserve historical evidence, without claiming the fork performed file
       // writes or granting it undo actions against the source workspace.
-      const record = toolExecutionRecordSchema.parse({ ...structuredClone(source), sessionId, workspaceChanges: [] });
+      // Request sequences point into the original session event log only.
+      const { modelCall: _modelCall, handlerEntered: _handlerEntered, ...history } = source;
+      const record = toolExecutionRecordSchema.parse({ ...structuredClone(history), sessionId, workspaceChanges: [] });
       if (record.modelText) record.modelText = record.modelText.replaceAll(`tool-result://${encodeURIComponent(sourceSessionId)}/`, `tool-result://${encodeURIComponent(sessionId)}/`);
       this.#persistence?.append(record); records.push(record);
     }

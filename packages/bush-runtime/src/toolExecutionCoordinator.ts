@@ -13,6 +13,7 @@ import {
   type ActionManifest,
   type RuntimePermissionAnswer,
   type ToolCall,
+  type ToolModelCall,
   type ToolDisplay,
   type ToolErrorKind,
   type RuntimeToolError,
@@ -59,6 +60,7 @@ export interface ToolExecutionHooks {
 }
 
 export interface ToolExecutionIdentity {
+  modelCall?: ToolModelCall;
   requestId: string;
   sessionId: string;
   turnId: string;
@@ -73,7 +75,7 @@ export interface ToolExecutionObserver {
   completed?: (toolCall: ToolCall, identity: ToolExecutionIdentity, outcome: ToolExecutionOutcome) => void;
 }
 
-export type ToolExecutionOutcome = { execution?: ToolExecutionFacts; inputRewritten?: true; hookMessages?: string[]; hookFeedback?: string; hookStopTurn?: string; rejectToolResult?: boolean } & (
+export type ToolExecutionOutcome = { handlerEntered?: boolean; execution?: ToolExecutionFacts; inputRewritten?: true; hookMessages?: string[]; hookFeedback?: string; hookStopTurn?: string; rejectToolResult?: boolean } & (
   | {
       kind: "returned";
       activity?: import('./toolActivity.js').ToolActivity;
@@ -158,7 +160,8 @@ export class ToolExecutionCoordinator {
         annotateToolRouteRecovery(error, toolCall, turn?.contextMessages ?? []);
       }
     }
-    return { ...outcome, ...(trace.inputRewritten && { inputRewritten: true }), execution };
+    // A handler may still reject the operation in its own preflight.
+    return { ...outcome, ...(trace.inputRewritten && { inputRewritten: true }), execution, handlerEntered: trace.dispatched };
   }
 
   private async executeAttempt(
@@ -538,6 +541,7 @@ export class ToolExecutionCoordinator {
               if (!queuedFailure && stopped) queuedFailure = failedResult('plugin_hook_stopped', stopped, undefined, {}, 'permission');
               if (queuedFailure) {
                 const execution: ToolExecutionFacts = { dispatch: 'not_started', effects: 'none', result: 'known', recovery: 'do_not_retry' };
+                queuedFailure.handlerEntered = false;
                 queuedFailure.execution = execution;
                 if (queuedFailure.kind !== 'returned') queuedFailure.error.details = { ...queuedFailure.error.details, execution };
               }

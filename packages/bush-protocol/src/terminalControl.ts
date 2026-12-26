@@ -8,6 +8,8 @@ export const runtimeTerminalControlSchema = z.object({
 export const runtimeTerminalStatusSchema = z.object({
   terminalSessionId: z.string().min(1), state: z.string().min(1),
   stopRequested: z.boolean().optional(),
+  phase: z.string().optional(),
+  processExitedAt: z.string().optional(),
   pid: z.number().nullable().optional(), exitCode: z.number().nullable().optional(),
   startedAt: z.string().optional(), durationMs: z.number().nonnegative().optional(),
   lastOutputAt: z.string().nullable().optional(), outputIdleMs: z.number().nonnegative().optional(),

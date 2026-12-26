@@ -3626,6 +3626,7 @@ export class InMemoryRuntimeHost {
             >
           | undefined;
         let completedProjector: RuntimeEventProjector | undefined;
+        let completedAttempt: { attempt: number; observationSequence: number; providerInputSequence?: number } | undefined;
         let completedToolNameScope: ToolNameScope | undefined;
         let retryAfterModelRecovery = false;
         const hasImmediateGuidance = () => !contextCompactionRequired && !activeContextCompaction &&
@@ -3687,7 +3688,7 @@ export class InMemoryRuntimeHost {
             });
           }
           const cacheObservation = cacheChain.observe(roundRequest);
-          this.#eventLog.append(identity, {
+          const observation = this.#eventLog.append(identity, {
             kind: "cache_chain_observed",
             payload: { ...cacheObservation, toolDefinitions: toolDefinitionUsage(this.#toolRegistry, roundRequest.tools) },
           });
@@ -3879,6 +3880,7 @@ export class InMemoryRuntimeHost {
           if (result.status === "completed") {
             completedRound = { ...result, status: "completed" };
             completedProjector = projector;
+            completedAttempt = { attempt, observationSequence: observation.sequence, providerInputSequence };
             completedToolNameScope = roundToolNameScope;
             break;
           }
@@ -4474,7 +4476,7 @@ export class InMemoryRuntimeHost {
         };
         toolCallRepairAttempts = 0;
         const toolRound = await toolLoop.execute(completedRound.toolCalls, {
-          round,
+          round, modelAttempt: completedAttempt,
           assistantMessageId: completedProjector.messageId,
           signal: input.signal,
           request,

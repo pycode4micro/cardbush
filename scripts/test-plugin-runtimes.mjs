@@ -288,3 +288,39 @@ test('unrelated manifests do not activate installers; incomplete or non-file dep
   await preparePluginDependencies(clean, node, {}, offline, offline);
   assert.deepEqual(await readdir(clean), ['package.json']);
 });
+
+test('environment and install deadlines are distinct and cancellation never starts another process', async t => {
+  const { installBudget } = await import('../dist-electron/pluginInstallBudget.js');
+  const { PluginInstallTrace } = await import('../dist-electron/pluginInstallTrace.js');
+  for (const scenario of ['plan', 'pip', 'cancel']) {
+    const parent = await fixture(t), root = join(parent, 'source');
+    await mkdir(root);
+    await writeFile(join(root, 'requirements.txt'), 'example');
+    const trace = new PluginInstallTrace(), abort = new AbortController(), commands = [];
+    const task = preparePluginDependencies(root, { tool: { command: 'python' } },
+      { signal: abort.signal, trace, mirrors: { python: 'https://mirror.example/simple' } },
+      () => ({ executable: process.execPath, version: '3.12.1' }), async input => {
+        commands.push(input.timeoutMs);
+        if (input.args.includes('-S') && scenario !== 'plan') {
+          if (scenario === 'cancel') abort.abort(new Error('user cancelled'));
+          return { exitCode: 0, stdout: JSON.stringify({ site: join(input.args.at(-2), 'site'), requirements: ['example'] }) };
+        }
+        throw Object.assign(new Error('time expired'), { code: 'process_timeout' });
+      });
+    await assert.rejects(task, e => {
+      if (scenario === 'cancel') return e === abort.signal.reason;
+      assert.equal(e.detail.code, scenario === 'plan' ? 'dependency_prepare_timeout' : 'dependency_install_timeout');
+      assert.equal(e.detail.phase, scenario === 'plan' ? 'python_prepare' : 'python_install');
+      if (scenario === 'plan') assert.doesNotMatch(e.detail.hint, /mirror/i);
+      return true;
+    });
+    assert.deepEqual(commands, scenario === 'pip' ? [installBudget.pythonPrepare, installBudget.dependencyInstall] : [installBudget.pythonPrepare]);
+    assert.ok(installBudget.pythonPrepare > 15000);
+    assert.equal(installBudget.dependencyInstall, 300000);
+    assert.deepEqual(await readdir(parent), ['source']);
+    assert.deepEqual(await readdir(join(root, pluginDependencyDirectory)), []);
+    const receipt = trace.finish(scenario === 'cancel' ? 'cancelled' : 'failed')['cardbush/installation'];
+    assert.equal(receipt.published, false);
+    assert.equal(receipt.phases.at(-1).phase, scenario === 'pip' ? 'python_install' : 'python_prepare');
+  }
+});

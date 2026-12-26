@@ -13,7 +13,7 @@ import {
   GET_RUNTIME_TOOL_EXECUTION_COMMAND,
   LIST_RUNTIME_TURN_TOOL_EXECUTIONS_COMMAND,
 } from "@cardbush/bush-protocol";
-import { InMemoryRuntimeHost, ToolRegistry } from "../dist/index.js";
+import { InMemoryRuntimeHost, ToolExecutionStore, ToolRegistry } from "../dist/index.js";
 import { modelReplayMessageHash } from '../dist/modelReplay.js';
 
 const toolDefinition = {
@@ -123,8 +123,14 @@ test('one leading underscore is repaired only for dispatch, preserving raw repla
     definition: toolDefinition, manifest, decodeInput: input => input,
     execute: ({ input, toolCall }) => { seen.push([toolCall.name, input]); return { ok: true }; },
   });
-  const host = createHost(provider, registry);
+  const store = new ToolExecutionStore();
+  const host = createHost(provider, registry, { store });
   assert.equal((await host.runModelTurn(request())).payload.status, 'completed');
+  const [row] = store.diagnostics('session_tools', 'turn_tools');
+  assert.equal(row.modelCall.name, original.name);
+  assert.equal(row.tool, 'fixture_tool');
+  assert.equal(row.modelCall.id, original.id);
+  assert.doesNotMatch(JSON.stringify(row), /Check file/);
   assert.deepEqual(seen, [['fixture_tool', { value: '_fixture_tool' }]]);
   assert.equal(provider.requests.length, 2);
   const [before, after] = provider.requests;
@@ -1152,6 +1158,34 @@ test("rejects permission answers that do not grant a concrete capability", async
   );
 });
 
+test('diagnostics link a retried parallel batch and its nested calls without extra requests or context', async t => {
+  const store = new ToolExecutionStore();
+  const provider = providerWithRounds([
+    [event(0, 'response_failed', { code: 'ECONNRESET', message: 'Connection interrupted', retryable: true })],
+    twoToolRound(), answerRound('done'),
+  ]);
+  const registry = registryWithExecution({ execute: async ({ input, invokeTool }) => {
+    if (input.value === 'first') await invokeTool('nested_probe', {}, { record: true });
+    return { ok: true };
+  } });
+  registry.register({ definition: { name: 'nested_probe', inputSchema: { type: 'object' }, description: 'Probe' },
+    manifest, decodeInput: input => input, execute: () => ({ ok: true }) });
+  const host = createHost(provider, registry, { store, maxAttempts: 2 });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const terminal = await host.runModelTurn({ ...request(), tools: registry.definitions() });
+  assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
+  assert.equal(provider.requests.length, 3);
+  const rows = store.diagnostics('session_tools', 'turn_tools');
+  assert.equal(rows.length, 3);
+  assert.equal(rows.filter(r => !r.nested).length, 2);
+  assert.ok(rows.every(r => r.modelCall.attempt === 2 && r.dispatch === 'returned'));
+  assert.deepEqual(rows.find(r => r.nested).modelCall, rows.find(r => r.toolCallId === 'call_first').modelCall);
+  const observations = host.events('session_tools', 'turn_tools').filter(e => e.kind === 'cache_chain_observed');
+  assert.ok(rows.every(r => r.modelCall.observationSequence === observations[1].sequence));
+  assert.equal(observations[2].payload.frozenPrefixBreak, false);
+  assert.doesNotMatch(JSON.stringify(provider.requests), /modelCall|handlerEntered|observationSequence/);
+});
+
 function request() {
   return {
     protocol: BUSH_MODEL_REQUEST_PROTOCOL,
@@ -1290,6 +1324,8 @@ function createHost(provider, registry, options = {}) {
   return new InMemoryRuntimeHost({
     provider,
     toolRegistry: registry,
+    toolExecutionStore: options.store,
+    maxAttempts: options.maxAttempts,
     createPermissionId: options.createPermissionId,
     eventLogOptions: {
       createEventId: ({ turnId, sequence }) => `event_${turnId}_${sequence}`,

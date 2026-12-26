@@ -1,3 +1,4 @@
+import { installBudget } from './pluginInstallBudget.js';
 import { installationFacts } from './pluginDependencyReceipt.mjs';
 import { pluginRootForManifest } from './pluginManifest.js';
 import {
@@ -28,7 +29,7 @@ import {
 import type { ElectronRuntimeBridge } from '@cardbush/bush-runtime-electron';
 import { ElectronRuntimeTransport } from '@cardbush/bush-runtime-electron';
 import { loadProductPluginCatalog, removeProductPlugin, withProductPluginLifecycle, type ProductPluginInstallOptions } from './productPlugins.js';
-import { inspectLocalProductPlugin, installLocalProductPlugin } from './localPluginInstall.js';
+import { withLocalPluginCandidate, type LocalPluginCandidate } from './localPluginInstall.js';
 import { PluginConnectionManager } from './pluginConnectionManagement.mjs';
 import type { McpCredentialStore } from '@cardbush/bush-mcp-client';
 import type { ClientCredentialsPrompt, ClientCredentialsAnswer } from './pluginConnectionManagement.mjs';
@@ -311,12 +312,8 @@ export class ElectronProductHostController {
     } };
   }
 
-  installLocalPlugin(sourcePath: string, options: ProductPluginInstallOptions) {
-    return installLocalProductPlugin(sourcePath, this.#userPluginRoot, (id, replace) => this.replacePlugin(id, replace), options);
-  }
-
-  inspectLocalPlugin(sourcePath: string) {
-    return inspectLocalProductPlugin(sourcePath, this.#userPluginRoot);
+  withLocalPlugin<T>(sourcePath: string, use: (candidate: LocalPluginCandidate) => Promise<T>) {
+    return withLocalPluginCandidate(sourcePath, this.#userPluginRoot, (id, replace) => this.replacePlugin(id, replace), use);
   }
 
   async pluginInstallation(pluginId: string) {
@@ -348,7 +345,7 @@ export class ElectronProductHostController {
   /** Verify only the installed plugin through the normal lazy connection path.
    * Publication is already committed. Never repeat an install on a probe failure. */
   async verifyPluginInstallation(pluginId: string, signal?: AbortSignal) {
-    const check = AbortSignal.timeout(30_000);
+    const check = AbortSignal.timeout(installBudget.verification);
     const abort = signal ? AbortSignal.any([signal, check]) : check;
     const application = await this.refreshMcp(undefined, undefined, abort)
       .then(value => mcpSnapshotResultSchema.safeParse(value).data, () => undefined);
@@ -373,9 +370,10 @@ export class ElectronProductHostController {
     return { ...state, ...saved, mcp: saved.mcp.map(item => {
       if (item.status === 'disabled' || item.status === 'configuration_required') return item;
       // A failed or deferred refresh may still expose the previous version's tools.
-      if (!applied || (failures.has(item.server_id) && item.status === 'idle')) {
+      if (!applied || (failures.has(item.server_id) && item.status === 'idle') || (abort.aborted && item.status !== 'ready')) {
         return { server_id: item.server_id, status: 'unverified', tool_count: 0,
-          error_code: check.aborted ? 'verification_timeout' : state.application_state === 'pending' ? 'catalog_pending' : 'verification_failed' };
+          error_code: signal?.aborted ? 'verification_cancelled' : check.aborted ? 'verification_timeout'
+            : state.application_state === 'pending' ? 'catalog_pending' : 'verification_failed' };
       }
       return item;
     }) };

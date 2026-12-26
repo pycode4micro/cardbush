@@ -34,6 +34,7 @@ export type ProductPluginReplacement = (pluginId: string,
 ) => Promise<{ id: string; manifestPath: string }>;
 
 export interface ProductPluginInstallOptions {
+  trace?: import('./pluginInstallTrace').PluginInstallTrace;
   mirrors?: Partial<Record<'python' | 'node', string>>;
   expectedId: string;
   expectedVersion?: string;
@@ -307,8 +308,10 @@ export async function removeProductPlugin<T>(plugin: CardbushAppPluginConfig, us
     const directories = [...dataDirectories, { root: userPluginRoot, name: plugin.id }];
     for (const entry of directories) await ownedDirectory(entry.root, entry.name);
     for (const entry of directories) {
-      const directory = await ownedDirectory(entry.root, entry.name);
-      if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+      await retryPluginDirectoryOperation(async () => {
+        const directory = await ownedDirectory(entry.root, entry.name);
+        if (directory) await rm(directory, { recursive: true, force: true });
+      }, ['EBUSY', 'EPERM', 'ENOTEMPTY', 'EMFILE', 'ENFILE']);
     }
     return commit();
   });
@@ -334,16 +337,20 @@ export async function inspectProductPlugin(source: string): Promise<CardbushPlug
     source: 'user', installation: 'INSTALLED_BY_DEFAULT' });
 }
 
-async function renamePluginDirectory(from: string, to: string) {
+// Windows may briefly retain an open handle after service shutdown. Retry just
+// the affected directory operation, never the lifecycle or the commit callback.
+async function retryPluginDirectoryOperation(operation: () => Promise<void>, retryable: readonly string[]) {
   for (let attempt = 0; ; attempt++) {
-    try { await rename(from, to); return; }
+    try { await operation(); return; }
     catch (error) {
-      // File scanners can briefly hold a newly staged directory on Windows.
-      // Retry only the failed atomic rename, never acquisition or plugin startup.
-      if (attempt >= 4 || !['EBUSY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      if (attempt >= 4 || !retryable.includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
       await new Promise(resolve => setTimeout(resolve, 80 * 2 ** attempt));
     }
   }
+}
+
+function renamePluginDirectory(from: string, to: string) {
+  return retryPluginDirectoryOperation(() => rename(from, to), ['EBUSY', 'EPERM']);
 }
 
 async function installProductPluginTransaction(sourcePath: string, userPluginRoot: string, replacing: boolean, expectedId?: string, options?: ProductPluginInstallOptions) {
@@ -375,6 +382,7 @@ async function installProductPluginTransaction(sourcePath: string, userPluginRoo
   const backup = join(work, 'previous');
   let preserveBackup = false;
   try {
+    options?.trace?.enter('staging');
     const { dependencyCopyFilter, preparePluginDependencies } = await import('./pluginDependencies.mjs');
     await mkdir(dirname(temporary), { recursive: true });
     await cp(source, temporary, {
@@ -387,6 +395,7 @@ async function installProductPluginTransaction(sourcePath: string, userPluginRoo
     if (staged.manifest.name !== id) throw new Error('Plugin manifest name changed during installation. Try again.');
     if (options?.expectedVersion !== undefined && staged.manifest.version !== options.expectedVersion) throw new Error('The candidate package version changed. Check the version again.');
     await preparePluginDependencies(temporary, objectOrEmpty(staged.manifest.mcpServers), { ...options, manifest: staged.manifest });
+    options?.trace?.enter('publication');
     // Once replacement starts, finish the transaction or restore the backup.
     options?.signal?.throwIfAborted();
     let movedExisting = false;
@@ -411,6 +420,7 @@ async function installProductPluginTransaction(sourcePath: string, userPluginRoo
       }
       throw error;
     }
+    options?.trace?.committed();
     return { id, manifestPath: join(target, relative(temporary, staged.manifestPath)) };
   } finally {
     releaseCacheLease();

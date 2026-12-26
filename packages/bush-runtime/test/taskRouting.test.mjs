@@ -85,6 +85,20 @@ test('subagent distinguishes employee, child task and session IDs without starti
   assert.equal(f.store.get('parent', continued.taskId).resumedFromTaskId, child.taskId);
 });
 
+test('explicit targets decide thread identity even when prompt wording implies the opposite', async t => {
+  const f = await fixture(t);
+  const first = await f.call('subagent', { agent_id: 'employee-review', prompt: 'Review the report.' });
+  const second = await f.call('subagent', { agent_id: 'employee-review',
+    prompt: 'Continue the same task. Use task_id=' + first.taskId + ' and the previous evidence.' });
+  assert.notEqual(second.childSessionId, first.childSessionId);
+  assert.equal(f.store.get('parent', second.taskId).resumedFromTaskId, undefined);
+  const followUp = await f.call('subagent', { task_id: first.taskId, prompt: 'Start fresh for an independent assignment.' });
+  assert.equal(followUp.childSessionId, first.childSessionId);
+  assert.equal(f.store.get('parent', followUp.taskId).resumedFromTaskId, first.taskId);
+  assert.equal(f.executions.length, 3);
+  assert.deepEqual(f.guidance, []);
+});
+
 test('team definition, run and node IDs stay separate across direct and recalled calls', async t => {
   const f = await fixture(t);
   await f.call('get_tool_schema', { names: ['team', 'tasks'] });
@@ -167,7 +181,11 @@ test('routing descriptions and ID guidance are available without changing frozen
   const native = structuredClone(f.registry.definitions()), requestTools = structuredClone(f.request.tools);
   const current = modelToolDefinitions(f.registry, f.request);
   for (const catalog of [native, current]) {
-    const subagentDescription = catalog.find(tool => tool.name === 'subagent').description;
+    const subagent = catalog.find(tool => tool.name === 'subagent');
+    const subagentDescription = subagent.description;
+    assert.doesNotMatch(JSON.stringify(subagent), /prefer the existing|start fresh for independent|Use task_id for follow-ups/i);
+    assert.match(subagentDescription, /(?:agent_id starts a new clean thread|running children receive guidance)/);
+    assert.match(subagent.inputSchema.properties.task_id.description, /default resume retains history and host/);
     assert.match(subagentDescription, /one child per call/);
     assert.match(subagentDescription, /independent assignments[^.]*can run concurrently/i);
     assert.match(catalog.find(tool => tool.name === 'team').description, /dependency workflows/);

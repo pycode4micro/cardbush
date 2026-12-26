@@ -84,6 +84,8 @@ export const mcpTransportConfigSchema = z.discriminatedUnion("kind", [
 });
 
 export const mcpToolPolicySchema = z.object({
+  // Host policy only. Never inferred from a remote tool's arguments or annotations.
+  toolTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
   permission: z.enum(["allow", "ask"]).default("ask"),
   enabled: z.boolean().optional(),
   parallelSafe: z.boolean().default(false),

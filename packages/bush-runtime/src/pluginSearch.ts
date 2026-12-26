@@ -65,7 +65,7 @@ const sourcesByRegistry = new WeakMap<ToolRegistry, PluginSearchSources>();
 function registerInstalledPluginInventory(registry: ToolRegistry, packages: PluginPackageSource) {
   if (registry.resolve('list_installed_plugins')) return;
   registry.register({
-    definition: { name: 'list_installed_plugins', description: 'List installed CardBush plugins including disabled packages. Return exact plugin IDs, versions and enabled state. Use query to filter the local inventory, or omit it to browse. Use next_offset to continue.',
+    definition: { name: 'list_installed_plugins', description: 'Local package inventory only: plugin IDs, versions and enabled state, including disabled plugins. No private dependency or live MCP checks. Filter with query or omit it to browse. Use next_offset to continue.',
       inputSchema: { type: 'object', properties: catalogPageProperties, additionalProperties: false } },
     manifest: { effect_kind: 'observation', operation: 'plugins.inventory', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
     parallelSafe: true,

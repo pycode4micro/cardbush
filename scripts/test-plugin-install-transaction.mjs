@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installProductPlugin, loadProductPluginCatalog } from '../dist-electron/productPlugins.js';
+import { installProductPlugin, loadProductPluginCatalog, removeProductPlugin } from '../dist-electron/productPlugins.js';
 const require = createRequire(import.meta.url);
 const fs = require('node:fs/promises');
 const root = await fs.mkdtemp(join(tmpdir(), 'cardbush-plugin-transaction-'));
@@ -102,6 +102,47 @@ try {
   await installProductPlugin(source,installedRoot);
   assert.equal(await fs.readFile(join(target,'payload.txt'),'utf8'),'new','cleanup failure must not report the committed update as failed');
   fs.rm=originalRm;
+  const data = join(root, 'private-data');
+  await fs.mkdir(join(data, installed.id), { recursive: true });
+  let commits = 0, dataRemovals = 0, attempts = 0;
+  const remove = () => removeProductPlugin({ ...installed, source: 'user' }, installedRoot,
+    [{ root: data, name: installed.id }], async () => { commits++; });
+  fs.rm = async (path, options) => {
+    if (path === join(data, installed.id)) dataRemovals++;
+    if (path === target) {
+      attempts++;
+      throw Object.assign(new Error('Held directory'), { code: 'EBUSY' });
+    }
+    return originalRm(path, options);
+  };
+  await assert.rejects(remove(), /Held directory/);
+  assert.equal(attempts, 5, 'persistent locks stop after the bounded directory retry budget');
+  assert.equal(commits, 0);
+  assert.equal(await fs.readFile(join(target, 'payload.txt'), 'utf8'), 'new');
+  const held = join(root, 'held-package');
+  fs.rm = async (path, options) => {
+    if (path !== target) return originalRm(path, options);
+    await originalRename(target, held);
+    await fs.symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
+    throw Object.assign(new Error('Directory changed while busy'), { code: 'EBUSY' });
+  };
+  await assert.rejects(remove(), /owned installation directory/);
+  assert.equal(commits, 0);
+  assert.equal(await fs.readFile(join(source, 'payload.txt'), 'utf8'), 'new');
+  await fs.unlink(target);
+  await originalRename(held, target);
+  attempts = 0;
+  fs.rm = async (path, options) => {
+    if (path === join(data, installed.id)) dataRemovals++;
+    if (path === target && ++attempts <= 3) throw Object.assign(new Error('Temporary lock'), { code: 'EPERM' });
+    return originalRm(path, options);
+  };
+  await remove();
+  assert.equal(attempts, 4);
+  assert.equal(commits, 1, 'commit only after the last directory is gone');
+  assert.equal(dataRemovals, 1, 'no replay of an earlier successful deletion');
+  assert.deepEqual(await fs.readdir(installedRoot), []);
+  fs.rm = originalRm;
   console.log('Plugin installation: versioned source folders, manifest identity, rollback, concurrent replacement, catalog integrity, staging cleanup and recursive-copy rejection passed.');
 } finally {
   fs.rename=originalRename;

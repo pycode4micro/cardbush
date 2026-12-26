@@ -220,7 +220,20 @@ export const toolDisplaySchema = z.object({
 });
 export type ToolDisplay = z.infer<typeof toolDisplaySchema>;
 
+/** Local journal attribution. Never part of the model's tool contract or tool results.
+ * A nested execution inherits the original model call, not a synthetic call count. */
+export const toolModelCallSchema = toolCallSchema.pick({ id: true, name: true }).extend({
+  attempt: z.number().int().positive(),
+  // Assistant event turns can differ from their owning conversation turn.
+  eventTurnId: z.string().min(1).optional(),
+  observationSequence: z.number().int().positive().optional(),
+  providerInputSequence: z.number().int().positive().optional(),
+});
+export type ToolModelCall = z.infer<typeof toolModelCallSchema>;
+
 export const toolExecutionRecordSchema = z.object({
+  modelCall: toolModelCallSchema.optional(),
+  handlerEntered: z.boolean().optional(),
   execution: toolExecutionFactsSchema.optional(),
   protocol: z.literal(BUSH_TOOL_EXECUTION_RECORD_PROTOCOL),
   requestId: z.string().min(1),

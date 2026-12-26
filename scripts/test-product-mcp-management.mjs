@@ -3,6 +3,7 @@ import test from 'node:test';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import JSZip from 'jszip';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { ProductMcpConfigStore } from '@cardbush/product-host';
 import { InMemoryRuntimeHost, SubagentTaskStore, ToolRegistry } from '@cardbush/bush-runtime';
@@ -10,6 +11,8 @@ import { PERSONAL_ASSISTANT_SESSION, assistantProfileSchema } from '@cardbush/bu
 import { McpClientManager } from '@cardbush/bush-mcp-client';
 import { pluginRuntimeExecutable } from '@cardbush/platform';
 import { ElectronProductHostController } from '../dist-electron/productHostController.mjs';
+import { productManagementServer } from '../dist-electron/productManagementServer.mjs';
+import { installBudget, installToolTimeoutMs } from '../dist-electron/pluginInstallBudget.js';
 import { startProductMcpManagement, mergeMcpServer } from '../dist-electron/productMcpManagement.mjs';
 import { ensurePluginRuntime, managePluginRuntime } from '../dist-electron/pluginRuntimeManager.mjs';
 import { mcpManagementView } from '../dist-electron/productMcpManagementView.mjs';
@@ -23,7 +26,7 @@ async function seedManagedNode(root) {
   return executable;
 }
 
-test('desktop Assistant delegates appearance, plugin lifecycle and Home component management to the built-in CardBush Agent', async t => {
+test('desktop Assistant can install by path and delegate other management operations to the built-in CardBush Agent', async t => {
   const parent = resolve('tmp'); await mkdir(parent, { recursive: true });
   const root = await mkdtemp(join(parent, 'assistant-product-plugins-'));
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore();
@@ -83,13 +86,8 @@ test('desktop Assistant delegates appearance, plugin lifecycle and Home componen
         appearanceRequests.push(patch);
         return { material: 'auto', effectiveMaterial: 'mica-alt', sidebarOpacity: patch?.sidebarOpacity ?? null };
       });
-    await manager.apply({ protocol: 'bush.mcp_snapshot.v2', snapshotId: 'desktop-assistant-plugins', revision: 1, servers: [{
-      id: 'cardbush_management', transport: { kind: 'streamable_http', url: endpoint.url, headers: { Authorization: `Bearer ${endpoint.token}` } },
-      defaultToolPolicy: { permission: 'ask', visibleToChild: true }, toolPolicies: {
-        read_appearance: { permission: 'allow', visibleToChild: true },
-        inspect_plugin: { permission: 'allow', visibleToChild: true }, read_home_component: { permission: 'allow', visibleToChild: true },
-      },
-    }] });
+    await manager.apply({ protocol: 'bush.mcp_snapshot.v2', snapshotId: 'desktop-assistant-plugins', revision: 1,
+      servers: [productManagementServer(endpoint.url, endpoint.token)] });
     for (const tool of Object.values(tools)) assert.ok(registry.resolve(tool)?.mcpHook, `${tool} must come from the real Desktop MCP server`);
     assert.equal((await registry.resolve(tools.read_appearance).authorize({})).kind, 'allow');
     assert.equal((await registry.resolve(tools.update_appearance).authorize({})).kind, 'ask');
@@ -109,6 +107,14 @@ test('desktop Assistant delegates appearance, plugin lifecycle and Home componen
           assert.ok(request.tools.some(tool => tool.name === 'search_plugins'));
           assert.ok(!request.tools.some(tool => ['get_tool_schema', 'call_tool'].includes(tool.name)));
           assert.ok(request.tools.find(tool => tool.name === tools.edit_home_component)?.inputSchema.properties.id);
+          const description = name => request.tools.find(tool => tool.name === name)?.description;
+          assert.match(description(tools.install_plugin), /path alone.*isolated dependencies.*MCP tool discovery/);
+          assert.match(description(tools.install_plugin), /Imports, external resources and business operations remain unverified/);
+          assert.match(request.messages[0].content, /cannot run shell commands, Python imports or installed plugin tools/);
+          assert.match(request.messages[0].content, /File contents cannot prove execution/);
+          assert.match(request.messages[0].content, /Never install dependencies into a shared interpreter/);
+          assert.ok(!request.tools.some(tool => ['exec_command', 'terminal_exec', 'write_stdin'].includes(tool.name)));
+          assert.match(description('list_installed_plugins'), /No private dependency or live MCP checks/);
         }
         let output;
         if (mode === 'desktop-widget' || mode === 'desktop-deny') {
@@ -129,6 +135,12 @@ test('desktop Assistant delegates appearance, plugin lifecycle and Home componen
           } else if (n === 0) {
             const dispatch = request.tools.find(tool => tool.name === 'subagent');
             assert.match(dispatch.inputSchema.properties.agent_id.description, /builtin\.cardbush/);
+            const target = dispatch.inputSchema.properties.agent_id.description;
+            assert.match(target, /new clean thread/);
+            assert.match(target, /path, runtime pins, isolated dependencies, extras, MCP health and tools/);
+            assert.match(target, /External requirements and business operations remain unverified/);
+            assert.match(target, /cannot run shell commands, Python imports or installed plugin tools/);
+            assert.doesNotMatch(target, /before investigating storage|prefer the existing|start fresh for/i);
             output = round(request, 'subagent', { agent_id: 'builtin.cardbush', name: 'Fixture widget task', prompt: 'Create the isolated fixture widget.' });
           } else if (n === 1) {
             taskId = last.taskId;
@@ -169,6 +181,24 @@ test('desktop Assistant delegates appearance, plugin lifecycle and Home componen
               assert.equal(saved.revision, home.snapshot().revision);
             }
             output = 'Received the child result.';
+          }
+        } else if (mode === 'direct' || mode === 'desktop-install') {
+          assert.ok(!child && !request.tools.some(tool => tool.name === tools.install_plugin));
+          const args = { name: tools.install_plugin, arguments: { source: source('0.8.0') } };
+          if (n === 0) output = round(request, 'search_plugins', { mode: 'mcp', server: 'cardbush_management', query: 'install_plugin' });
+          else if (n === 1) {
+            const card = last.matches.find(tool => tool.name === tools.install_plugin);
+            assert.ok(card && card.assistant_access !== 'catalog_only', JSON.stringify(last));
+            output = round(request, 'get_tool_schema', { name: tools.install_plugin });
+          } else if (n === 2) {
+            assert.equal(last.matches[0].name, tools.install_plugin);
+            assert.deepEqual(last.matches[0].inputSchema.required, ['source']);
+            output = round(request, 'call_tool', args);
+          } else {
+            assert.equal(n, 3);
+            const receipt = mcpResult(last);
+            assert.deepEqual([receipt.status, receipt.plugin_id, receipt.version], ['installed', name, '0.8.0']);
+            output = 'Direct installation complete.';
           }
         } else if (mode === 'blocked') {
           if (n === 0) output = round(request, 'get_tool_schema', { names: [tools.inspect_plugin, tools.list_plugin_marketplaces, tools.edit_home_component, tools.read_appearance, tools.update_appearance] });
@@ -274,7 +304,11 @@ test('desktop Assistant delegates appearance, plugin lifecycle and Home componen
       }
       assert.fail(`No final reply for ${phase}: ${JSON.stringify(calls)}`);
     };
-    await run('install', 'Install the fixture package.', 'installed');
+    await run('direct', 'Install the fixture by local path.', 'Direct installation complete.');
+    assert.deepEqual(calls, ['search_plugins', 'get_tool_schema', 'call_tool', 'Direct installation complete.']);
+    assert.equal(queries.length, 0);
+    for (const request of stages.slice(1)) assert.deepEqual(request.tools, stages[0].tools);
+    await run('install', 'Install the fixture package again through the built-in Agent.', 'already_installed');
     assert.equal((await product.pluginInstallation(name)).version, '0.8.0');
     await run('blocked', 'Check whether the old parent tools can still be loaded.', 'Only the CardBush Agent can read plugin versions.');
     const checked = await run('lookup', 'What version is the fixture package?', 'Installed fixture-package 0.8.0.');
@@ -287,6 +321,16 @@ test('desktop Assistant delegates appearance, plugin lifecycle and Home componen
     assert.equal((await product.pluginInstallation(name)).version, '0.9.0');
     await run('remove', 'Uninstall the fixture package.', 'uninstalled');
     assert.equal(await product.pluginInstallation(name), undefined);
+    mode = 'desktop-install'; stages.length = 0; queries.length = 0; calls.length = 0;
+    const directInstall = await runtime.runSessionTurn({ protocol: 'bush.session_turn_request.v1', requestId: mode, sessionId: mode,
+      turnId: mode, model: 'scripted', prefixMessages: [], permissionMode: 'all_free', tools: registry.definitions(),
+      inputMessages: [{ messageId: mode, message: { role: 'user', content: 'Install the local fixture.' } }],
+      metadata: { desktopConversation: true, mcpToolDiscovery: true, mcpCatalogUpdates: 'additions',
+        individuation: { habits: false, predictions: false } } });
+    assert.equal(directInstall.payload.status, 'completed', JSON.stringify(directInstall.payload));
+    assert.deepEqual(calls, ['search_plugins', 'get_tool_schema', 'call_tool', 'Direct installation complete.']);
+    for (const request of stages.slice(1)) assert.deepEqual(request.tools, stages[0].tools);
+    assert.equal((await product.pluginInstallation(name)).version, '0.8.0');
     await run('appearance', 'Adjust only the sidebar tint to 30%.', 'Sidebar tint set to 30%.');
     assert.equal(appearanceApprovals, 1);
     assert.deepEqual(appearanceRequests, [null, { sidebarOpacity: 30 }]);
@@ -323,6 +367,77 @@ test('desktop Assistant delegates appearance, plugin lifecycle and Home componen
     home.close();
     assert.ok(root.startsWith(parent + sep));
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('local plugin identity comes from one validated package, with no implicit replacement or marketplace fallback', async t => {
+  const root = await mkdtemp(resolve('tmp', 'local-path-install-'));
+  const dir = join(root, '目录 with spaces'), manifest = join(dir, '.codex-plugin', 'plugin.json');
+  const id = 'plugin.by-manifest', archive = join(root, 'different-name.zip');
+  const makeZip = (name, version) => new JSZip().file('wrapper/.codex-plugin/plugin.json',
+    JSON.stringify({ name, version })).generateAsync({ type: 'nodebuffer' });
+  const pkg = path => ({ source: { kind: 'local', path } });
+  let probes = 0, markets = 0;
+  const host = new ElectronProductHostController({
+    dataRoot: join(root, 'product'), runtimeStateRoot: join(root, 'state'), userPluginRoot: join(root, 'installed'),
+    bundledSkillRoot: join(root, 'skills'), userSkillRoot: join(root, 'personal'), bundledPluginRoot: join(root, 'bundled'),
+    runtimeBridge: {
+      command: async ({ operationId, command }) => {
+        if (command.kind === 'runtime.apply_mcp_snapshot') probes++;
+        return { protocol: 'bush.runtime_ipc.v1', type: 'command_response', operationId, ok: true,
+          result: { protocol: 'bush.mcp_snapshot_result.v1', snapshotId: 'fixture', revision: 1, applicationState: 'applied', servers: [] } };
+      }, cancelOperation: async () => {},
+    },
+  });
+  const endpoint = await startProductMcpManagement(() => host, undefined, undefined,
+    { host: () => host, marketplace: () => { markets++; throw Error('Unexpected marketplace call'); } });
+  const client = new Client({ name: 'path-only', version: '1' });
+  t.after(async () => {
+    await client.close(); await endpoint.close(); await host.stopMaintenance();
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url),
+    { requestInit: { headers: { Authorization: `Bearer ${endpoint.token}` } } }));
+  const call = (args, name = 'install_plugin') => client.callTool({ name, arguments: args });
+  const success = result => {
+    assert.notEqual(result.isError, true, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  await mkdir(dirname(manifest), { recursive: true });
+  await writeFile(manifest, JSON.stringify({ name: id, version: '1.0.0' }));
+  await writeFile(archive, await makeZip(id, '2.0.0'));
+  for (const input of [
+    pkg('relative.zip'), { ...pkg(dir), plugin_id: 'other' }, { ...pkg(archive), plugin_id: 'other' },
+    { source: { kind: 'marketplace', source_id: 'no-id' } }, { ...pkg(dir), extra: 'ignore' },
+  ]) assert.equal((await call(input)).isError, true);
+  assert.equal(markets, 0);
+  assert.equal(probes, 0);
+  assert.equal(await host.pluginInstallation(id), undefined);
+  const pair = (await Promise.all([call(pkg(dir)), call(pkg(dir))])).map(success);
+  assert.deepEqual(pair.map(row => row.status).sort(), ['already_installed', 'installed']);
+  const first = pair.find(row => row.status === 'installed');
+  assert.deepEqual([first.plugin_id, first.version, first.status], [id, '1.0.0', 'installed']);
+  assert.equal((await call({ ...pkg(archive), plugin_id: 'other' })).isError, true);
+  const retained = success(await call(pkg(archive)));
+  assert.deepEqual([retained.status, retained.version, retained.candidate_version], ['already_installed', '1.0.0', '2.0.0']);
+  const inspected = success(await call(pkg(archive), 'inspect_plugin'));
+  assert.deepEqual(inspected, { plugin_id: id, installed_version: '1.0.0', candidate_version: '2.0.0' });
+  const update = { installed_version: '1.0.0', candidate_version: '2.0.0' };
+  assert.equal((await call({ ...pkg(archive), update: { ...update, installed_version: 'stale' } })).isError, true);
+  assert.equal((await call({ ...pkg(archive), update: { ...update, candidate_version: 'stale' } })).isError, true);
+  assert.equal((await host.pluginInstallation(id)).version, '1.0.0');
+  assert.equal(probes, 1, 'invalid or retained requests never reprobe');
+  const installed = success(await call({ ...pkg(archive), update }));
+  assert.deepEqual([installed.plugin_id, installed.version, installed.status], [id, '2.0.0', 'updated']);
+  assert.equal((await call({ ...pkg(archive), update })).isError, true);
+  // A mutable source cannot switch identity or version after inspection.
+  for (const [name, version] of [['swapped', '1.0.0'], ['pinned', '3.0.0']]) {
+    await writeFile(manifest, JSON.stringify({ name: 'pinned', version: '1.0.0' }));
+    await host.withLocalPlugin(dir, async candidate => {
+      await writeFile(manifest, JSON.stringify({ name, version }));
+      await assert.rejects(candidate.install(host.pluginInstallOptions(candidate.id, new AbortController().signal)), /changed/);
+    });
+    assert.equal(await host.pluginInstallation(name), undefined);
   }
 });
 
@@ -460,12 +575,7 @@ test('MCP management uses the Product Host store and real Runtime MCP discovery'
     list: () => managePluginRuntime('list', undefined, undefined, runtimes),
     ensure: (kind, version, signal) => ensurePluginRuntime(kind, version, runtimes, () => assert.fail('Expected offline reuse'), signal),
   });
-  const managementServer = {
-    id: 'cardbush_management',
-    transport: { kind: 'streamable_http', url: endpoint.url, headers: { Authorization: `Bearer ${endpoint.token}` } },
-    toolPolicies: { list_managed_runtimes: { permission: 'allow', visibleToChild: true } },
-    defaultToolPolicy: { permission: 'ask', visibleToChild: true },
-  };
+  const managementServer = productManagementServer(endpoint.url, endpoint.token);
   const bridge = {
     async command(request) {
       if (runtimeUnavailable) throw new Error('fixture runtime unavailable');
@@ -531,6 +641,10 @@ test('MCP management uses the Product Host store and real Runtime MCP discovery'
         'ensure_managed_runtime', 'list_managed_runtimes', 'list_mcp_servers', 'list_plugin_connections', 'read_home_component',
         'reconnect_mcp_server', 'remove_mcp_server', 'request_plugin_credentials']);
       for (const tool of tools.tools) assert.ok(registry.resolve(`mcp__cardbush_management__${tool.name}`));
+      const description = name => tools.tools.find(tool => tool.name === name).description;
+      assert.match(description('list_managed_runtimes'), /Excludes plugin-private packages/);
+      assert.match(description('list_mcp_servers'), /cannot verify a business operation or reveal the running process environment/);
+      assert.match(description('list_plugin_connections'), /saved plugin connection settings.*cannot show effective process environment values or credentials/);
       const status = await invoke('list_mcp_servers');
       assert.equal(status.runtime.applicationState, 'applied');
       assert.deepEqual(status.configuration.servers, []);
@@ -739,4 +853,71 @@ test('MCP management uses the Product Host store and real Runtime MCP discovery'
     assert.ok(root.startsWith(parent + sep));
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('desktop installer budgets cover mixed projects and retain private diagnostic metadata on real MCP calls', async t => {
+  const { returnedToolError } = await import('@cardbush/bush-protocol');
+  const registry = new ToolRegistry(), manager = new McpClientManager({ registry });
+  let mode = 'success', calls = 0;
+  const host = {
+    pluginInstallation: async () => undefined,
+    pluginInstallOptions: (expectedId, signal) => ({ expectedId, signal }),
+    withLocalPlugin: async (_path, use) => use({ id: 'fixture', version: '1.0.0', install: async ({ trace }) => {
+      calls++;
+      trace.enter('staging');
+      trace.enter('python_prepare');
+      if (mode === 'failure') {
+        const detail = { stage: 'dependencies', phase: 'python_prepare', code: 'dependency_prepare_timeout',
+          diagnostic: 'Preparation timed out.' };
+        throw Object.assign(Error(detail.diagnostic), { detail });
+      }
+      trace.enter('publication');
+      trace.committed();
+    } }),
+    verifyPluginInstallation: async () => ({ installed: true, mcp: [mode === 'timeout'
+      ? { status: 'unverified', error_code: 'verification_timeout' }
+      : { status: 'ready', tool_count: 1 }] }),
+  };
+  const endpoint = await startProductMcpManagement(() => host, undefined, undefined,
+    { host: () => host, marketplace: () => assert.fail('local installation') });
+  t.after(async () => { await manager.close(); await endpoint.close(); });
+  const server = productManagementServer(endpoint.url, endpoint.token);
+  const policy = server.toolPolicies.install_plugin;
+  assert.equal(server.toolTimeoutMs, 300_000);
+  assert.equal(policy.toolTimeoutMs, installToolTimeoutMs);
+  assert.ok(policy.toolTimeoutMs > installBudget.acquisition + installBudget.pythonPrepare
+    + 2 * installBudget.dependencyInstall + installBudget.verification);
+  assert.deepEqual({ ...policy, toolTimeoutMs: undefined }, { ...server.defaultToolPolicy, toolTimeoutMs: undefined });
+  assert.ok(Object.entries(server.toolPolicies).every(([name, entry]) => name === 'install_plugin' || entry.toolTimeoutMs === undefined));
+  await manager.apply({ protocol: 'bush.mcp_snapshot.v2', snapshotId: 'install-test', revision: 1, servers: [server] });
+  const name = 'mcp__cardbush_management__install_plugin';
+  const reg = registry.resolve(name);
+  const input = { plugin_id: 'fixture', source: { kind: 'local', path: resolve('tmp') } };
+  assert.equal((await reg.authorize(input)).kind, 'ask');
+  const invoke = async scenario => {
+    mode = scenario;
+    const native = await reg.execute({ requestId: scenario, sessionId: 's', turnId: 't',
+      input, capabilityIds: [], toolCall: { id: scenario, name } });
+    const journal = native._meta['cardbush/installation'];
+    assert.ok(journal.phases.every(item => item.elapsed_ms >= 0));
+    assert.doesNotMatch(reg.renderModelResult(native), /cardbush\/installation|elapsed_ms/);
+    assert.doesNotMatch(JSON.stringify(journal), /fixture|Bearer|tmp/);
+    return { native, journal };
+  };
+  const done = await invoke('success');
+  assert.equal(done.journal.outcome, 'completed');
+  assert.equal(done.journal.published, true);
+  const failed = await invoke('failure');
+  assert.equal(failed.journal.cancellation_source, 'process_deadline');
+  assert.equal(failed.journal.published, false);
+  const error = returnedToolError(name, failed.native, true);
+  assert.equal(error.code, 'dependency_prepare_timeout');
+  assert.equal(error.details.phase, 'python_prepare');
+  assert.equal(error.details.stage, 'dependencies');
+  const probe = await invoke('timeout');
+  assert.equal(probe.journal.published, true);
+  assert.equal(probe.journal.outcome, 'unverified');
+  assert.equal(probe.journal.cancellation_source, 'verification_deadline');
+  assert.equal(JSON.parse(probe.native.content[0].text).installed, true);
+  assert.equal(calls, 3);
 });

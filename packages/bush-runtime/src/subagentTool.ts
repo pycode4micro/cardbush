@@ -277,7 +277,7 @@ export function registerSubagentTool(
             expected_revision: { type: 'integer', minimum: 0, description: 'Required for save/delete. 0 creates a new definition; otherwise use its observed revision.' },
           } : {}),
           ...(options.agents || options.loadPluginAgents ? {
-            agent_id: { type: 'string', description: 'Exact ID from list_subagent_options.registered_agents or builtin_agents, including the plugin namespace when present. Starts a clean child. Use task_id for follow-ups.' },
+            agent_id: { type: 'string', description: 'Exact ID from list_subagent_options.registered_agents or builtin_agents, including the plugin namespace when present. Starts a new clean thread.' },
           } : {}),
           prompt: { type: "string", minLength: 1, description: "Child assignment or follow-up text: necessary facts, original user's communication language, expected output and handoffs. Required for messages; omit when answering with response, whose text/decision is the complete reply. Distinguish pending dependencies from confirmed facts." },
           delivery: { type: 'string', enum: ['insert', 'queue'], description: 'Owned task_id follow-up, local or remote. For corrections or extra facts needed by the current task, omit delivery or use insert: the active turn receives guidance at its next safe boundary; dispatched tools finish first. Use queue only for separate work that should start after the current turn finishes. Queued work has not reached the active turn. An explicit insert requires an active target.' },
@@ -286,7 +286,7 @@ export function registerSubagentTool(
           name: { type: 'string', minLength: 1, maxLength: SUBAGENT_NAME_MAX_LENGTH, description: renderPromptTemplate('subagent-name-description') },
           ...(options.remoteAgents ? { target_agent: { type: 'string', description: 'Saved HTTP Agent ID from list_subagent_options.remote_agents. Supply prompt, target_agent and optional name/run_in_background; follow up with task_id. Uses its own workspace, model, tools and instructions; parent history, credentials and local paths are not copied. Results arrive as subagent_result.' } } : {}),
           ...(options.loadChildRequest || options.guideChild || options.remoteAgents ? { recovery_mode: recoveryModeField, task_id: { type: 'string', minLength: 1, description: 'Owned child taskId from a subagent result, or task_id with kind=subagent from tasks list. Never substitute agent_id, childSessionId, team run_id or a workflow node ID. Supply task_id and prompt, with optional run_in_background; default resume retains history and host. Fresh recovery modes require a settled task and a new prompt without delivery or response.' } } : {}),
-          mode: { type: 'string', enum: ['fork', 'clean'], default: 'fork', description: 'fork starts from a snapshot of the parent conversation. clean starts an independent thread using agent_id or an explicit system_prompt and settings. Discover saved configurations with list_subagent_options. Use task_id to continue an existing thread.' },
+          mode: { type: 'string', enum: ['fork', 'clean'], default: 'fork', description: 'fork starts from a snapshot of the parent conversation. clean starts an independent thread using agent_id or an explicit system_prompt and settings. Discover saved configurations with list_subagent_options. task_id continues an existing thread.' },
           system_prompt: { type: 'string', minLength: 1, description: 'Required for an unregistered clean Agent; omit when using agent_id or fork. Sets the actual system message. Host permissions cannot be overridden.' },
           allowed_tools: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 }, description: 'Clean mode only. Exact work tool names from your exposed catalog; omitted keeps the parent catalog, [] permits no work tools. Team assignments retain team_submit unless explicitly disabled. Intersects with any plugin Agent role and host restrictions. Enforced at execution, not just a prompt suggestion.' },
           settings: CLEAN_AGENT_SETTINGS_SCHEMA,
@@ -300,16 +300,16 @@ export function registerSubagentTool(
       const builtins = request && options.agents ? presetOptions(request) : [];
       const hints = builtins.map(agent => `agent_id="${agent.id}": ${agent.description}`).join(' ');
       const description = scope.canRecall
-        ? 'Dispatch one child per call; independent assignments can run concurrently. Select local and plugin Agents by their exact agent_id. Follow result_delivery for the returned taskId. Automatic results arrive separately without polling. Use tasks inspect for progress or stored results. Use task_id and prompt to continue, or task_id and response to answer an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. For explicit clean configuration, load get_tool_schema with name=subagent. Saved configurations: get_tool_schema with name=subagent and action=save (one or batch) or delete.'
+        ? 'Dispatch one child per call; independent assignments can run concurrently. An exact agent_id starts a new clean thread. Follow result_delivery for the returned taskId. Automatic results arrive separately without polling. Use tasks inspect for progress or stored results. task_id with prompt continues an owned thread. task_id with response answers an interaction. Omitted delivery guides an active task or resumes a finished task on its original host; queue schedules later work. Use team for saved dependency workflows. For explicit clean configuration, load get_tool_schema with name=subagent. Saved configurations: get_tool_schema with name=subagent and action=save (one or batch) or delete.'
         : definition.description;
       const fields = scope.canRecall ? ['action', 'name', 'prompt', 'agent_id', 'task_id', 'recovery_mode', 'target_agent', 'run_in_background',
         'delivery', 'response', 'report_approval', 'origin_message_ids'] : Object.keys(definition.inputSchema.properties as object);
       return presentTool(definition, {
         fields, ...(scope.canRecall ? { actions: ['run'] } : {}),
-        description: hints ? `Dispatch these built-in Agents directly with agent_id and prompt. ${hints} ${description ?? ''}` : description,
+        description: hints ? `Built-in Agents: ${hints} ${description ?? ''}` : description,
         properties: {
           ...(scope.canRecall && options.agents ? { action: { type: 'string', enum: ['run'], default: 'run', description: 'Dispatch or continue a child thread.' } } : {}),
-          ...(hints ? { agent_id: { type: 'string', minLength: 1, description: `Exact registered Agent ID. ${hints} Use list_subagent_options for other Agents.` } } : {}),
+          ...(hints ? { agent_id: { type: 'string', minLength: 1, description: `Exact registered Agent ID for a new clean thread. ${hints} Other IDs are listed by list_subagent_options.` } } : {}),
         },
       });
     },

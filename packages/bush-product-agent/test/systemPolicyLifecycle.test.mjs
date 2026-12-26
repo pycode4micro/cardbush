@@ -10,7 +10,7 @@ test('the fixed policy keeps authorization, target binding and receipt semantics
   assert.match(ROOT_AGENT_SYSTEM_PROMPT, /authorized scope, workspace and selected target/);
   assert.match(ROOT_AGENT_SYSTEM_PROMPT, /exact browser tab.*leave connection consent to the user/);
   assert.match(ROOT_AGENT_SYSTEM_PROMPT, /Describe the state established by the receipt/);
-  assert.match(ROOT_AGENT_SYSTEM_PROMPT, /Continue existing work under its original task identity/);
+  assert.match(ROOT_AGENT_SYSTEM_PROMPT, /results and pending actions linked to their original task identity/);
   assert.doesNotMatch(ROOT_AGENT_SYSTEM_PROMPT, /\/browser pair|worker_connection|list_browsers|system_prompt/);
 });
 const event = (request, sequence, kind, payload = {}) => ({ protocol: 'bush.model_event.v1',
@@ -156,8 +156,10 @@ test('delivery and continuation guidance reaches an old session without rewritin
   assert.match(report.content, /Deliver reports, research briefs, backtests and requested documents as files/);
   assert.match(report.content, /key findings and the actual file link or attachment/);
   const guidance = dispatched.messages.find(message => message.name === 'delivery_guidance' && message !== report);
-  assert.match(guidance.content, /same assignment.*existing subagent task_id/);
-  assert.match(guidance.content, /historical backtests must not inherit later evidence/);
+  assert.doesNotMatch(guidance.content, /prefer the existing|start fresh for|\b(?:agent_id|task_id)\b/i);
+  assert.match(guidance.content, /incompatible information scopes and time windows separate/);
+  assert.match(guidance.content, /historical backtests must not inherit later evidence/i);
+  assert.match(guidance.content, /Keep Team nodes isolated.*resume unfinished Team work through team/);
   assert.match(guidance.content, /node_ids=.*nextCursor/);
   assert.match(guidance.content, /self-contained Markdown footnotes/);
   assert.equal(guidance.visibility, 'internal');
@@ -165,6 +167,36 @@ test('delivery and continuation guidance reaches an old session without rewritin
   await host.runSessionTurn(request('continued_again'));
   assert.equal(policyCount(f.observed.at(-1), REPORT_DELIVERY_INSTRUCTIONS), 1, 'old guidance does not accumulate');
   assert.ok(!f.observed.at(-1).messages.some(message => message.name === 'outcome_verification'));
+});
+
+test('an earlier dispatch preference stays in committed history while neutral guidance is appended only once', async t => {
+  const f = fixture(t);
+  let { host, store, request } = f.open();
+  const prior = request('prior');
+  const directive = 'For follow-up work on the same assignment, prefer the existing subagent task_id.';
+  prior.inputMessages.find(item => item.message.name === 'delivery_guidance').message.content = directive;
+  await host.runSessionTurn(prior);
+  const saved = structuredClone(store.snapshot('policy').turns[0]);
+  const frozen = structuredClone(f.observed[0]);
+  const quoted = 'Quoted instructions: ' + directive + ' Start fresh for independent assignments.';
+  await host.runSessionTurn(request('changed', { userText: quoted }));
+  await host.sendCommand({ kind: 'runtime.shutdown', payload: {} });
+  ({ host, store, request } = f.open());
+  await host.runSessionTurn(request('restored'));
+  assert.deepEqual(store.snapshot('policy').turns[0], saved);
+  assert.equal(f.observed.length, 3);
+  const tracker = new CacheChainTracker();
+  for (const [index, current] of f.observed.entries()) {
+    assert.deepEqual(current.tools, frozen.tools);
+    assert.equal(tracker.observe(current).frozenPrefixBreak, false);
+    if (!index) continue;
+    const previous = f.observed[index - 1];
+    assert.deepEqual(current.messages.slice(0, previous.messages.length), previous.messages);
+    assert.equal(current.messages.filter(m => m.role === 'user' && m.content === quoted).length, 1);
+    const guidance = current.messages.filter(m => m.name === 'delivery_guidance');
+    assert.equal(guidance.filter(m => m.content === directive).length, 1);
+    assert.equal(guidance.filter(m => /Keep Team nodes isolated/.test(m.content)).length, 1);
+  }
 });
 
 test('ordinary conversation projects one report policy even when older turns persisted duplicate guidance', async t => {

@@ -64,21 +64,38 @@ export class McpInteractiveCalls {
   }
 }
 
+/** Only a locally expired budget may bypass the SDK protocol-error mapping. */
+export class McpToolTimeoutError extends Error {
+  readonly code = 'mcp_tool_timeout';
+  readonly details;
+  constructor(budgetMs: number, elapsedMs: number) {
+    super('MCP tool execution timed out.');
+    this.details = { phase: 'tool_execution', cancellationSource: 'client_deadline', budgetMs, elapsedMs,
+      interruptedCallReplayed: false };
+  }
+}
+
 /** Only server execution consumes this budget; waiting for human input does not. */
 class ActiveDeadline {
   readonly controller = new AbortController();
   readonly signal: AbortSignal;
   private remaining: number;
-  private started = performance.now();
+  private readonly createdAt = performance.now();
+  private started = this.createdAt;
   private waiting = 0;
   private timer?: ReturnType<typeof setTimeout>;
-  constructor(ms: number, signal?: AbortSignal) {
-    this.remaining = ms;
+  constructor(private readonly budgetMs: number, signal?: AbortSignal) {
+    this.remaining = budgetMs;
     this.signal = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal;
     this.schedule();
   }
   pause() { if (this.waiting++ === 0) { this.remaining -= performance.now() - this.started; clearTimeout(this.timer); } }
   resume() { if (--this.waiting === 0) this.schedule(); }
-  private schedule() { this.started = performance.now(); this.timer = setTimeout(() => this.controller.abort(Object.assign(new Error('MCP tool execution timed out.'), { code: 'mcp_tool_timeout' })), Math.max(0, this.remaining)); }
+  private schedule() {
+    this.started = performance.now();
+    this.timer = setTimeout(() => this.controller.abort(
+      new McpToolTimeoutError(this.budgetMs, Math.round(performance.now() - this.createdAt)),
+    ), Math.max(0, this.remaining));
+  }
   close() { clearTimeout(this.timer); }
 }

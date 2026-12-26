@@ -268,6 +268,7 @@ export class RuntimeToolLoop {
     toolCalls: ToolCall[],
     input: {
       round: number;
+      modelAttempt?: Omit<NonNullable<ToolExecutionIdentity['modelCall']>, 'id' | 'name'>;
       assistantMessageId: string;
       signal?: AbortSignal;
       request?: ModelRequest;
@@ -284,6 +285,7 @@ export class RuntimeToolLoop {
       name => !!this.#registry.resolve(name), this.#registry));
     const corrections = scope && scope.sessionId === input.request?.sessionId && scope.turnId === input.request.turnId
       ? scope.corrections : undefined;
+    const requested = toolCalls;
     toolCalls = toolCalls.map(call => !this.#registry.resolve(call.name)
       ? executionToolCall(call, corrections) : call);
     const schedulingTurn = input.request ? { request: input.request, contextMessages: input.contextMessages ?? [], toolNameScope: scope } : undefined;
@@ -303,7 +305,9 @@ export class RuntimeToolLoop {
           if (!this.#displayReminders.has(guidance.content)) reminders.set(guidance.content, guidance);
         }
       }
-      return { ...this.#executionIdentity(input, ordinal), display };
+      const { id, name } = requested[ordinal]!;
+      return { ...this.#executionIdentity(input, ordinal), display,
+        modelCall: { id, name, ...(input.modelAttempt ?? { attempt: 1 }) } };
     });
     toolCalls.forEach((toolCall, ordinal) => {
       this.#eventLog.append(this.#identity, {

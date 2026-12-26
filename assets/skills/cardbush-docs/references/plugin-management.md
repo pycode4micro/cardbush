@@ -26,14 +26,16 @@
 
 插件安装和部署一样，由明确的用户任务触发，按目标主机执行。Agent 连接设置只管理连接；连接、重连、保存设置或读取目录不会复制本机插件、独立技能或启用状态。旧自动同步开关已退出使用，不引导用户寻找“同步”按钮。
 
-本机使用时，可把含清单和可运行入口的源码目录直接交给 `builtin.cardbush` 安装。宿主复制源码、准备私有依赖并绑定托管解释器版本。安装后可以移走开发目录。需要离线安装、跨机器分发或用户要求自带解释器时，再按[打包与验证](plugin-contract.md#打包与验证)准备独立目录。
+本机安装支持含清单和可运行入口的源码目录或 ZIP。宿主复制源码、准备私有依赖并绑定托管解释器版本。安装后可以移走开发目录。离线安装、跨机器分发和自带解释器见[打包与验证](plugin-contract.md#打包与验证)。
 
-1. 本地包的路径和插件 ID 已知时可以直接安装。需要核对库存时，CardBush Agent 可用 `list_installed_plugins`，普通任务可用 `search_plugins({mode:"plugins",query})`。个人包可能覆盖同 ID 的内置包。找市场候选用 `list_plugin_marketplaces` 返回的源和插件 ID。
-2. 本机 Assistant 和启用了子 Agent 的桌面普通会话将市场查询、版本比对和安装交给内置 [CardBush Agent](assistant.md#内置-cardbush-agent)。该 Agent 直接使用已声明的 `mcp__cardbush_management__install_plugin`。市场来源用 `source: {kind: "marketplace", source_id}`，本地包用 `source: {kind: "local", path}`，路径为目标宿主上的插件目录或 ZIP。桌面也可从插件页选市场条目或「从本地安装插件」。
+1. 已获授权的本机 Assistant、桌面普通会话和内置 [CardBush Agent](assistant.md#内置-cardbush-agent) 可直接调用 `mcp__cardbush_management__install_plugin`。本地安装只需 `{"source":{"kind":"local","path":"D:/plugins/example"}}`，路径是目标宿主上的绝对路径。插件 ID 从清单读取。可选的 `plugin_id` 必须与清单一致。
+2. 市场安装需要 `source: {kind: "marketplace", source_id}` 和 `plugin_id`。CardBush Agent 可用 `list_plugin_marketplaces` 查询市场，用 `list_installed_plugins` 查询已安装包。普通会话可用 `search_plugins({mode:"plugins",query})` 查库存。桌面插件页也支持从市场和本地安装。
 3. 更新前通过 `inspect_plugin` 读取同一来源的 `installed_version` 和 `candidate_version`，供 `install_plugin` 的 `update` 参数使用。更新沿用原有配置与凭据。`already_installed` 表示保留了已安装包，版本变化以回执为准。
 4. 先看 `installed`、`enabled` 和 `installation`。个人包的 `path` 是安装位置，`runtimes` 记录绑定版本、启动路径、私有目录、安装时的包数和 Python 可选组。`direct_packages` 最多列出 12 个直接依赖及解析版本，`packages_truncated` 表示有省略。`external` 只记录插件声明的外部条件，`unverified` 表示尚未验证。已有回执可以直接转交，无需重查相同信息。
 5. `mcp` 按服务记录握手与工具发现。`ready` 且 `tool_count` 大于零表示已有工具，`tool_names` 最多列出 12 个名称。只有资源的服务可能返回 `empty_catalog`。需要配置或等待更新的服务按状态处理，无需重复安装。纯 Skill 插件检查技能发现。根据任务和缺失证据决定是否进一步验证。需要实测业务时，把服务 ID 和工具名交给有权限的原会话调用。
 6. 包中含 Hook 时，检查其定义是否已经在插件详情中由用户审核并信任。安装/启用与 Hook 信任分别生效；定义变更后旧信任失效，未审核的 Hook 保持跳过。报告实际状态，不代写信任配置。
+
+委派安装时可以直接说明插件来源、预期结果和约束。包清单和托管运行时列表分别回答安装状态和解释器绑定问题。连接设置反映保存的配置，服务状态反映当前握手与工具发现。源码中的默认路径无法证明运行时的数据位置。需要查询业务数据时，原会话可在权限范围内使用已发现的业务工具，再根据结果决定是否排查配置或文件。
 
 ### 缺少依赖时
 

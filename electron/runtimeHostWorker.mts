@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os';
+import { productManagementServer } from './productManagementServer.mjs';
 import { RealtimeVoiceHistory } from './realtimeVoiceHistory.js';
 import { readVisualThemeContext } from './visualThemeContext.js';
 import { readAgentDesktopBridge, agentDesktopBridgeTransport, syncAgentDesktopBridgePolicy } from './agentDesktopBridge.mjs';
@@ -602,24 +603,7 @@ function withBundledAppsServer(input: unknown, appsConfig: ReturnType<typeof rea
   const bundled = [];
   if (managementUrl) {
     if (!managementToken) throw new Error('CardBush MCP management authentication is missing.');
-    bundled.push({
-      id: 'cardbush_management',
-      toolTimeoutMs: 5 * 60_000,
-      transport: { kind: 'streamable_http', url: managementUrl,
-        headers: { Authorization: `Bearer ${managementToken}` } },
-      defaultToolPolicy: { permission: 'ask', parallelSafe: false, visibleToChild: true },
-      toolPolicies: {
-        list_mcp_servers: { permission: 'allow', parallelSafe: true, visibleToChild: true },
-        read_appearance: { permission: 'allow', parallelSafe: true, visibleToChild: true },
-        list_managed_runtimes: { permission: 'allow', parallelSafe: true, visibleToChild: true },
-        read_home_component: { permission: 'allow', parallelSafe: true, visibleToChild: true },
-        preview_home_component: { permission: 'allow', parallelSafe: false, visibleToChild: true },
-        preview_html: { permission: 'allow', parallelSafe: false, visibleToChild: true },
-        list_plugin_connections: { permission: 'allow', parallelSafe: true, visibleToChild: true },
-        list_plugin_marketplaces: { permission: 'allow', parallelSafe: true, visibleToChild: true },
-        inspect_plugin: { permission: 'allow', parallelSafe: true, visibleToChild: true },
-      },
-    });
+    bundled.push(productManagementServer(managementUrl, managementToken));
   }
   if (!appsConfig.serviceEnabled) return { ...snapshot, revision, servers: [...bundled, ...configured] };
   if (appsEntry) {

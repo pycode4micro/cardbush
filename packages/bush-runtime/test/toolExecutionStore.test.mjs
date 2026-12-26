@@ -27,6 +27,30 @@ test("persists native results and Runtime-owned workspace changes", (t) => {
   reopened.close();
 });
 
+test('request attribution survives a journal reload but never links a fork to the original event log', t => {
+  const root = temporaryRoot(t);
+  const persistence = new FileToolExecutionPersistence({ root });
+  const store = new ToolExecutionStore({ persistence });
+  const modelCall = { id: 'call_1', name: 'call_tool', attempt: 2, observationSequence: 6, providerInputSequence: 7 };
+  store.record(toolCall(), { ...identity(), modelCall }, { ...outcome(), handlerEntered: true });
+  persistence.close();
+  const reopened = new FileToolExecutionPersistence({ root });
+  try {
+    const restored = new ToolExecutionStore({ persistence: reopened });
+    const [row] = restored.diagnostics('session_1', 'turn_1');
+    assert.deepEqual(row.modelCall, modelCall);
+    assert.equal(row.nested, false);
+    assert.equal(row.handlerEntered, true);
+    assert.equal(row.tool, 'fixture_tool');
+    assert.equal(restored.listTurnSummaries('session_1', 'turn_1')[0].modelCall, undefined);
+    restored.fork('session_1', 'fork', new Set(['turn_1']));
+    const [copy] = restored.diagnostics('fork', 'turn_1');
+    assert.equal(copy.modelCall, undefined);
+    assert.equal(copy.handlerEntered, undefined);
+    assert.equal(restored.get('fork', 'turn_1', 'call_1').result.value, 'ok');
+  } finally { reopened.close(); }
+});
+
 test("model text survives restart independently of native result data", (t) => {
   const root = temporaryRoot(t);
   const persistence = new FileToolExecutionPersistence({ root });

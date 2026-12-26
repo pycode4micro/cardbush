@@ -145,3 +145,52 @@ test('modern control replies cannot be promoted to results or replace an SDK-own
   assert.deepEqual(await client.callTool({ name: 'read', arguments: {} }), native);
   assert.equal(calls, 4);
 });
+
+test('only the selected timeout applies, late responses do not replay or retire the connection', async t => {
+  for (const override of [false, true]) {
+    const f = fixture(async ({ arguments: args }) => {
+      if (args.slow) await new Promise(resolve => setTimeout(resolve, 140));
+      return { result: { content: [{ type: 'text', text: args.slow ? 'late' : 'next' }] } };
+    });
+    t.after(() => f.manager.close());
+    const server = f.config.servers[0];
+    server.toolTimeoutMs = override ? 2000 : 45;
+    if (override) server.toolPolicies.read = { ...server.defaultToolPolicy, toolTimeoutMs: 45 };
+    await f.manager.apply(f.config);
+    const tool = f.registry.resolve('mcp__fixture__read');
+    const invoke = (id, slow) => tool.execute({ sessionId: 's', turnId: 't', requestId: id, input: { slow }, toolCall: { id } });
+    await assert.rejects(invoke('late', true), error => {
+      assert.equal(error.code, 'mcp_tool_timeout');
+      assert.equal(error.details.cancellationSource, 'client_deadline');
+      assert.equal(error.details.budgetMs, 45);
+      assert.ok(error.details.elapsedMs >= 0);
+      assert.equal(error.details.interruptedCallReplayed, false);
+      return true;
+    });
+    await new Promise(resolve => setTimeout(resolve, 160));
+    assert.equal((await invoke('fresh', false)).content[0].text, 'next');
+    assert.equal(f.manager.snapshot().servers[0].health, 'ready');
+    assert.equal(f.calls.length, 2);
+  }
+});
+
+test('a longer tool budget does not change caller cancellation or the advertised schema', async t => {
+  const f = fixture(async () => {
+    await new Promise(resolve => setTimeout(resolve, 110));
+    return { result: { content: [] } };
+  });
+  t.after(() => f.manager.close());
+  const server = f.config.servers[0];
+  server.toolTimeoutMs = 20;
+  server.toolPolicies.read = { ...server.defaultToolPolicy, toolTimeoutMs: 3000 };
+  await f.manager.apply(f.config);
+  const tool = f.registry.resolve('mcp__fixture__read');
+  assert.doesNotMatch(JSON.stringify(tool.definition), /toolTimeoutMs/);
+  const scope = { sessionId: 's', turnId: 't', requestId: 'first', input: {}, toolCall: { id: 'first' } };
+  await tool.execute(scope);
+  const cancel = new AbortController();
+  const pending = tool.execute({ ...scope, requestId: 'second', toolCall: { id: 'second' }, signal: cancel.signal });
+  setTimeout(() => cancel.abort(), 25);
+  await assert.rejects(pending, e => e.name === 'AbortError');
+  assert.equal(f.calls.length, 2);
+});

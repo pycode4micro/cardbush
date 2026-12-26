@@ -14,6 +14,9 @@ import { inspectHostCommand, terminalEnvironmentDiagnostic, type HostCommandLook
 export type TerminalShell = CommandShell;
 interface TerminalPollInput { sessionId: string; yieldTimeMs: number }
 interface TerminalWriteInput extends TerminalPollInput { chars: string }
+const STOP_CONFIRM_MS = 1_000;
+// Keep the total stop budget below the desktop's six-second shutdown deadline.
+const EXIT_CLEANUP_GRACE_MS = 4_000;
 const MAX_TERMINAL_OUTPUT_BYTES = 1024 * 1024;
 
 type TerminalSessionState = "running" | "exited" | "failed" | "stopped";
@@ -49,6 +52,7 @@ interface ManagedTerminalSession {
   revision: number;
   stopRequested: boolean;
   closed: boolean;
+  processExitedAt?: number;
   stdout: Buffer[];
   stderr: Buffer[];
   stdoutBytes: number;
@@ -231,7 +235,7 @@ export class TerminalSessionManager {
     };
     this.#sessions.set(terminal.sessionId, terminal);
     const cancelDeadline = input.timeoutMs === undefined ? undefined : processExecutionDeadline(guarded, input.timeoutMs, error => {
-      if (terminal.stopRequested || terminal.closed) return;
+      if (terminal.stopRequested || terminal.processExitedAt !== undefined) return;
       terminal.deadlineError = error;
       guarded.stop();
     });
@@ -287,8 +291,16 @@ export class TerminalSessionManager {
       terminal.error = error.message;
       // Node emits close after a failed spawn as well; drain diagnostics first.
     });
-    child.on("close", (exitCode, signal) => {
+    // Exit precedes pipe drain and the native guard receipt. Neither is a
+    // completion notification until finish() has released the resources.
+    const recordExit = () => {
+      if (terminal.processExitedAt !== undefined) return;
+      terminal.processExitedAt = Date.now();
       cancelDeadline?.();
+    };
+    child.once("exit", recordExit);
+    child.on("close", (exitCode, signal) => {
+      recordExit();
       diagnostics?.flush();
       terminal.closed = true;
       void finish(exitCode, signal);
@@ -340,7 +352,7 @@ export class TerminalSessionManager {
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const terminal = this.#owned(ownerSessionId, input.sessionId);
-    if (terminal.state !== "running" || terminal.stopRequested || terminal.deadlineError || !terminal.child.stdin?.writable) {
+    if (terminal.state !== "running" || terminal.processExitedAt !== undefined || terminal.stopRequested || terminal.deadlineError || !terminal.child.stdin?.writable) {
       throw codedError("terminal_session_not_writable", `Terminal session ${input.sessionId} is not writable.`);
     }
     await new Promise<void>((resolvePromise, reject) => {
@@ -383,13 +395,19 @@ export class TerminalSessionManager {
 
   async #stopProcess(terminal: ManagedTerminalSession): Promise<void> {
     if (terminal.state !== 'running') return;
-    if (!terminal.deadlineError && !terminal.closed) {
+    if (!terminal.deadlineError && terminal.processExitedAt === undefined) {
       terminal.stopRequested = true;
       terminal.guarded.stop();
     }
-    // The close handler awaits guard cleanup before publishing the final state.
-    // Awaiting the guard here first would leave a failed kill outside the timeout.
-    await this.#waitForClose(terminal, 1_000);
+    // Keep the original bound for an unconfirmed kill. Only an observed exit
+    // qualifies for extra cleanup time. A pending receipt retains all ownership.
+    await this.#waitForClose(terminal, STOP_CONFIRM_MS);
+    if (terminal.state === 'running' && terminal.processExitedAt !== undefined) {
+      await this.#waitForClose(terminal, EXIT_CLEANUP_GRACE_MS);
+      if (terminal.state === 'running') {
+        throw codedError('terminal_cleanup_pending', 'The process exited. Output or resource cleanup is still pending.');
+      }
+    }
     if (terminal.state === "running") {
       throw codedError("terminal_stop_unconfirmed", "The terminal has not confirmed exit. Its process and session remain tracked; wait or retry stopping it.");
     }
@@ -587,7 +605,11 @@ function appendTerminalOutput(
 function terminalTiming(terminal: ManagedTerminalSession) {
   const observedAt = terminal.endedAt ?? Date.now();
   return { ...(terminal.stopRequested && terminal.state === 'running' ? { stopRequested: true } : {}),
-    phase: terminal.state === 'running' ? terminal.guarded.phase?.() ?? 'executing' : 'finished',
+    phase: terminal.state !== 'running' ? 'finished' : terminal.processExitedAt !== undefined
+      ? 'finalizing' : terminal.guarded.phase?.() ?? 'executing',
+    ...(terminal.processExitedAt !== undefined && terminal.state === 'running' && {
+      processExitedAt: new Date(terminal.processExitedAt).toISOString(),
+    }),
     startedAt: new Date(terminal.startedAt).toISOString(), durationMs: observedAt - terminal.startedAt,
     lastOutputAt: terminal.lastOutputAt ? new Date(terminal.lastOutputAt).toISOString() : null,
     outputIdleMs: observedAt - (terminal.lastOutputAt ?? terminal.startedAt) };

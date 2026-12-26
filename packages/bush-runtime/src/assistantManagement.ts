@@ -12,6 +12,7 @@ import { projectBuiltinDefinitions } from './builtinToolDisclosure.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
 import { createToolNameScope } from './toolReferenceNames.js';
 import { pluginCommandDeniesTool } from './pluginCommandTools.js';
+import { isDirectManagementMcp } from './registeredAgentPresets.js';
 
 const allowed = new Set<string>(ASSISTANT_MANAGEMENT_TOOLS);
 const disclosureNames = ['get_tool_schema', 'call_tool'] as const;
@@ -66,19 +67,22 @@ export class AssistantManagement {
     const localOwner = !parent.metadata.botSourceRef && !(Array.isArray(parent.metadata.botSourceRefs) && parent.metadata.botSourceRefs.length);
     const catalog = this.options.registry.definitions().filter(tool => allowed.has(tool.name) ||
       (localOwner && !parent.metadata.assistantReportId && tool.name === 'read_conversation_history') ||
-      parent.metadata.toolExecutionPolicy !== 'web_restricted' && (this.isBridgeTool(tool.name) ||
+      parent.metadata.toolExecutionPolicy !== 'web_restricted' && (this.isManagementMcp(tool.name) ||
         localOwner && tool.name === 'search_plugins'));
     return catalog.filter(tool => parent.tools.some(item => item.name === tool.name) &&
       this.options.registry.resolve(tool.name)?.modelAvailable?.(request) !== false);
   }
-  private isBridgeTool(name: string) {
+  private isManagementMcp(name: string) {
     const registration = this.options.registry.resolve(name);
+    if (isDirectManagementMcp(registration)) return true;
     return registration?.registrationOwner === `bridge:${PERSONAL_ASSISTANT_SESSION}` &&
       registration.manifest?.operation === 'bridge.plugin.call' && registration.mcpHook?.modelVisible !== false;
   }
   projectModelDefinitions(parent: RuntimeSessionTurnRequest, tools: ToolDefinition[], fallbackTools: ReadonlySet<ToolDefinition>) {
     const request: ModelRequest = { ...parent, protocol: 'bush.model_request.v1', messages: [], tools };
-    return projectBuiltinDefinitions(this.options.registry, request, tools, fallbackTools);
+    // Discover product MCP tools through the gateway without changing the provider's top-level catalog.
+    const declared = tools.filter(tool => !isDirectManagementMcp(this.options.registry.resolve(tool.name)));
+    return projectBuiltinDefinitions(this.options.registry, request, declared, fallbackTools);
   }
   private disclosureDefinitions(parent: RuntimeSessionTurnRequest) {
     if (parent.sessionId !== PERSONAL_ASSISTANT_SESSION || parent.metadata.agentRole === 'child' ||
@@ -94,7 +98,7 @@ export class AssistantManagement {
   delegationWithDisclosure(parent: RuntimeSessionTurnRequest, nativeTools: ToolDefinition[]) {
     const hasManagementSchemas = this.definitions(parent).some(tool => {
       const registration = this.options.registry.resolve(tool.name);
-      return registration?.deferredSchema || registration?.projectModelDefinition || this.isBridgeTool(tool.name);
+      return registration?.deferredSchema || registration?.projectModelDefinition || this.isManagementMcp(tool.name);
     });
     return nativeTools.length || hasManagementSchemas ? [...nativeTools, ...this.disclosureDefinitions(parent)] : nativeTools;
   }
@@ -104,9 +108,9 @@ export class AssistantManagement {
     const scope = { hasTool, canRecall: disclosureNames.every(hasTool) };
     const tools = candidates.flatMap(tool => {
       const registration = this.options.registry.resolve(tool.name);
-      return registration && (!registration.mcpHook || this.isBridgeTool(tool.name)) && parent.tools.some(item => item.name === tool.name) &&
+      return registration && (!registration.mcpHook || this.isManagementMcp(tool.name)) && parent.tools.some(item => item.name === tool.name) &&
         registration.modelAvailable?.(request) !== false && (hasTool(tool.name) ||
-          scope.canRecall && (registration.deferredSchema || registration.projectModelDefinition?.(registration.definition, scope) === null))
+          scope.canRecall && (isDirectManagementMcp(registration) || registration.deferredSchema || registration.projectModelDefinition?.(registration.definition, scope) === null))
         ? [registration.definition] : [];
     });
     return { ...request, tools, metadata: { ...request.metadata, mcpModelToolSnapshot: {
@@ -129,6 +133,8 @@ export class AssistantManagement {
   /** Resolve only the envelope with the ordinary decoder/revision gate. The
    * selected tool still runs through its existing dispatcher and coordinator. */
   resolveInvocation(call: ToolCall, parent: RuntimeSessionTurnRequest, request: ModelRequest, nativeTools: ToolDefinition[]) {
+    if (isDirectManagementMcp(this.options.registry.resolve(call.name))) throw Object.assign(
+      Error('Invoke this MCP tool through call_tool after loading its schema.'), { code: 'tool_not_exposed' });
     if (call.name !== 'call_tool' && !nativeTools.some(tool => tool.name === call.name)) return call;
     const scoped = this.disclosureRequest(parent, request, nativeTools);
     if (!scoped.tools.some(tool => tool.name === call.name)) throw Object.assign(Error('This tool is not available to the assistant.'), { code: 'tool_not_exposed' });
@@ -151,15 +157,16 @@ export class AssistantManagement {
   reset(planScopes: Iterable<string | undefined> = []) {
     for (const scope of new Set([PERSONAL_ASSISTANT_SESSION, ...planScopes])) if (scope) this.options.coordination().clearPlan(scope);
   }
-  async execute(call: ToolCall, parent: RuntimeSessionTurnRequest, request: ModelRequest, round: number, ordinal: number, signal: AbortSignal, nativeTools: ToolDefinition[] = [], onOutcome?: (outcome: ToolExecutionOutcome) => void) {
+  async execute(call: ToolCall, parent: RuntimeSessionTurnRequest, request: ModelRequest, round: number, ordinal: number, signal: AbortSignal, nativeTools: ToolDefinition[] = [], onOutcome?: (outcome: ToolExecutionOutcome) => void,
+    modelCall?: ToolExecutionIdentity['modelCall']) {
     signal.throwIfAborted();
     const disclosure = call.name === 'get_tool_schema';
     if (!(disclosure ? this.disclosureDefinitions(parent).some(tool => tool.name === call.name) && request.tools.some(tool => tool.name === call.name)
       : this.definitions(parent).some(tool => tool.name === call.name))) throw Object.assign(Error('This tool is not available to the assistant.'), { code: 'tool_not_exposed' });
     const executionRequest: ModelRequest = disclosure ? this.disclosureRequest(parent, request, nativeTools)
       : { ...request, tools: [...parent.tools, ...this.definitions(parent).filter(tool => !parent.tools.some(item => item.name === tool.name))], requestCapabilities: parent.requestCapabilities };
-    if (this.isBridgeTool(call.name)) synchronizeMcpDiscovery(this.options.registry, executionRequest, request.messages);
-    const identity = { requestId: request.requestId, sessionId: parent.sessionId, turnId: parent.turnId, round: round + 1, ordinal };
+    if (this.isManagementMcp(call.name)) synchronizeMcpDiscovery(this.options.registry, executionRequest, request.messages);
+    const identity = { requestId: request.requestId, sessionId: parent.sessionId, turnId: parent.turnId, round: round + 1, ordinal, modelCall };
     this.identities.set(call.id, identity);
     if (typeof parent.metadata.environmentExecutionId === 'string') this.executions.set(call.id, parent.metadata.environmentExecutionId);
     try {
@@ -180,7 +187,7 @@ export class AssistantManagement {
       if (disclosure) return outcome.result;
       // Page-aware tools keep continuation cursors instead of dumping catalogues.
       const page = call.name === 'search_plugins' && !outcome.resultError
-        ? modelPluginSearchResult(outcome.result, executionRequest, request.messages, name => this.isBridgeTool(name)) : outcome.result;
+        ? modelPluginSearchResult(outcome.result, executionRequest, request.messages, name => this.isManagementMcp(name)) : outcome.result;
       const rendered = this.options.registry.projectModelPage(call.name, page, 12000, call);
       return rendered ? JSON.parse(rendered) : outcome.result;
     } finally { this.identities.delete(call.id); this.executions.delete(call.id); }

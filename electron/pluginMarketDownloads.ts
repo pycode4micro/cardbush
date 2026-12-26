@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { open, rm } from 'node:fs/promises';
 import { requireDiskSpace } from './pluginStorage';
+import { installBudget } from './pluginInstallBudget';
 
 const cacheLifetime = 30 * 60_000;
 const cacheBudget = 64 * 1024 * 1024;
@@ -57,7 +58,7 @@ export class PluginMarketDownloads {
   /** Large packages stay on disk. Only the small metadata path uses the memory cache. */
   async file(url: string, destination: string, options: { signal?: AbortSignal; timeoutMs?: number;
     onProgress?: (progress: MarketplaceDownloadProgress) => void } = {}): Promise<void> {
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? 10 * 60_000);
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? installBudget.acquisition);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     const route = this.resolveRoute ? await beforeAbort(this.resolveRoute(url), signal) : { key: '', fetch: this.fetch };
     await this.request(route, url, signal, async response => {

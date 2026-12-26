@@ -893,7 +893,7 @@ export class AssistantConversation {
       let result: Awaited<ReturnType<typeof executeBufferedModelRound>>;
       const hosted = new Set<string>();
       const clearHosted = () => { for (const id of hosted) directTools.cancel(id); hosted.clear(); };
-      let attemptNumber = 0, projected = false, providerInputSequence: number | undefined;
+      let attemptNumber = 0, projected = false, providerInputSequence: number | undefined, observationSequence: number | undefined;
       try {
         await consumeGuidance();
         await consumeCompletions(closing);
@@ -911,7 +911,7 @@ export class AssistantConversation {
         // A later turn must extend this request even if closeout fails.
         if (roundFacts.length) append(roundFacts);
         result = await this.reasoning.run(live?.turnId ?? executionId, signal, attempt => {
-          if (cacheTrace) cacheTrace.append({ kind: 'cache_chain_observed', payload: cacheTrace.tracker.observe(request) });
+          if (cacheTrace) observationSequence = cacheTrace.append({ kind: 'cache_chain_observed', payload: cacheTrace.tracker.observe(request) });
           return executeBufferedModelRound(this.deps.provider, request, {
             signal: attempt, wait: this.deps.wait, reservedToolCallIds: history.toolCallIds(),
             readOnlyTools: closing ? closeoutDeclarations(request, modelTools) : undefined,
@@ -1065,7 +1065,10 @@ export class AssistantConversation {
           } else if (call.name === 'get_tool_schema' || managementTools.some(tool => tool.name === call.name)) {
             const execution = managementQueue.then(async () => {
               if (hookStopped) throw hookStopped;
-              return await run(() => this.deps.management!.execute({ ...call, argumentsText: JSON.stringify(args) }, parent, request, round, ordinal, signal, nativeTools, onOutcome));
+              const { id, name } = result.toolCalls[ordinal]!;
+              return await run(() => this.deps.management!.execute({ ...call, argumentsText: JSON.stringify(args) },
+                parent, request, round, ordinal, signal, nativeTools, onOutcome,
+                { id, name, eventTurnId: executionId, attempt: attemptNumber || 1, observationSequence, providerInputSequence }));
             });
             managementQueue = execution.catch(() => undefined);
             output = await execution;

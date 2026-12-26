@@ -19,8 +19,22 @@ export async function installLocalProductPlugin(sourcePath: string, userPluginRo
   return withLocalPackage(sourcePath, userPluginRoot, root => installProductPlugin(root, userPluginRoot, replacePlugin, options));
 }
 
-export function inspectLocalProductPlugin(sourcePath: string, userPluginRoot: string) {
-  return withLocalPackage(sourcePath, userPluginRoot, inspectProductPlugin);
+export interface LocalPluginCandidate {
+  id: string;
+  version: string;
+  install(options: ProductPluginInstallOptions): ReturnType<typeof installProductPlugin>;
+}
+
+/** Keep the inspected ZIP extraction leased through publication. Folder sources
+ * can change, so the transaction rechecks identity and version at staging. */
+export function withLocalPluginCandidate<T>(sourcePath: string, userPluginRoot: string, replace: ProductPluginReplacement,
+  use: (candidate: LocalPluginCandidate) => Promise<T>) {
+  return withLocalPackage(sourcePath, userPluginRoot, async root => {
+    const { id, version } = await inspectProductPlugin(root);
+    return use({ id, version, install: options => installProductPlugin(root, userPluginRoot, replace, {
+      ...options, expectedVersion: options.expectedVersion ?? version,
+    }) });
+  });
 }
 
 async function withLocalPackage<T>(sourcePath: string, userPluginRoot: string, usePackage: (root: string) => Promise<T>): Promise<T> {
