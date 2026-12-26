@@ -96,6 +96,7 @@ import {
   loadEnabledProductPluginExtensions,
   type PluginRoot,
 } from './productPlugins';
+import { configurePluginFileText } from './pluginFileOperations';
 import {
   SessionAttentionOpenQueue,
   SessionAttentionNotificationGate,
@@ -1061,6 +1062,7 @@ let nativeUiLanguage: string | undefined;
 function nativeText(language = nativeUiLanguage ?? (app.isReady() ? app.getLocale() : 'en')) {
   return uiText(resolveUiLanguage(language));
 }
+configurePluginFileText(nativeText);
 
 function updateTrayMenu() {
   if (!tray) return;

@@ -92,6 +92,7 @@ interface ConnectionUpdate {
   controller: AbortController;
   state: 'queued' | 'connecting' | 'waiting_for_resources' | 'waiting_for_catalog' | 'failed';
   startup?: Promise<void>;
+  drainFailure?: McpProcessError;
   retryAt?: number;
   connection?: ConnectedServer;
   error?: string;
@@ -129,6 +130,8 @@ export interface McpClientManagerOptions {
   onServerStderr?: (entry: { serverId: string; message: string }) => void;
 }
 
+type TransportFactory = (server: McpServerSnapshot, signal?: AbortSignal) => Transport | Promise<Transport>;
+
 /**
  * Applies product-owned MCP configuration snapshots to the Runtime Tool catalog.
  * It performs no task routing and never infers permission or concurrency policy
@@ -143,7 +146,7 @@ export class McpClientManager {
   readonly #turnResources: ReturnType<typeof toolTurnResources>;
   readonly #canApply: () => boolean;
   readonly #createClient: (server: McpServerSnapshot) => Client;
-  readonly #createTransport: (server: McpServerSnapshot, signal?: AbortSignal) => Transport | Promise<Transport>;
+  readonly #createTransport: TransportFactory;
   readonly #wait: (milliseconds: number) => Promise<void>;
   readonly #closeTimeoutMs: number;
   readonly #maxConcurrentConnections: number;
@@ -159,6 +162,7 @@ export class McpClientManager {
   readonly #updates = new Map<string, ConnectionUpdate>();
   readonly #running = new Set<Promise<void>>();
   readonly #cleanup = new Set<Promise<void>>();
+  readonly #drainChecks = new Set<{ pluginId: string; failed?: boolean }>();
   readonly #observers = new Set<() => void>();
   readonly #transitions = new Map<string, Promise<unknown>>();
   readonly #forks = new Set<McpClientManager>();
@@ -228,7 +232,7 @@ export class McpClientManager {
       if (server.transport.kind !== 'stdio' && server.transport.auth === 'openai') scopeOpenAiClient(client, server.transport.openaiAppId!);
       return client;
     };
-    this.#createTransport = options.createTransport ?? (async (server, signal) => {
+    const create: TransportFactory = options.createTransport ?? (async (server, signal) => {
       const network = await options.network?.(server, signal);
       signal?.throwIfAborted();
       const oauthProvider = server.transport.kind !== 'stdio' && server.transport.auth !== 'none' && server.transport.auth !== 'openai' &&
@@ -240,6 +244,21 @@ export class McpClientManager {
         ? createOpenAiTransport(server, this.#openai?.getToken, network?.fetch ?? this.#openai?.fetch)
         : createTransport(server, oauthProvider, transportNetwork);
     });
+    this.#createTransport = async (server, signal) => {
+      const transport = await create(server, signal);
+      if (transport instanceof ManagedStdioClientTransport) {
+        transport.onDrainFailure = (code, stage) => {
+          console.warn('[mcp-service-drain]', { pluginId: server.pluginId, serverId: server.id, code, stage });
+          // A superseding reconnect may be waiting for this generation as well.
+          // Fail only the transition in flight, never poison a subsequent explicit retry.
+          const update = this.#updates.get(server.id);
+          if (update) update.drainFailure = new McpProcessError('Previous MCP service shutdown was not confirmed.', code,
+            { details: { stage } });
+          for (const check of this.#drainChecks) if (check.pluginId === server.pluginId) check.failed = true;
+        };
+      }
+      return transport;
+    };
     this.#wait = options.wait ?? delay;
     this.#closeTimeoutMs = options.closeTimeoutMs ?? 1_000;
     this.#maxConcurrentConnections = options.maxConcurrentConnections ?? 4;
@@ -345,6 +364,17 @@ export class McpClientManager {
   /** Internal callers that need the catalog (for example an isolated agent) can explicitly await readiness. */
   apply(input: unknown): Promise<McpSnapshotResult> {
     return this.#applyAndWait(input);
+  }
+
+  /** File changes need a positive shutdown receipt even though ordinary SDK cleanup is best effort. */
+  async applyPluginRemoval(input: unknown, pluginId: string): Promise<McpSnapshotResult> {
+    const check = { pluginId, failed: false };
+    this.#drainChecks.add(check);
+    try {
+      const result = await this.apply(input);
+      if (check.failed) return { ...result, applicationState: 'failed', applicationError: 'plugin_service_drain_failed' };
+      return result;
+    } finally { this.#drainChecks.delete(check); }
   }
 
   async #applyAndWait(input: unknown, reconnectServerIds: readonly string[] = []): Promise<McpSnapshotResult> {
@@ -463,6 +493,7 @@ export class McpClientManager {
         if (old && !this.#canApply()) throw Object.assign(new Error('MCP catalog publication is paused.'), { code: 'mcp_waiting_for_idle' });
         if (old) { old.health = 'restarting'; await this.#retireConnections([old]); }
         update.controller.signal.throwIfAborted();
+        if (update.drainFailure) throw update.drainFailure;
         return await this.#connect(update, transport);
       } catch (error) {
         await settleWithin(Promise.resolve().then(() => transport.close?.()), this.#closeTimeoutMs);

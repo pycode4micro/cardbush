@@ -2,7 +2,8 @@ import { leaseTemporaryDirectory } from './cacheMaintenance';
 import { unprotectConfiguration } from '@cardbush/platform/credentials';
 import { isCoreCapabilityId } from './coreCapabilities';
 import { resolveRuntimePluginPackage, readRuntimePluginBundle } from './runtimePluginPackage';
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { renamePluginDirectory, retryPluginDirectoryOperation } from './pluginFileOperations';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { resolvePluginManifest, pluginRootForManifest, type ResolvedPluginManifest } from './pluginManifest';
@@ -308,10 +309,10 @@ export async function removeProductPlugin<T>(plugin: CardbushAppPluginConfig, us
     const directories = [...dataDirectories, { root: userPluginRoot, name: plugin.id }];
     for (const entry of directories) await ownedDirectory(entry.root, entry.name);
     for (const entry of directories) {
-      await retryPluginDirectoryOperation(async () => {
+      await retryPluginDirectoryOperation(plugin.id, 'uninstall', resolve(entry.root, entry.name), async () => {
         const directory = await ownedDirectory(entry.root, entry.name);
         if (directory) await rm(directory, { recursive: true, force: true });
-      }, ['EBUSY', 'EPERM', 'ENOTEMPTY', 'EMFILE', 'ENFILE']);
+      });
     }
     return commit();
   });
@@ -335,22 +336,6 @@ async function ownedDirectory(root: string, name: string): Promise<string | unde
 export async function inspectProductPlugin(source: string): Promise<CardbushPluginCatalogEntry> {
   return decodeManifest({ resolved: await resolvePluginManifest(source),
     source: 'user', installation: 'INSTALLED_BY_DEFAULT' });
-}
-
-// Windows may briefly retain an open handle after service shutdown. Retry just
-// the affected directory operation, never the lifecycle or the commit callback.
-async function retryPluginDirectoryOperation(operation: () => Promise<void>, retryable: readonly string[]) {
-  for (let attempt = 0; ; attempt++) {
-    try { await operation(); return; }
-    catch (error) {
-      if (attempt >= 4 || !retryable.includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      await new Promise(resolve => setTimeout(resolve, 80 * 2 ** attempt));
-    }
-  }
-}
-
-function renamePluginDirectory(from: string, to: string) {
-  return retryPluginDirectoryOperation(() => rename(from, to), ['EBUSY', 'EPERM']);
 }
 
 async function installProductPluginTransaction(sourcePath: string, userPluginRoot: string, replacing: boolean, expectedId?: string, options?: ProductPluginInstallOptions) {
@@ -400,19 +385,16 @@ async function installProductPluginTransaction(sourcePath: string, userPluginRoo
     options?.signal?.throwIfAborted();
     let movedExisting = false;
     if (replacing) {
-      try { await renamePluginDirectory(target, backup); movedExisting = true; }
+      try { await renamePluginDirectory(id, 'retire', target, backup); movedExisting = true; }
       catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'EBUSY' || code === 'EPERM') {
-          throw new Error(`插件 ${id} 的目录仍被其他进程占用，旧版本未替换。请关闭使用该插件目录的程序后重试。`, { cause: error });
-        }
         if (code !== 'ENOENT') throw error;
       }
     }
-    try { await renamePluginDirectory(temporary, target); }
+    try { await renamePluginDirectory(id, 'publish', temporary, target); }
     catch (error) {
       if (movedExisting) {
-        try { await renamePluginDirectory(backup, target); }
+        try { await renamePluginDirectory(id, 'rollback', backup, target); }
         catch (restoreError) {
           preserveBackup = true;
           throw new AggregateError([error, restoreError], `Plugin update failed; previous plugin retained at ${backup}`);

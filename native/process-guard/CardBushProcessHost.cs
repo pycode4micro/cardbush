@@ -31,10 +31,12 @@ internal static partial class CardBushProcessHost
     {
         if (args.Length == 1 && args[0] == "--capabilities")
         {
-            Console.WriteLine("{\"protocol\":\"cardbush.process-host.v1\",\"sandboxVersion\":1,\"sandboxScopeVersion\":4,\"sandboxFileVersion\":3,\"sandboxTerminalVersion\":1}");
+            Console.WriteLine("{\"protocol\":\"cardbush.process-host.v1\",\"sandboxVersion\":1,\"sandboxScopeVersion\":4,\"sandboxFileVersion\":3,\"sandboxTerminalVersion\":1,\"serviceDrainVersion\":1}");
             return 0;
         }
         if (args.Length == 2 && args[0] == "--observe") return Observe(args[1]);
+        if (args.Length == 3 && args[0] == "--stop-service") return SignalServiceStop(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--file-users") return DescribeFileUsers(args[1], args[2]);
         if (args.Length == 2 && args[0] == "--workspace-path-guard") return RunWorkspacePathGuard(args[1]);
         if (args.Length == 1 && args[0] == "--workspace-file-worker") return RunWorkspaceFileWorker();
         if (args.Length == 1 && args[0] == "--user-directories")
@@ -55,6 +57,9 @@ internal static partial class CardBushProcessHost
         string reportPath = args.Length > 9 ? args[9] : null;
         IntPtr globalJob = IntPtr.Zero, completionPort = IntPtr.Zero, parent = IntPtr.Zero;
         EventWaitHandle pressureStop = null;
+        EventWaitHandle serviceStop = null;
+        bool treeDrained = false;
+        string drainStage = null;
         MemoryMappedFile pressureState = null;
         PROCESS_INFORMATION process = new PROCESS_INFORMATION();
         uint exitCode = FAILURE_EXIT;
@@ -69,7 +74,8 @@ internal static partial class CardBushProcessHost
         {
             if (args.Length < 11) throw new ArgumentException("Missing process resource host arguments.");
             string groupName = args[0];
-            int commandStart = args[10] == "--lease" ? 12 : 10;
+            bool drainService = args[10] == "--service-lease";
+            int commandStart = drainService || args[10] == "--lease" ? 12 : 10;
             string leaseId = commandStart == 12 ? args[11] : null;
             if (leaseId != null && !ValidLease(leaseId)) throw new ArgumentException("Invalid resource lease.");
             if (args.Length > commandStart && args[commandStart] == "--sandbox")
@@ -81,6 +87,7 @@ internal static partial class CardBushProcessHost
             }
             pressureState = MemoryMappedFile.CreateOrOpen(groupName + "-pressure-state", 16);
             if (leaseId != null) pressureStop = new EventWaitHandle(false, EventResetMode.ManualReset, groupName + "-" + leaseId + "-pressure");
+            if (drainService) serviceStop = new EventWaitHandle(false, EventResetMode.ManualReset, ServiceStopName(groupName, leaseId));
             uint parentPid = UInt32.Parse(args[1]);
             taskMemory = UInt64.Parse(args[2]);
             totalMemory = UInt64.Parse(args[3]);
@@ -162,8 +169,12 @@ internal static partial class CardBushProcessHost
             // Check free space only once per watchdog tick, and only on volumes the
             // task starts on. This is a pressure backstop, not a filesystem quota.
             string[] diskPaths = new string[] { Environment.CurrentDirectory, Path.GetTempPath() };
+            // The suspended service has already inherited its cwd. The supervisor
+            // is outside the job and must not keep a separate plugin handle open.
+            if (serviceStop != null) Environment.CurrentDirectory = AppDomain.CurrentDomain.BaseDirectory;
             ulong[] initialFree = new ulong[] { DiskFree(diskPaths[0]), DiskFree(diskPaths[1]) };
             WriteProcessPhase(reportPath, "executing");
+            if (serviceStop != null && serviceStop.WaitOne(0)) return 1;
             Check(ResumeThread(process.hThread) != UInt32.MaxValue, "Resume protected command");
             resumed = true;
             CloseHandle(process.hThread);
@@ -172,7 +183,8 @@ internal static partial class CardBushProcessHost
             // Normal commands wake on process exit immediately. The two-second
             // watchdog runs only for live jobs; it never delays short commands.
             var waitHandles = new List<IntPtr> { process.hProcess, parent };
-            int pressureIndex = -1, scopeIndex = -1;
+            int pressureIndex = -1, scopeIndex = -1, stopIndex = -1;
+            if (serviceStop != null) { stopIndex = waitHandles.Count; waitHandles.Add(serviceStop.SafeWaitHandle.DangerousGetHandle()); }
             if (pressureStop != null) { pressureIndex = waitHandles.Count; waitHandles.Add(pressureStop.SafeWaitHandle.DangerousGetHandle()); }
             if (sandbox != null && sandbox.ScopeProcess != IntPtr.Zero) { scopeIndex = waitHandles.Count; waitHandles.Add(sandbox.ScopeProcess); }
             IntPtr[] waits = waitHandles.ToArray();
@@ -180,6 +192,7 @@ internal static partial class CardBushProcessHost
             {
                 uint wait = WaitForMultipleObjects((uint)waits.Length, waits, false, 2000);
                 if (wait == 0) break;
+                if (serviceStop != null && wait == (uint)stopIndex) break;
                 if ((int)wait == pressureIndex)
                 {
                     Fail("resource_memory_pressure", "System memory became critically low. This task was stopped to keep the host responsive. Reduce the workload before retrying.");
@@ -238,19 +251,29 @@ internal static partial class CardBushProcessHost
             // descendants. It works even if this supervisor is forcibly terminated.
             if (taskJob != IntPtr.Zero)
             {
-                TerminateJobObject(taskJob, failureCode.Length > 0 ? FAILURE_EXIT : exitCode);
+                if (serviceStop != null)
+                {
+                    treeDrained = StopServiceTree(taskJob, out drainStage);
+                    if (!treeDrained) Fail("service_drain_failed", "Could not confirm Windows service tree termination.");
+                    // A stop signal can win the wait before the process exits.
+                    // Return its final exit code, never the interim STILL_ACTIVE.
+                    else if (resumed && !GetExitCodeProcess(process.hProcess, out exitCode))
+                        Fail("resource_protection_failed", "Could not read the stopped service exit status.");
+                }
+                else TerminateJobObject(taskJob, failureCode.Length > 0 ? FAILURE_EXIT : exitCode);
                 CloseHandle(taskJob);
                 taskJob = IntPtr.Zero;
             }
             if (process.hProcess != IntPtr.Zero)
             {
-                WaitForSingleObject(process.hProcess, 2000);
+                if (serviceStop == null) WaitForSingleObject(process.hProcess, 2000);
                 CloseHandle(process.hProcess);
             }
             if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
             foreach (IntPtr handle in inheritedHandles) CloseHandle(handle);
             if (parent != IntPtr.Zero) CloseHandle(parent);
             if (pressureStop != null) pressureStop.Dispose();
+            if (serviceStop != null) serviceStop.Dispose();
             if (pressureState != null) pressureState.Dispose();
             if (globalJob != IntPtr.Zero) CloseHandle(globalJob);
             if (completionPort != IntPtr.Zero) CloseHandle(completionPort);
@@ -267,6 +290,8 @@ internal static partial class CardBushProcessHost
                         + ",\"message\":" + JsonString(failureMessage) + ",\"peakMemoryBytes\":" + peakMemory
                         + ",\"taskMemoryBytes\":" + taskMemory + ",\"totalMemoryBytes\":" + totalMemory
                         + ",\"nativeErrorCode\":" + nativeErrorCode + ",\"commandStarted\":" + (resumed ? "true" : "false")
+                        + (serviceStop == null ? "" : ",\"treeDrained\":" + (treeDrained ? "true" : "false"))
+                        + (drainStage == null ? "" : ",\"drainStage\":" + JsonString(drainStage))
                         + (sandboxPath == null ? "" : ",\"sandboxPath\":" + JsonString(sandboxPath))
                         + (sandboxOperation == null ? "" : ",\"sandboxOperation\":" + JsonString(sandboxOperation))
                         + ",\"sandboxCleaned\":" + (sandboxCleaned ? "true" : "false")

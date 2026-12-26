@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile, stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { CardbushAppsConfigStore, ProductMcpConfigStore } from '@cardbush/product-host';
 import { McpClientManager } from '@cardbush/bush-mcp-client';
 import { ToolRegistry } from '@cardbush/bush-runtime';
+import { spawnResourceManagedProcess } from '@cardbush/bush-runtime/processes';
+import { renamePluginDirectory } from '../dist-electron/pluginFileOperations.js';
 import { ElectronProductHostController } from '../dist-electron/productHostController.mjs';
 import { installProductPlugin, removeProductPlugin, loadProductPluginCatalog, loadEnabledProductPluginMcpServers, loadEnabledProductPluginSkillRoots, loadEnabledProductPluginExtensions } from '../dist-electron/productPlugins.js';
 import { loadChatTranscript } from './helpers/load-chat-transcript.mjs';
@@ -67,7 +71,7 @@ input.on('close',()=>{appendFileSync(process.argv[2],process.argv[3]+'\\n');proc
         state.closed = (await readFile(join(root, 'closed.txt'), 'utf8').catch(() => '')).trim().split('\n');
       }
       return { protocol: 'bush.runtime_ipc.v1', type: 'command_response', operationId: request.operationId, ok: true,
-        result: { ...result, applicationState: state.phase, ...(state.phase === 'failed' ? { applicationError: 'fixture apply failed' } : {}) } };
+        result: { ...result, applicationState: state.phase, ...(state.phase === 'failed' ? { applicationError: state.failure ?? 'fixture apply failed' } : {}) } };
     }, cancelOperation: async () => {} },
   });
   const api = await loadChatTranscript({ source: `export { uninstallCardbushPlugin } from ${JSON.stringify(resolve('src/backend/api.ts'))};`, globals: {
@@ -97,6 +101,56 @@ test('uninstall stops its process, deletes package/data/settings/secrets, and re
   const reinstalled = (await store.read()).plugins.find(p => p.id === 'alpha');
   assert.equal(reinstalled.installed, true); assert.equal(reinstalled.enabled, true); assert.deepEqual(reinstalled.config, {});
   assert.ok(await readFile(join(root, 'source-alpha', '.codex-plugin', 'plugin.json')), 'source package is preserved');
+});
+
+test('an unconfirmed drain blocks both replacement and deletion before any file changes', async t => {
+  const { host, state, root, vault } = await fixture(t);
+  const file = join(root, 'plugins', 'alpha', '.codex-plugin', 'plugin.json');
+  const original = await readFile(file, 'utf8');
+  state.phase = 'failed';
+  state.failure = 'plugin_service_drain_failed';
+  let writes = 0;
+  await assert.rejects(host.replacePlugin('alpha', async () => { writes++; }), { code: state.failure });
+  await assert.rejects(host.uninstallPlugin('alpha'), { code: state.failure });
+  assert.equal(writes, 0);
+  assert.equal(await readFile(file, 'utf8'), original);
+  assert.ok(vault.has('a'.repeat(64)));
+  state.phase = 'applied';
+  await host.uninstallPlugin('alpha');
+  await assert.rejects(stat(file), { code: 'ENOENT' });
+});
+
+test('Windows replacement diagnoses external and managed directory owners without killing them', {
+  skip: process.platform !== 'win32', timeout: 30_000,
+}, async t => {
+  const { root } = await fixture(t);
+  const dir = join(root, 'plugins', 'alpha'), backup = join(root, 'backup');
+  const args = ['-e', 'process.stdin.resume();console.log(process.pid)'];
+  for (const owner of ['external', 'managed']) {
+    const managed = owner === 'managed' ? await spawnResourceManagedProcess({
+      executable: process.execPath, args, cwd: dir, lifetime: 'service', drainServiceTree: true,
+    }) : undefined;
+    const child = managed?.child ?? spawn(process.execPath, args, { cwd: dir, windowsHide: true });
+    const exited = once(child, 'exit');
+    try {
+      const pid = Number((await once(child.stdout, 'data'))[0].toString().trim());
+      await assert.rejects(renamePluginDirectory('alpha', 'retire', dir, backup), error => {
+        assert.equal(error.details?.stage, 'retire');
+        assert.equal(error.details.attempts, 5);
+        assert.ok(error.details.users.some(user => user.pid === pid && user.owner === owner), JSON.stringify(error.details));
+        assert.ok(error.details.users.every(user => user.owner === owner), 'the supervisor must not look like an external blocker');
+        return true;
+      });
+      assert.doesNotThrow(() => process.kill(pid, 0));
+      assert.ok(await readFile(join(dir, '.codex-plugin', 'plugin.json')));
+    } finally {
+      child.stdin.end();
+      await exited;
+      if (managed) assert.equal((await managed.complete()).treeDrained, true);
+    }
+  }
+  await renamePluginDirectory('alpha', 'retire', dir, backup);
+  await renamePluginDirectory('alpha', 'rollback', backup, dir);
 });
 
 test('pending/failed runtime cannot report success or delete files; retry remains available', async t => {

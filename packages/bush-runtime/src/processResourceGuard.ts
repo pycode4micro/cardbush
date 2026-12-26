@@ -295,6 +295,9 @@ export interface ProcessResourceReport {
   nativeErrorCode?: number;
   /** Native supervisor fact: the protected shell/command was resumed. */
   commandStarted?: boolean;
+  /** Only requested for a managed Windows service whose files may be replaced. */
+  treeDrained?: boolean;
+  drainStage?: string;
   blockedExecutable?: string;
   sandboxPath?: string;
   sandboxOperation?: string;
@@ -336,6 +339,8 @@ export interface ManagedProcessOptions {
   hostPath?: string;
   /** Host-owned persistent services have separate slots, but share the RAM/CPU/process budget. */
   lifetime?: ProcessResourceKind;
+  /** Require the native owner to drain the service job before releasing its lease. */
+  drainServiceTree?: boolean;
   /** An admission acquired before replacing a service; consumed by this spawn. */
   resourceLease?: ProcessResourceLease;
   /** Host-owned preview/helper ceiling. It can only narrow the granted limit. */
@@ -398,7 +403,7 @@ export async function verifyProcessResourceHost(env: NodeJS.ProcessEnv = process
     });
     const capabilities = JSON.parse(stdout);
     if (capabilities.protocol !== 'cardbush.process-host.v1' || capabilities.sandboxVersion !== 1 || capabilities.sandboxFileVersion !== 3 ||
-      capabilities.sandboxScopeVersion !== 4 || capabilities.sandboxTerminalVersion !== 1) {
+      capabilities.sandboxScopeVersion !== 4 || capabilities.sandboxTerminalVersion !== 1 || capabilities.serviceDrainVersion !== 1) {
       throw Error('Incompatible process host capabilities.');
     }
     return hostPath;
@@ -449,6 +454,7 @@ export async function spawnResourceManagedProcess(input: ManagedProcessOptions):
     input.signal?.throwIfAborted();
     const reportPath = join(reportDirectory, "result.json");
     const limits = lease.limits;
+    const drainService = input.lifetime === 'service' && input.drainServiceTree === true;
     const child = spawn(hostPath!, [
       lease.groupName,
       String(process.pid),
@@ -460,13 +466,13 @@ export async function spawnResourceManagedProcess(input: ManagedProcessOptions):
       String(limits.criticalMemoryBytes),
       String(limits.diskReserveBytes),
       reportPath,
-      '--lease', lease.id,
+      drainService ? '--service-lease' : '--lease', lease.id,
       ...(sandbox?.windowsPolicyPath ? ['--sandbox', sandbox.windowsPolicyPath] : []),
       input.executable,
       ...input.args,
     ], { cwd: input.cwd, env: input.env, windowsHide: true, stdio: "pipe" });
     nativeStarted = Boolean(child.pid);
-    const lifecycle = manageLifecycle(child, true, input.signal);
+    const lifecycle = manageLifecycle(child, true, input.signal, drainService ? { hostPath: hostPath!, lease } : undefined);
     let completion: Promise<ProcessResourceReport | undefined> | undefined;
     const complete = () => completion ??= (async () => {
       // A caller may wait immediately after spawn; never read an unfinished receipt.
@@ -525,8 +531,11 @@ async function cleanupSandbox(sandbox: PreparedExecutionSandbox | undefined, lea
   }
 }
 
-function manageLifecycle(child: ChildProcessWithoutNullStreams, protectedTree: boolean, signal?: AbortSignal) {
+function manageLifecycle(child: ChildProcessWithoutNullStreams, protectedTree: boolean, signal?: AbortSignal,
+  service?: { hostPath: string; lease: ProcessResourceLease }) {
   let ended = false;
+  let fallback: NodeJS.Timeout | undefined;
+  let notifier: ReturnType<typeof execFile> | undefined;
   const killGroup = () => {
     if (child.pid) {
       try { process.kill(-child.pid, "SIGKILL"); return; } catch { /* Already exited. */ }
@@ -534,14 +543,27 @@ function manageLifecycle(child: ChildProcessWithoutNullStreams, protectedTree: b
     child.kill("SIGKILL");
   };
   const stop = () => {
-    if (ended) return;
-    if (protectedTree) child.kill(); // Closing the supervisor closes its kill-on-close job.
+    if (ended || fallback) return;
+    if (service && child.pid) {
+      // Preserve the supervisor through job termination. Only a broken supervisor
+      // needs the kill-on-close fallback (signal startup + 15 s native drain).
+      fallback = setTimeout(() => { if (!ended) child.kill(); }, 19_000);
+      fallback.unref();
+      const { hostPath, lease } = service;
+      notifier = execFile(hostPath, ['--stop-service', lease.groupName, lease.id],
+        { windowsHide: true, timeout: 2500, maxBuffer: 4096 }, error => {
+          if (error && !ended) child.kill();
+        });
+    }
+    else if (protectedTree) child.kill(); // Closing the supervisor closes its kill-on-close job.
     else killGroup();
   };
   const exited = new Promise<void>(resolveExit => {
     const finish = () => {
       if (ended) return;
       ended = true;
+      clearTimeout(fallback);
+      if (notifier?.exitCode === null) notifier.kill();
       signal?.removeEventListener("abort", stop);
       if (!protectedTree) killGroup();
       resolveExit();

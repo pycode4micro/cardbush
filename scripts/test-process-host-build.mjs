@@ -53,7 +53,7 @@ function fixture(t) {
     },
   };
   const build = (allowUnavailable = false) => buildProcessResourceHost({ ...options, allowUnavailable });
-  const ready = () => { state.probe = { status: 0, stdout: JSON.stringify({ protocol: 'cardbush.process-host.v1', sandboxVersion: 1, sandboxFileVersion: 3, sandboxScopeVersion: 4, sandboxTerminalVersion: 1 }) }; };
+  const ready = () => { state.probe = { status: 0, stdout: JSON.stringify({ protocol: 'cardbush.process-host.v1', sandboxVersion: 1, sandboxFileVersion: 3, sandboxScopeVersion: 4, sandboxTerminalVersion: 1, serviceDrainVersion: 1 }) }; };
   return { root, write, manifest, receipt, state, options, build, ready, compiler };
 }
 
@@ -126,6 +126,7 @@ test('successful retry verifies the existing executable and publishes it atomica
   assert.equal(manifest.sandboxFileVersion, 3);
   assert.equal(manifest.sandboxScopeVersion, 4);
   assert.equal(manifest.sandboxTerminalVersion, 1);
+  assert.equal(manifest.serviceDrainVersion, 1);
   assert.match(manifest.fileName, /^CardBushProcessHost-[a-f0-9]{16}\.exe$/);
   assert.equal(fs.existsSync(f.receipt), false);
   assert.equal(guiBuildState(f.root, 'win32').current, true);
@@ -134,7 +135,7 @@ test('successful retry verifies the existing executable and publishes it atomica
 });
 
 test('development mode does not swallow compiler or capability/protocol failures', async t => {
-  for (const failure of ['compiler', 'invalid-json', 'wrong-protocol', 'wrong-version', 'missing-file-support', 'old-file-support', 'old-scope-support', 'nonzero-exit']) {
+  for (const failure of ['compiler', 'invalid-json', 'wrong-protocol', 'wrong-version', 'missing-file-support', 'old-file-support', 'old-scope-support', 'missing-service-drain', 'nonzero-exit']) {
     await t.test(failure, t => {
       const f = fixture(t);
       if (failure === 'compiler') f.state.compileError = true;
@@ -146,6 +147,7 @@ test('development mode does not swallow compiler or capability/protocol failures
         if (failure === 'missing-file-support') f.state.probe.stdout = '{"protocol":"cardbush.process-host.v1","sandboxVersion":1}';
         if (failure === 'old-file-support') f.state.probe.stdout = '{"protocol":"cardbush.process-host.v1","sandboxVersion":1,"sandboxFileVersion":2,"sandboxScopeVersion":4}';
         if (failure === 'old-scope-support') f.state.probe.stdout = '{"protocol":"cardbush.process-host.v1","sandboxVersion":1,"sandboxFileVersion":3,"sandboxScopeVersion":3}';
+        if (failure === 'missing-service-drain') f.state.probe.stdout = '{"protocol":"cardbush.process-host.v1","sandboxVersion":1,"sandboxFileVersion":3,"sandboxScopeVersion":4,"sandboxTerminalVersion":1}';
         if (failure === 'nonzero-exit') f.state.probe.status = 1;
       }
       assert.throws(() => f.build(true), failure === 'compiler' ? /compilation failed/ : /startup check/);

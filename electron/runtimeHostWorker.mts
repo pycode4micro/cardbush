@@ -514,7 +514,8 @@ async function executeRuntimeCommand(
       mcpNetwork = network;
       sourceMcpRevision = source.revision;
       sourcePluginRevision = appsConfig.revision;
-      const result = suspendedPluginId ? await mcp.apply(effectiveMcp) : mcp.submit(effectiveMcp);
+      const result = suspendedPluginId ? await mcp.applyPluginRemoval(effectiveMcp, suspendedPluginId) : mcp.submit(effectiveMcp);
+      if (result.applicationError === 'plugin_service_drain_failed') return result;
       if (uninstallPluginId && result.applicationState === 'applied') {
         host.forgetPluginSubscriptions(uninstallPluginId);
         for (const server of removedServers) if (server.transport.kind !== 'stdio' && server.transport.auth !== 'openai') await mcpOAuth.logout(server);
@@ -529,6 +530,12 @@ async function executeRuntimeCommand(
     return operation;
   }
   if (command.kind === GET_RUNTIME_MCP_SNAPSHOT_COMMAND) {
+    // Opt-in observation only. Never activate a deferred plugin or submit a reconnect here.
+    const target = (command.payload as { waitForServer?: unknown } | null)?.waitForServer;
+    if (target !== undefined) {
+      const id = mcpServerSnapshotSchema.shape.id.parse(target);
+      await mcp.waitForServer(id, AbortSignal.any([signal, AbortSignal.timeout(120_000)]));
+    }
     return publishedMcpCatalog();
   }
   if (command.kind === 'runtime.openai_account_changed') {

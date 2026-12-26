@@ -4,14 +4,17 @@ const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync 
 const { basename, resolve, join, sep } = require('node:path');
 const { tmpdir } = require('node:os');
 const electron = require('electron');
+const { mcpWorkerWait, observationMs } = require('./lib/mcp-worker-wait.cjs');
+const stress = process.argv.includes('--stress');
+const deadlineMs = observationMs + (stress ? 240_000 : 45_000);
 
 const parent = resolve(tmpdir());
 if (typeof electron === 'string') {
   const root = mkdtempSync(join(parent, 'mcp-management-worker-'));
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = require('node:child_process').spawnSync(electron, [__filename, root], {
-    env, stdio: 'inherit', windowsHide: true, timeout: 50_000,
+  const child = require('node:child_process').spawnSync(electron, [__filename, root, ...(stress ? ['--stress'] : [])], {
+    env, stdio: 'inherit', windowsHide: true, timeout: deadlineMs + 5_000,
   });
   assert.ok(root.startsWith(parent + sep));
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -24,7 +27,7 @@ assert.ok(root.startsWith(parent + sep + 'mcp-management-worker-'));
 const userData = join(root, 'electron-data');
 mkdirSync(userData);
 app.setPath('userData', userData);
-const deadline = setTimeout(() => { console.error('MCP management worker test timed out'); app.exit(1); }, 45_000);
+const deadline = setTimeout(() => { console.error('MCP management worker test timed out'); app.exit(1); }, deadlineMs);
 
 void run().then(() => app.exit(0), error => { console.error(error); app.exit(1); });
 
@@ -64,21 +67,7 @@ async function run() {
     bundledPluginRoot: join(root, 'plugins'), userPluginRoot: join(root, 'user-plugins'), runtimeBridge: controller,
   });
   const client = new Client({ name: 'worker-management-test', version: '1.0.0' });
-  let observation = 0;
-  const observe = async () => {
-    const response = await controller.command({ protocol: 'bush.runtime_ipc.v1', type: 'command', operationId: `observe-${++observation}`,
-      command: { kind: 'runtime.get_mcp_snapshot', payload: {} } });
-    assert.equal(response.ok, true); return response.result;
-  };
-  const applied = async () => {
-    for (let i = 0; i < 200; i++) {
-      const current = await observe();
-      if (current.applicationState === 'applied') return current;
-      assert.notEqual(current.applicationState, 'failed', current.applicationError);
-      await new Promise(resolve => setTimeout(resolve, 25));
-    }
-    assert.fail('background MCP update did not finish');
-  };
+  const { applied, waitForServer } = mcpWorkerWait(controller);
   const gate = join(root, 'allow-connect');
   try {
     await controller.start();
@@ -117,6 +106,11 @@ async function run() {
       command: { kind: 'runtime.mcp_reconnect', payload: { serverId: 'cardbush_management' } } });
     assert.equal(reconnected.ok, true, 'another connection request is accepted before the blocked child is released');
     assert.equal(reconnected.result.applicationState, 'pending');
+    const managementReady = await waitForServer('cardbush_management');
+    assert.equal(managementReady.applicationState, 'pending', 'targeted readiness must not wait for worker_echo');
+    assert.deepEqual(managementReady.pendingServerIds, ['worker_echo']);
+    await assert.rejects(waitForServer('worker_echo', 100), error =>
+      error.code === 'mcp_observation_timeout' && error.message.includes('worker_echo') && error.message.includes('pending'));
     writeFileSync(gate, 'ready');
     const settled = await applied();
     const observed = await controller.command({ protocol: 'bush.runtime_ipc.v1', type: 'command', operationId: 'observe-mcp',
@@ -137,7 +131,7 @@ async function run() {
     writeFileSync(fixture, fixtureCode.replace("registerTool('echo'", "registerTool('echo_after_update'"));
     const reconnect = await client.callTool({ name: 'reconnect_mcp_server', arguments: { id: 'worker_echo' } });
     assert.notEqual(reconnect.isError, true, JSON.stringify(reconnect));
-    const afterReconnect = await applied();
+    const afterReconnect = await waitForServer('worker_echo');
     assert.equal(afterReconnect.configurationRevision, 2, 'reconnect leaves saved configuration alone');
     assert.deepEqual(afterReconnect.servers.find(s => s.id === 'worker_echo').tools.map(t => t.remoteName), ['echo_after_update']);
 
@@ -156,7 +150,7 @@ async function run() {
     assert.equal(idle.servers.find(s => s.id === 'plugin_hot_main').health, 'idle');
     const activate = await client.callTool({ name: 'reconnect_mcp_server', arguments: { id: 'plugin_hot_main' } });
     assert.notEqual(activate.isError, true, JSON.stringify(activate));
-    const beforeUpdate = await applied();
+    const beforeUpdate = await waitForServer('plugin_hot_main');
     assert.deepEqual(beforeUpdate.servers.find(s => s.id === 'plugin_hot_main').tools.map(t => t.remoteName), ['echo']);
     writeFileSync(join(plugin, 'server.mjs'), fixtureCode.replace("registerTool('echo'", "registerTool('new_music_tool'"));
     await host.refreshMcp();
@@ -171,7 +165,7 @@ async function run() {
     assert.ok(afterVersion.revision > afterUpdate.revision);
     const pluginReconnect = await client.callTool({ name: 'reconnect_mcp_server', arguments: { id: 'plugin_hot_main' } });
     assert.notEqual(pluginReconnect.isError, true, JSON.stringify(pluginReconnect));
-    assert.equal((await applied()).servers.find(s => s.id === 'plugin_hot_main').health, 'ready');
+    assert.equal((await waitForServer('plugin_hot_main')).servers.find(s => s.id === 'plugin_hot_main').health, 'ready');
 
     const invoke = async (name, args) => {
       const result = await client.callTool({ name, arguments: args });
@@ -179,8 +173,9 @@ async function run() {
       return JSON.parse(result.content[0].text);
     };
     const packages = () => loadPluginSearchPackages([{ path: pluginRoot, source: 'user' }], appsConfig);
-    for (const format of ['openai', 'claude']) {
-      const id = `lifecycle-${format}`;
+    const cases = stress ? ['single', 'duplicate', 'local', 'local-double', 'reconnect', 'ignore-eof'] : ['single'];
+    for (const scenario of cases) for (const format of ['openai', 'claude']) {
+      const id = `lifecycle-${format}-${scenario}`;
       const path = join(root, id);
       const catalogDir = join(path, format === 'openai' ? '.agents/plugins' : '.claude-plugin');
       const manifestPath = `${format === 'openai' ? '.codex-plugin' : '.claude-plugin'}/plugin.json`;
@@ -196,11 +191,17 @@ async function run() {
       writeFileSync(join(source, manifestPath), sourceManifest);
       writeFileSync(join(source, 'skills', id, 'SKILL.md'), `---\nname: ${id}\ndescription: Disposable fixture\n---\nRead only.\n`);
       writeFileSync(join(source, '.mcp.json'), readFileSync(join(plugin, '.mcp.json')));
-      writeFileSync(join(source, 'server.mjs'), fixtureCode);
+      const starts = join(root, id + '.jsonl');
+      writeFileSync(join(source, 'server.mjs'), `
+        import { appendFileSync } from 'node:fs';
+        appendFileSync(${JSON.stringify(starts)}, JSON.stringify([process.pid, process.ppid]) + '\\n');
+        ${scenario === 'ignore-eof' ? 'setInterval(() => {}, 1000);' : ''}
+        ${fixtureCode}`);
       const registered = await markets.addLocal(path);
       assert.ok((await invoke('list_plugin_marketplaces', {})).sources.some(item => item.source_id === registered.id));
       assert.deepEqual((await invoke('list_plugin_marketplaces', { source_id: registered.id, query: id })).entries.map(item => item.plugin_id), [id]);
-      const args = { plugin_id: id, source: { kind: 'marketplace', source_id: registered.id } };
+      const args = scenario.startsWith('local') ? { source: { kind: 'local', path: source } }
+        : { plugin_id: id, source: { kind: 'marketplace', source_id: registered.id } };
       assert.ok(!(await packages()).packages.some(item => item.name === id));
       const installed = await invoke('install_plugin', args);
       assert.equal(installed.status, 'installed');
@@ -219,14 +220,32 @@ async function run() {
       assert.deepEqual([versions.installed_version, versions.candidate_version], ['1.2.3', '1.3.0']);
       const stale = await client.callTool({ name: 'install_plugin', arguments: { ...args, update: { installed_version: '1.0.0', candidate_version: '1.3.0' } } });
       assert.equal(stale.isError, true);
-      const updated = await invoke('install_plugin', { ...args, update: { installed_version: '1.2.3', candidate_version: '1.3.0' } });
-      assert.deepEqual([updated.status, updated.version, updated.enabled], ['updated', '1.3.0', true]);
       const serverId = `plugin_${id}_main`;
+      const update = { ...args, update: { installed_version: '1.2.3', candidate_version: '1.3.0' } };
+      const requests = [client.callTool({ name: 'install_plugin', arguments: update })];
+      if (scenario === 'duplicate' || scenario === 'local-double') requests.push(client.callTool({ name: 'install_plugin', arguments: update }));
+      if (scenario === 'reconnect') requests.push(client.callTool({ name: 'reconnect_mcp_server', arguments: { id: serverId } }));
+      const replies = await Promise.all(requests);
+      const accepted = replies.filter(r => !r.isError).map(r => JSON.parse(r.content[0].text)).filter(r => r.status === 'updated');
+      assert.ok(accepted.length, JSON.stringify(replies));
+      for (const result of replies.filter(r => r.isError)) {
+        assert.ok(['duplicate', 'local-double'].includes(scenario), JSON.stringify(result));
+        assert.match(result.content[0].text, /installed package changed|version/i);
+      }
+      assert.deepEqual([accepted[0].status, accepted[0].version, accepted[0].enabled], ['updated', '1.3.0', true]);
+      assert.equal(JSON.parse(readFileSync(join(pluginRoot, id, manifestPath), 'utf8')).version, '1.3.0');
       assert.ok((await applied()).servers.some(server => server.id === serverId));
       await invoke('reconnect_mcp_server', { id: serverId });
-      assert.deepEqual((await applied()).servers.find(server => server.id === serverId).tools.map(tool => tool.remoteName), ['echo']);
+      assert.deepEqual((await waitForServer(serverId)).servers.find(server => server.id === serverId).tools.map(tool => tool.remoteName), ['echo']);
       assert.equal((await invoke('uninstall_plugin', { plugin_id: id })).status, 'uninstalled');
       assert.equal(existsSync(join(pluginRoot, id)), false);
+      const generations = readFileSync(starts, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      for (const [service, adapter] of generations) {
+        for (const pid of process.platform === 'win32' ? [service, adapter] : [service]) {
+          assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'service generation still alive after uninstall');
+        }
+      }
+      if (stress) console.log(`${id} exited generations=${generations.length} updated receipts=${accepted.length}`);
       assert.ok(existsSync(join(source, manifestPath)));
       assert.ok(!(await packages()).packages.some(item => item.name === id));
       assert.ok(!(await applied()).servers.some(server => server.id === serverId));

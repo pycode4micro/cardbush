@@ -36,6 +36,7 @@ export class ManagedStdioClientTransport implements Transport {
   onclose?: Transport['onclose'];
   onerror?: Transport['onerror'];
   onmessage?: Transport['onmessage'];
+  onDrainFailure?: (code: string, stage?: string) => void;
   readonly stderr = new PassThrough();
   readonly #scope = new ManagedProcessScope();
   readonly #buffer: ReadBuffer;
@@ -88,8 +89,13 @@ export class ManagedStdioClientTransport implements Transport {
       await this.prepare();
       const resourceLease = this.#lease!; this.#lease = undefined;
       const managed = await this.#scope.spawn({ executable, args, env, cwd: this.parameters.cwd ?? process.cwd(),
-        signal: this.#startup.signal, lifetime: 'service', resourceLease });
+        signal: this.#startup.signal, lifetime: 'service', drainServiceTree: true, resourceLease });
       this.#process = managed;
+      if (managed.protected) void managed.complete().then(report => {
+        if (report?.treeDrained !== true && report?.commandStarted !== false) {
+          this.onDrainFailure?.(report?.code || 'service_drain_unconfirmed', report?.drainStage);
+        }
+      });
       const child = managed.child;
       child.on('error', error => this.onerror?.(new McpProcessError(error.message,
         (error as NodeJS.ErrnoException).code ?? 'MCP_PROCESS_START_FAILED', { cause: error })));

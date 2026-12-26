@@ -18,6 +18,58 @@ import { ensurePluginRuntime, managePluginRuntime } from '../dist-electron/plugi
 import { mcpManagementView } from '../dist-electron/productMcpManagementView.mjs';
 import { loadPluginSearchPackages } from '../dist-electron/pluginSearchPackages.mjs';
 import homeLibrary from '../assets/skills/cardbush-docs/scripts/home-library.cjs';
+import workerWait from './lib/mcp-worker-wait.cjs';
+
+test('targeted MCP observation rejects stale tools and reports the current failure without logging private details', async () => {
+  const server = { id: 'echo', health: 'ready', tools: [{ remoteName: 'private_tool' }] };
+  const snapshot = { revision: 7, configurationRevision: 3, applicationState: 'pending',
+    applicationPhase: 'waiting_for_resources', pendingServerIds: ['echo'], servers: [server] };
+  const reads = [];
+  const { waitForServer } = workerWait.mcpWorkerWait({
+    async command({ command }) {
+      reads.push(command.payload);
+      return { ok: true, result: snapshot };
+    },
+  });
+  await assert.rejects(waitForServer('echo'), { code: 'mcp_target_not_ready' });
+  snapshot.pendingServerIds = [];
+  server.updateState = 'connecting';
+  await assert.rejects(waitForServer('echo'), { code: 'mcp_target_not_ready' });
+  delete server.updateState;
+  snapshot.applicationState = 'applied';
+  server.health = 'unavailable';
+  server.lastFailure = { code: 'MCP_PROCESS_EXITED', message: 'private_error', details: { phase: 'handshake' } };
+  await assert.rejects(waitForServer('echo'), error => {
+    assert.equal(error.code, 'MCP_PROCESS_EXITED');
+    assert.match(error.message, /handshake/);
+    assert.match(error.message, /"configurationRevision":3/);
+    assert.doesNotMatch(error.message, /private_/);
+    return true;
+  });
+  assert.deepEqual(reads, Array(3).fill({ waitForServer: 'echo' }));
+});
+
+test('global MCP observation remains bounded, reports pending services and fails immediately on rejected configuration', async () => {
+  const snapshot = { revision: 8, pendingRevision: 9, applicationState: 'pending',
+    applicationPhase: 'waiting_for_resources', pendingServerIds: ['slow'], servers: [] };
+  let reads = 0;
+  const { applied } = workerWait.mcpWorkerWait({
+    async command({ command }) {
+      assert.deepEqual(command.payload, {});
+      reads++;
+      return { ok: true, result: snapshot };
+    },
+  });
+  await assert.rejects(applied(60), error => {
+    assert.equal(error.code, 'mcp_observation_timeout');
+    for (const text of ['elapsedMs', 'waiting_for_resources', 'slow', 'pendingRevision']) assert.ok(error.message.includes(text));
+    return true;
+  });
+  const before = reads;
+  snapshot.applicationState = 'failed';
+  await assert.rejects(applied(), { code: 'mcp_application_failed' });
+  assert.equal(reads, before + 1);
+});
 
 async function seedManagedNode(root) {
   const executable = pluginRuntimeExecutable('node', process.versions.node, root);

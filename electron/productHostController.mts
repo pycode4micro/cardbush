@@ -1,6 +1,7 @@
 import { installBudget } from './pluginInstallBudget.js';
 import { installationFacts } from './pluginDependencyReceipt.mjs';
 import { pluginRootForManifest } from './pluginManifest.js';
+import { pluginShutdownError } from './pluginFileOperations.js';
 import {
   cp,
   mkdir,
@@ -254,6 +255,7 @@ export class ElectronProductHostController {
       return await this.#apps.withPluginUpdate(pluginId, async () => {
         suspended = true;
         const state = mcpSnapshotResultSchema.parse(await this.refreshMcp(undefined, pluginId));
+        if (state.applicationError === 'plugin_service_drain_failed') throw pluginShutdownError(pluginId);
         if (state.applicationState !== 'applied' || state.applicationError) {
           throw new Error(state.applicationError || '插件调用尚未完成，请稍后重试更新。');
         }
@@ -281,6 +283,7 @@ export class ElectronProductHostController {
     let pending: string | undefined;
     const snapshot = await withProductPluginLifecycle(() => this.#apps.uninstall(pluginId, async (plugin, commit, otherPlugins, pendingSnapshot) => {
       const state = mcpSnapshotResultSchema.parse(await this.refreshMcp(plugin.id, undefined, options?.signal));
+      if (state.applicationError === 'plugin_service_drain_failed') throw pluginShutdownError(plugin.id);
       if (state.applicationState !== 'applied' || state.applicationError) {
         if (options && state.applicationState === 'pending' && !state.applicationError) {
           pending = state.applicationPhase ?? 'waiting_for_runtime';

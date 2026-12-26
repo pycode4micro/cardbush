@@ -140,8 +140,8 @@ test('process resource host is built and included outside asar', { skip: process
   assert.ok(existsSync(join(root, 'dist-native/process-guard', fileName)));
 });
 
-async function start(t, args, budget = governor()) {
-  const managed = await spawnResourceManagedProcess({ executable: fixture, args, cwd: fixtureRoot, governor: budget });
+async function start(t, args, budget = governor(), options = {}) {
+  const managed = await spawnResourceManagedProcess({ executable: fixture, args, cwd: fixtureRoot, governor: budget, ...options });
   let stdout = '', stderr = '';
   managed.child.stdout.on('data', chunk => { stdout += chunk.toString('utf8'); });
   managed.child.stderr.on('data', chunk => { stderr += chunk.toString('utf8'); });
@@ -241,6 +241,25 @@ test('child process count is enforced and orphan descendants are cleaned up', na
   const pid = Number(orphanResult.stdout.match(/child=(\d+)/)?.[1]);
   assert.ok(pid > 0);
   await assertGone(pid);
+});
+
+test('explicit service stop drains the job once without stopping a sibling task or reporting STILL_ACTIVE', native, async t => {
+  const budget = governor();
+  const sibling = await start(t, ['hold'], budget);
+  const controller = new AbortController();
+  const service = await start(t, ['hold'], budget, { lifetime: 'service', drainServiceTree: true, signal: controller.signal });
+  await Promise.all([ready(sibling), ready(service)]);
+  const pid = Number(service.stdout().match(/ready=(\d+)/)[1]);
+  const result = service.complete();
+  controller.abort(); service.stop(); service.stop();
+  const report = await result;
+  assert.equal(report.treeDrained, true);
+  assert.equal(report.code, '');
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.equal((await service.done).exitCode, 1);
+  assert.equal(sibling.child.exitCode, null);
+  sibling.stop();
+  assert.equal((await sibling.done).report.treeDrained, undefined);
 });
 
 test('stopping the supervisor kills its task even without cooperative cancellation', native, async t => {

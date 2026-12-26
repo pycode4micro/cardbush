@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/client';
 import { ToolRegistry } from '@cardbush/bush-runtime';
-import { McpClientManager } from '../dist/index.js';
+import { McpClientManager, createTransport } from '../dist/index.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/managedServer.mjs', import.meta.url));
 const snapshot = (servers, revision = 1) => ({ protocol: 'bush.mcp_snapshot.v2', snapshotId: 'managed', revision, servers });
@@ -112,10 +112,54 @@ test('a plugin removed mid-handshake releases its working directory before apply
   f.manager.submit(snapshot([{ ...f.server, pluginId: 'fixture', transport: { ...f.server.transport, cwd } }]));
   await until(async () => (await f.records()).length === 1, 'fixture holds the plugin directory');
   const [old] = await f.records();
-  const result = await f.manager.apply(snapshot([], 2));
+  const result = await f.manager.applyPluginRemoval(snapshot([], 2), 'fixture');
   assert.equal(result.applicationState, 'applied');
   await rename(cwd, cwd + '-replaced');
   await gone(old.pid); await gone(old.childPid);
+});
+
+test('forced Windows service shutdown frees the entire directory before publication, including detached children', native, async t => {
+  const f = await setup(t, {}, { FIXTURE_IGNORE_EOF: '1' });
+  const cwd = await mkdtemp(join(f.receipts, '..', 'lease-'));
+  const configured = { ...f.server, pluginId: 'fixture', transport: { ...f.server.transport, cwd } };
+  for (let generation = 0; generation < 2; generation++) {
+    ready(await f.manager.apply(snapshot([configured], 2 * generation + 1)));
+    const { pid, childPid } = (await f.records()).at(-1);
+    const result = await f.manager.applyPluginRemoval(snapshot([], 2 * generation + 2), 'fixture');
+    assert.equal(result.applicationState, 'applied', result.applicationError);
+    // No sleeps or FS retries. An exited JS parent alone does not release a Windows cwd.
+    if (!generation) { await rename(cwd, cwd + '-old'); await rename(cwd + '-old', cwd); }
+    else await rm(cwd, { recursive: true, maxRetries: 0 });
+    for (const id of [pid, childPid]) assert.throws(() => process.kill(id, 0), { code: 'ESRCH' });
+  }
+});
+
+test('an unconfirmed shutdown blocks only the matching removal and is not carried into the next apply', async t => {
+  let transport;
+  const f = await setup(t, { createTransport: server => transport = createTransport(server) });
+  ready(await f.manager.apply(snapshot([{ ...f.server, pluginId: 'fixture' }])));
+  const close = transport.close.bind(transport);
+  transport.close = async () => { await close(); transport.onDrainFailure('service_drain_failed'); };
+  const result = await f.manager.applyPluginRemoval(snapshot([], 2), 'fixture');
+  assert.equal(result.applicationState, 'failed');
+  assert.equal(result.applicationError, 'plugin_service_drain_failed');
+  assert.equal((await f.manager.applyPluginRemoval(snapshot([], 3), 'fixture')).applicationState, 'applied');
+});
+
+test('a targeted reconnect never launches over an unconfirmed stdio shutdown and an explicit retry can recover', async t => {
+  let transport;
+  const f = await setup(t, { createTransport: server => transport = createTransport(server) });
+  const config = snapshot([f.server]);
+  ready(await f.manager.apply(config));
+  const old = transport, close = old.close.bind(old);
+  old.close = async () => { await close(); old.onDrainFailure('service_drain_failed', 'wait_for_processes'); };
+  f.manager.submit(config, [f.server.id]);
+  await assert.rejects(f.manager.waitForServer(f.server.id, AbortSignal.timeout(15_000)), error =>
+    error.details?.causeCode === 'service_drain_failed');
+  assert.equal(f.manager.snapshot().servers[0].lastFailure.details.stage, 'wait_for_processes');
+  assert.equal((await f.records()).length, 1, 'no replacement was spawned');
+  ready(await f.manager.refresh(f.server.id, config));
+  assert.equal((await f.records()).length, 2);
 });
 
 test('cancelling startup releases descendants and prevents a superseded late startup', { timeout: 25_000 }, async t => {

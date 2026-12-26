@@ -5,11 +5,13 @@ const { resolve, join, sep } = require('node:path');
 const { tmpdir } = require('node:os');
 const { randomUUID } = require('node:crypto');
 const electron = require('electron');
+const { mcpWorkerWait, observationMs } = require('./lib/mcp-worker-wait.cjs');
+const deadlineMs = observationMs + 40_000;
 const parent = resolve(tmpdir());
 if (typeof electron === 'string') {
   const root = mkdtempSync(join(parent, 'cardbush-uninstall-worker-'));
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
-  const child = require('node:child_process').spawnSync(electron, [__filename, root, process.execPath], { env, stdio: 'inherit', windowsHide: true, timeout: 45000 });
+  const child = require('node:child_process').spawnSync(electron, [__filename, root, process.execPath], { env, stdio: 'inherit', windowsHide: true, timeout: deadlineMs + 5_000 });
   assert.ok(root.startsWith(parent + sep + 'cardbush-uninstall-worker-'));
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   if (child.error) console.error(child.error);
@@ -19,7 +21,7 @@ const { app } = electron, root = resolve(process.argv[2]), node = process.argv[3
 assert.ok(root.startsWith(parent + sep + 'cardbush-uninstall-worker-'));
 mkdirSync(join(root, 'profile')); app.setPath('userData', join(root, 'profile'));
 let stage = 'startup';
-const deadline = setTimeout(() => { console.error('Uninstall worker fixture timed out: ' + stage); app.exit(1); }, 40000);
+const deadline = setTimeout(() => { console.error('Uninstall worker fixture timed out: ' + stage); app.exit(1); }, deadlineMs);
 void run().then(() => app.exit(0), error => { console.error(error); app.exit(1); });
 
 async function run() {
@@ -57,6 +59,7 @@ async function run() {
   const host = new ElectronProductHostController({ dataRoot: join(root, 'product'), runtimeStateRoot: join(root, 'runtime'),
     bundledSkillRoot: join(root, 'skills'), userSkillRoot: join(root, 'user-skills'), bundledPluginRoot: join(root, 'bundled'), userPluginRoot: plugins, runtimeBridge: controller });
   const command = (kind, payload = {}) => controller.command({ protocol: 'bush.runtime_ipc.v1', type: 'command', operationId: randomUUID(), command: { kind, payload } });
+  const { waitForServer } = mcpWorkerWait(controller);
   const until = async check => { const end = Date.now() + 8000; while (!await check()) { assert.ok(Date.now() < end, 'Worker should settle'); await new Promise(r => setTimeout(r, 25)); } };
   let running, mutation;
   try {
@@ -64,9 +67,7 @@ async function run() {
     await host.refreshMcp();
     assert.equal((await command('runtime.get_mcp_snapshot')).result.servers.find(s => s.id === 'plugin_alpha_echo').health, 'idle');
     await command('runtime.mcp_reconnect', { serverId: 'plugin_alpha_echo' });
-    let snapshot;
-    try { await until(async () => { snapshot = await command('runtime.get_mcp_snapshot'); return snapshot.result?.servers.some(server => server.id === 'plugin_alpha_echo' && server.health === 'ready'); }); }
-    catch (error) { console.error(snapshot); throw error; }
+    await waitForServer('plugin_alpha_echo');
     await command('runtime.get_capabilities');
     const source = join(root, 'update-alpha');
     cpSync(pkg, source, { recursive: true });
@@ -81,7 +82,7 @@ async function run() {
     assert.equal((await store.read()).plugins[0].version, '2.0.0');
     assert.equal((await store.read()).plugins[0].enabled, true);
     assert.ok(existsSync(data), 'updating preserves plugin data');
-    await until(async () => (await command('runtime.get_mcp_snapshot')).result?.servers.some(server => server.id === 'plugin_alpha_echo' && server.health === 'ready'));
+    await waitForServer('plugin_alpha_echo');
     rmSync(closed); rmSync(disposed);
     stage = 'start busy command';
     running = command('plugin.alpha.hold'); await until(() => existsSync(join(root, 'busy')));
@@ -100,7 +101,7 @@ async function run() {
     assert.equal((await store.read()).plugins[0].version, '3.0.0');
     assert.equal((await store.read()).plugins[0].enabled, true);
     assert.ok(existsSync(data));
-    await until(async () => (await command('runtime.get_mcp_snapshot')).result?.servers.some(server => server.id === 'plugin_alpha_echo' && server.health === 'ready'));
+    await waitForServer('plugin_alpha_echo');
     for (const file of [closed, disposed, join(root, 'busy'), join(root, 'release')]) rmSync(file);
     running = command('plugin.alpha.hold'); await until(() => existsSync(join(root, 'busy')));
     stage = 'drain busy uninstall'; settled = false;
