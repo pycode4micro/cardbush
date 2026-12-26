@@ -14,6 +14,17 @@ import { collectTemporaryDirectories, leaseTemporaryDirectory, mergeCleanup } fr
 const run = promisify(execFile);
 const kinds = ['node', 'python'] as const;
 const defaultSeries: Record<PluginRuntime, string> = { node: '24', python: '3.12' };
+
+export async function listPluginRuntimeUsage(pluginRoot: string, root = pluginRuntimeRoot()) {
+  const { pluginRuntimePins } = await import('./pluginDependencies.mjs');
+  const [{ pins, unknown }, installed] = await Promise.all([pluginRuntimePins(pluginRoot), managePluginRuntime('list', undefined, undefined, root)]);
+  return installed.map(item => ({
+    ...item, referenced_by: pins[item.kind],
+    protected_versions: [...new Set([...(unknown.length ? item.versions : []), ...(item.active ? [item.active] : []), ...Object.keys(pins[item.kind])])],
+    ...(unknown.length ? { unknown_receipts: unknown } : {}),
+  }));
+}
+
 export async function collectPluginRuntimeStaging(root = pluginRuntimeRoot()) {
   return mergeCleanup(...await Promise.all(kinds.map(kind =>
     collectTemporaryDirectories(join(root, kind), '.install-', 24 * 60 * 60_000))));

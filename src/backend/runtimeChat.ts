@@ -53,6 +53,7 @@ import type {
 import { configuredMcpServerId } from './mcpConfigurationFact';
 import { prepareRuntimePluginTurn } from '../plugins/runtimeExtensions';
 import { toolArtifactsFromPayload } from './toolArtifacts';
+import { toolResultOutput } from './toolResultOutput';
 import { projectRuntimeSessionMessage, projectRuntimeTurnMessages } from './runtimeSessionMessageProjection';
 import { contextWindowMetrics } from './contextWindowUsage';
 import { runtimeThinkingEvent } from './runtimeThinking';
@@ -818,7 +819,7 @@ function toolRecord(
   return {
     ...toolLifecycle(event),
     state: record.outcome === 'returned' ? error ? 'failed' : 'completed' : record.outcome,
-    output: returned ? stringifyNativeResult(record.result) : '',
+    output: returned ? toolResultOutput(record.toolCall.name, record.result, record.actionManifest) : '',
     success: returned && !error,
     ...(artifacts.length > 0 ? { artifacts } : {}),
     metadata: {
@@ -941,11 +942,6 @@ function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
-}
-
-function stringifyNativeResult(value: unknown): string {
-  if (typeof value === 'string') return value;
-  return JSON.stringify(value, null, 2) ?? 'null';
 }
 
 function optionalString(value: unknown): string | undefined {

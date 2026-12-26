@@ -1,15 +1,13 @@
 import type { ChatMessage } from '../../types';
 import type { ConversationHistoryPage } from '../../shared/conversationHistoryPage';
 import { normalizeChatMessagesForDisplay } from '../chatMessages/transcript/messageProjection';
-import { indexContextTurns } from './quickContextIndex';
 
 // The live tail remains owned by the conversation. Historical pages have
 // stable cursor addresses, numbered outwards from that tail.
 export const historyPageSize = 6;
 const residentPages = 3;
-export type HistoryMark = { prompt: ChatMessage; reply: string };
-type Cursor = NonNullable<ConversationHistoryPage['nextCursor']>;
-type Page = { cursor: Cursor; next: Cursor | null; marks: HistoryMark[] };
+export type HistoryMark = NonNullable<ConversationHistoryPage['turnIndex']>[number];
+export type TurnPreview = { prompt: string; reply: string };
 
 // Copy the bounded excerpt: a substring can otherwise pin a large parent string in V8.
 function excerpt(text: string, length: number) {
@@ -17,33 +15,36 @@ function excerpt(text: string, length: number) {
 }
 
 export class HistoryWindow {
-  private pages: Page[] = [];
   private resident = new Map<number, ChatMessage[]>();
-  marks: HistoryMark[] = [];
+  private previews = new Map<string, TurnPreview>();
+  private firstPage?: number;
+  constructor(readonly marks: HistoryMark[]) {}
+
   get older() { return this.resident.size ? Math.max(...this.resident.keys()) + 1 : 0; }
   get newer() { return this.resident.size ? Math.min(...this.resident.keys()) - 1 : -1; }
-  get indexed() { return this.pages.length; }
   get hasBodies() { return this.resident.size > 0; }
   contains(index: number) { return this.resident.has(index); }
+
+  // Committed sequences are dense, even when some turns have no visible prompt.
+  // Arbitrary jumps and the two scroll directions must use the same page grid.
   cursor(index: number, tail: ConversationHistoryPage) {
-    if (this.pages[index]) return this.pages[index].cursor;
-    if (!index) return tail.nextCursor;
-    return this.pages[index - 1]?.next;
+    if (!tail.nextCursor || index < 0 || (this.firstPage !== undefined && index > this.firstPage)) return null;
+    const beforeTurnSequence = tail.nextCursor.beforeTurnSequence - index * historyPageSize;
+    return beforeTurnSequence > 1 ? { beforeTurnSequence, historyRevision: tail.historyRevision } : null;
   }
-  pageOf(id: string) {
-    return this.pages.findIndex(page => page.marks.some(mark => mark.prompt.id === id));
+  pageOf(id: string, tail: ConversationHistoryPage) {
+    const mark = this.marks.find(item => item.id === id);
+    return mark ? Math.floor((tail.firstTurnSequence - mark.turnSequence - 1) / historyPageSize) : -1;
   }
-  remember(index: number, cursor: Cursor, next: Cursor | null, messages: ChatMessage[]) {
-    if (index !== this.pages.length) return;
-    const { turns, replyFor } = indexContextTurns(normalizeChatMessagesForDisplay(messages));
-    const marks = turns.map(message => ({
-      prompt: { id: message.id, role: 'user' as const, turnId: message.turnId,
-        turnSequence: message.turnSequence, content: excerpt(message.content, 320) },
-      reply: excerpt(replyFor(message), 600),
-    }));
-    this.pages.push({ cursor, next, marks });
-    this.marks = [...marks, ...this.marks];
+
+  preview(id: string) { return this.previews.get(id); }
+  rememberPreview(id: string, prompt: string, reply: string) {
+    const value = { prompt: excerpt(prompt, 320), reply: excerpt(reply, 600) };
+    this.previews.set(id, value);
+    if (this.previews.size > 32) this.previews.delete(this.previews.keys().next().value!);
+    return value;
   }
+
   // A journal page contains whole turns. Reuse the existing projection cache
   // while its records are unchanged, including during updates to the live tail.
   display = (messages: ChatMessage[]) => {
@@ -60,7 +61,8 @@ export class HistoryWindow {
     return groups.flat();
   };
 
-  move(index: number | null, incoming: ChatMessage[] = []) {
+  move(index: number | null, incoming: ChatMessage[] = [], oldest = false) {
+    if (oldest && index !== null) this.firstPage = index;
     const removed = new Set<string>();
     const adjacent = index !== null && (this.resident.has(index) || this.resident.has(index + 1) || this.resident.has(index - 1));
     for (const [page, messages] of this.resident) {

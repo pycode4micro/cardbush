@@ -27,7 +27,8 @@ export function mergeToolExecutionUpdate(current: ChatToolExecution, incoming: C
 
   // A lifecycle notification and its asynchronous enrichment share a
   // sequence. Replaying the empty envelope must not erase the full receipt.
-  const keepResult = settled(current) && !incoming.output && !!current.output &&
+  const keepResult = settled(current) && !incoming.output && incoming.metadata?.nativeResult === undefined &&
+    (!!current.output || current.metadata?.nativeResult !== undefined) &&
     (previous == null || next == null || previous === next);
   const artifacts = mergeToolArtifacts(current.artifacts, incoming.artifacts);
   return {

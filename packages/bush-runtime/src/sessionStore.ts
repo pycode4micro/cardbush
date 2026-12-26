@@ -1,7 +1,7 @@
 import { authoredPromptContent } from '@cardbush/bush-protocol';
 import { webSessionHistory } from './webSessionHistory.js';
 import { randomUUID } from "node:crypto";
-import { summarizeSession, type SessionSummary, type SessionHistoryRequest } from '@cardbush/bush-protocol';
+import { isInternalSessionMessage, summarizeSession, type SessionSummary, type SessionHistoryRequest, type SessionHistoryPage } from '@cardbush/bush-protocol';
 import { turnContextSummaryUpdateSchema, type TurnContextSummaryUpdate } from '@cardbush/bush-protocol';
 import type { StoredHistoryPage } from './sessionReadIndex.js';
 import { preparedToolHandoffReceipt } from './preparedToolHandoff.js';
@@ -23,6 +23,26 @@ import {
   type RuntimeUserPrompt,
   type RuntimeUserPromptsRequest,
 } from "@cardbush/bush-protocol";
+
+export function promptIds(turn: CommittedTurn) {
+  return turn.messages.filter(entry => entry.message.role === 'user' && !isInternalSessionMessage(entry) &&
+    entry.message.name !== 'turn_guidance' && entry.metadata?.runtimeMaintenance !== 'context_compaction' &&
+    entry.metadata?.turn_guidance !== true && entry.metadata?.turnGuidance !== true &&
+    entry.metadata?.name !== 'turn_guidance').map(entry => entry.messageId);
+}
+
+export function historyTurnIndex(input: SessionHistoryRequest, turns: ({turnId: string; sequence: number; promptIds: string[]} | CommittedTurn)[], start: number, superseded: string[]) {
+  if (!input.includeTurnIndex || input.cursor || input.messageProjection === 'final_replies') return {};
+  const excluded = new Set(superseded);
+  const turnIndex: NonNullable<SessionHistoryPage['turnIndex']> = [];
+  for (let i = 0; i < start; i++) {
+    const turn = turns[i]!;
+    const ids = 'promptIds' in turn ? turn.promptIds : promptIds(turn);
+    for (const id of ids) if (!excluded.has(id)) turnIndex.push({ id, turnId: turn.turnId,
+      turnSequence: 'sequence' in turn ? turn.sequence : turn.turnSequence });
+  }
+  return { turnIndex };
+}
 
 export interface SessionEventPersistence {
   load(sessionId: string): SessionEvent[];
@@ -88,6 +108,7 @@ export class SessionStore {
     if (end < 0) throw historyCursorError();
     const start = Math.max(0, end - input.limit), turns = snapshot.turns.slice(start, end);
     return { summary: summarizeSession(snapshot), snapshot: { ...snapshot, turns }, historyRevision, beforeCreatedAt: snapshot.turns[end]?.createdAt,
+      ...historyTurnIndex(input, snapshot.turns, start, snapshot.supersededMessageIds),
       nextCursor: start > 0 ? { beforeTurnSequence: turns[0]!.turnSequence, historyRevision } : null };
   }
 

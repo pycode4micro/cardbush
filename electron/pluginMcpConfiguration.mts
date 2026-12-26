@@ -70,11 +70,13 @@ export function pluginMcpServer(pluginId: string, name: string, root: string, de
     if ((error as { code?: string }).code !== 'plugin_dependency_runtime_unavailable') throw error;
     throw new MissingPluginEnvironmentError(pluginId, name, new Set(), (policy.required ?? server.required) === true, (error as Error).message, 'plugin_dependency_runtime_unavailable');
   }
+  const args = (strings(server.args) ?? []).map(expand);
+  if (runtime && 'NODE_PATH' in runtime.env) args.unshift('--no-global-search-paths');
   const result = {
     id: pluginMcpServerId(pluginId, name),
     ...(['auto', 'legacy', 'modern'].includes(String(server.versionMode)) ? { versionMode: server.versionMode } : {}),
     pluginId,
-    transport: kind === 'stdio' ? { kind, command: runtime?.executable ?? command, args: (strings(server.args) ?? []).map(expand), cwd: server.cwd ? resolve(root, expand(server.cwd)) : root, env: { ...env, ...runtime?.env } }
+    transport: kind === 'stdio' ? { kind, command: runtime?.executable ?? command, args, cwd: server.cwd ? resolve(root, expand(server.cwd)) : root, env: { ...env, ...runtime?.env } }
       : { kind: kind === 'sse' ? 'sse' : 'streamable_http', url: expand(server.url), headers,
         ...(helper ? { headersHelper: { command: expand(typeof helper === 'string' ? helper : helperOptions.command), cwd: helperOptions.cwd ? resolve(root, expand(helperOptions.cwd)) : root, env: { ...env, ...stringMap(helperOptions.env), ...hostEnv } } } : {}),
         auth: server.auth === 'none' ? 'none' : 'oauth', oauth },

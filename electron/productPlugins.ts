@@ -34,6 +34,7 @@ export type ProductPluginReplacement = (pluginId: string,
 ) => Promise<{ id: string; manifestPath: string }>;
 
 export interface ProductPluginInstallOptions {
+  mirrors?: Partial<Record<'python' | 'node', string>>;
   expectedId: string;
   expectedVersion?: string;
   checkNewPackage: (pluginId: string) => Promise<boolean | void>;
@@ -374,16 +375,18 @@ async function installProductPluginTransaction(sourcePath: string, userPluginRoo
   const backup = join(work, 'previous');
   let preserveBackup = false;
   try {
-    const { pluginDependencyDirectory, preparePluginDependencies } = await import('./pluginDependencies.mjs');
+    const { dependencyCopyFilter, preparePluginDependencies } = await import('./pluginDependencies.mjs');
     await mkdir(dirname(temporary), { recursive: true });
-    await cp(source, temporary, { recursive: true, errorOnExist: true, filter: path => path !== join(source, pluginDependencyDirectory) });
+    await cp(source, temporary, {
+      recursive: true, errorOnExist: true, filter: await dependencyCopyFilter(source, objectOrEmpty(manifest.mcpServers)),
+    });
     const staged = await resolvePluginManifest(temporary);
     await decodeManifest({ resolved: staged,
       source: 'user', installation: 'INSTALLED_BY_DEFAULT' });
     validateRuntimeExtensions(staged);
     if (staged.manifest.name !== id) throw new Error('Plugin manifest name changed during installation. Try again.');
     if (options?.expectedVersion !== undefined && staged.manifest.version !== options.expectedVersion) throw new Error('The candidate package version changed. Check the version again.');
-    await preparePluginDependencies(temporary, objectOrEmpty(staged.manifest.mcpServers), options?.signal);
+    await preparePluginDependencies(temporary, objectOrEmpty(staged.manifest.mcpServers), { ...options, manifest: staged.manifest });
     // Once replacement starts, finish the transaction or restore the backup.
     options?.signal?.throwIfAborted();
     let movedExisting = false;

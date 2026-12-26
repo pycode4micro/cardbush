@@ -45,6 +45,7 @@ export type SessionHistoryCursor = z.infer<typeof sessionHistoryCursorSchema>;
 export const sessionHistoryRequestSchema = z.object({
   sessionId: z.string().min(1), limit: z.number().int().min(1).max(100).default(SESSION_HISTORY_PAGE_SIZE),
   cursor: sessionHistoryCursorSchema.optional(),
+  includeTurnIndex: z.boolean().optional(),
   messageProjection: z.enum(['conversation', 'final_replies']).optional(),
 });
 export type SessionHistoryRequest = z.infer<typeof sessionHistoryRequestSchema>;
@@ -52,6 +53,9 @@ export const sessionHistoryPageSchema = z.object({
   summary: sessionSummarySchema, snapshot: sessionSnapshotSchema,
   nextCursor: sessionHistoryCursorSchema.nullable(), historyRevision: z.number().int().nonnegative(),
   beforeCreatedAt: z.string().optional(),
+  // Optional addresses only for prompts before the initial transcript page.
+  turnIndex: z.array(z.object({ id: z.string().min(1), turnId: z.string().min(1),
+    turnSequence: z.number().int().positive() })).optional(),
   toolExecutions: z.array(toolExecutionSummarySchema), contextCompactions: z.array(runtimeEventSchema),
 });
 export type SessionHistoryPage = z.infer<typeof sessionHistoryPageSchema>;

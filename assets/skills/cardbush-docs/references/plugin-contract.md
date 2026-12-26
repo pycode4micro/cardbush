@@ -40,6 +40,40 @@
 
 模型使用 `mcp__cardbush_management__list_plugin_connections` 读取连接别名、实际配置和版本；`configure_plugin_connection` 以 `pluginId`、`componentId`、`expectedRevision` 修改指定连接；`request_plugin_credentials` 打开宿主私密表单并返回保存状态。这些工具由 Product Host 写入既有 Apps 配置，不编辑插件包，不将凭据值返回模型。客户端密钥与令牌复用桌面加密存储，配置只保存绑定服务地址与 client ID 的密钥引用；无需依赖新进程继承环境变量。
 
+## 依赖声明
+
+在插件清单的 `extensions.com.cardbush.dependencies` 中选择运行所需的可选组并列出外部条件。例如该字段的值可以是
+
+```json
+{
+  "python": { "extras": ["speech"] },
+  "external": [{ "name": "speech-model", "capability": "transcribe", "required": true }]
+}
+```
+
+源码安装和独立构建都从 `pyproject.toml` 的 `[project.optional-dependencies]` 按原名选组，再与基础依赖一并解析。仅选择运行必需的组。不同插件可以使用同名库的不同版本，同一插件内的服务共用该插件的环境。Node 使用自己的生产锁文件。外部条件按功能声明，省略 `capability` 表示插件整体。仅使用名称标识，不写命令、地址或凭据。宿主不执行外部条件中的内容，不据此下载模型、启动浏览器或判断业务可用性。
+
+## 打包与验证
+
+本机使用可按[插件管理](plugin-management.md)直接安装源码，安装器会准备私有依赖。需要随包携带解释器以便离线分发时，Windows 单服务源码包可使用本手册附带的打包脚本。用 `cardbush-docs` 的 `SKILL.md` 所在目录替换下方的手册目录。在有终端的工作区运行，输出选源码树外的新目录。使用 Python 3.12+ 启动脚本，脚本按 `mcp.json` 自动选择已激活的 CardBush 托管 Python 或 Node。依赖下载需要网络，长命令等待原进程返回，避免重复构建。
+
+```powershell
+python -IB "<手册目录>/scripts/pack-plugin" "<插件源码目录>" --output "<输出目录>"
+```
+
+回执中 `status: built` 表示打包成功，`path` 是可安装的插件目录。按[安装与更新](plugin-management.md#安装与更新)把这个目录交给内置 CardBush Agent，随后由原任务会话验证可用工具。脚本不会安装或启动插件。含解释器的包通常超过本地 ZIP 导入限制，直接交付目录。
+
+受网络限制时，在原命令末尾加 `--mirror "<可信镜像地址>"`。Python 使用包含 `/simple` 的 PyPI 索引地址，Node 使用 npm registry 根地址。优先使用本次参数，未指定时读取构建进程的 `PIP_INDEX_URL` 或 `NPM_CONFIG_REGISTRY`，再缺省时使用官方源。仅使用用户或组织信任的源，不在地址中放凭据。构建不读取项目或个人的 pip、npm 配置文件，不修改全局配置。
+
+失败时看 `stage`、`source.host` 和 `diagnostic`。依赖下载受限才考虑用可信镜像重试。缺轮子、锁文件冲突、完整性失败需检查依赖和目标平台。不要关闭校验、混用多个源或直接向共享解释器安装。
+
+- 输入为根目录 `plugin.json`、`mcp.json`，单个 stdio 服务在包根目录运行。Python 读静态 `[project].dependencies` 或普通 `requirements.txt`，仅安装可用的 wheel。Node 生产依赖需要 npm v2/v3 锁文件，禁用生命周期脚本，需预先编译入口。
+- 开发和本机日常使用均可直接安装源码目录。保留可维护的源码、依赖声明、必要资源和可运行的 MCP 入口。目录和 ZIP 都能承载源码或发布包，仅压缩文件不会补齐依赖。
+- 发布时优先交付目标平台可直接启动的包。在隔离的构建环境准备依赖，按目标系统、架构和解释器版本打包运行所需的模块与原生库。可复用目标机已声明的兼容解释器。需要独立分发时，构建方可参考 CardBush 源码仓库的 `scripts/plugin-distribution/README.md` 中的 Windows 便携包流程。Node 项目还需准备可直接运行的构建产物或生产依赖，单独复制 Node 可执行文件不够。
+- 入口使用包内相对路径或宿主提供的插件目录变量。不要复制开发机虚拟环境、宿主的 `.cardbush-dependencies`、缓存、私有 `.env`、令牌或浏览器资料。不要写死用户名或解释器绝对路径。
+- 在干净的目标环境按包声明启动，验证 MCP 握手、预期工具发现和无副作用的最小调用。需要浏览器、GPU 或外部服务的功能另行核验，说明未验证项。只有 Skill 的包验证技能发现即可。
+- 在 Skill 或安装说明中交代支持的平台、运行时版本范围、依赖清单或锁文件、启动方式、外部前置条件、配置变量名称及获取方式、验证入口。安装已有包见[插件管理](plugin-management.md#安装与更新)。
+
 ## CardBush 自己的目录
 
 「更多应用」中的插件页面使用 `cardbush.applications` 声明，支持网页地址或插件自己的 Runtime renderer，见 [更多应用与应用引用](app-center.md)。MCP 的 `apps` 声明用于注册连接，连接设置在插件页面管理。

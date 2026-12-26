@@ -36,7 +36,7 @@ assert.match(
   /className="message-list"[\s\S]*?ref=\{setListScrollerRef\}[\s\S]*?className="message-list-content"[\s\S]*?\{messageRows\}/,
   'All messages must render inside one native scroll container',
 );
-assert.match(appSource, /const messageRows = useMemo\(\(\) => renderMessages\.map\(\(message, index\) => renderMessage\(message, index\)\),\s*\[renderMessages, renderMessage\]\)/,
+assert.match(appSource, /const messageRows = useMemo\(\(\) => \{\s*const rows = renderMessages\.map\(\(message, index\) => renderMessage\(message, index\)\);[\s\S]*?return rows;\s*\}, \[renderMessages, renderMessage, historyPages\?\.gapBefore/,
   'The complete native message list is retained when only scroll controls change');
 assert.match(
   appSource,
@@ -210,10 +210,10 @@ assert.match(
   /scroller\.addEventListener\('scroll', updateVisibleTurn/,
   'The context rail must follow viewport scrolling',
 );
-assert.match(quickContextSource, /onChoose=\{jumpToTurn\}[\s\S]*onClick=\{\(\) => onChoose\(message\)\}/);
-assert.match(quickContextSource, /scrollToTurnMessage\(scroller, message.id, onBeforeJump\)/);
+assert.match(quickContextSource, /onClick=\{event => [\s\S]*?data-turn-message-id[\s\S]*?if \(id\) jumpToTurn\(id\)/);
+assert.match(quickContextSource, /scrollToTurnMessage\(scroller, id, onBeforeJump\)[\s\S]*?onLocate\(id\)/);
 assert.match(navigationSource, /data-message-id[\s\S]*beforeJump\?\.\('turn-navigation'\)[\s\S]*scroller\.scrollTo\([\s\S]*behavior: 'instant'/);
-assert.match(appSource, /onBeforeJump=\{markUserDetachedFromBottom\}/, 'reading another turn cancels pending auto-follow');
+assert.match(appSource, /const beforeTurnJump = useCallback[\s\S]*?markUserDetachedFromBottom\(reason\)[\s\S]*?onBeforeJump=\{beforeTurnJump\}/, 'reading another turn cancels pending auto-follow');
 assertUiMessage(quickContextSource, 'quickContextRail.navigationHelp', {
   zh: '悬停预览，滚轮浏览轮次。按上下方向键选择，Home 和 End 到达首尾，点击或按回车直接跳转。',
   en: 'Hover for a preview. Scroll to browse turns. Choose with Up or Down, use Home or End to reach either end, then click or press Enter to jump.',
@@ -225,7 +225,7 @@ const contextRailStyles = styles.slice(
 assert.doesNotMatch(contextRailStyles, /quick-context-(?:panel|popovers|message)|100vw|58vh/, 'rail stays in the conversation with no overlay');
 assert.match(contextRailStyles, /@container quick-context \(width < 600px\)[\s\S]*?display: none/, 'hide when the reading pane is too narrow');
 assert.doesNotMatch(quickContextSource, /role="dialog"|aria-haspopup|aria-expanded|fetchSession(?:TurnMessages|MessageWindow)|backend\/api/,
-  'a tick is a local navigation button without a second conversation or history request');
+  'a tick is a local navigation button without a second conversation or a direct backend dependency');
 assert.match(navigationSource, /message.role !== 'user' \|\| isTurnGuidanceMessage\(message\)/, 'only source prompts are targets');
 assert.doesNotMatch(
   quickContextSource,
@@ -239,7 +239,7 @@ assert.match(
 );
 assert.match(
   quickContextSource,
-  /visibleRailTurns = railTurns\.slice\(tickWindow.start, tickWindow.end\)/,
+  /visibleRailTurns = Array\.from\(\{ length: tickWindow.end - tickWindow.start \}, .*turnAt\(tickWindow.start \+ slot\)/,
   'The context rail must render a bounded contiguous window, without sampling or skipping turns',
 );
 assert.match(

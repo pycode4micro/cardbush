@@ -38,6 +38,42 @@ module.exports = async ({ run, until, pause }) => {
   const reads = await run('terminalUiCalls.length');
   await pause(3200);
   assert.equal(await run('terminalUiCalls.length'), reads, 'completed tasks stop polling');
+  await run(`
+    window.receiptDetail = (id, result, name='terminal_exec') => {
+      const execution = views.runtimeHistoryToolExecution({ toolCall:{id,name,argumentsText:'{}'},
+        outcome:'returned', result, turnId:'receipt-turn', recordedAt:'2026-12-26T00:00:00Z', ordinal:0, round:1,
+        workspaceChanges:[], actionManifest:{owner:'runtime_workspace',operation:'terminal.execute'} });
+      const executions = id==='batch:child:0'
+        ? [{...execution,id:'batch',name:'exec',summary:'Batch',metadata:{}},execution] : [execution];
+      const host = { id:'test',sessionId:'owned-session',runtime:terminalUiRuntime,plugins:[],pluginCommands:[] };
+      renderView(h(views.ConversationHostContext.Provider,{value:host},
+        h(views.ToolExecutionBlock, {executions, language:'zh', active:false,
+          message:{id:'receipt-'+id,turnId:'receipt-turn',role:'assistant',content:''},onRevertChangeReport:async()=>{}})));
+    };
+    window.receiptData = { state:'exited',exitCode:0,stdout:'\\x1b[32;1mFullName\\x1b[0m\\r\\nfile.txt',
+      stderr:'',terminalSessionId:'hidden-session',durationMs:30016,task_id:'hidden-id',completion_notification:true };
+  `);
+  const open = async (id, result) => {
+    await run(`receiptDetail("${id}", ${result})`);
+    await until('!!document.querySelector(".tool-execution-summary")','command row available');
+    await run('document.querySelector(".tool-execution-summary[aria-expanded=false]")?.click()');
+    await until(`!!document.querySelector('[data-execution-id="${id}"] .tool-execution-row')`,'matching command details available');
+    await run(`document.querySelector('[data-execution-id="${id}"] .tool-execution-row').click()`);
+    await until(`!!document.querySelector('[data-execution-id="${id}"] .tool-execution-body')`,'command detail mounted');
+    assert.doesNotMatch(await run('document.querySelector(".tool-execution-body").textContent'),/hidden-id|hidden-session|durationMs|completion_notification/);
+  };
+  await open('clean', 'receiptData');
+  assert.equal(await run('document.querySelector(".tool-execution-output").textContent'), 'FullName\r\nfile.txt');
+  await open('quiet', '{...receiptData,stdout:""}');
+  assert.equal(await run('!!document.querySelector(".tool-execution-output,.tool-output-actions")'),false,'no output box or copy actions for an empty receipt');
+  await open('error', '{...receiptData,exitCode:1,stderr:"missing file",stderrTruncated:true}');
+  assert.match(await run('document.querySelector(".tool-execution-error").textContent'),/code 1/);
+  assert.match(await run('document.querySelector(".tool-execution-output").textContent'),/file.txt\nmissing file/);
+  assert.match(await run('document.querySelector(".tool-execution-body").textContent'),/已截断/);
+  await open('batch:child:0', '{...receiptData,state:"running",exitCode:null,terminalSessionId:"owned-terminal"}');
+  await until('document.querySelector(".tool-batch-steps .terminal-task-status")?.textContent.includes("已停止")',
+    'nested background command keeps the live status without its receipt JSON');
+  assert.equal(await run('document.querySelector(".tool-batch-steps .tool-execution-output").textContent'), 'FullName\r\nfile.txt');
   await run('renderView(null)');
   console.log('Terminal task UI passed: offscreen pause, owned status, stable parent/DOM, local clock, human stop and observer cleanup.');
 };

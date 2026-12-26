@@ -662,7 +662,9 @@ export class AgentService {
       case 'info': return this.connectionInfo(readSignal);
       case 'plugins.marketplace': {
         const result = await this.#marketplaces.call(data);
-        if (data.action === 'install') await this.product.refreshMcp();
+        if (data.action === 'install' && result && typeof result === 'object' && 'id' in result && typeof result.id === 'string') {
+          return { ...result, verification: await this.product.verifyPluginInstallation(result.id) };
+        }
         return result;
       }
       case 'projects.list': return { revision: this.#state.revision, projects: this.#state.projects, defaultProjectId: this.#state.defaultProjectId };
@@ -1000,7 +1002,10 @@ export class AgentService {
       case 'product.command':
         if (String(data.kind).startsWith('maintenance.') && data.kind !== 'maintenance.storage_inventory') this.#idle();
         return this.#product(data);
-      case 'plugins.install': return installProductPlugin(z.string().min(1).parse(data.path), join(this.#extensionRoot, 'plugins'), (pluginId, replace) => this.product.replacePlugin(pluginId, replace)).then(async result => { await this.product.refreshMcp(); return result; });
+      case 'plugins.install': {
+        const result = await installProductPlugin(z.string().min(1).parse(data.path), join(this.#extensionRoot, 'plugins'), (pluginId, replace) => this.product.replacePlugin(pluginId, replace));
+        return { ...result, verification: await this.product.verifyPluginInstallation(result.id) };
+      }
       case 'plugins.uninstall': return this.product.uninstallPlugin(id.parse(data.id));
       case 'plugins.connections.save': return this.product.savePluginConnections(data);
       case 'plugins.connections': return this.product.listPluginConnections(typeof data.pluginId === 'string' ? data.pluginId : undefined);

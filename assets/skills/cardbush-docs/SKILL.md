@@ -1,6 +1,6 @@
 ---
 name: cardbush-docs
-description: CardBush 使用、配置、开发与部署文档。涵盖 Assistant 与普通会话、员工注册、MCP Events 主动事件订阅与定时唤醒、Team、微信和飞书接入、独立子代理 Webhook、资产库、插件打包与安装、MCP 接入、主页组件、桌面外观与窗口材质、主题、日历导入与万年历和中国农历转换、Agent 服务部署和实时语音。CardBush documentation for registered agents, assets, plugins, subscriptions, webhooks, desktop appearance, Home components and deployment. 不用于其他宿主或无关应用的配置与部署。
+description: CardBush 使用、配置、开发与部署文档。涵盖 Assistant 与普通会话、员工注册、MCP Events 主动事件订阅与定时唤醒、Team、微信和飞书接入、独立子代理 Webhook、资产库、插件源码直装与独立打包、MCP 接入、主页组件、桌面外观与窗口材质、主题、日历导入与万年历和中国农历转换、Agent 服务部署和实时语音。CardBush documentation for registered agents, assets, plugins, subscriptions, webhooks, desktop appearance, Home components and deployment. 不用于其他宿主或无关应用的配置与部署。
 license: Apache-2.0
 ---
 
@@ -23,7 +23,8 @@ license: Apache-2.0
 | 注册值班员工、监控业务变化、申请订阅和核对是否生效 | [直接唤醒注册型 Agent](references/agent-threads.md#直接唤醒注册型-agent) |
 | MCP Events 唤醒当前会话、子线程或 Team，岗位向主管交付，订阅资源更新，已有 STDIO、HTTP(S) 接入 | [MCP 事件订阅与子 Agent 唤醒](references/agent-threads.md) |
 | Browser Use：本机首次授权与自动重连、手动／远程配对、连接选择 | [浏览器连接](references/browser-use.md) |
-| 创建、打包、安装、更新、停用或卸载 CardBush 插件；在本机或远程 Agent 安装指定包、配置依赖、修复 MCP 启动 | [插件管理](references/plugin-management.md)，格式与入口见 [插件契约](references/plugin-contract.md) |
+| 从本机源码直接安装插件、选择依赖镜像、远程安装、更新与卸载，排查 MCP 启动 | [插件管理](references/plugin-management.md) |
+| 从源码创建、打包或验证 CardBush 插件 | [插件契约](references/plugin-contract.md) |
 | 查看或调整当前桌面外观、配色、字体、云母、亚克力、侧栏透明度和动效 | [桌面外观设置](references/style-management.md#desktop-preferences)，通过 `builtin.cardbush` 读取和更新 |
 | 在源码中开发 CardBush 全局主题、配色或界面样式 | [样式管理](references/style-management.md)；新主题或全局变化再读 [主题契约](references/theme-contract.md) |
 | 导入日历、转换万年历/农历、查看每天安排 | [日历转换协议](references/calendar-protocol.md)；可用 [日期转换脚本](scripts/convert-date.mjs) |

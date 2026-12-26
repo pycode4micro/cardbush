@@ -1378,6 +1378,10 @@
   overflow: hidden;
 }
 
+.tool-execution-row-content:has(> .tool-execution-body:empty) {
+  display: none;
+}
+
 .tool-execution-detail-status,
 .tool-execution-detail-status button {
   display: flex;

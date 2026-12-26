@@ -1,12 +1,11 @@
 import { isAbsolute } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/server';
-import { mcpSnapshotResultSchema } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 import type { PluginMarketplaceService } from './pluginMarketplaces.js';
 import type { ElectronProductHostController } from './productHostController.mjs';
 
 export type ProductPluginToolHost = Pick<ElectronProductHostController,
-  'pluginInstallation' | 'pluginInstallOptions' | 'inspectLocalPlugin' | 'installLocalPlugin' | 'uninstallPluginForTool' | 'refreshMcp'>;
+  'pluginInstallation' | 'pluginInstallOptions' | 'inspectLocalPlugin' | 'installLocalPlugin' | 'uninstallPluginForTool' | 'verifyPluginInstallation'>;
 
 const pluginId = z.string().max(160).regex(/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/);
 const sourceId = z.string().trim().min(1).max(160);
@@ -23,7 +22,11 @@ type PackageInput = z.infer<typeof packageInput>;
 export function registerProductPluginTools(server: McpServer, getHost: () => ProductPluginToolHost, getMarket: () => PluginMarketplaceService) {
   const result = async (work: () => Promise<unknown>) => {
     try { return { content: [{ type: 'text' as const, text: JSON.stringify(await work()) }] }; }
-    catch (error) { return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] }; }
+    catch (error) {
+      const detail = (error as { detail?: { stage?: string } })?.detail;
+      const text = detail?.stage === 'dependencies' ? JSON.stringify(detail) : error instanceof Error ? error.message : String(error);
+      return { isError: true, content: [{ type: 'text' as const, text }] };
+    }
   };
   const inspect = async (input: PackageInput) => {
     if (input.source.kind === 'local') {
@@ -74,8 +77,11 @@ export function registerProductPluginTools(server: McpServer, getHost: () => Pro
   }));
 
   server.registerTool('install_plugin', {
-    description: 'Install one requested CardBush plugin. Use the exact plugin_id and a configured marketplace or absolute local folder or ZIP. For a requested update, use inspect_plugin and supply both observed versions in update. Update uses the product replacement lifecycle and retains configuration. Without update, an installed package is kept and its version and the candidate version are reported separately. A package can be installed while its MCP services still need configuration or discovery.',
-    inputSchema: packageInput.extend({ update: z.strictObject({ installed_version: z.string().min(1).max(160), candidate_version: z.string().min(1).max(160) }).optional() }),
+    description: 'Install one requested CardBush plugin from a marketplace or absolute folder or ZIP. Local source is copied and can run independently using managed runtimes and private dependencies (Python static pyproject.toml or requirements.txt, Node package-lock.json). Use portable builds for offline distribution. For updates use inspect_plugin and supply both versions in update to retain configuration. Otherwise keep the installed version. Use installation for saved paths, runtime pins, direct package versions, prepared extras and unverified external requirements. Check installed separately from MCP status, tool_count and up to 12 tool_names. Discovery does not invoke business tools. Choose additional verification for unresolved requirements.',
+    inputSchema: packageInput.extend({
+      mirrors: z.strictObject({ python: z.string().max(2048).optional(), node: z.string().max(2048).optional() })
+        .describe('Trusted PyPI simple index or npm registry for this install only. Use HTTPS or loopback HTTP, without credentials. Omit for host defaults.').optional(),
+      update: z.strictObject({ installed_version: z.string().min(1).max(160), candidate_version: z.string().min(1).max(160) }).optional() }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, async (input, context) => result(async () => {
     const host = getHost(), signal = context.mcpReq.signal;
@@ -85,7 +91,7 @@ export function registerProductPluginTools(server: McpServer, getHost: () => Pro
       installed_version: installation.version, ...await inspect(input) });
     if (update && existing?.version !== update.installedVersion) throw new Error('The installed package changed. Inspect it again.');
     if (existing && (!update || update.installedVersion === update.candidateVersion)) return retained(existing);
-    const options = host.pluginInstallOptions(input.plugin_id, signal, update);
+    const options = { ...host.pluginInstallOptions(input.plugin_id, signal, update), mirrors: input.mirrors };
     let warnings;
     try {
       if (input.source.kind === 'local') {
@@ -106,11 +112,8 @@ export function registerProductPluginTools(server: McpServer, getHost: () => Pro
       if (!installed) throw error;
       return retained(installed);
     }
-    const application = await host.refreshMcp().then(value => mcpSnapshotResultSchema.safeParse(value).data, () => undefined);
-    const saved = await host.pluginInstallation(input.plugin_id);
-    if (!saved) return { status: 'installation_changed', plugin_id: input.plugin_id, installed: false };
-    return { status: update ? 'updated' : 'installed', ...saved, application_state: application?.applicationState ?? 'unverified',
-      application_phase: application?.applicationPhase, warnings };
+    const saved = await host.verifyPluginInstallation(input.plugin_id, signal);
+    return { status: !saved.installed ? 'installation_changed' : update ? 'updated' : 'installed', ...saved, warnings };
   }));
 
   server.registerTool('uninstall_plugin', {

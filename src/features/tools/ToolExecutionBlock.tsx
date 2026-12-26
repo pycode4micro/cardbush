@@ -28,6 +28,8 @@ import {
 import { WorkspaceRevertAvailability } from './workspaceRevertAvailability';
 import { ConversationHostContext } from '../conversationHost';
 import { TerminalTaskStatus } from './TerminalTaskStatus';
+import { terminalReceipt } from '../../backend/toolResultOutput';
+import { formatLogPreview } from '../../shared/textPreview';
 import type { AppLanguage, ChatMessage, ChatToolExecution } from '../../types';
 import { copyText } from '../messageFeedback';
 import { preserveScrollPositionForToggle } from '../preserveScrollPosition';
@@ -770,13 +772,20 @@ function ToolExecutionDetail({
   const failureMessage = isDisplayTitleCallFailure(execution)
     ? uiText(language)('toolExecutionState.displayTitleCallFailure')
     : typeof error.message === 'string' ? error.message : '';
-  const output = execution.output;
+  const terminal = terminalReceipt(execution.name, execution.metadata.nativeResult, execution.metadata.actionManifest);
+  const output = useMemo(() => {
+    if (!terminal) return execution.output;
+    const streams = [terminal.stdout, terminal.stderr]
+      .filter((stream): stream is string => typeof stream === 'string' && !!stream)
+      .map(stream => formatLogPreview(stream).content);
+    if (streams.length === 2 && !streams[0].endsWith('\n')) return streams.join('\n');
+    return streams.join('');
+  }, [execution.output, terminal]);
   const showSummary = hasSummary && summary !== error.message && summary !== failureMessage;
   const showOutput = Boolean(output.trim());
   const childExecutions = subagentChildToolExecutions(execution);
   const runtimeInfo = runtimeProfileInfoFromExecution(execution);
-  const terminal = asRecord(execution.metadata.nativeResult);
-  const terminalSessionId = typeof terminal.terminalSessionId === 'string' && terminal.state === 'running' ? terminal.terminalSessionId : '';
+  const terminalSessionId = typeof terminal?.terminalSessionId === 'string' && terminal.state === 'running' ? terminal.terminalSessionId : '';
   const sessionId = host?.sessionId ?? message.conversationId;
   const hookDecision = toolHookDecisionFromExecution(execution);
   const planningAssessment = planningAssessmentFromExecution(execution);
@@ -846,6 +855,8 @@ function ToolExecutionDetail({
           {output}
         </pre>
       )}
+      {(terminal?.stdoutTruncated === true || terminal?.stderrTruncated === true) &&
+        <span>{uiText(language)('toolExecutionBlock.outputTruncated')}</span>}
     </div>
   );
 }

@@ -3,9 +3,9 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import type { fetchSessionMessages, SessionMessagesResult } from '../backend/api';
 import type { ChatMessage } from '../types';
 import { mergeConversationHistoryPage, type ConversationHistoryPage } from '../shared/conversationHistoryPage';
-import { HistoryWindow, historyPageSize } from '../features/chat/historyWindow';
+import { HistoryWindow, historyPageSize, type TurnPreview } from '../features/chat/historyWindow';
 
-type Request = 'older' | 'newer' | 'marks' | { messageId: string };
+type Request = 'older' | 'newer' | { messageId: string };
 
 /** Paging is UI state; the Runtime journal and existing read fences still own facts. */
 export function useConversationHistoryPages(input: {
@@ -38,8 +38,11 @@ export function useConversationHistoryPages(input: {
     if (epochs.current.get(id) !== epoch || current.current.messages[id] !== baseline) return result;
     const merged = mergeConversationHistoryPage(baseline ?? [], result, previous);
     if (merged.historyPage) pages.current.set(id, merged.historyPage); else pages.current.delete(id);
-    if (!merged.historyPage || previous?.historyRevision !== merged.historyPage.historyRevision ||
-      previous.firstTurnSequence !== merged.historyPage.firstTurnSequence) windows.current.delete(id);
+    if (!merged.historyPage) windows.current.delete(id);
+    else if (!windows.current.has(id) || previous?.historyRevision !== merged.historyPage.historyRevision ||
+      previous.firstTurnSequence !== merged.historyPage.firstTurnSequence) {
+      windows.current.set(id, new HistoryWindow(merged.historyPage.turnIndex ?? []));
+    }
     invalidated.current.delete(id);
     setErrors(value => { if (!value[id]) return value; const next = { ...value }; delete next[id]; return next; });
     changed();
@@ -51,10 +54,10 @@ export function useConversationHistoryPages(input: {
     const id = current.current.activeId;
     const page = pages.current.get(id), first = current.current.messages[id]?.[0];
     if (!page?.nextCursor || !current.current.messages[id]) return false;
-    const view = windows.current.get(id) ?? new HistoryWindow();
-    windows.current.set(id, view);
-    const index = request === 'marks' ? view.indexed : request === 'newer' ? view.newer
-      : request === 'older' ? view.older : view.pageOf(request.messageId);
+    const view = windows.current.get(id);
+    if (!view) return false;
+    const index = request === 'newer' ? view.newer
+      : request === 'older' ? view.older : view.pageOf(request.messageId, page);
     const cursor = index >= 0 && view.cursor(index, page);
     if (!cursor) return false;
     if (typeof request === 'object' && view.contains(index) && !invalidated.current.has(id)) return true;
@@ -82,10 +85,8 @@ export function useConversationHistoryPages(input: {
         invalidated.current.add(id);
         throw Error(uiText()('useConversationHistoryPages.session_history_changed_refresh_the_conversation'));
       }
-      view.remember(index, cursor, info.nextCursor, result.messages);
-      if (request === 'marks') return true;
       if (typeof request === 'string') (beforeApply ?? prependAnchors.current.get(id))?.();
-      const apply = view.move(index, result.messages);
+      const apply = view.move(index, result.messages, !info.nextCursor);
       current.current.setMessages(value => {
         const messages = value[id];
         if (!messages || messages[0] !== first) return value;
@@ -128,13 +129,29 @@ export function useConversationHistoryPages(input: {
   useEffect(() => () => { for (const controller of pending.current.values()) controller.abort(); }, []);
   const loadOlder = useCallback((beforeApply?: () => void) => load('older', beforeApply), [load]);
   const loadNewer = useCallback((beforeApply?: () => void) => load('newer', beforeApply), [load]);
-  const loadMarks = useCallback(() => load('marks'), [load]);
+  // Hover never owns a transcript read epoch, loading indicator, or body page.
+  const previewTurn = useCallback(async (messageId: string, signal: AbortSignal): Promise<TurnPreview | undefined> => {
+    const id = current.current.activeId, view = windows.current.get(id), page = pages.current.get(id);
+    if (!view || !page || signal.aborted || invalidated.current.has(id)) return;
+    const cached = view.preview(messageId);
+    if (cached) return cached;
+    const mark = view.marks.find(item => item.id === messageId);
+    if (!mark) return;
+    const cursor = { beforeTurnSequence: mark.turnSequence + 1, historyRevision: page.historyRevision };
+    const result = await current.current.read(id, { page: { cursor, limit: 1, previewOnly: true }, signal });
+    if (signal.aborted || current.current.activeId !== id || windows.current.get(id) !== view ||
+        invalidated.current.has(id) || result.conversation.id !== id || result.historyPage?.historyRevision !== page.historyRevision ||
+        result.historyPage.firstTurnSequence !== mark.turnSequence) return;
+    const prompt = result.messages.find(item => item.role === 'user' && item.id === messageId && item.turnId === mark.turnId);
+    if (!prompt) return;
+    const reply = result.messages.slice().reverse().find(item => item.role === 'assistant' && item.turnId === mark.turnId);
+    return view.rememberPreview(messageId, prompt.content, reply?.content ?? '');
+  }, []);
   const locate = useCallback((messageId: string) => load({ messageId }), [load]);
   const id = input.activeId, page = pages.current.get(id), view = windows.current.get(id);
-  return { read, readMessages, loadOlder, registerPrependAnchor, loadNewer, loadMarks, locate, releaseHistory, cancelPending,
+  return { read, readMessages, loadOlder, registerPrependAnchor, loadNewer, previewTurn, locate, releaseHistory, cancelPending,
     marks: view?.marks, hasBodies: !!view?.hasBodies, display: view?.hasBodies ? view.display : undefined,
     gapBefore: view && view.newer >= 0 ? page?.firstTurnSequence : undefined,
-    hasEarlierMarks: !!(page && (view ? view.cursor(view.indexed, page) : page.nextCursor)),
     hasMore: !!(page && (view ? view.cursor(view.older, page) : page.nextCursor)),
     loadingOlder: pending.current.has(id), historyError: errors[id] ?? '', needsRefresh: invalidated.current.has(id) };
 }

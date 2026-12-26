@@ -4,9 +4,11 @@ import { copyFile, mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { activePluginRuntime, pluginRuntimeExecutable } from '@cardbush/platform';
-import { ensurePluginRuntime, managePluginRuntime } from '../dist-electron/pluginRuntimeManager.mjs';
+import { checkUnlockedNodeProject, packageSource, prepareNpmProject } from '../dist-electron/pluginPackageSource.mjs';
+import { ensurePluginRuntime, managePluginRuntime, listPluginRuntimeUsage, collectPluginRuntimeStaging } from '../dist-electron/pluginRuntimeManager.mjs';
 import { resolveRuntimeBuild } from '../dist-electron/pluginRuntimeCatalog.mjs';
 import { installedPluginDependencyRuntime, pluginDependencyDirectory, preparePluginDependencies } from '../dist-electron/pluginDependencies.mjs';
+import { installationFacts, packageSummary, privatePythonExecutable } from '../dist-electron/pluginDependencyReceipt.mjs';
 
 const arch = process.arch, platform = process.platform;
 const nodeFile = platform === 'win32' ? `win-${arch}-zip` : platform === 'darwin' ? `osx-${arch}-tar` : `linux-${arch}`;
@@ -43,29 +45,71 @@ test('plugin dependency staging installs and launches with the same managed runt
     assert.equal(kind, 'python'); return { executable, version: '3.12.1' };
   }, async invocation => {
     assert.equal(invocation.executable, executable);
-    assert.equal(invocation.cwd, staged);
+    assert.equal(dirname(invocation.cwd), root);
+    assert.notEqual(invocation.cwd, staged);
+    assert.equal(invocation.env.PIP_CONFIG_FILE, platform === 'win32' ? 'nul' : '/dev/null');
     invocations.push(invocation);
     if (invocation.args[1] === '-S') {
-      assert.equal(invocation.env.PYTHONUSERBASE, userBase);
-      assert.deepEqual(invocation.args, ['-I', '-S', '-c', 'import site; print(site.getusersitepackages())']);
-      return { exitCode: 0, stdout: site + '\n', stderr: '', outputTruncated: false };
+      assert.equal(invocation.env.PYTHONUSERBASE, undefined);
+      assert.deepEqual(invocation.args, ['-I', '-S', '-B', '-X', 'utf8', '-', staged, userBase, '[]']);
+      await mkdir(dirname(privatePythonExecutable(staged)), {recursive:true});
+      await writeFile(privatePythonExecutable(staged), '');
+      await writeFile(join(userBase, 'pyvenv.cfg'), 'include-system-site-packages = false');
+      assert.match(invocation.input, /dependency_plan/);
+      return { exitCode: 0, stdout: JSON.stringify({ site, requirements: [], installProject: true }), stderr: '', outputTruncated: false };
     }
-    assert.deepEqual(invocation.args.slice(0, 5), ['-I', '-m', 'pip', '--isolated', 'install']);
+    assert.deepEqual(invocation.args.slice(0, 6), ['-I', '-B', '-m', 'pip', '--isolated', 'install']);
     assert.equal(invocation.args.at(-2), site);
+    assert.equal(invocation.args.at(-1), staged);
+    await writeFile(invocation.args[invocation.args.indexOf('--report') + 1], JSON.stringify({ install: [
+      {requested:true, metadata:{name:'demo', version:'1.2.3', description:'private'}, download_info:{url:'https://private.invalid'}},
+      {requested:false, metadata:{name:'indirect', version:'2.0.0'}},
+    ] }));
     return { exitCode: 0, stdout: '', stderr: '', outputTruncated: false };
   });
   assert.equal(invocations.length, 2);
   assert.deepEqual(installedPluginDependencyRuntime(staged, 'python', root), {
-    executable, env: { PYTHONUSERBASE: userBase, PYTHONPATH: '', PYTHONNOUSERSITE: '' },
+    executable: privatePythonExecutable(staged), env: { VIRTUAL_ENV: userBase, PYTHONHOME: '', PYTHONPATH: '', PYTHONNOUSERSITE: '1', PYTHONDONTWRITEBYTECODE: '1' },
   });
+  const facts = await installationFacts(staged, root);
+  assert.equal(facts.runtimes[0].installed_count, 2);
+  assert.deepEqual(facts.runtimes[0].direct_packages, [{name:'demo', version:'1.2.3'}]);
+  assert.doesNotMatch(JSON.stringify(facts), /private.invalid|description|indirect/);
+  assert.equal(facts.runtimes[0].managed_executable, executable);
+  assert.equal(facts.runtimes[0].executable, privatePythonExecutable(staged));
+  await writeFile(join(userBase, 'pyvenv.cfg'), 'include-system-site-packages = true');
+  assert.throws(() => installedPluginDependencyRuntime(staged, 'python', root), {code:'plugin_dependency_runtime_unavailable'});
+  await rm(join(userBase, 'pyvenv.cfg'));
+  assert.throws(() => installedPluginDependencyRuntime(staged, 'python', root), {code:'plugin_dependency_runtime_unavailable'});
+  await rm(join(staged, pluginDependencyDirectory, 'runtime.json'));
+  assert.throws(() => installedPluginDependencyRuntime(staged, 'python', root), {code:'plugin_dependency_runtime_unavailable'});
   assert.equal(installedPluginDependencyRuntime(staged, process.execPath, root), undefined);
+});
+
+test('plugin declarations are data only and external resources are not certified by installation', async t => {
+  const summary = packageSummary(30, [{name:'../secret',version:'1'}, ...Array(29).fill({name:'package',version:'2'})]);
+  assert.ok(summary.packages_truncated && summary.direct_packages.length <= 12);
+  assert.doesNotMatch(JSON.stringify(summary), /secret/);
+  const root = await fixture(t);
+  const options = dependencies => ({manifest: {extensions: {'com.cardbush': {dependencies}}}});
+  const resource = {name: 'speech-model', capability: 'transcribe', required: true};
+  for (const bad of [{external: [{...resource, command: 'download'}]}, {python: {extras: ['--index-url']}},
+    {python: {extras: Array(17).fill('example')}}, {external: [{...resource, name:'https://example.invalid'}]},
+    {python: {extras: ['missing-project']}}]) {
+    await assert.rejects(preparePluginDependencies(root, {main:{command:'python'}}, options(bad), offline, offline),
+      {code:'dependency_plan_invalid'});
+  }
+  await preparePluginDependencies(root, {}, options({external:[resource]}), offline, offline);
+  assert.deepEqual((await installationFacts(root)).external, [{...resource, status:'unverified'}]);
+  await writeFile(join(root, pluginDependencyDirectory, 'runtime.json'), '{"python":"../../untrusted"}');
+  assert.deepEqual(await installationFacts(root), {path:root,mode:'copied',dependency_receipt:'unverified'});
 });
 
 test('Node packages with a lock file stage production dependencies under managed npm', async t => {
   const root = await fixture(t), plugin = join(root, 'plugin');
   await mkdir(plugin);
   await writeFile(join(plugin, 'package.json'), '{}');
-  await writeFile(join(plugin, 'package-lock.json'), '{}');
+  await writeFile(join(plugin, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{}}}');
   await seed('node', '24.2.0', root);
   const executable = pluginRuntimeExecutable('node', '24.2.0', root);
   const npm = join(dirname(executable), ...(platform === 'win32' ? [] : ['..', 'lib']), 'node_modules', 'npm', 'bin', 'npm-cli.js');
@@ -74,11 +118,19 @@ test('Node packages with a lock file stage production dependencies under managed
   await preparePluginDependencies(plugin, { main: { command: 'node', args: ['index.js'] } }, undefined,
     kind => { assert.equal(kind, 'node'); return { executable, version: '24.2.0' }; }, async invocation => {
       assert.equal(invocation.executable, executable);
-      assert.deepEqual(invocation.args, [npm, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund']);
-      assert.equal(invocation.cwd, plugin);
+      assert.deepEqual(invocation.args.slice(0, 6), [npm, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund']);
+      assert.notEqual(invocation.cwd, plugin);
+      assert.deepEqual((await readdir(invocation.cwd)).sort(), ['package-lock.json', 'package.json']);
+      assert.ok(invocation.args.includes('--no-bin-links'));
+      assert.ok(invocation.args.includes('--registry'));
       return { exitCode: 0, stdout: '', stderr: '', outputTruncated: false };
     });
-  assert.deepEqual(installedPluginDependencyRuntime(plugin, 'node', root), { executable, env: {} });
+  assert.deepEqual(installedPluginDependencyRuntime(plugin, 'node', root), { executable, env: { NODE_PATH: '', NODE_OPTIONS: '' } });
+  const receipt = join(plugin, pluginDependencyDirectory, 'runtime.json');
+  const parsed = JSON.parse(await readFile(receipt));
+  parsed.prepared.node.installed_count = 1;
+  await writeFile(receipt, JSON.stringify(parsed));
+  assert.throws(() => installedPluginDependencyRuntime(plugin, 'node', root), {code:'plugin_dependency_runtime_unavailable'});
 });
 
 test('opening settings is offline, activation validates installed versions and rollback survives restart', async t => {
@@ -157,4 +209,82 @@ test('a cancelled or unverified runtime download leaves no selection or staging 
   }), /checksum mismatch/);
   assert.equal(activePluginRuntime('node', root), undefined);
   assert.deepEqual(await readdir(join(root, 'node')), []);
+});
+
+test('package sources are local to one install, explicit options win and untrusted locations fail closed', async t => {
+  const env = { PIP_INDEX_URL: 'https://python.example/simple', NPM_CONFIG_REGISTRY: 'https://node.example/' };
+  assert.equal(packageSource('python', undefined, env).url.hostname, 'python.example');
+  assert.equal(packageSource('node', undefined, env).url.hostname, 'node.example');
+  assert.equal(packageSource('node', 'http://127.0.0.1:8080/', env).receipt.selectedBy, 'option');
+  assert.equal(packageSource('node', undefined, {}).receipt.selectedBy, 'default');
+  for (const input of ['file:///c:/tmp', 'http://bad.example', 'http://localhost.bad.example',
+    'https://user:pass@a.example/', 'https://a.example/?token=secret', 'https://a.example/#fragment', 'https://a.example/\n']) {
+    assert.throws(() => packageSource('python', input, env), /HTTPS/);
+  }
+  const root = await fixture(t);
+  await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { mod: '1.0.0' } }));
+  const source = packageSource('node', undefined, env);
+  await assert.rejects(checkUnlockedNodeProject(root), /package-lock/);
+  for (const [resolved, integrity] of [['https://private.example/mod.tgz', 'sha512-ZA=='], ['https://registry.npmjs.org/mod.tgz', ''], ['file:../mod', 'bad']]) {
+    await writeFile(join(root, 'package-lock.json'), JSON.stringify({lockfileVersion: 3, packages: {'': {}, 'node_modules/mod': {resolved, integrity}}}));
+    await assert.rejects(prepareNpmProject(root, root, source), /integrity|conflicts/);
+  }
+});
+
+test('runtime references survive version changes, uncertain receipts protect all and cleanup leaves installed versions alone', async t => {
+  const root = await fixture(t), plugins = join(root, 'plugins');
+  for (const version of ['3.12.1','3.12.2','3.12.3']) await seed('python', version, root);
+  await managePluginRuntime('use', 'python', '3.12.3', root, offline);
+  const receipt = join(plugins, 'disabled', pluginDependencyDirectory, 'runtime.json');
+  await mkdir(dirname(receipt), { recursive: true });
+  await writeFile(receipt, JSON.stringify({ python: '3.12.1' }));
+  const status = async () => (await listPluginRuntimeUsage(plugins, root)).find(item => item.kind === 'python');
+  assert.deepEqual((await status()).referenced_by, { '3.12.1': ['disabled'] });
+  assert.deepEqual((await status()).protected_versions.sort(), ['3.12.1','3.12.3']);
+  await writeFile(receipt, '{"python":"../escape"}');
+  assert.deepEqual((await status()).unknown_receipts, ['disabled']);
+  assert.deepEqual((await status()).protected_versions.sort(), ['3.12.1','3.12.2','3.12.3']);
+  await assert.rejects(managePluginRuntime('remove','python','3.12.1',root,offline), /runtime --help/);
+  await collectPluginRuntimeStaging(root);
+  assert.equal(await readFile(pluginRuntimeExecutable('python','3.12.1',root),'utf8'), 'fixture');
+});
+
+test('aborted dependency setup and installer failures discard scratch and omit credentials', async t => {
+  for (const cancel of [false, true]) {
+    const root = await fixture(t), plugin = join(root, 'stage'), controller = new AbortController();
+    await mkdir(plugin);
+    await writeFile(join(plugin, 'requirements.txt'), 'example');
+    const op = preparePluginDependencies(plugin, {main: {command: 'python'}}, { signal: controller.signal, mirrors: { python: 'https://mirror.example/simple/' } },
+      () => ({ executable: process.execPath, version: '3.12.1' }), async ({args, env}) => {
+        if (args[1] === '-S') return { exitCode: 0, stdout: JSON.stringify({ site: join(args.at(-2), 'site'), requirements: ['example'] }) };
+        if (cancel) controller.abort();
+        return {exitCode: 1, stderr: 'connection error https://username:password@mirror.example/path?key=secret'};
+      });
+    await assert.rejects(op, e => {
+      if (cancel) return e.name === 'AbortError';
+      assert.equal(e.detail.code, 'dependency_install_failed');
+      assert.equal(e.detail.source.host, 'mirror.example');
+      assert.doesNotMatch(JSON.stringify(e.detail), /secret|password/);
+      return true;
+    });
+    assert.deepEqual(await readdir(root), ['stage']);
+    assert.equal(installedPluginDependencyRuntime(plugin, 'python', root), undefined);
+  }
+});
+
+test('unrelated manifests do not activate installers; incomplete or non-file dependency inputs fail before launch', async t => {
+  const root = await fixture(t);
+  const python = { main: {command: 'python'} };
+  const node = { main: {command: 'node'} };
+  const unattended = servers => preparePluginDependencies(root, servers, {}, offline, offline);
+  await mkdir(join(root, 'requirements.txt'));
+  await writeFile(join(root, 'package-lock.json'), '{}');
+  await unattended({ remote: {type: 'http', url: 'https://example.invalid'}, bundled: { command: './portable-runtime/python.exe' } });
+  for (const servers of [python, node]) {
+    await assert.rejects(unattended(servers), e => e.detail.code === 'dependency_plan_invalid');
+  }
+  const clean = await fixture(t);
+  await writeFile(join(clean, 'package.json'), '{"devDependencies":{"dev":"1"}}');
+  await preparePluginDependencies(clean, node, {}, offline, offline);
+  assert.deepEqual(await readdir(clean), ['package.json']);
 });

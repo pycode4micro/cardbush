@@ -432,7 +432,8 @@ export interface SessionMessagesResult {
   toolExecutions: ChatToolExecution[];
   workspaceContext?: WorkspaceContext;
   latestTurn?: SessionLatestTurn;
-  historyPage?: { nextCursor: SessionHistoryCursor | null; historyRevision: number; firstTurnSequence: number; totalTurns: number };
+  historyPage?: { nextCursor: SessionHistoryCursor | null; historyRevision: number; firstTurnSequence: number;
+    totalTurns: number; turnIndex?: SessionHistoryPage['turnIndex'] };
 }
 
 export interface SessionLatestTurn {
@@ -1071,16 +1072,19 @@ export async function fetchMessages(
 
 export async function fetchSessionMessages(
   sessionId: string,
-  options: { includeSuperseded?: boolean; page?: { cursor?: SessionHistoryCursor; limit?: number }; signal?: AbortSignal } = {},
+  options: { includeSuperseded?: boolean; page?: { cursor?: SessionHistoryCursor; limit?: number; previewOnly?: boolean }; signal?: AbortSignal } = {},
   runtimeOverride?: ConversationRuntime,
 ): Promise<SessionMessagesResult> {
   const runtime = conversationRuntime(runtimeOverride);
   try {
     const capabilities = await runtime.client.getCapabilities(options.signal);
     const paged = !!options.page && capabilities.supportedCommands.includes(GET_RUNTIME_SESSION_HISTORY_COMMAND);
+    const preview = options.page?.previewOnly;
     const page: SessionHistoryPage | null = paged ? await runtime.client.getSessionHistory({ sessionId,
-      limit: options.page?.limit ?? SESSION_HISTORY_PAGE_SIZE, cursor: options.page?.cursor }, options.signal) : null;
-    const snapshot = paged ? page?.snapshot : await runtime.client.getConversationSession(sessionId, options.signal);
+      limit: options.page?.limit ?? SESSION_HISTORY_PAGE_SIZE, cursor: options.page?.cursor,
+      ...(preview ? { messageProjection: 'final_replies' as const } : !options.page?.cursor ? { includeTurnIndex: true } : {}),
+    }, options.signal) : null;
+    const snapshot = paged || preview ? page?.snapshot : await runtime.client.getConversationSession(sessionId, options.signal);
     if (!snapshot) {
       return {
         conversation: {
@@ -1092,6 +1096,18 @@ export async function fetchSessionMessages(
         messages: [],
         toolExecutions: [],
       };
+    }
+    const historyPage = page && { nextCursor: page.nextCursor, historyRevision: page.historyRevision,
+      firstTurnSequence: snapshot.turns[0]?.turnSequence ?? 1, totalTurns: page.summary.turnCount, turnIndex: page.turnIndex };
+    if (preview && page && historyPage) {
+      // A hover never needs tool records, attachments, workspace state or the Assistant journal.
+      return { conversation: runtimeConversation(page.summary), historyPage, toolExecutions: [],
+        messages: snapshot.turns.flatMap(turn => turn.messages.flatMap(entry => {
+          const { role, content } = entry.message;
+          if (role !== 'user' && role !== 'assistant') return [];
+          return [{ id: entry.messageId, role, content: content.slice(0, 4000),
+            turnSequence: turn.turnSequence, turnId: turn.turnId }];
+        })) };
     }
     const superseded = new Set(snapshot.supersededMessageIds);
     const excludedSuperseded = options.includeSuperseded === false
@@ -1169,8 +1185,7 @@ export async function fetchSessionMessages(
       messages: attachHistoryToolExecutions(messages, toolExecutions),
       toolExecutions,
       workspaceContext,
-      ...(page ? { historyPage: { nextCursor: page.nextCursor, historyRevision: page.historyRevision,
-        firstTurnSequence: snapshot.turns[0]?.turnSequence ?? 1, totalTurns: page.summary.turnCount } } : {}),
+      ...(historyPage ? { historyPage } : {}),
       ...(latest
         ? {
             latestTurn: {

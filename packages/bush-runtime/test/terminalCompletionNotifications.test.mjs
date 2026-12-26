@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -152,10 +152,17 @@ for (const action of ['wait', 'inspect']) test(`real terminal exit is delivered 
   } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
 });
 
-for (const timing of ['idle', 'during reply', 'next user turn', 'long continuation']) test(
+for (const timing of ['idle', 'during reply', 'next user turn', 'long continuation', 'expired observation']) test(
   `a final reply releases the conversation and hands off one terminal exit (${timing})`, { timeout: 25000 }, async t => {
     const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
     const requests = [], sessionId = 'exit-owner', turnId = 'launch';
+    const expired = Promise.withResolvers();
+    if (timing === 'expired observation') {
+      t.mock.method(TerminalSessionManager.prototype, 'waitForCompletion', function (owner, id, signal) {
+        signal.throwIfAborted();
+        return expired.promise.then(() => this.status(owner, id));
+      }, { times: 1 });
+    }
     const extraSteps = timing === 'long continuation' ? 10 : 0;
     let checks = 0;
     if (extraSteps) registry.register({
@@ -210,6 +217,14 @@ for (const timing of ['idle', 'during reply', 'next user turn', 'long continuati
       assert.equal(saved.messages.at(-1).message.content, 'Started.');
       assert.ok(!saved.messages.some(({ message }) => message.name === 'background_tool_result'));
       if (timing !== 'during reply') assert.equal(store.listByTool(sessionId, 'terminal_completion').length, 0);
+      if (timing === 'expired observation') {
+        expired.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(store.listByTool(sessionId, 'terminal_completion').length, 0);
+        assert.equal(requests.length, 2);
+        assert.deepEqual((await history()).turns, [saved]);
+        await release();
+      }
       if (timing === 'next user turn') {
         const waiter = registry.resolve('wait'), execute = waiter.execute;
         waiter.execute = async context => {
@@ -247,6 +262,49 @@ for (const timing of ['idle', 'during reply', 'next user turn', 'long continuati
       }
     } finally { await host.sendCommand({kind: 'runtime.shutdown', payload: {}}); }
   });
+
+test('notify_on_exit=false still supports an explicit wait and leaves output for manual polling', { timeout: 20000 }, async t => {
+  const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
+  const observe = TerminalSessionManager.prototype.waitForCompletion;
+  const wait = t.mock.method(TerminalSessionManager.prototype, 'waitForCompletion', function (...args) {
+    const pending = observe.apply(this, args);
+    writeFileSync(join(root, 'release'), '');
+    return pending;
+  });
+  let round = 0, handle;
+  const host = new InMemoryRuntimeHost({ dataRoot: root, toolRegistry: registry, toolExecutionStore: store, provider: { async *stream(request) {
+    assert.ok(!request.messages.some(message => message.name === 'background_tool_result'));
+    const receipt = () => JSON.parse(request.messages.filter(m => m.role === 'tool').at(-1).content.split('\n\n')[0]);
+    if (++round === 1) {
+      yield* response(request, { name: 'exec_command', args: {
+        command: command("setInterval(()=>{if(require('node:fs').existsSync('release')){console.log('manual-only');process.exit(0)}},20)"),
+        cwd: root, shell, yield_time_ms: 1, timeout_ms: 12000, notify_on_exit: false,
+      } });
+    } else if (round === 2) {
+      handle = receipt().terminalSessionId;
+      assert.equal(receipt().completion_task_id, undefined);
+      assert.equal(wait.mock.callCount(), 0);
+      yield* response(request, { name: 'wait', args: { task_ids: [handle] } });
+    } else if (round === 3) {
+      assert.equal(receipt().wake_reason, 'task_completed');
+      assert.equal(receipt().tasks[0].result_delivery, 'manual');
+      assert.equal(receipt().tasks[0].status, 'completed');
+      yield* response(request, { name: 'terminal_poll', args: { session_id: handle, yield_time_ms: 1 } });
+    } else {
+      assert.match(request.messages.filter(m => m.role === 'tool').at(-1).content, /manual-only/);
+      yield* response(request);
+    }
+  } } });
+  try {
+    const result = await host.runModelTurn({ protocol: 'bush.model_request.v1', requestId: 'r', sessionId: 's', turnId: 't',
+      model: 'fixture', permissionMode: 'all_free', messages: [{ role: 'user', content: 'run' }],
+      tools: registry.definitions(), metadata: { workspaceDir: root } });
+    assert.equal(result.payload.status, 'completed', JSON.stringify(result.payload));
+    assert.equal(round, 4);
+    assert.equal(wait.mock.callCount(), 1);
+    assert.equal(store.listByTool('s', 'terminal_completion').length, 0);
+  } finally { await host.sendCommand({ kind: 'runtime.shutdown', payload: {} }); }
+});
 
 test('a local terminal execution deadline survives yield and delivers one failed receipt', { timeout: 20000 }, async t => {
   const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
@@ -316,7 +374,15 @@ const release = setInterval(() => {
   const directCommand = process.platform === 'win32' ? `"${process.execPath}" ${fixture}` : command(`require('./${fixture}')`);
   const initial = await terminals.start({ ownerSessionId: 's', cwd: root, shell: process.platform === 'win32' ? 'cmd' : shell, command: directCommand, yieldTimeMs: 1 });
   assert.equal(initial.state, 'running');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const observed = t.mock.method(terminals, 'waitForCompletion');
   const observation = watcher.watch(context(controller), initial);
+  t.mock.timers.tick(3_600_001);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.reset();
+  assert.equal(observed.mock.callCount(), 1);
+  assert.equal(await Promise.race([observed.mock.calls[0].result, 'pending']), 'pending');
+  assert.equal(store.listByTool('s', 'terminal_completion').length, 0);
   const job = watcher.find('s', 't', initial.terminalSessionId);
   assert.equal(job.id, observation); assert.equal(job.active, true);
   assert.equal(watcher.find('s', 'other', initial.terminalSessionId), undefined);
@@ -357,9 +423,31 @@ test('detached exit observers stay with their owner and cannot wake after stop, 
   }
 });
 
+test('cancelling during renewal silences a running observer without retrying or recording completion', async () => {
+  const store = new ToolExecutionStore(), received = [];
+  let calls = 0;
+  const watcher = new TerminalCompletionNotifications({ async waitForCompletion() {
+    calls++;
+    return { terminalSessionId: 'terminal', state: 'running', exitCode: null, stopRequested: true };
+  } }, store, undefined, () => {});
+  const taskId = watcher.watch(context(new AbortController()), { terminalSessionId: 'terminal', state: 'running' });
+  watcher.endTurn('s', 't', result => received.push(result));
+  await new Promise(resolve => setImmediate(resolve));
+  const job = watcher.find('s', 'later', 'terminal');
+  assert.equal(job?.id, taskId);
+  assert.equal(job.active, true);
+  assert.equal(job.locator, undefined);
+  watcher.close('s');
+  await job.promise;
+  assert.equal(job.status, 'cancelled');
+  assert.equal(calls, 1);
+  assert.deepEqual(received, []);
+  assert.equal(store.listByTool('s', 'terminal_completion').length, 0);
+});
+
 test('completion status uses process facts, including cancellation and cleanup failures with zero exit', async () => {
   for (const [state, exitCode, status] of [['stopped', null, 'stopped'], ['failed', 0, 'failed'],
-    ['disconnected', 0, 'failed'], ['exited', 0, 'completed'], ['running', null, 'timeout']]) {
+    ['disconnected', 0, 'failed'], ['exited', 0, 'completed']]) {
     const result = { terminalSessionId: 'terminal', state, exitCode, stdout: '', stderr: '' };
     const watcher = new TerminalCompletionNotifications({ waitForCompletion: async () => result }, new ToolExecutionStore(), undefined, () => {});
     watcher.watch(context(new AbortController()), { terminalSessionId: 'terminal', state: 'running' });
@@ -371,11 +459,16 @@ test('completion status uses process facts, including cancellation and cleanup f
   }
 });
 
-test('SSH observers renew in the host and wait(any) ignores already settled jobs', async () => {
+test('SSH renewals beyond an hour stay inside one explicit wait and publish only the final exit', { timeout: 5000 }, async t => {
   const controller = new AbortController(), store = new ToolExecutionStore(), deliveries = [];
-  let observations = 0;
+  let observations = 0, now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const remote = { async request(action, payload, signal) {
     assert.equal(action, 'execute'); assert.equal(payload.name, 'terminal_observe'); assert.equal(payload.owner, 's');
+    assert.equal(payload.input.sessionId, 'ssh-handle');
+    assert.equal(payload.uri, 'ssh://test/tmp');
+    assert.equal(store.listByTool('s', 'terminal_completion').length, 0);
+    now += 3_600_001;
     signal.throwIfAborted(); observations++;
     return { terminalSessionId: 'ssh-handle', state: observations < 3 ? 'running' : 'completed', stdout: 'ssh-done', stderr: '', exitCode: observations < 3 ? null : 0 };
   } };
@@ -390,7 +483,11 @@ test('SSH observers renew in the host and wait(any) ignores already settled jobs
   await assert.rejects(() => run({ task_ids: [id] }, 'foreign'), /not available in this conversation/);
   const waited = await run({ task_ids: [id] });
   assert.equal(waited.tasks[0].status, 'completed'); assert.equal(observations, 3);
+  assert.equal(waited.wake_reason, 'task_completed');
+  assert.equal(deliveries.length, 1);
+  assert.equal(store.listByTool('s', 'terminal_completion').length, 1);
   assert.match((await deliveries[0]).content, /ssh-done/);
+  assert.doesNotMatch((await deliveries[0]).content, /notification_timeout/);
   assert.throws(() => run({ yield_time_ms: 0 }), /task_ids/);
   watcher.endTurn('s', 't');
 });

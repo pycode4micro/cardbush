@@ -101,11 +101,14 @@ test('execution-specific guidance is discoverable on the tool or its parameter',
   assert.match(tool('request_user_input_async').description, /dismissal|dismissed/);
   assert.equal(tool('request_user_input_async').inputSchema.properties.questions.items.properties.prompt.maxLength, 500);
   assert.match(tool('edit_file').description, /After a match failure.*read_file.*instead of repeating/);
-  assert.match(tool('terminal_exec').description, /completion_notification=true delivers completion automatically.*terminal_poll.*terminalSessionId/);
-  assert.match(tool('terminal_exec').inputSchema.properties.notify_on_exit.description, /Set false for persistent servers/);
+  const presented = tool('terminal_exec');
+  assert.match(presented.description, /completion_notification=true.*exit subscription.*result_delivery=automatic.*reply now.*receive the result later/);
+  assert.match(presented.description, /wait with completion_task_id only if.*terminal_poll.*terminalSessionId/);
+  assert.match(presented.description, /notify_on_exit=false for persistent services/);
+  assert.equal(presented.inputSchema.properties.notify_on_exit.default, true);
+  assert.match(presented.inputSchema.properties.notify_on_exit.description, /Set false for persistent servers.*watchers.*interactive sessions.*wait still accepts terminalSessionId/);
   assert.match(tool('start_mcp_tool').description, /documented pending\/timeout path\/value/);
   assert.match(tool('tasks').description, /stop is a stop request.*cancel_observation removes only a subscription/);
-  const presented = tool('terminal_exec');
   const title = presented.inputSchema.properties.display_title;
   assert.match(title.description, /Write display_title first\. State the purpose of this action briefly in the user’s current language/);
   assert.match(title.description, /No status, reasoning, counters, secrets or success claims/);

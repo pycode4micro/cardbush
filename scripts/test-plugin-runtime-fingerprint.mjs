@@ -62,7 +62,8 @@ test('docs, icons, generated state and dependency directories cannot trigger imp
   const first = await f.hash();
   for (const name of ['README.md', 'skills/music/SKILL.md', 'skills/music/scripts/helper.py', 'docs/example.js',
     'assets/logo.png', 'cache/state.json', 'outputs/generated.py', 'logs/run.json', '__pycache__/server.pyc',
-    'node_modules/fixture/index.js', '.venv/lib/site-packages/helper.py', '.codex-plugin/plugin.json']) {
+    'node_modules/fixture/index.js', '.cardbush-dependencies/python/Lib/site-packages/fixture.py',
+    '.cardbush-dependencies/runtime.json', '.venv/lib/site-packages/helper.py', '.codex-plugin/plugin.json']) {
     await f.put(name, 'changed');
     assert.equal(await f.hash(), first, name);
   }

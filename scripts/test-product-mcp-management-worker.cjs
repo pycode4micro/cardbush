@@ -1,7 +1,7 @@
 // @desktop-test {"feature":[""]}
 const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } = require('node:fs');
-const { resolve, join, sep } = require('node:path');
+const { basename, resolve, join, sep } = require('node:path');
 const { tmpdir } = require('node:os');
 const electron = require('electron');
 
@@ -207,6 +207,8 @@ async function run() {
       assert.equal(installed.version, '1.2.3');
       assert.equal(installed.format, format);
       assert.equal(installed.enabled, true);
+      assert.deepEqual(installed.mcp, [{server_id: 'plugin_' + id + '_main', status: 'ready', tool_count: 1, discovery: 'tools_available', tool_names: ['echo']}]);
+      assert.equal(basename(installed.installation.path), id);
       assert.equal(readFileSync(join(pluginRoot, id, manifestPath), 'utf8'), sourceManifest);
       assert.ok((await packages()).packages.some(item => item.name === id && item.installed && item.enabled));
       assert.equal((await invoke('install_plugin', args)).status, 'already_installed');

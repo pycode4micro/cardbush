@@ -1,3 +1,5 @@
+import { installationFacts } from './pluginDependencyReceipt.mjs';
+import { pluginRootForManifest } from './pluginManifest.js';
 import {
   cp,
   mkdir,
@@ -328,15 +330,55 @@ export class ElectronProductHostController {
     const snapshot = mcpSnapshotResultSchema.safeParse(runtime).data;
     const mcp = connections.map(connection => {
       const service = snapshot?.servers.find(server => server.id === connection.serverId);
-      const status = !state.serviceEnabled || !plugin.enabled ? 'disabled'
+      const status = !state.serviceEnabled || !plugin.enabled || connection.settings.enabled === false ? 'disabled'
         : connection.configurationError ? 'configuration_required'
         : !snapshot ? 'unverified' : service?.updateState ?? service?.health ?? 'not_connected';
-      return { server_id: connection.serverId, status, tool_count: service?.tools.length ?? 0 };
+      return { server_id: connection.serverId, status, tool_count: service?.tools.length ?? 0,
+        ...(status === 'ready' ? { discovery: service?.tools.length ? 'tools_available' : 'empty_catalog',
+          tool_names: (service?.tools ?? []).slice(0, 12).map(tool => tool.remoteName).filter(name => name.length <= 128) }
+          : service?.lastFailure?.code ? { error_code: service.lastFailure.code } : {}) };
     });
     return {
       plugin_id: plugin.id, version: plugin.version, format, source: plugin.source,
+      ...(plugin.source === 'user' ? { installation: await installationFacts(pluginRootForManifest(plugin.manifestPath)) } : {}),
       installed: true, enabled: state.serviceEnabled && plugin.enabled, mcp,
     };
+  }
+
+  /** Verify only the installed plugin through the normal lazy connection path.
+   * Publication is already committed. Never repeat an install on a probe failure. */
+  async verifyPluginInstallation(pluginId: string, signal?: AbortSignal) {
+    const check = AbortSignal.timeout(30_000);
+    const abort = signal ? AbortSignal.any([signal, check]) : check;
+    const application = await this.refreshMcp(undefined, undefined, abort)
+      .then(value => mcpSnapshotResultSchema.safeParse(value).data, () => undefined);
+    const read = () => this.pluginInstallation(pluginId).catch(() => null);
+    let saved = await read();
+    const failures = new Set<string>();
+    const applied = application && (!application.applicationState || application.applicationState === 'applied');
+    if (saved?.enabled && applied) {
+      const idle = saved.mcp.filter(item => item.status === 'idle');
+      for (const { server_id } of idle) {
+        try {
+          abort.throwIfAborted();
+          assertReconnectableMcpServerId(server_id);
+          await this.#runtime.sendCommand({ kind: 'runtime.mcp_reconnect', payload: { serverId: server_id } }, abort);
+        } catch { failures.add(server_id); }
+      }
+      if (idle.length) saved = await read();
+    }
+    const state = { application_state: application?.applicationState ?? 'unverified', application_phase: application?.applicationPhase };
+    if (saved === undefined) return { ...state, plugin_id: pluginId, installed: false };
+    if (saved === null) return { ...state, plugin_id: pluginId, installed: true, verification: 'unverified' };
+    return { ...state, ...saved, mcp: saved.mcp.map(item => {
+      if (item.status === 'disabled' || item.status === 'configuration_required') return item;
+      // A failed or deferred refresh may still expose the previous version's tools.
+      if (!applied || (failures.has(item.server_id) && item.status === 'idle')) {
+        return { server_id: item.server_id, status: 'unverified', tool_count: 0,
+          error_code: check.aborted ? 'verification_timeout' : state.application_state === 'pending' ? 'catalog_pending' : 'verification_failed' };
+      }
+      return item;
+    }) };
   }
 
   async listMcpServers(): Promise<unknown> {

@@ -22,7 +22,7 @@ const direct: Record<string, (request: AgentRequest) => boolean> = {
 };
 const registration: RegisteredAgent = {
   id: CARDBUSH_AGENT_ID, name: 'CardBush', enabled: true, hooks: [], guards: [],
-  description: 'Manage desktop appearance, the local asset library, installed Home components, plugins, MCP connections, managed runtimes and saved Worker connections.',
+  description: 'Install local plugin source directly with isolated dependencies, manage plugins, check MCP connections and provision managed interpreters. Portable builds are optional for offline distribution. No shell here. Also manages desktop appearance, the local asset library, installed Home components and saved Worker connections.',
   get system_prompt() { return renderPromptTemplate('cardbush-agent'); },
   allowed_tools: ['read_file', 'search_plugins', 'worker_connection', ...Object.keys(direct),
     mcp('list_managed_runtimes'), mcp('ensure_managed_runtime')],
@@ -30,7 +30,7 @@ const registration: RegisteredAgent = {
 };
 
 // Built-in rows of RegisteredAgentStore, never written to the user's editable employee directory.
-const presets = [{ registration, revision: 5, server, direct, unavailableCode: 'cardbush_agent_unavailable' }];
+const presets = [{ registration, revision: 8, server, direct, unavailableCode: 'cardbush_agent_unavailable' }];
 export const registeredAgentPreset = (id: unknown) => presets.find(preset => preset.registration.id === id);
 /** Informational in discovery. Re-evaluate the live definition for every grant and delivery. */
 export function teamEventEligible(role: AgentDirectoryRecord['definition']) {

@@ -2,7 +2,7 @@
 
 界面入口为「更多应用 → 插件」；`@插件` 引用插件管理应用，实际操作通过当前会话暴露的管理工具完成。
 
-按用户要求处理 CardBush 插件。先读取 [CardBush 插件契约](plugin-contract.md)，按当前任务选择创建、安装或卸载流程。
+安装已有包直接看[安装与更新](#安装与更新)。创建、打包或排查清单格式时再读 [CardBush 插件契约](plugin-contract.md)。
 
 ## 宿主与边界
 
@@ -20,23 +20,31 @@
 2. 根据需要添加固定目录 `skills/` 和标准 `mcp.json`；只有 skill 的插件不需要 MCP。需要 Hooks 时按契约声明当前已支持的事件和处理器。OpenAI 注册的 `apps` 可使用 CardBush 的实验性 OpenAI 账户连接，实际可用性取决于账户授权与工具发现。不把 Claude 的专属组件作为新包标准。
 3. 用 CardBush 实际清单加载器校验组件及路径。创建完成不等于已经安装，清单中出现 MCP 名称也不等于工具已连接。
 
-### 打包时交接环境要求
-
-有外部依赖的插件，在已有 Skill 或按需引用的安装说明中交代运行时版本范围、依赖清单或锁文件、启动方式、配置变量名称及获得方式、验证入口。原生库、GPU、桌面或其他服务只有相关功能确实需要时才说明；不将某台开发机的状态当成所有机器的前提。
-
-保留目标 Agent 判断安装方式的空间：可给经过验证的示例，并注明其系统、账号和验证范围，不要求固定版本路径或一套通用安装脚本。包中保留可维护的源码、依赖声明和必要资源；不打包开发机虚拟环境、运行缓存、私有 `.env`、令牌或浏览器资料。启动路径优先使用包内相对位置及宿主提供的插件目录变量，避免写死开发机用户名和绝对解释器路径。
+交付前按[打包与验证](plugin-contract.md#打包与验证)检查目标环境和启动入口。
 
 ## 安装与更新
 
 插件安装和部署一样，由明确的用户任务触发，按目标主机执行。Agent 连接设置只管理连接；连接、重连、保存设置或读取目录不会复制本机插件、独立技能或启用状态。旧自动同步开关已退出使用，不引导用户寻找“同步”按钮。
 
-1. CardBush Agent 通过 `list_installed_plugins` 读取准确的插件 ID、版本和启用状态。普通任务可用 `search_plugins({mode:"plugins",query})` 查当前宿主库存。个人包可能覆盖同 ID 的内置包。找市场候选用 `list_plugin_marketplaces` 返回的源和插件 ID。
+本机使用时，可把含清单和可运行入口的源码目录直接交给 `builtin.cardbush` 安装。宿主复制源码、准备私有依赖并绑定托管解释器版本。安装后可以移走开发目录。需要离线安装、跨机器分发或用户要求自带解释器时，再按[打包与验证](plugin-contract.md#打包与验证)准备独立目录。
+
+1. 本地包的路径和插件 ID 已知时可以直接安装。需要核对库存时，CardBush Agent 可用 `list_installed_plugins`，普通任务可用 `search_plugins({mode:"plugins",query})`。个人包可能覆盖同 ID 的内置包。找市场候选用 `list_plugin_marketplaces` 返回的源和插件 ID。
 2. 本机 Assistant 和启用了子 Agent 的桌面普通会话将市场查询、版本比对和安装交给内置 [CardBush Agent](assistant.md#内置-cardbush-agent)。该 Agent 直接使用已声明的 `mcp__cardbush_management__install_plugin`。市场来源用 `source: {kind: "marketplace", source_id}`，本地包用 `source: {kind: "local", path}`，路径为目标宿主上的插件目录或 ZIP。桌面也可从插件页选市场条目或「从本地安装插件」。
 3. 更新前通过 `inspect_plugin` 读取同一来源的 `installed_version` 和 `candidate_version`，供 `install_plugin` 的 `update` 参数使用。更新沿用原有配置与凭据。`already_installed` 表示保留了已安装包，版本变化以回执为准。
-4. 读取安装后的清单、安装/启用状态和实际 skill/MCP 发现结果；宿主自动发现目录变更。插件版本或包内服务代码变化会让该插件的本地 MCP 重连，不要求重启 CardBush；文档、图标或缓存变化不重启服务。遇到正在运行的 Turn，排队的更新在任务结束后自动应用；报告待生效并结束本轮，随后验证实际发现结果，不在同一活动轮内反复等待或中断用户当前工作。
-5. 包中含 Hook 时，检查其定义是否已经在插件详情中由用户审核并信任。安装/启用与 Hook 信任分别生效；定义变更后旧信任失效，未审核的 Hook 保持跳过。报告实际状态，不代写信任配置。
+4. 先看 `installed`、`enabled` 和 `installation`。个人包的 `path` 是安装位置，`runtimes` 记录绑定版本、启动路径、私有目录、安装时的包数和 Python 可选组。`direct_packages` 最多列出 12 个直接依赖及解析版本，`packages_truncated` 表示有省略。`external` 只记录插件声明的外部条件，`unverified` 表示尚未验证。已有回执可以直接转交，无需重查相同信息。
+5. `mcp` 按服务记录握手与工具发现。`ready` 且 `tool_count` 大于零表示已有工具，`tool_names` 最多列出 12 个名称。只有资源的服务可能返回 `empty_catalog`。需要配置或等待更新的服务按状态处理，无需重复安装。纯 Skill 插件检查技能发现。根据任务和缺失证据决定是否进一步验证。需要实测业务时，把服务 ID 和工具名交给有权限的原会话调用。
+6. 包中含 Hook 时，检查其定义是否已经在插件详情中由用户审核并信任。安装/启用与 Hook 信任分别生效；定义变更后旧信任失效，未审核的 Hook 保持跳过。报告实际状态，不代写信任配置。
 
-发布前核对目标环境。MCP 使用 `python`／`python3` 且包里包含 `pyproject.toml`，或使用 `node` 且包含 npm 锁文件时，CardBush 安装阶段会用目标主机选中的托管解释器准备包内依赖，并在启动时沿用该版本。依赖准备失败时旧包保留。包已安装后仍需单独确认凭据和 MCP 工具发现。`get_tool_schema({names})` 读取当前工具定义，`reconnect_mcp_server` 才会重连目标服务。
+### 缺少依赖时
+
+- 源码插件可在 `extensions.com.cardbush.dependencies` [声明可选组和外部条件](plugin-contract.md#依赖声明)。新装或更新时，托管解释器按版本共享，Python 的虚拟环境和 Node 的生产依赖按插件隔离。旧安装的回执缺少准备记录时，不能据此推断可选组已经安装。
+
+- 发布包按声明的入口运行。若入口缺少随包交付的模块，向构建方交接插件 ID、版本、服务 ID 和原始错误，优先取得修正后的包。凭据或外部服务问题按[连接配置](mcp-management.md)处理。
+- Python 源码入口使用 `python` 或 `python3`。安装器先读根目录 `pyproject.toml` 的静态 `[project].dependencies`，未声明时读 `requirements.txt`，仅接受普通包名和版本条件。Node 入口使用 `node`，生产依赖需要 `package.json` 和 npm v2/v3 的 `package-lock.json`，预先编译入口，安装时不运行生命周期脚本。
+- `install_plugin` 可按需传入 `mirrors.python`（PyPI simple 地址）或 `mirrors.node`（npm registry）。宿主依次使用本次指定值、`PIP_INDEX_URL` 或 `NPM_CONFIG_REGISTRY`、官方源。只使用可信 HTTPS 或回环 HTTP 地址，不携带凭据、查询和片段。失败不会自动换源。按回执的 `stage`、`code`、`source` 和 `diagnostic` 判断是否调整来源。准备失败保留旧包。
+- `list_managed_runtimes` 的 `referenced_by` 按版本列出已安装插件的绑定，停用插件仍计入。保留 `protected_versions` 中的版本，遇到 `unknown_receipts` 先检查相关插件。切换活动版本不改变已有绑定。
+- `ensure_managed_runtime` 提供解释器。构建需要有终端权限的 Agent。内置 CardBush Agent 直接回报缺项，无需反复搜索工具或宿主源码。不要向共享解释器安装插件依赖或手写宿主的私有依赖记录。
+- 依赖修复后用 `reconnect_mcp_server` 重连，核对实际工具发现。`get_tool_schema` 只读取工具定义。
 
 ### 在指定 Agent 安装插件和依赖
 

@@ -326,6 +326,50 @@ test('desktop Assistant delegates appearance, plugin lifecycle and Home componen
   }
 });
 
+test('post-install discovery only probes eligible idle services and never reports a stale catalog as verified', async t => {
+  const parent = resolve('tmp'); await mkdir(parent, { recursive: true });
+  const root = await mkdtemp(join(parent, 'product-post-install-'));
+  const commands = [];
+  const application = { protocol: 'bush.mcp_snapshot_result.v1', snapshotId: 'mock', revision: 1, applicationState: 'applied', servers: [] };
+  const host = new ElectronProductHostController({
+    dataRoot: join(root, 'product'), runtimeStateRoot: join(root, 'runtime'), bundledSkillRoot: join(root, 'skills'),
+    userSkillRoot: join(root, 'user-skills'), bundledPluginRoot: join(root, 'plugins'), userPluginRoot: join(root, 'user-plugins'),
+    runtimeBridge: {
+      command: async ({operationId, command}) => {
+        commands.push(command);
+        throw Error('fixture: unavailable');
+      },
+      cancelOperation: async () => {},
+    },
+  });
+  t.after(async () => { await host.stopMaintenance(); await rm(root, {recursive: true, force: true}); });
+  host.refreshMcp = async () => application;
+  const installed = {installed: true, enabled: true, plugin_id: 'fixture', mcp:
+    ['idle','disabled','configuration_required','ready','auth_required','connecting','unavailable'].map(status => ({
+      status, server_id: 'plugin_fixture_' + status, tool_count: status === 'ready' ? 5 : 0,
+    }))};
+  host.pluginInstallation = async () => installed;
+  const result = await host.verifyPluginInstallation('fixture');
+  assert.equal(result.installed, true);
+  assert.equal(result.mcp[0].error_code, 'verification_failed');
+  assert.deepEqual(result.mcp.slice(1), installed.mcp.slice(1));
+  assert.deepEqual(commands, [{kind: 'runtime.mcp_reconnect', payload: {serverId: 'plugin_fixture_idle'}}]);
+  for (const state of ['pending', 'failed']) {
+    application.applicationState = state;
+    const receipt = await host.verifyPluginInstallation('fixture');
+    assert.equal(receipt.mcp[3].status, 'unverified');
+    assert.equal(receipt.mcp[3].tool_count, 0);
+  }
+  application.applicationState = 'applied';
+  installed.enabled = false;
+  await host.verifyPluginInstallation('fixture');
+  host.pluginInstallation = async () => { throw Error('unreadable'); };
+  assert.equal((await host.verifyPluginInstallation('fixture')).verification, 'unverified');
+  host.pluginInstallation = async () => undefined;
+  assert.equal((await host.verifyPluginInstallation('fixture')).installed, false);
+  assert.equal(commands.length, 1);
+});
+
 test('cancelled startup catalog refresh never submits late work and cancels an in-flight command', async () => {
   const parent = resolve('tmp'); await mkdir(parent, { recursive: true });
   const root = await mkdtemp(join(parent, 'product-refresh-cancel-'));

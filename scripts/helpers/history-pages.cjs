@@ -4,8 +4,10 @@ module.exports = async ({ run, until, pause }) => {
     window.pageReads = [];
     window.readHistoryPage = (id, options) => new Promise((resolve, reject) => pageReads.push({id,options,resolve,reject}));
     window.makeHistoryResult = (first, last, revision = 0) => ({conversation:{id:'a',title:'A'},toolExecutions:[],
-      messages:Array.from({length:last-first+1},(_,i)=>({id:'m'+(first+i),role:'user',content:'message '+(first+i),turnSequence:first+i})),
-      historyPage:{firstTurnSequence:first,totalTurns:40,historyRevision:revision,nextCursor:first>1?{beforeTurnSequence:first,historyRevision:revision}:null}});
+      messages:Array.from({length:last-first+1},(_,i)=>({id:'m'+(first+i),turnId:'t'+(first+i),role:'user',content:'message '+(first+i),turnSequence:first+i})),
+      historyPage:{firstTurnSequence:first,totalTurns:40,
+        turnIndex:Array.from({length:first-1},(_,i)=>({id:'m'+(i+1),turnId:'t'+(i+1),turnSequence:i+1})),
+        historyRevision:revision,nextCursor:first>1?{beforeTurnSequence:first,historyRevision:revision}:null}});
     function HistoryFixture() {
       const [messages,setMessages] = React.useState({}); const [active,setActive] = React.useState('a');
       const pages = views.useConversationHistoryPages({read:readHistoryPage,activeId:active,messages,setMessages,
@@ -66,13 +68,26 @@ module.exports = async ({ run, until, pause }) => {
     await run(`pageReads.at(-1).resolve(makeHistoryResult(${first},${last},${revision}))`);
     await until('!pageFixture.pages.loadingOlder', action + ' settled');
   };
-  await request('loadMarks()',15,20);
-  assert.equal(await run('pageFixture.messages.a[0].id'), 'm21', 'browsing ticks never inserts bodies');
-  await request('loadMarks()',9,14);
-  await request('loadMarks()',3,8);
-  await request('loadMarks()',1,2);
-  assert.deepEqual(await run('[pageFixture.pages.marks.length,pageFixture.pages.hasEarlierMarks,pageFixture.pages.hasMore]'),
-    [20,false,true],'body and rail have independent paging boundaries');
+  assert.deepEqual(await run('[pageFixture.pages.marks.length,pageFixture.pages.hasMore,pageReads.length]'),
+    [20,true,8],'all addresses arrive with the tail without reading earlier bodies');
+  const preview = async (index, revision = 9, cancel = false) => {
+    const count = await run('pageReads.length');
+    await run(`window.previewAbort=new AbortController();window.previewResult='pending';
+      void pageFixture.pages.previewTurn("m${index}",previewAbort.signal).then(result=>window.previewResult=result??null)`);
+    await until('pageReads.length===' + (count + 1), 'only one preview requested');
+    assert.deepEqual(await run('pageReads.at(-1).options.page'),
+      {limit:1,previewOnly:true,cursor:{beforeTurnSequence:index+1,historyRevision:9}});
+    assert.equal(await run('pageFixture.pages.loadingOlder'), false);
+    if (cancel) await run('previewAbort.abort()');
+    await run(`pageReads.at(-1).resolve(makeHistoryResult(${index},${index},${revision}))`);
+    await until('previewResult!=="pending"','preview settled');
+    return run('previewResult');
+  };
+  assert.equal(await preview(4,10),null,'reject stale preview');
+  assert.equal(await preview(4,9,true),null,'discard cancelled previews');
+  assert.deepEqual(await preview(4),{prompt:'message 4',reply:''});
+  assert.deepEqual(await run('pageFixture.pages.previewTurn("m4",new AbortController().signal)'),{prompt:'message 4',reply:''});
+  assert.deepEqual(await run('[pageReads.length,pageFixture.messages.a[0].id]'),[11,'m21'],'cached hover never inserts bodies');
   await run('void pageFixture.pages.locate("m4")');
   await until('pageFixture.pages.loadingOlder','slow jump in flight');
   await request('locate("m2")',1,2);
@@ -101,15 +116,16 @@ module.exports = async ({ run, until, pause }) => {
   assert.equal(await run('pageFixture.pages.needsRefresh'), true,'a wrong journal revision cannot repopulate an evicted page');
   assert.equal(await run('pageFixture.messages.a[0].id'),'m21');
   await run(`
-    window.railRequests = [];
+    window.railRequests = [];window.railPreviews = [];window.railSize = 64;
     window.railRead = async (id,{page}) => {
-      const end = (page.cursor?.beforeTurnSequence ?? 65)-1;
-      railRequests.push(end);
+      const end = (page.cursor?.beforeTurnSequence ?? railSize + 1)-1;
+      (page.previewOnly?railPreviews:railRequests).push(end);
       const result = makeHistoryResult(Math.max(1,end-page.limit+1),end);
-      result.historyPage.totalTurns = 64;
+      result.historyPage.totalTurns = railSize;
+      if (page.cursor) delete result.historyPage.turnIndex;
       result.messages=result.messages.flatMap(m=>[
         {...m,turnId:'t'+m.turnSequence,metadata:{payload:'private'},attachments:[]},
-        {...m,turnId:'t'+m.turnSequence,id:'answer'+m.turnSequence,role:'assistant',content:('Reply '+m.turnSequence+'\\n\\n').repeat(45)}
+        {...m,turnId:'t'+m.turnSequence,id:'answer'+m.turnSequence,role:'assistant',content:('Reply '+m.turnSequence+'\\n\\n').repeat(page.previewOnly ? 120 : 45)}
       ]);
       return result;
     };
@@ -121,20 +137,19 @@ module.exports = async ({ run, until, pause }) => {
     }
     window.readerList=()=>document.querySelector('.message-list');
     window.tickAt=id=>document.querySelector('[data-turn-message-id="'+id+'"]');
-    window.railWheel=()=>document.querySelector('.quick-context-handle').dispatchEvent(new WheelEvent('wheel',{deltaY:-120,bubbles:true,cancelable:true}));
-    renderView(h(RailFixture));void 0;
+    window.mountRail=()=>renderView(h(RailFixture,{key:railSize}));mountRail();void 0;
   `);
   await until('!!window.railFixture','paging panel mounted');
   await run("railFixture.pages.read('a').then(result=>railFixture.setMessages({a:result.messages}))");
-  await until('!!tickAt("m64") && !!document.querySelector(".quick-context-earlier")','sparse rail allows earlier history');
+  await until('!!tickAt("m64") && !!tickAt("m49")','tail opens with the complete rail');
   await pause(300);
   const bottom=await run('readerList().scrollTop');
-  await run('railWheel();railWheel();railWheel();void 0');
-  await until('!!tickAt("m55")','empty part of the rail can load history');
-  assert.deepEqual(await run('[railRequests,railFixture.messages.a.length,readerList().scrollTop]'),[[64,60],8,bottom]);
-  assert.deepEqual(await run('railFixture.pages.marks.map(m=>[!!m.prompt.metadata,!!m.prompt.attachments,m.reply.length<=600]).every(([a,b,c])=>!a&&!b&&c)'),true);
-  await run('document.querySelector(".quick-context-earlier").click()');
-  await until('!!tickAt("m49")','earlier button pages independently');
+  assert.deepEqual(await run('[railRequests,railPreviews,railFixture.pages.marks.length,railFixture.messages.a.length]'),[[64],[],60,8]);
+  assert.equal(await run('railFixture.pages.marks.every(m=>Object.keys(m).sort().join(",")==="id,turnId,turnSequence")'),true);
+  assert.equal(await run('!!document.querySelector(".quick-context-earlier")'),false);
+  await run('tickAt("m51").dispatchEvent(new PointerEvent("pointerover",{pointerType:"mouse",bubbles:true}));void 0');
+  await until('document.querySelector(".turn-hover-preview-reply")?.textContent.startsWith("Reply 51")','hover loads only the pointed preview');
+  assert.deepEqual(await run('[railRequests,railPreviews,readerList().scrollTop,railFixture.messages.a.length]'),[[64],[51],bottom,8]);
   await run('tickAt("m51").click()');
   await until('!!document.querySelector("[data-message-id=m51]") && !!document.querySelector("[data-history-newer]")','jump loads the requested page and reveals newer gap');
   await pause(200);
@@ -147,10 +162,11 @@ module.exports = async ({ run, until, pause }) => {
   await until('!!document.querySelector("[data-message-id=m51]") && !!document.querySelector(".scroll-bottom")','released tick loads again');
   await run('document.querySelector(".scroll-bottom").click()');
   await until('railFixture.messages.a.length===8 && !!tickAt("m51")','jump to latest frees bodies and retains ticks');
-  assert.deepEqual(await run('railRequests'),[64,60,54,54,60,54],'no full reload or extra page fetch during jumps');
+  assert.deepEqual(await run('railRequests'),[64,54,60,54],'no full reload or extra page fetch during jumps');
   // Keep one mounted panel throughout. Reopening a released page must not
   // accumulate duplicate ticks, message rows or click handlers.
   await run(`window.savedMarks=railFixture.pages.marks;
+    window.mountedTicks=document.querySelectorAll('.quick-context-tick').length;
     window.liveRows=readerList().querySelectorAll('.message-list-item').length;void 0`);
   for (const id of ['m52','m58','m49','m58']) {
     const before = await run('railRequests.length');
@@ -164,10 +180,35 @@ module.exports = async ({ run, until, pause }) => {
     await until('!railFixture.pages.hasBodies && readerList().querySelectorAll(".message-list-item").length===liveRows',
       'only the original live viewport remains mounted');
     assert.deepEqual(await run(`[railFixture.pages.marks===savedMarks,railFixture.messages.a.length,
-      document.querySelectorAll('.quick-context-tick').length,railRequests.length]`),[true,8,16,before+1],
+      document.querySelectorAll('.quick-context-tick').length===mountedTicks,railRequests.length]`),[true,8,true,before+1],
       'each revisit reuses the same marks and performs exactly one read');
   }
-  await run('delete window.savedMarks;delete window.liveRows;void 0');
+  await run('delete window.savedMarks;delete window.mountedTicks;delete window.liveRows;void 0');
+  await run('railSize=2000;railRequests=[];railPreviews=[];mountRail();void 0');
+  await until('railFixture.messages.a===undefined','fresh paged rail');
+  await run("railFixture.pages.read('a').then(result=>railFixture.setMessages({a:result.messages}))");
+  await until('!!tickAt("m2000") && railFixture.pages.marks.length===1996','two thousand positions before any paging');
+  await run(`window.longTrack=document.querySelector(".quick-context-ticks");
+    window.longStep=parseFloat(getComputedStyle(longTrack).getPropertyValue("--context-tick-step"));void 0`);
+  assert.ok(await run('longTrack.scrollHeight===2000*longStep && longTrack.querySelectorAll("button").length<=99'));
+  for (const index of [512, 1710, 302, 1]) {
+    await run(`longTrack.scrollTop=(${index}-1)*longStep;void 0`);
+    await until(`!!tickAt("m${index}")`, 'native scrolling exposes distant positions without fetching pages');
+  }
+  assert.deepEqual(await run('[railRequests,railPreviews,railFixture.messages.a.length]'),[[2000],[],8]);
+  await run('tickAt("m1").click()');
+  await until('!!readerList().querySelector("[data-message-id=m1]")','direct jump to the first partial page');
+  assert.deepEqual(await run('[railRequests,railFixture.messages.a.length,longTrack.scrollHeight/longStep]'),
+    [[2000,4],16,2000],'one direct body read, no intermediate pages, stable rail geometry');
+  await run(`(async()=>{
+    for (let i=20;i<=52;i++) {
+      const preview=await railFixture.pages.previewTurn("m"+i,new AbortController().signal);
+      if (!preview || preview.reply.length!==600) throw Error("unbounded or missing preview");
+    }
+    for (const i of [52,20]) await railFixture.pages.previewTurn("m"+i,new AbortController().signal);
+  })()`);
+  assert.deepEqual(await run('[railPreviews.length,railPreviews.at(-1),railRequests,railFixture.messages.a.length]'),
+    [34,20,[2000,4],16],'evicts the oldest of 33 previews while keeping the latest cached and bodies unchanged');
   await run('updateChat({historyPages:undefined})');
   console.log('History paging passed: initial cursor, deduplication, live tail, refresh, branch invalidation and eviction fences.');
 };

@@ -351,30 +351,6 @@
   overscroll-behavior: contain;
 }
 
-.quick-context-handle[data-scrollable="true"] { pointer-events: auto; }
-.quick-context-earlier {
-  position: absolute;
-  inset: auto 0 calc(50% + var(--context-visible-count) * var(--context-tick-step) / 2);
-  height: var(--context-tick-step);
-  border: none;
-  padding: 0;
-  background: transparent;
-  color: var(--text-soft);
-  cursor: pointer;
-}
-.quick-context-earlier::before {
-  content: "";
-  display: block;
-  width: 5px;
-  height: 5px;
-  margin-left: 1px;
-  border: solid currentColor;
-  border-width: 1px 1px 0 0;
-  transform: rotate(-45deg);
-}
-.quick-context-earlier:is(:hover, :focus-visible) { color: var(--accent); }
-.quick-context-earlier:disabled { opacity: .5; }
-
 .quick-context-ticks {
   position: absolute;
   top: 50%;
@@ -383,10 +359,9 @@
   width: 100%;
   max-height: 100%;
   height: calc(var(--context-visible-count) * var(--context-tick-step));
-  /* Keep the outgoing and incoming strokes from both peeking across the edges. */
-  mask-image: linear-gradient(to bottom, transparent var(--context-tick-stroke),
-    black var(--context-tick-stroke) calc(100% - var(--context-tick-stroke)),
-    transparent calc(100% - var(--context-tick-stroke)));
+  --context-fade: min(10%, calc(3 * var(--context-tick-step)));
+  mask-image: linear-gradient(to bottom, transparent, black var(--context-top-fade, var(--context-tick-stroke)),
+    black calc(100% - var(--context-bottom-fade, var(--context-tick-stroke))), transparent);
   padding: 0;
   overflow-x: hidden;
   overflow-y: auto;
@@ -398,6 +373,8 @@
 }
 
 .quick-context-ticks::-webkit-scrollbar { display: none; }
+.quick-context-ticks[data-more-above="true"] { --context-top-fade: var(--context-fade); }
+.quick-context-ticks[data-more-below="true"] { --context-bottom-fade: var(--context-fade); }
 .quick-context-items { position: relative; width: 100%; }
 
 .quick-context-tick {
@@ -441,6 +418,11 @@
   width: 24px;
   background: var(--text);
 }
+
+.quick-context-tick:has(+ .quick-context-tick:hover)::before,
+.quick-context-tick:hover + .quick-context-tick::before { width: 17px; }
+.quick-context-tick:has(+ .quick-context-tick + .quick-context-tick:hover)::before,
+.quick-context-tick:hover + .quick-context-tick + .quick-context-tick::before { width: 11px; }
 
 /* 640px of usable conversation width, minus the rail's two 20px insets. */
 @container quick-context (width < 600px) {

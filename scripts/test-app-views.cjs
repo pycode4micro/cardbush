@@ -76,7 +76,10 @@ async function buildViews() {
   const entryId = '\0app-view-test.ts';
   const exports = [...appViewFiles.slice(1), 'src/features/sidebar/ChatSidebar.tsx', 'src/features/sidebar/WorkspaceChatNavigation.tsx', 'src/features/chat/QuickContextRail.tsx',
     'src/features/pre_test/QuickContextPreTest.tsx',
-    ...(process.env.CARDBUSH_APP_VIEWS_CASE === 'terminal-task' ? ['src/features/tools/TerminalTaskStatus.tsx'] : []),
+    ...(process.env.CARDBUSH_APP_VIEWS_CASE === 'terminal-task' ? [
+      'src/features/tools/TerminalTaskStatus.tsx', 'src/features/tools/ToolExecutionBlock.tsx',
+      'src/backend/runtimeHistoryToolExecution.ts', 'src/features/conversationHost.ts',
+    ] : []),
     ...(process.env.CARDBUSH_APP_VIEWS_CASE === 'runtime-readiness' ? [
       'src/shared/useRuntimeStartupStatus.ts', 'src/features/composer/Composer.tsx',
       'src/features/composer/ComposerReferenceContext.ts', 'src/features/composer/ComposerPresentationContext.ts',

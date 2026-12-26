@@ -2,6 +2,7 @@ import { agentToolActivity, savedUserMessagePrediction, toolExecutionError, type
 import type { ChatToolExecution } from '../types';
 import { configuredMcpServerId } from './mcpConfigurationFact';
 import { toolArtifactsFromPayload } from './toolArtifacts';
+import { toolResultOutput } from './toolResultOutput';
 
 export function runtimeHistoryToolExecution(
   record: RuntimeToolExecutionRecord | RuntimeToolExecutionSummary,
@@ -17,11 +18,7 @@ export function runtimeHistoryToolExecution(
     ? toolArtifactsFromPayload({ result: record.result }, record.toolCall.name === 'inject_image_input' &&
       record.actionManifest?.owner === 'runtime' && record.actionManifest.operation === 'image.inject')
     : [];
-  const output = hasNativeResult
-    ? typeof record.result === 'string'
-      ? record.result
-      : JSON.stringify(record.result, null, 2) ?? 'null'
-    : '';
+  const output = hasNativeResult ? toolResultOutput(record.toolCall.name, record.result, record.actionManifest) : '';
   return {
     id: record.toolCall.id,
     name: record.toolCall.name,

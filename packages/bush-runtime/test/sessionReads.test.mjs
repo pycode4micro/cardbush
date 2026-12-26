@@ -80,6 +80,36 @@ test('100-session lists contain bounded excerpts and never hydrate the SessionSt
   assert.equal(JSON.stringify(warm).includes('private reasoning'), false);
 });
 
+test('turn addresses cover only navigable prompts before the tail, without transporting history', async t => {
+  const f = await fixture(t);
+  for (const store of [new SessionStore(), f.store]) {
+    const sessionId = 'addresses';
+    for (let i = 1; i <= 10; i++) {
+      const row = turn(i, 'private prompt '.repeat(200));
+      const user = row.messages[0];
+      if (i === 2) user.message.name = 'turn_guidance';
+      if (i === 3) user.message.visibility = 'internal';
+      if (i === 4) user.metadata = { runtimeMaintenance: 'context_compaction' };
+      if (i === 5) user.metadata = { turnGuidance: true };
+      if (i === 6) user.message.name = 'subagent_result';
+      store.commitTurn(sessionId, row);
+    }
+    store.supersedeMessages({ sessionId, messageIds: ['message-7-0'], reason: 'user_edit_regenerate', replacementTurnId: 'turn-8' });
+    const request = { sessionId, limit: 2 };
+    assert.equal((await store.historyPage(request)).turnIndex, undefined);
+    const reader = store === f.store ? new SessionStore({ persistence: f.persistence }) : store;
+    const page = await reader.historyPage({ ...request, includeTurnIndex: true });
+    assert.deepEqual(page.snapshot.turns.map(row => row.turnSequence), [9, 10]);
+    assert.deepEqual(page.turnIndex, [1, 8].map(i => ({ id: `message-${i}-0`, turnId: `turn-${i}`, turnSequence: i })));
+    assert.deepEqual(sessionHistoryPageSchema.parse({ ...page, toolExecutions: [], contextCompactions: [] }).turnIndex, page.turnIndex);
+    const cursor = { beforeTurnSequence: 2, historyRevision: page.historyRevision };
+    const one = await reader.historyPage({ sessionId, cursor, limit: 1, includeTurnIndex: true });
+    assert.equal(one.turnIndex, undefined);
+    assert.equal(one.snapshot.turns[0].messages[0].messageId, page.turnIndex[0].id);
+    assert.equal((await reader.historyPage({ ...request, includeTurnIndex: true, messageProjection: 'final_replies' })).turnIndex, undefined);
+  }
+});
+
 test('paged history is contiguous across restart and append; a supersession invalidates old cursors', async t => {
   const f = await fixture(t);
   for (let i = 1; i <= 45; i++) f.store.commitTurn('s', turn(i));
@@ -158,7 +188,15 @@ test('history command batches only selected tool summaries and omits model-only 
   }
   const host = new InMemoryRuntimeHost({ sessionStore: sessions, toolExecutionStore: executions });
   t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
-  const page = sessionHistoryPageSchema.parse(await host.sendCommand({ kind: 'runtime.get_session_history', payload: { sessionId: 's', limit: 1 } }));
+  const page = sessionHistoryPageSchema.parse(await host.sendCommand({ kind: 'runtime.get_session_history', payload: { sessionId: 's', limit: 1, includeTurnIndex: true } }));
+  assert.deepEqual(page.turnIndex.map(mark => mark.id), ['message-1-0', 'message-2-0']);
+  const preview = sessionHistoryPageSchema.parse(await host.sendCommand({ kind: 'runtime.get_session_history', payload: {
+    sessionId: 's', limit: 1, messageProjection: 'final_replies',
+    cursor: { beforeTurnSequence: page.turnIndex[0].turnSequence + 1, historyRevision: page.historyRevision } } }));
+  assert.deepEqual(preview.snapshot.turns[0].messages.map(entry => entry.message.content), ['question 1', 'answer 1']);
+  assert.equal(preview.snapshot.turns[0].messages[0].messageId, page.turnIndex[0].id);
+  assert.deepEqual(preview.toolExecutions, []);
+  assert.equal(preview.turnIndex, undefined);
   assert.equal(page.snapshot.turns.length, 1); assert.equal(page.snapshot.turns[0].turnId, 'turn-3');
   assert.equal(page.toolExecutions.length, 1); assert.equal(page.toolExecutions[0].turnId, 'turn-3');
   assert.equal(JSON.stringify(page).includes('private reasoning'), false);

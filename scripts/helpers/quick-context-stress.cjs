@@ -21,15 +21,13 @@ module.exports = async function testContextStress({run,until,pause,window,root})
     }
     stressHost.querySelector('.message-list-content').append(fragment);
     window.stressRoot=require(${JSON.stringify(require.resolve('react-dom/client'))}).createRoot(stressHost.querySelector('#stress-rail-root'));
-    window.stressSession='stress';window.stressHasEarlier=true;window.stressPageLoading=false;window.stressPageCalls=0;
-    window.stressLoadEarlier=async()=>{stressPageCalls++;stressPageLoading=true;renderStress();
-      await new Promise(resolve=>window.finishStressPage=resolve);
+    window.stressSession='stress';
+    window.prependStress=()=>{
       stressMessages=[...Array.from({length:20},(_,i)=>({id:'older-'+i,role:'user',turnId:'older-turn-'+i,content:'Earlier request '+i})),...stressMessages];
-      stressHasEarlier=false;stressPageLoading=false;renderStress();
+      renderStress();
     };
     window.renderStress=()=>stressRoot.render(h(require(${JSON.stringify(require.resolve('react'))}).Profiler,{id:'rail',onRender:(_id,_phase,duration)=>stressRenderTimes.push(duration)},
-      h(views.QuickContextRail,{language:'en',sessionId:stressSession,messages:stressMessages,
-        hasEarlier:stressHasEarlier,loadingEarlier:stressPageLoading,onLoadEarlier:stressLoadEarlier})));
+      h(views.QuickContextRail,{language:'en',sessionId:stressSession,messages:stressMessages})));
     window.stressFrame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     window.stressVisible=()=>{const r=stressHost.querySelector('.quick-context-ticks').getBoundingClientRect();return [...stressHost.querySelectorAll('.quick-context-tick')].filter(n=>{const b=n.getBoundingClientRect();return b.top>=r.top&&b.bottom<=r.bottom;});};
     renderStress();void 0;
@@ -39,7 +37,7 @@ module.exports = async function testContextStress({run,until,pause,window,root})
   await until('stressVisible()[0]?.dataset.turnMessageId==="stress-user-0"','initial reel position');
   const count=await run('stressHost.querySelectorAll(".quick-context-tick").length');
   assert.ok(count<=99,'only a viewport plus bounded overscan is mounted');
-  assert.ok(await run(`stressReads<${count}*3+20`),'startup only reads labels in bounded windows');
+  assert.equal(await run('stressReads'),0,'opening the rail does not read titles or replies');
   const checkContiguous=async()=>{
     const indices=await run('[...stressHost.querySelectorAll(".quick-context-tick")].map(n=>Number(n.dataset.turnIndex))');
     assert.ok(indices.length<=99);for(let i=1;i<indices.length;i++)assert.equal(indices[i],indices[i-1]+1,'no sampled or skipped turns');
@@ -86,9 +84,9 @@ module.exports = async function testContextStress({run,until,pause,window,root})
   await until(`Math.abs(stressHost.querySelector('[data-message-id="stress-user-1"]').getBoundingClientRect().top-stressScroller.getBoundingClientRect().top-16)<2`, 'keyboard selection targets the exact row');
   await run('stressTrack.scrollTop=0;void 0');await run('stressFrame()');
   await run('window.stressAnchorTop=stressTrack.querySelector("[data-turn-message-id=stress-user-0]").getBoundingClientRect().top;void 0');
-  await wheel(160);await until('stressPageCalls===1 && stressTrack.getAttribute("aria-busy")==="true"','upper edge loads one older page');
-  await wheel(160);await pause(80);assert.equal(await run('stressPageCalls'),1,'in-flight pages are deduplicated');
-  await run('finishStressPage();void 0');await until('stressTrack.getAttribute("aria-busy")==="false" && stressMessages.length===4020','older page installed');
+  await wheel(160);await wheel(160);await pause(80);
+  assert.deepEqual(await run('[stressMessages.length,stressTrack.scrollTop]'),[4000,0],'top edge does not append or page through ticks');
+  await run('prependStress();void 0');await until('stressMessages.length===4020 && stressTrack.scrollTop>0','external prepend installed');
   assert.ok(await run('Math.abs(stressTrack.querySelector("[data-turn-message-id=stress-user-0]").getBoundingClientRect().top-stressAnchorTop)<1'),'prepend preserves the visible tick position');
   await run(`window.stressWheelEnded = false;
     stressTrack.addEventListener('wheel', () => stressTrack.addEventListener('scrollend', () => { window.stressWheelEnded = true; }, { once: true }),

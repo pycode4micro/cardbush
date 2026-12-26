@@ -327,7 +327,9 @@ export class TerminalSessionManager {
   /** Observe exit without draining stdout/stderr or taking ownership from manual poll. */
   async waitForCompletion(ownerSessionId: string, sessionId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const terminal = this.#owned(ownerSessionId, sessionId);
-    await this.#wait(terminal, 3_600_000, signal, () => terminal.closed && terminal.state !== 'running');
+    // Exit subscriptions live until process cleanup or cancellation. A caller's
+    // bounded wait and the process execution deadline have their own lifetimes.
+    await this.#wait(terminal, undefined, signal, () => terminal.closed && terminal.state !== 'running');
     signal?.throwIfAborted();
     return this.#consume(terminal, false);
   }
@@ -523,7 +525,7 @@ export class TerminalSessionManager {
 
   #wait(
     terminal: ManagedTerminalSession,
-    yieldTimeMs: number,
+    yieldTimeMs: number | undefined,
     signal: AbortSignal | undefined,
     completed: () => boolean,
   ): Promise<void> {
@@ -550,7 +552,7 @@ export class TerminalSessionManager {
         signal?.removeEventListener("abort", onAbort);
         reject(abortReason(signal!));
       };
-      const timer = setTimeout(finish, yieldTimeMs);
+      const timer = yieldTimeMs === undefined ? undefined : setTimeout(finish, yieldTimeMs);
       terminal.waiters.add(onChange);
       signal?.addEventListener("abort", onAbort, { once: true });
     });

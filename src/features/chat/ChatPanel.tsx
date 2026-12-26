@@ -1697,12 +1697,11 @@ export function ChatPanel({
     const message = renderMessages.find(item => item.turnId === requestedTurn.turnId && item.role === 'user' && !isTurnGuidanceMessage(item));
     if (!message) {
       if (!historyPages || historyPages.loadingOlder || historyPages.historyError) return;
-      const target = historyPages.marks?.find(mark => mark.prompt.turnId === requestedTurn.turnId);
+      const target = historyPages.marks?.find(mark => mark.turnId === requestedTurn.turnId);
       if (target) {
         markUserDetachedFromBottom('turn-navigation');
-        void historyPages.locate(target.prompt.id);
-      } else if (historyPages.hasEarlierMarks) void historyPages.loadMarks();
-      else if (historyPages.hasEarlierMarks === undefined && historyPages.hasMore) void loadEarlier();
+        void historyPages.locate(target.id);
+      } else if (!historyPages.marks && historyPages.hasMore) void loadEarlier();
       return;
     }
     if (!scrollToTurnMessage(scroller, message.id, beforeTurnJump)) return;
@@ -1710,7 +1709,7 @@ export function ChatPanel({
     lastScrollTopRef.current = scroller.scrollTop;
     onTurnLocated?.();
   }, [activeConversationId, loading, scrollMountRevision, renderMessages, requestedTurn, onTurnLocated,
-    markUserDetachedFromBottom, beforeTurnJump, historyPages?.marks, historyPages?.hasEarlierMarks, historyPages?.loadMarks, historyPages?.locate,
+    markUserDetachedFromBottom, beforeTurnJump, historyPages?.marks, historyPages?.locate,
     historyPages?.hasMore, historyPages?.loadingOlder, historyPages?.historyError, loadEarlier]);
 
   const reflowOptions = {
@@ -2085,9 +2084,7 @@ export function ChatPanel({
             onBeforeJump={beforeTurnJump}
             marks={historyPages?.marks}
             onLocate={historyPages?.locate}
-            hasEarlier={historyPages?.hasEarlierMarks ?? historyPages?.hasMore}
-            loadingEarlier={historyPages?.loadingOlder}
-            onLoadEarlier={historyPages?.loadMarks ?? loadEarlier}
+            onPreview={historyPages?.previewTurn}
           />
         )}
         <div className="chat-content-frame">

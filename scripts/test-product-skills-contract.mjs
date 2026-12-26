@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +16,22 @@ try {
   const management = await readProductSkill([path.resolve('assets/skills')], 'cardbush-docs');
   assert.equal(management.name, 'cardbush-docs');
   assert.ok(management.description);
-  assert.ok((await fs.readFile(path.join(management.packageDir, 'references/plugin-contract.md'), 'utf8')).length > 0);
+  const prompt = await fs.readFile(path.resolve('assets/prompts/cardbush-agent.md'), 'utf8');
+  assert.equal(renderPromptTemplate('cardbush-agent').trim(), prompt.replaceAll('\r\n', '\n').trim(),
+    'The bundled agent must match its prompt source. Rebuild @cardbush/platform.');
+  const pluginContract = await fs.readFile(path.join(management.packageDir, 'references/plugin-contract.md'), 'utf8');
+  assert.match(pluginContract, /python -IB ".*scripts\/pack-plugin" ".*" --output/);
+  assert.match(pluginContract, /--mirror/);
+  const installation = await fs.readFile(path.join(management.packageDir, 'references/plugin-management.md'), 'utf8');
+  for (const term of ['requirements.txt', 'mirrors.python', 'mirrors.node', 'tool_count', 'protected_versions',
+    'tool_names', 'direct_packages', 'installation', 'runtimes', 'unverified', 'extensions.com.cardbush.dependencies']) assert.ok(installation.includes(term), term);
+  for (const term of ['extensions.com.cardbush.dependencies', 'project.optional-dependencies', '"extras"', '"external"']) {
+    assert.ok(pluginContract.includes(term), term);
+  }
+  assert.doesNotMatch(installation, /requirements\.txt.不会触发自动安装/);
+  for (const file of ['__main__.py', 'portable_files.py', 'portable_deps.py', 'portable_sources.py', 'python_dependencies.py']) {
+    assert.ok((await fs.stat(path.join(management.packageDir, 'scripts/pack-plugin', file))).isFile());
+  }
   const bundledNames = (await listProductSkills([path.resolve('assets/skills')])).map(skill => skill.name);
   assert.deepEqual(bundledNames.filter(name => name.startsWith('cardbush-')), ['cardbush-docs']);
   assert.equal(management.invocationMode, 'both');

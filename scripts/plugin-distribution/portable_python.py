@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import shutil
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'assets/skills/cardbush-docs/scripts/pack-plugin'))
+from portable_files import python_base
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
@@ -39,15 +41,7 @@ def distributions(site: Path, requirements: list[str]):
 def copy_runtime(base: Path, site: Path, target: Path, requirements: list[str]):
     if target.exists():
         raise ValueError('Refusing to overwrite an existing runtime')
-    target.mkdir(parents=True)
-    for file in base.iterdir():
-        if file.is_file() and (file.suffix.lower() in {'.dll', '.exe'} or file.name == 'LICENSE.txt'):
-            shutil.copy2(file, target / file.name)
-    ignore = shutil.ignore_patterns('site-packages', '__pycache__', '*.pyc', 'test', 'tests', 'idlelib', 'tkinter', 'ensurepip')
-    shutil.copytree(base / 'Lib', target / 'Lib', ignore=ignore)
-    shutil.copytree(base / 'DLLs', target / 'DLLs', ignore=shutil.ignore_patterns('tcl*', 'tk*', '_tkinter*'))
-    destination = target / 'Lib/site-packages'
-    destination.mkdir()
+    destination = python_base(base, target)
     manifest = []
     for name, dist in sorted(distributions(site, requirements).items()):
         if not dist.files:
@@ -67,9 +61,6 @@ def copy_runtime(base: Path, site: Path, target: Path, requirements: list[str]):
             shutil.copy2(source, output)
             copied += 1
         manifest.append({'name': name, 'version': dist.version, 'files': copied})
-    # Explicit isolated search path prevents fallback to the build computer's Python.
-    dll = next(base.glob('python3??.dll'))
-    (target / (dll.stem + '._pth')).write_text('Lib\nDLLs\nLib/site-packages\n..\n../src\nimport site\n', encoding='utf-8')
     (target / 'dependencies.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     return manifest
 

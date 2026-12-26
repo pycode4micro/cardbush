@@ -4,6 +4,7 @@ import { assistantStreamChunk, toolLifecycle } from '../../../backend/runtimeTra
 import type { ChatMessage, ChatToolExecution } from '../../../types';
 import { projectRuntimeTurnMessages } from '../../../backend/runtimeSessionMessageProjection';
 import { toolArtifactsFromPayload } from '../../../backend/toolArtifacts';
+import { toolResultOutput } from '../../../backend/toolResultOutput';
 import type { ReplayFixture } from './streamingReplay';
 
 export interface HistoryReplay extends ReplayFixture {
@@ -123,7 +124,7 @@ function historyTool(event: ToolEvent, record?: ToolExecutionRecord): ChatToolEx
   const error = toolExecutionError(record);
   const artifacts = returned ? toolArtifactsFromPayload({ result: record.result }) : [];
   return { ...base, state: record.outcome === 'returned' ? error ? 'failed' : 'completed' : record.outcome, success: returned && !error,
-    output: returned ? typeof record.result === 'string' ? record.result : JSON.stringify(record.result, null, 2) ?? 'null' : '',
+    output: returned ? toolResultOutput(record.toolCall.name, record.result, record.actionManifest) : '',
     ...(artifacts.length ? { artifacts } : {}),
     metadata: { actionManifest: record.actionManifest, nativeResult: record.result,
       workspaceChanges: record.workspaceChanges, error } };

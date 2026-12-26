@@ -15,5 +15,6 @@ export function mergeConversationHistoryPage(existing: ChatMessage[], result: Se
     : message.metadata?.conversation_journal && oldestDate && message.createdAt && message.createdAt < oldestDate);
   if (!older.length) return result;
   return { ...result, messages: [...older, ...result.messages], historyPage: { ...page,
+    turnIndex: previous.turnIndex,
     nextCursor: previous.nextCursor, firstTurnSequence: previous.firstTurnSequence } };
 }

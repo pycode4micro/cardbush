@@ -165,7 +165,7 @@ export function createProductMcpManagementServer(getHost: () => ProductMcpManage
   }
   if (runtimes) {
     server.registerTool('list_managed_runtimes', {
-      description: 'List installed CardBush-managed Node.js and Python versions and the active version on this desktop host. An empty list means no managed version is installed. This is an offline check and does not scan system installations or remote workers.',
+      description: 'List installed CardBush-managed Node.js and Python versions, active versions and local plugin pins. Preserve active and pinned versions. Unknown receipts require inspection. This offline check does not scan system installations or remote workers.',
       inputSchema: z.strictObject({}),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async () => result(() => runtimes.list()));

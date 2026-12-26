@@ -6,14 +6,14 @@ import {
   turnToolHandoffSchema, type TurnToolHandoff,
 } from '@cardbush/bush-protocol';
 import { boundedJournalLines } from './boundedJournalLines.js';
-import { validateCommittedTurn, validateCheckpointCoverage, addSupersededMessages, historyCursorError } from './sessionStore.js';
+import { validateCommittedTurn, validateCheckpointCoverage, addSupersededMessages, historyCursorError, promptIds, historyTurnIndex } from './sessionStore.js';
 
 export type StoredHistoryPage = Omit<SessionHistoryPage, 'toolExecutions' | 'contextCompactions'>;
-type TurnLocation = { turnId: string; sequence: number; createdAt: string; start: number; end: number;
+type TurnLocation = { turnId: string; sequence: number; promptIds: string[]; createdAt: string; start: number; end: number;
   contextSummary?: string; contextToolHandoff?: TurnToolHandoff };
 type Excerpt = { id: string; role: 'user' | 'assistant'; text: string };
 type Index = {
-  version: 2; through: number; mtimeMs: number; prefix: string; summary: SessionSummary;
+  version: 3; through: number; mtimeMs: number; prefix: string; summary: SessionSummary;
   historyRevision: number; turns: TurnLocation[]; excerpts: Excerpt[]; superseded: string[]; eventIds: string[]; messageIds: string[];
 };
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -67,6 +67,7 @@ export class SessionReadIndex {
       const selectedIds = new Set(turns.flatMap(turn => turn.messages.map(message => message.messageId)));
       const summary = structuredClone(index.summary);
       return { summary, historyRevision: index.historyRevision, beforeCreatedAt: index.turns[end]?.createdAt,
+        ...historyTurnIndex(input, index.turns, start, index.superseded),
         nextCursor: start > 0 ? { beforeTurnSequence: locations[0]!.sequence, historyRevision: index.historyRevision } : null,
         snapshot: { protocol: BUSH_SESSION_SNAPSHOT_PROTOCOL, sessionId: summary.sessionId, revision: summary.revision,
           createdAt: summary.createdAt, updatedAt: summary.updatedAt, metadata: summary.metadata, turns,
@@ -113,7 +114,7 @@ export class SessionReadIndex {
       const event = decodeSessionRecord(line.text, index?.summary.sessionId);
       if (!index) {
         if (event.kind !== 'session_created' || event.sequence !== 1 || !journal.endsWith(digest(event.sessionId) + '.jsonl')) throw Error('Session journal identity mismatch.');
-        index = { version: 2, through: 0, mtimeMs: 0, prefix: '', historyRevision: 0, turns: [], excerpts: [], superseded: [], eventIds: [], messageIds: [],
+        index = { version: 3, through: 0, mtimeMs: 0, prefix: '', historyRevision: 0, turns: [], excerpts: [], superseded: [], eventIds: [], messageIds: [],
           summary: { sessionId: event.sessionId, revision: 0, createdAt: event.createdAt, updatedAt: event.createdAt,
             turnCount: 0, firstUserText: '', preview: '' } };
       }
@@ -187,7 +188,7 @@ function applyEvent(index: Index, event: SessionEvent, start: number, end: numbe
       if (ids.messages.has(message.messageId)) throw Error('Duplicate session message identity.');
       ids.messages.add(message.messageId); index.messageIds.push(message.messageId);
     }
-    index.turns.push({ turnId: turn.turnId, sequence: turn.turnSequence, createdAt: turn.createdAt, start, end,
+    index.turns.push({ turnId: turn.turnId, sequence: turn.turnSequence, promptIds: promptIds(turn), createdAt: turn.createdAt, start, end,
       ...(turn.contextSummary ? { contextSummary: turn.contextSummary } : {}),
       ...(turn.contextToolHandoff ? { contextToolHandoff: turn.contextToolHandoff } : {}) });
     index.excerpts.push(...turn.messages.flatMap(sessionMessageExcerpt));
@@ -213,10 +214,11 @@ function applyEvent(index: Index, event: SessionEvent, start: number, end: numbe
 }
 
 function validIndex(index: Index | undefined, journal: string): index is Index {
-  return !!index && index.version === 2 && sessionSummarySchema.safeParse(index.summary).success &&
+  return !!index && index.version === 3 && sessionSummarySchema.safeParse(index.summary).success &&
     journal.endsWith(digest(index.summary.sessionId) + '.jsonl') && Number.isSafeInteger(index.through) && index.through > 0 &&
     Number.isFinite(index.mtimeMs) && typeof index.prefix === 'string' && Number.isSafeInteger(index.historyRevision) && index.historyRevision >= 0 &&
     Array.isArray(index.turns) && index.turns.length === index.summary.turnCount && index.turns.every((turn, i) =>
+      Array.isArray(turn.promptIds) && turn.promptIds.every(id => typeof id === 'string' && id.length > 0) &&
       typeof turn.turnId === 'string' && typeof turn.createdAt === 'string' && turn.sequence === i + 1 && Number.isSafeInteger(turn.start) && Number.isSafeInteger(turn.end) &&
       turn.start >= 0 && turn.end > turn.start && turn.end <= index.through && (i === 0 || turn.start >= index.turns[i - 1]!.end) &&
       (turn.contextSummary === undefined || typeof turn.contextSummary === 'string') &&

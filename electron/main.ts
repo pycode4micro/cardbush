@@ -2501,8 +2501,13 @@ ipcMain.handle('plugins:install-local', async (event, kind: unknown = 'directory
     : await dialog.showOpenDialog(options);
   const sourcePath = result.canceled ? '' : result.filePaths[0] ?? '';
   if (!sourcePath) return null;
-  return installLocalProductPlugin(sourcePath, path.join(app.getPath('userData'), 'plugins'), replaceInstalledProductPlugin);
+  return verifyDesktopPlugin(await installLocalProductPlugin(sourcePath, path.join(app.getPath('userData'), 'plugins'), replaceInstalledProductPlugin));
 });
+async function verifyDesktopPlugin<T extends { id: string }>(result: T) {
+  const verification = await ensureRuntimeServicesReady().then(host => host.verifyPluginInstallation(result.id))
+    .catch(() => ({ application_state: 'unverified' }));
+  return { ...result, verification };
+}
 ipcMain.handle('plugins:uninstall', async (event, pluginId: unknown) => {
   assertMainWindowSender(event.sender.id);
   if (typeof pluginId !== 'string' || !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(pluginId)) throw new Error('Invalid plugin id.');
@@ -2790,7 +2795,7 @@ ipcMain.handle('plugins:market-preview', async (event, sourceId: string, name: s
 });
 ipcMain.handle('plugins:market-install', async (event, token: string) => {
   assertMainWindowSender(event.sender.id);
-  return pluginMarkets().install(String(token));
+  return verifyDesktopPlugin(await pluginMarkets().install(String(token)));
 });
 ipcMain.handle('plugins:market-install-progress', (event, token: string) => {
   assertMainWindowSender(event.sender.id);
@@ -3871,8 +3876,8 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
       (item: HomeItem, abort: AbortSignal) => previewHomeComponent(item,abort,devServerUrl), { host: managementHost, marketplace: pluginMarkets },
       (input: Parameters<typeof previewStandaloneHtml>[0], abort: AbortSignal) => previewStandaloneHtml(input, abort, devServerUrl), {
         async list() {
-          const { managePluginRuntime } = await import('./pluginRuntimeManager.mjs');
-          return managePluginRuntime('list');
+          const { listPluginRuntimeUsage } = await import('./pluginRuntimeManager.mjs');
+          return listPluginRuntimeUsage(path.join(app.getPath('userData'), 'plugins'));
         },
         async ensure(kind: 'node' | 'python', version: string | undefined, abort: AbortSignal) {
           const { ensurePluginRuntime } = await import('./pluginRuntimeManager.mjs');
