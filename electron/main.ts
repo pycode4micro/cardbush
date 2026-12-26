@@ -332,6 +332,7 @@ let runtimeStartupStatus: RuntimeStartupStatus = {
 let runtimeServicesInitialization: Promise<void> | null = null;
 let runtimeServicesAbort: AbortController | null = null;
 let runtimeAutomationStartup: AbortController | null = null;
+let packagedCatalogSubmission: Promise<unknown> | undefined;
 let runtimeServicesStopping = false;
 let packagedSmokeRendererReadyResolve: (() => void) | null = null;
 const packagedSmokeRendererReady = new Promise<void>((resolve) => {
@@ -3222,6 +3223,40 @@ ipcMain.handle('shell:read-text-preview', async (event, targetPath: string) => {
   return readTextPreviewResult(normalizedPath);
 });
 
+async function verifyPackagedCatalog(host: DesktopProductHost, report: Record<string, unknown>) {
+  if (!packagedCatalogSubmission) throw new Error('Packaged startup did not submit the plugin catalog.');
+  const startedAt = Date.now();
+  const abort = new AbortController();
+  const check = async () => {
+    const submission = await packagedCatalogSubmission as { applicationState?: string } | null;
+    abort.signal.throwIfAborted();
+    if (!submission || submission.applicationState === 'failed') throw new Error('Packaged plugin configuration failed.');
+    report.pluginConfigurationSubmitted = true;
+    report.pluginSubmissionState = submission.applicationState;
+    report.pluginSubmissionWaitMs = Date.now() - startedAt;
+    // Only the built-in management service is required. Observing it must not
+    // activate deferred plugins, reconnect, or wait on unrelated credentials.
+    const snapshot = await host.waitForMcpServer('cardbush_management', abort.signal);
+    abort.signal.throwIfAborted();
+    const management = snapshot.servers.find(server => server.id === 'cardbush_management');
+    report.pluginPendingServers = snapshot.pendingServerIds?.length ?? 0;
+    report.pluginApplicationState = snapshot.applicationState;
+    report.pluginServerReady = management?.health === 'ready' && !management.updateState &&
+      !snapshot.pendingServerIds?.includes('cardbush_management');
+    if (!report.pluginServerReady || snapshot.applicationState === 'failed' ||
+        !management?.tools.some(tool => tool.remoteName === 'reconnect_mcp_server')) {
+      throw new Error('Packaged MCP management tools are unavailable.');
+    }
+    report.pluginCatalogReady = true;
+  };
+  try {
+    await withPackagedSmokeTimeout(check(), 15_000, 'Packaged plugin catalog refresh timed out.');
+  } finally {
+    abort.abort();
+    report.pluginCatalogElapsedMs = Date.now() - startedAt;
+  }
+}
+
 async function runPackagedApplicationSmoke(): Promise<void> {
   const startedAt = Date.now();
   const report: Record<string, unknown> = {
@@ -3272,15 +3307,9 @@ async function runPackagedApplicationSmoke(): Promise<void> {
       10_000,
       'Packaged Product Host query timed out.',
     );
-    await withPackagedSmokeTimeout(
-      productHostController!.refreshMcp(),
-      15_000,
-      'Packaged plugin catalog refresh timed out.',
-    );
-    report.pluginCatalogReady = true;
+    await verifyPackagedCatalog(productHostController!, report);
     const bundledRipgrep = resolveBundledRipgrepPath();
-    const smokeDirectory = path.join(app.getPath('userData'), 'smoke space 中文');
-    fs.mkdirSync(smokeDirectory, { recursive: true });
+    const smokeDirectory = fs.mkdtempSync(path.join(app.getPath('userData'), 'smoke space 中文-'));
     fs.writeFileSync(path.join(smokeDirectory, '示例.txt'), 'cardbush-search-中文\n', 'utf8');
     const terminal = await runTerminalCommand(process.platform === 'win32'
       ? "[Console]::WriteLine('cardbush-terminal-中文')"
@@ -3371,14 +3400,16 @@ async function runPackagedApplicationSmoke(): Promise<void> {
   let shutdownClean = false;
   try {
     await withPackagedSmokeTimeout(
-      productHostController?.shutdown() ?? Promise.resolve(),
+      shutdownDesktopHosts(true),
       8_000,
       'Packaged Runtime shutdown timed out.',
     );
-    runtimeHostController?.stop();
     shutdownClean = true;
   } catch (error) {
     report.shutdownError = error instanceof Error ? error.message : String(error);
+  } finally {
+    runtimeHostController?.dispose();
+    packagedCatalogSubmission = undefined;
   }
   report.shutdownClean = shutdownClean;
   report.elapsedMs = Date.now() - startedAt;
@@ -3803,6 +3834,7 @@ async function settleRuntimeCleanup(tasks: ReadonlyArray<readonly [string, () =>
   outcomes.forEach((outcome, index) => {
     if (outcome.status === 'rejected') console.warn('[bush-runtime] cleanup failed:', tasks[index]![0], outcome.reason);
   });
+  return outcomes;
 }
 
 function closeRuntimeBridges() {
@@ -3908,6 +3940,10 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
     let runtimeWorkerReadySeen = false;
     const controller = new controllerModule.RuntimeUtilityProcessController({
       modulePath: path.join(__dirname, 'runtimeHostWorker.mjs'),
+      onCatalogTiming: (queueMs: number, elapsedMs: number, cancelled: boolean) => {
+        try { appendDebugLog('startup', { stage: 'catalog-worker', queueMs, elapsedMs, cancelled }); }
+        catch { /* Timing diagnostics must not interrupt IPC. */ }
+      },
       onStartupProgress: (stage: string, elapsedMs: number) => appendDebugLog('startup', {
         stage: 'runtime-worker-progress', step: stage, elapsedMs, attempt: runtimeStartupStatus.attempt,
       }),
@@ -3982,14 +4018,14 @@ async function prepareRuntimeHost(signal: AbortSignal): Promise<RuntimeHostContr
       onReady: () => {
         // The initial boot is owned by startRuntimeServices; later worker
         // generations must restore the MCP catalog and restart the timer too.
-        if (runtimeWorkerReadySeen) startRuntimeAutomations(controller);
+        if (runtimeWorkerReadySeen) startRuntimeAutomations(controller, true);
         runtimeWorkerReadySeen = true;
       },
       onStderr: (text: string) => console.error('[bush-runtime]', text.trimEnd()),
       onMcpHostRequest: async (operation: Parameters<McpDesktopHost['handle']>[0], payload: unknown, signal: AbortSignal, onAccepted: RemoteSubagentAccepted) => {
         if (operation === 'mcp.ensure-directory') {
           if (!productHostController) throw new Error('Product Host is not ready.');
-          await productHostController.refreshMcp(undefined, undefined, signal);
+          await productHostController.refreshMcp(undefined, undefined, signal, 'directory');
           return true;
         }
         if (operation === 'sandbox.initialized') return sandboxCheck;
@@ -4108,7 +4144,7 @@ function withRuntimeStartupTimeout<T>(operation: Promise<T>, timeoutMs: number, 
   });
 }
 
-function startRuntimeAutomations(controller: RuntimeHostController) {
+function startRuntimeAutomations(controller: RuntimeHostController, recovered = false) {
   const host = productHostController;
   const current = () => !runtimeServicesStopping && !isQuitting && runtimeStartupStatus.phase === 'ready'
     && productHostController === host && runtimeHostController === controller;
@@ -4117,7 +4153,9 @@ function startRuntimeAutomations(controller: RuntimeHostController) {
   const abort = new AbortController();
   runtimeAutomationStartup = abort;
   const report = (error: unknown) => { if (!abort.signal.aborted && current()) console.warn('[automation-startup]', error); };
-  void host.refreshMcp(undefined, undefined, abort.signal).catch(report)
+  const submission = host.refreshMcp(undefined, undefined, abort.signal, recovered ? 'explicit' : 'startup');
+  if (packagedSmokeMode) packagedCatalogSubmission = submission;
+  void submission.catch(report)
     .then(() => {
       if (abort.signal.aborted || !current()) return;
       if (assistantResident) void controller.command({ protocol: bushRuntimeIpcProtocol, type: 'command', operationId: randomUUID(),
@@ -4149,6 +4187,8 @@ async function initializeProductHost(controller: RuntimeHostController, signal: 
     logRoots: [appLogsDir(), path.join(app.getPath('userData'), 'logs')],
     clearApplicationCaches,
     prepareBundledMcp: syncBrowserConnectorPlugin,
+    onCatalogRefresh: (trace: import('./mcpCatalogRefresh.mjs', { with: { 'resolution-mode': 'import' } }).CatalogRefreshTrace) =>
+      appendDebugLog('startup', { stage: 'catalog-refresh', ...trace }),
     clearCrashReports: () => clearDiagnosticFiles(app.getPath('crashDumps'), (name, modified) => /\.(dmp|meta)$/i.test(name) && modified < Date.now() - 24 * 60 * 60_000),
     bundledSkillRoot,
     userSkillRoot,
@@ -4171,7 +4211,7 @@ async function initializeProductHost(controller: RuntimeHostController, signal: 
     ...productSkillRoots(),
     bundledPluginRoot, userPluginRoot,
     catalogConfigRoot,
-  ], () => {
+  ], change => {
     if (!isCurrent()) return;
     void refreshPluginUiNetwork().catch((error: unknown) => { if (isCurrent()) console.warn('[plugin-ui-network]', error); });
     const notify = () => {
@@ -4181,10 +4221,12 @@ async function initializeProductHost(controller: RuntimeHostController, signal: 
       }
     };
     notify();
-    void product.refreshMcp(undefined, undefined, catalogAbort.signal).catch((error: unknown) => {
+    // The initial scan is owned by startRuntimeAutomations after worker readiness.
+    if (runtimeStartupStatus.phase !== 'ready' || change !== 'changed') return;
+    void product.refreshMcp(undefined, undefined, catalogAbort.signal, 'watch').catch((error: unknown) => {
       if (isCurrent()) console.warn('[capability-refresh]', error instanceof Error ? error.message : String(error));
     }).finally(notify);
-  }, catalogConfigRoot);
+  }, catalogConfigRoot, [bundledPluginRoot, userPluginRoot]);
   disposeCapabilityCatalogWatcher = () => {
     catalogAbort.abort();
     stopWatching();
@@ -4609,7 +4651,7 @@ async function previewRendererAssetResponse(
   });
 }
 
-async function shutdownDesktopHosts() {
+async function shutdownDesktopHosts(strict = false) {
   runtimeServicesStopping = true;
   const startup = runtimeServicesInitialization;
   const automation = runtimeAutomationStartup;
@@ -4630,7 +4672,7 @@ async function shutdownDesktopHosts() {
     ['automation startup', () => automation?.abort()],
     ['capability catalogue', () => catalog?.()],
   ]);
-  await settleRuntimeCleanup([['product host', () => product?.shutdown()]]);
+  const [productResult] = await settleRuntimeCleanup([['product host', () => product?.shutdown()]]);
   await settleRuntimeCleanup([
     ['runtime startup', () => startup],
     ['local model access', () => localModelAccessBroker?.close()],
@@ -4649,6 +4691,7 @@ async function shutdownDesktopHosts() {
   ]);
   localModelAccessBroker = undefined;
   modelPreviewService = undefined;
+  if (strict && productResult?.status === 'rejected') throw productResult.reason;
 }
 
 app.on('before-quit', (event) => {

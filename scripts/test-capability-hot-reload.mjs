@@ -33,7 +33,11 @@ const update = () => {
       servers: await loadEnabledProductPluginMcpServers(roots, configPath) });
   }).catch(error => errors.push(error));
 };
-const dispose = watchCapabilityCatalog([plugins, skills, config], update, config);
+const reasons = [];
+const dispose = watchCapabilityCatalog([plugins, skills, config], reason => {
+  reasons.push(reason);
+  update();
+}, config, [plugins]);
 const until = async (predicate, label) => {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
@@ -44,15 +48,22 @@ const until = async (predicate, label) => {
 };
 try {
   await until(() => manager.snapshot()?.applicationState === 'applied', 'initial empty catalog');
+  assert.deepEqual(reasons, ['initial']);
   const initialChanges = changes;
   await mkdir(join(config, 'apps.json.lock'));
   await rm(join(config, 'apps.json.lock'), { recursive: true });
   await new Promise(resolve => setTimeout(resolve, 500));
   assert.equal(changes, initialChanges, 'an unchanged product configuration must not trigger discovery when its lock turns over');
+  await writeFile(join(config, 'subagents.json'), '{}');
+  await until(() => changes > initialChanges, 'subagent metadata notification');
+  assert.equal(reasons.at(-1), 'metadata');
   await mkdir(join(skills, 'live-skill'), { recursive: true });
   await writeFile(join(skills, 'live-skill', 'SKILL.md'), '---\nname: live-skill\ndescription: live fixture\n---\nHello');
   await until(() => listedSkills.some(skill => skill.name === 'live-skill'), 'new Skill in previously missing root');
 
+  assert.equal(reasons.at(-1), 'metadata', 'skill discovery need not resubmit MCP');
+  await writeFile(join(config, 'mcp-servers.json'), '{}');
+  await until(() => reasons.at(-1) === 'changed', 'MCP configuration invalidation');
   const plugin = join(plugins, 'live');
   await mkdir(join(plugin, '.codex-plugin'), { recursive: true });
   await writeFile(join(plugin, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
@@ -89,6 +100,7 @@ try {
   await writeFile(join(plugin, '.codex-plugin', 'plugin.json'), JSON.stringify(manifest));
   const name = 'mcp__plugin_live_echo__echo';
   await until(() => registry.resolve(name), 'new plugin tool connected without restarting manager');
+  assert.equal(reasons.at(-1), 'changed');
   const execute = () => registry.resolve(name).execute({ requestId: 'fixture', sessionId: 'fixture', turnId: 'fixture',
     toolCall: { id: 'echo', name }, input: {}, capabilityIds: [] });
   assert.equal((await execute()).content[0].text, 'first');

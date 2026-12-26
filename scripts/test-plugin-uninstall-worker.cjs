@@ -124,6 +124,7 @@ async function run() {
     writeFileSync(join(root, 'release'), 'go');
     await running?.catch(() => {});
     await mutation?.catch(() => {});
-    await host.shutdown(); controller.stop(); clearTimeout(deadline);
+    try { await host.shutdown(); }
+    finally { controller.stop(); clearTimeout(deadline); }
   }
 }

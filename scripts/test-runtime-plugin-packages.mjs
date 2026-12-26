@@ -199,3 +199,29 @@ test('an update arriving during native plugin loading is reconciled before refre
   assert.equal(await host.sendCommand({ kind: 'latest.version', payload: {} }), 2);
   assert.equal(loading, 2);
 });
+
+test('closing the host fences both successful and failed late extension scans, including a queued rescan', async () => {
+  for (const failure of [false, true]) {
+    const calls = [];
+    let settle;
+    const item = { id: 'fixture', hash: 'stable', source: 'export const apiVersion=1; export default function install(){}' };
+    let scans = 0;
+    const state = new RuntimePluginState({
+      dataRoot: root,
+      host: { installExtension: () => calls.push('installed'), setExtensionEnabled: () => calls.push('enabled'),
+        removeExtension: () => calls.push('removed') },
+      loadEnabled: () => ++scans === 1 ? [item] : new Promise((resolve, reject) => {
+        settle = () => failure ? reject(Error('retired scan')) : resolve([item]);
+      }),
+      reportError: () => calls.push('reported'),
+    });
+    await state.refresh();
+    const inFlight = state.refresh();
+    const trailing = state.refresh();
+    state.close(); state.close();
+    settle();
+    await Promise.all([inFlight, trailing, state.refresh()]);
+    assert.equal(scans, 2);
+    assert.deepEqual(calls, ['installed']);
+  }
+});

@@ -1,3 +1,4 @@
+import { McpCatalogRefresh, type CatalogSource, type CatalogRefreshTrace } from './mcpCatalogRefresh.mjs';
 import { installBudget } from './pluginInstallBudget.js';
 import { installationFacts } from './pluginDependencyReceipt.mjs';
 import { pluginRootForManifest } from './pluginManifest.js';
@@ -71,6 +72,7 @@ export interface ElectronProductHostControllerOptions {
   logRoots?: string[];
   clearApplicationCaches?: (clearBrowserCookies: boolean) => Promise<CleanupResult>;
   clearCrashReports?: () => Promise<CleanupResult>;
+  onCatalogRefresh?: (trace: CatalogRefreshTrace) => void;
   prepareBundledMcp?: () => Promise<unknown>;
 }
 
@@ -79,6 +81,7 @@ export class ElectronProductHostController {
   readonly #apps: CardbushAppsConfigStore;
   readonly #userPluginRoot: string;
   readonly #mcp: ProductMcpConfigStore;
+  readonly #refresh: McpCatalogRefresh;
   readonly #subagents: ProductSubagentConfigStore;
   readonly #runtime: ElectronRuntimeTransport;
   readonly #runtimeStateRoot: string;
@@ -103,6 +106,7 @@ export class ElectronProductHostController {
     this.#clearApplicationCaches = options.clearApplicationCaches;
     this.#clearCrashReports = options.clearCrashReports;
     this.#prepareBundledMcp = options.prepareBundledMcp;
+    this.#refresh = new McpCatalogRefresh(options.onCatalogRefresh);
     this.#userPluginRoot = resolve(options.userPluginRoot);
     this.#runtimeStateRoot = resolve(options.runtimeStateRoot);
     this.#bundledSkillRoot = resolve(options.bundledSkillRoot);
@@ -217,12 +221,24 @@ export class ElectronProductHostController {
     return selected.id;
   }
 
-  async refreshMcp(uninstallPluginId?: string, updatePluginId?: string, signal?: AbortSignal): Promise<unknown> {
-    signal?.throwIfAborted();
+  refreshMcp(uninstallPluginId?: string, updatePluginId?: string, signal?: AbortSignal,
+    source: 'startup' | 'directory' | 'watch' | 'explicit' = 'explicit'): Promise<unknown> {
+    const reason: CatalogSource = updatePluginId ? 'update' : uninstallPluginId ? 'uninstall' : source;
+    return this.#refresh.request(reason, signal, abort => this.#submitMcp(abort, uninstallPluginId, updatePluginId));
+  }
+
+  async waitForMcpServer(id: string, signal: AbortSignal) {
+    const snapshot = await this.#runtime.sendCommand({
+      kind: GET_RUNTIME_MCP_SNAPSHOT_COMMAND, payload: { waitForServer: id },
+    }, signal);
+    return mcpSnapshotResultSchema.parse(snapshot);
+  }
+
+  async #submitMcp(signal: AbortSignal, uninstallPluginId?: string, updatePluginId?: string) {
     await this.#prepareBundledMcp?.();
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     const config = await this.#mcp.read();
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     const snapshot = mcpSnapshotSchema.parse({
       protocol: BUSH_MCP_SNAPSHOT_PROTOCOL,
       snapshotId: 'cardbush-product-mcp',
@@ -435,13 +451,17 @@ export class ElectronProductHostController {
 
   async shutdown(): Promise<void> {
     await this.stopMaintenance();
-    await Promise.race([
-      this.#runtime.sendCommand({ kind: SHUTDOWN_RUNTIME_COMMAND, payload: {} }),
-      new Promise((resolve) => setTimeout(resolve, 6_000)),
-    ]).catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.#runtime.sendCommand({ kind: SHUTDOWN_RUNTIME_COMMAND, payload: {} }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Runtime shutdown timed out.')), 6_000); }),
+      ]);
+    } finally { clearTimeout(timer); }
   }
 
   stopMaintenance(): Promise<void> {
+    this.#refresh.close();
     return this.#stopDiagnosticRetention();
   }
 

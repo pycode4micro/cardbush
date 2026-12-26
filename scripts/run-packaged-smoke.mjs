@@ -56,6 +56,8 @@ try {
   assert.equal(report.rendererReady, true);
   assert.equal(report.runtimeCapabilitiesReady, true);
   assert.equal(report.productHostReady, true);
+  assert.equal(report.pluginConfigurationSubmitted, true);
+  assert.equal(report.pluginServerReady, true);
   assert.equal(report.pluginCatalogReady, true);
   assert.equal(report.shutdownClean, true);
   assert.equal(report.terminalReady, true);

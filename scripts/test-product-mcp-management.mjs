@@ -11,6 +11,7 @@ import { PERSONAL_ASSISTANT_SESSION, assistantProfileSchema } from '@cardbush/bu
 import { McpClientManager } from '@cardbush/bush-mcp-client';
 import { pluginRuntimeExecutable } from '@cardbush/platform';
 import { ElectronProductHostController } from '../dist-electron/productHostController.mjs';
+import { McpCatalogRefresh } from '../dist-electron/mcpCatalogRefresh.mjs';
 import { productManagementServer } from '../dist-electron/productManagementServer.mjs';
 import { installBudget, installToolTimeoutMs } from '../dist-electron/pluginInstallBudget.js';
 import { startProductMcpManagement, mergeMcpServer } from '../dist-electron/productMcpManagement.mjs';
@@ -972,4 +973,76 @@ test('desktop installer budgets cover mixed projects and retain private diagnost
   assert.equal(probe.journal.cancellation_source, 'verification_deadline');
   assert.equal(JSON.parse(probe.native.content[0].text).installed, true);
   assert.equal(calls, 3);
+});
+
+test('directory readers join startup; edits during discovery get one fresh pass even at the same revision', async () => {
+  const traces = [], scans = [], queue = new McpCatalogRefresh(trace => traces.push(trace));
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let content = 'old';
+  const submit = async () => {
+    const value = content;
+    scans.push(value);
+    await gate;
+    return value;
+  };
+  const startup = queue.request('startup', undefined, submit);
+  const read = queue.request('directory', undefined, submit);
+  await delay(0);
+  const changes = [];
+  for (let i = 1; i <= 30; i++) {
+    content = 'version-' + i;
+    changes.push(queue.request('watch', undefined, submit));
+    await Promise.resolve();
+  }
+  const last = queue.request('directory', undefined, submit);
+  assert.deepEqual(scans, ['old']);
+  release();
+  assert.deepEqual(await Promise.all([startup, read]), ['old', 'old']);
+  assert.ok((await Promise.all([...changes, last])).every(value => value === 'version-30'));
+  assert.deepEqual(scans, ['old', 'version-30']);
+  assert.deepEqual(traces.map(item => item.sources), [['startup', 'directory'], ['watch', 'directory']]);
+  assert.ok(traces.every(entry => entry.queueMs >= 0 && entry.elapsedMs >= 0 && entry.outcome === 'submitted'));
+  assert.doesNotMatch(JSON.stringify(traces), /version-30/);
+  content = 'newer';
+  assert.equal(await queue.request('directory', undefined, submit), content);
+});
+
+test('shared refresh cancellation affects only its caller and retirement prevents late submissions', async () => {
+  const queue = new McpCatalogRefresh();
+  let release, shared;
+  const gate = new Promise(resolve => { release = resolve; });
+  const abort = new AbortController();
+  const first = queue.request('startup', abort.signal, async signal => { shared = signal; await gate; });
+  const peer = queue.request('directory', undefined, () => assert.fail('duplicate shared scan'));
+  await delay(0);
+  abort.abort();
+  await assert.rejects(first, { name: 'AbortError' });
+  assert.equal(shared.aborted, false);
+  const cancelChange = new AbortController();
+  const cancelled = queue.request('watch', cancelChange.signal, () => assert.fail('cancelled edit'));
+  cancelChange.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  const late = queue.request('watch', undefined, () => assert.fail('retired watcher'));
+  queue.close();
+  assert.equal(shared.aborted, true);
+  release();
+  for (const pending of [peer, late, queue.request('directory', undefined, () => assert.fail('retired host'))]) {
+    await assert.rejects(pending, { name: 'AbortError' });
+  }
+});
+
+test('writes, worker recovery and lifecycle commands do not join an obsolete observation', async () => {
+  const queue = new McpCatalogRefresh();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const initial = queue.request('directory', undefined, async () => { await gate; throw Error('old worker'); });
+  await delay(0);
+  for (const source of ['update', 'uninstall', 'explicit']) {
+    assert.equal(await queue.request(source, undefined, async () => source), source);
+  }
+  assert.equal(await queue.request('directory', undefined, async () => 'new worker'), 'new worker');
+  release();
+  await assert.rejects(initial, /old worker/);
+  assert.equal(await queue.request('watch', undefined, async () => 'newer'), 'newer');
 });

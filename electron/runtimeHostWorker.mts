@@ -212,6 +212,7 @@ async function preparePluginSearch(id?: string, signal?: AbortSignal, reconnect 
           throw mcpDiscoveryError({ server: id, phase: 'configuration', code, nextAction: 'inspect_service_then_reconnect' },
             error instanceof Error ? error.message : String(error));
         }
+        signal?.throwIfAborted();
         const next = { ...effectiveMcp, revision: effectiveMcp.revision + 1, servers: [...effectiveMcp.servers, server] };
         mcp.submit(next);
         effectiveMcp = next;
@@ -386,6 +387,7 @@ async function executeRuntimeCommand(
 ) {
   if (command.kind === SHUTDOWN_RUNTIME_COMMAND) {
     if (!shutdown.started) {
+      optionalRuntimePlugins.close();
       modelNetwork.close();
       for (const controller of operations.values()) if (controller.signal !== signal) controller.abort();
       for (const controller of subscriptions.values()) controller.abort();
@@ -429,6 +431,7 @@ async function executeRuntimeCommand(
   if ([GET_RUNTIME_CAPABILITIES_COMMAND, GET_RUNTIME_TOOL_CATALOG_COMMAND, GET_RUNTIME_TOOL_CATALOG_DETAILS_COMMAND].some(kind => kind === command.kind) ||
     !host.capabilities().supportedCommands.includes(command.kind) || host.isExtensionCommand(command.kind) || command.kind.startsWith('plugin.')) {
     await optionalRuntimePlugins.refresh();
+    signal.throwIfAborted();
   }
   if (command.kind === AUTOMATION_COMMAND) {
     if (!automation) throw new Error('Persistent automation storage is unavailable.');
@@ -447,7 +450,11 @@ async function executeRuntimeCommand(
     return (await providers()).remove(runtimeProviderBindingIdentitySchema.parse(command.payload));
   }
   if (command.kind === APPLY_RUNTIME_MCP_SNAPSHOT_COMMAND || command.kind === 'runtime.prepare_plugin_uninstall' || command.kind === 'runtime.prepare_plugin_update') {
+    const enqueued = performance.now();
+    let started = enqueued;
     const operation = mcpUpdate.then(async () => {
+      started = performance.now();
+      signal.throwIfAborted();
       const source = mcpSnapshotSchema.parse(command.payload);
       const uninstallPluginId = command.kind === 'runtime.prepare_plugin_uninstall'
         ? String((command.payload as { uninstallPluginId?: unknown }).uninstallPluginId ?? '') : undefined;
@@ -472,6 +479,7 @@ async function executeRuntimeCommand(
           return requestedPluginServers.has(entry.id);
         },
       );
+      signal.throwIfAborted();
       const combined = mcpSnapshotSchema.parse(withBundledAppsServer({
         ...source, servers: [...source.servers, ...pluginServers],
       }, appsConfig));
@@ -479,12 +487,15 @@ async function executeRuntimeCommand(
         throw new Error('Plugin is still enabled. Refresh before replacing or uninstalling it.');
       }
       await optionalRuntimePlugins.refresh();
+      signal.throwIfAborted();
       if (suspendedPluginId) {
         await host.preparePluginUninstall(suspendedPluginId, signal);
         await mcp.waitForPluginScopes(suspendedPluginId, signal);
       }
       if (!suspendedPluginId) await host.refreshPluginHooks();
+      signal.throwIfAborted();
       const network = hostNetworkAvailable ? await mcpHost.request<McpNetwork>('network.configuration', {}, signal) : undefined;
+      signal.throwIfAborted();
       combined.servers = combined.servers.map(server => withMcpNetwork(server, network));
       // Reconsider grants on every catalog refresh. Do not promote restored plugins to explicitly requested servers.
       if (directory.size) {
@@ -508,6 +519,7 @@ async function executeRuntimeCommand(
           }
         }
       }
+      signal.throwIfAborted();
       const revision = effectiveMcp && combined.snapshotId === effectiveMcp.snapshotId && JSON.stringify(combined.servers) === JSON.stringify(effectiveMcp.servers)
         ? effectiveMcp.revision : Math.max(combined.revision, (effectiveMcp?.revision ?? 0) + 1);
       effectiveMcp = { ...combined, revision };
@@ -527,7 +539,14 @@ async function executeRuntimeCommand(
       return publishedMcpCatalog();
     });
     mcpUpdate = operation.catch(() => undefined);
-    return operation;
+    try {
+      return await operation;
+    } finally {
+      if (process.env.CARDBUSH_RUNTIME_STARTUP_PROGRESS === '1') {
+        process.parentPort?.postMessage({ type: 'runtime_catalog_timing', queueMs: Math.round(started - enqueued),
+          elapsedMs: Math.round(performance.now() - started), cancelled: signal.aborted });
+      }
+    }
   }
   if (command.kind === GET_RUNTIME_MCP_SNAPSHOT_COMMAND) {
     // Opt-in observation only. Never activate a deferred plugin or submit a reconnect here.
@@ -541,6 +560,7 @@ async function executeRuntimeCommand(
   if (command.kind === 'runtime.openai_account_changed') {
     await mcp.invalidateOpenAiConnections();
     const operation = mcpUpdate.then(async () => {
+      signal.throwIfAborted();
       if (!effectiveMcp) return null;
       const ids = effectiveMcp.servers.filter(server => server.transport.kind !== 'stdio' && server.transport.auth === 'openai').map(server => server.id);
       effectiveMcp = { ...effectiveMcp, revision: effectiveMcp.revision + 1 };

@@ -11,7 +11,7 @@ import ts from 'typescript';
 const source = ts.createSourceFile('main.ts', readFileSync('electron/main.ts', 'utf8'), ts.ScriptTarget.Latest, true);
 const names = ['runtimeShutdownFailure', 'assertRuntimeServicesRunning', 'ensureRuntimeServicesReady', 'ensureRuntimeHostReady', 'startRuntimeServices',
   'disposeRuntimeServices', 'settleRuntimeCleanup', 'closeRuntimeBridges', 'shutdownDesktopHosts', 'initializeRuntimeHost', 'prepareRuntimeHost',
-  'withRuntimeStartupTimeout', 'initializeProductHost', 'startRuntimeAutomations', 'runtimeStartupStep', 'contextWebhookHost', 'requestAppQuit'];
+  'withRuntimeStartupTimeout', 'initializeProductHost', 'startRuntimeAutomations', 'verifyPackagedCatalog', 'withPackagedSmokeTimeout', 'runtimeStartupStep', 'contextWebhookHost', 'requestAppQuit'];
 const functions = names.map(name => {
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   assert.ok(declaration, name); return declaration.getText(source);
@@ -82,6 +82,7 @@ function fixture(timeout = 2000) {
     browserConnectorDataRoot: () => '/connector-profile',
     cardbushRuntimeIsPackaged: false, packagedSmokeMode: false, assistantResident: false, residentBootTimer: undefined, runtimeServicesStartupTimeoutMs: timeout,
     runtimeServicesInitialization: null, runtimeServicesAbort: null, runtimeServicesStopping: false, isQuitting: false, runtimeAutomationStartup: null,
+    packagedCatalogSubmission: undefined,
     hostShutdownComplete: false, hostShutdownPromise: null, tray: null, startupRevealFallback: null,
     closeHostProcesses() {}, localModelAccessBroker: undefined, openAiAccountPromise: undefined, siwcAccountsPromise: undefined,
     modelPreviewService: undefined, assetCatalog: undefined, agentConnectionsPromise: undefined, sshConnectionsPromise: undefined, pluginNetworkPromise: undefined,
@@ -101,7 +102,8 @@ function fixture(timeout = 2000) {
     platformFeatures: () => ({}), productAppsConfig: () => ({}), appLogsDir: () => '/logs',
     bundledProductSkillRoot: () => '/skills', legacyBushserverModelConfigPaths: () => [],
     clearApplicationCaches() {}, syncBrowserConnectorPlugin: async () => {}, refreshPluginUiNetwork: async () => {},
-    watchCapabilityCatalog(_roots, changed) {
+    watchCapabilityCatalog(_roots, notify) {
+      const changed = (reason = 'changed') => notify(reason);
       const watcher = { changed, disposed: false };
       catalogSubscriptions.push(watcher);
       return () => { watcher.disposed = true; };
@@ -393,8 +395,10 @@ test('automation initialization starts only after all startup steps finish', asy
   const f = fixture(); f.gates.apps = deferred();
   const boot = f.context.startRuntimeServices(); await flush(); await flush();
   assert.equal(f.products.length, 1);
+  f.catalogSubscriptions[0].changed('changed');
   assert.equal(f.products[0].refreshCount ?? 0, 0, 'catalog initialization must not compete with boot or its deadline');
   f.gates.apps.resolve(); await boot; await flush();
+  f.catalogSubscriptions[0].changed('initial');
   assert.equal(f.products[0].refreshCount, 1);
   assert.equal(f.calls.filter(item => item.command.kind === 'runtime.automation_start').length, 1);
 });
@@ -511,4 +515,82 @@ test('retired catalog watchers cannot refresh or notify the replacement Runtime'
   f.catalogSubscriptions[1].changed();
   await flush();
   assert.equal(f.windowEvents.length, 3, 'the active watcher still publishes start and completion');
+});
+
+test('packaged smoke consumes the startup receipt once and verifies only the required published tools', async () => {
+  const f = fixture();
+  f.context.packagedSmokeMode = true;
+  f.gates.apps = deferred();
+  const boot = f.context.startRuntimeServices();
+  await flush(); await flush();
+  const product = f.products[0], submitted = deferred(), published = deferred();
+  const calls = [];
+  product.refreshMcp = (_remove, _update, signal, source) => {
+    calls.push(source);
+    return submitted.promise;
+  };
+  product.waitForMcpServer = (id, signal) => {
+    assert.equal(signal.aborted, false);
+    calls.push(id);
+    return published.promise;
+  };
+  f.gates.apps.resolve(); await boot;
+  const report = {};
+  const check = f.context.verifyPackagedCatalog(product, report);
+  await flush();
+  assert.deepEqual(calls, ['startup']);
+  submitted.resolve({ applicationState: 'pending' });
+  await flush();
+  assert.equal(report.pluginConfigurationSubmitted, true);
+  assert.equal(report.pluginCatalogReady, undefined);
+  published.resolve({ applicationState: 'pending', pendingServerIds: ['other'],
+    servers: [{ id: 'cardbush_management', health: 'ready', tools: [{ remoteName: 'reconnect_mcp_server' }] }] });
+  await check;
+  assert.deepEqual(calls, ['startup', 'cardbush_management']);
+  assert.equal(report.pluginPendingServers, 1);
+  assert.equal(report.pluginServerReady, true);
+  assert.equal(report.pluginCatalogReady, true);
+});
+
+test('smoke rejects stale management tools, failed submissions and missing tools without retrying', async () => {
+  const f = fixture(), id = 'cardbush_management';
+  const ready = { id, health: 'ready', tools: [{ remoteName: 'reconnect_mcp_server' }] };
+  let reads = 0;
+  for (const snapshot of [{ servers: [ready], pendingServerIds: [id] }, { servers: [{ ...ready, tools: [] }] },
+    { servers: [{ ...ready, updateState: 'connecting' }] }, { applicationState: 'failed', servers: [ready] }]) {
+    f.context.packagedCatalogSubmission = Promise.resolve({ applicationState: 'pending' });
+    const report = {};
+    await assert.rejects(f.context.verifyPackagedCatalog({ waitForMcpServer: async () => { reads++; return snapshot; } }, report),
+      /management tools are unavailable/);
+    assert.equal(report.pluginCatalogReady, undefined);
+  }
+  f.context.packagedCatalogSubmission = Promise.resolve({ applicationState: 'failed' });
+  await assert.rejects(f.context.verifyPackagedCatalog({}, {}), /configuration failed/);
+  assert.equal(reads, 4);
+});
+
+test('smoke deadline cancels its target observer and shutdown retires the watcher before plugin disposal', async () => {
+  const f = fixture();
+  await f.context.startRuntimeServices(); await flush();
+  const product = f.products[0], pending = deferred();
+  f.context.packagedCatalogSubmission = Promise.resolve({ applicationState: 'pending' });
+  let observer;
+  product.waitForMcpServer = (_id, signal) => { observer = signal; return pending.promise; };
+  const timer = f.context.setTimeout;
+  f.context.setTimeout = (callback, ms) => timer(callback, ms === 15_000 ? 10 : ms);
+  const report = {};
+  await assert.rejects(f.context.verifyPackagedCatalog(product, report), /catalog refresh timed out/);
+  assert.equal(observer.aborted, true);
+  pending.resolve({ servers: [] }); await flush();
+  assert.equal(report.pluginCatalogReady, undefined);
+  f.gates.refresh = deferred();
+  f.catalogSubscriptions[0].changed();
+  product.shutdown = async () => {
+    assert.equal(product.refreshSignal.aborted, true);
+    assert.equal(f.catalogSubscriptions[0].disposed, true);
+    throw Error('actual shutdown failure');
+  };
+  await assert.rejects(f.context.shutdownDesktopHosts(true), /actual shutdown failure/);
+  f.gates.refresh.resolve(); await flush();
+  assert.equal(f.warnings.length, 1);
 });

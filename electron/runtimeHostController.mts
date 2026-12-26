@@ -29,6 +29,7 @@ import {
 export interface RuntimeHostControllerOptions {
   onReady?: () => void;
   onStartupProgress?: (stage: 'spawned' | 'modules-loaded', elapsedMs: number) => void;
+  onCatalogTiming?: (queueMs: number, elapsedMs: number, cancelled: boolean) => void;
   onMcpHostRequest?: McpHostHandler;
   modulePath: string;
   env?: NodeJS.ProcessEnv;
@@ -133,6 +134,12 @@ export class RuntimeUtilityProcessController {
       child.on('message', (candidate) => {
         if (this.#child !== child) return;
         if (candidate?.type === 'runtime_modules_loaded') { progress('modules-loaded'); return; }
+        if (candidate?.type === 'runtime_catalog_timing') {
+          if (Number.isFinite(candidate.queueMs) && Number.isFinite(candidate.elapsedMs)) {
+            this.#options.onCatalogTiming?.(candidate.queueMs, candidate.elapsedMs, candidate.cancelled === true);
+          }
+          return;
+        }
         if (isMcpHostMessage(candidate)) {
           if (candidate.type === 'cancel') { hostRequests.get(candidate.id)?.abort(); return; }
           if (candidate.type === 'request') {

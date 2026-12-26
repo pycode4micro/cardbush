@@ -5,6 +5,7 @@ import type { RuntimeExtensionFactory } from '@cardbush/bush-runtime';
 export class RuntimePluginState {
   #pending?: Promise<string | undefined>;
   #refreshAgain = false;
+  #closed = false;
   #loaded = new Map<string, string>();
   #reportedError?: string;
   constructor(readonly options: {
@@ -18,7 +19,14 @@ export class RuntimePluginState {
     reportError: (message: string) => void;
   }) {}
 
+  // A pending filesystem read or module import can outlive the host's extensions.
+  close() {
+    this.#closed = true;
+    this.#refreshAgain = false;
+  }
+
   refresh(): Promise<string | undefined> {
+    if (this.#closed) return Promise.resolve(undefined);
     if (this.#pending) { this.#refreshAgain = true; return this.#pending; }
     this.#pending = (async () => {
       let result: string | undefined;
@@ -32,6 +40,7 @@ export class RuntimePluginState {
     const errors: string[] = [];
     try {
       const packages = await this.options.loadEnabled();
+      if (this.#closed) return;
       const enabled = new Set(packages.map(pkg => pkg.id));
       for (const id of this.#loaded.keys()) if (!enabled.has(id)) {
         this.options.host.removeExtension(id);
@@ -43,15 +52,18 @@ export class RuntimePluginState {
           // Give stack traces a bounded, recognizable identity instead of embedding the entire bundle.
           const source = `${pkg.source}\n//# sourceURL=cardbush-plugin://${encodeURIComponent(pkg.id)}/runtime-${pkg.hash}.mjs\n`;
           const module = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+          if (this.#closed) return;
           if (typeof module.default !== 'function' || module.apiVersion !== 1) throw new Error('Invalid Runtime plugin entry or API version.');
           this.options.host.installExtension(module.default as RuntimeExtensionFactory, { id: pkg.id, enabled: true, replace: true, dataDirectory: join(this.options.dataRoot, pkg.id) });
           this.#loaded.set(pkg.id, pkg.hash);
         } catch (error) {
+          if (this.#closed) return;
           if (this.#loaded.has(pkg.id)) this.options.host.setExtensionEnabled(pkg.id, false);
           errors.push(`${pkg.id}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
     } catch (error) {
+      if (this.#closed) return;
       for (const id of this.#loaded.keys()) this.options.host.setExtensionEnabled(id, false);
       errors.push(error instanceof Error ? error.message : String(error));
     }

@@ -210,7 +210,7 @@ export class AgentService {
     this.#network = new PluginNetwork(join(configurationRoot, 'config', 'apps.json'), () => createHeadlessProxySession(env));
     this.runtime = new AgentRuntimeHost(env, async (operation, payload, signal, onAccepted) => {
       if (operation === 'mcp.ensure-directory') {
-        await this.product.refreshMcp(undefined, undefined, signal);
+        await this.product.refreshMcp(undefined, undefined, signal, 'directory');
         return true;
       }
       const data = payload as Record<string, unknown>;
@@ -357,10 +357,10 @@ export class AgentService {
       if (service.#toolsEnabled) {
         if (options.local) {
           const { signal } = service.#mcpStartup;
-          void service.product.refreshMcp(undefined, undefined, signal).catch(error => {
+          void service.product.refreshMcp(undefined, undefined, signal, 'startup').catch(error => {
             if (!signal.aborted) console.warn('[mcp-startup]', error);
           });
-        } else await service.product.refreshMcp();
+        } else await service.product.refreshMcp(undefined, undefined, undefined, 'startup');
         if (!service.#webRestricted && !options.local) await service.runtime.transport.sendCommand({ kind: 'runtime.automation_start', payload: {} });
       }
       if (service.#toolsEnabled && !service.#webRestricted && !options.local) {

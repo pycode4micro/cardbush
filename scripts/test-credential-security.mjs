@@ -174,7 +174,11 @@ test('service-managed encryption keys work across processes and missing keys can
   const before = await fs.readFile(file, 'utf8'); assert.ok(!before.includes('fixture-portable-secret'));
   const restored = await run(process.execPath, ['--input-type=module', '-e', prelude + "if(c.readProtectedJson(process.argv[1]).apiKey!=='fixture-portable-secret')throw Error('lost credential')", file], { cwd, env, windowsHide: true });
   assert.equal(restored.stdout, '');
+  const read = () => run(process.execPath, ['--input-type=module', '-e', prelude + 'c.readProtectedJson(process.argv[1]);', file], { cwd, env, windowsHide: true });
+  env.CARDBUSH_CREDENTIAL_KEY = randomBytes(32).toString('hex');
+  await assert.rejects(read(), /credential_decryption_failed/);
+  assert.equal(await fs.readFile(file, 'utf8'), before);
   delete env.CARDBUSH_CREDENTIAL_KEY;
-  await assert.rejects(run(process.execPath, ['--input-type=module', '-e', prelude + 'c.readProtectedJson(process.argv[1]);', file], { cwd, env, windowsHide: true }), /credential_decryption_failed/);
+  await assert.rejects(read(), /credential_key_file_required/);
   assert.equal(await fs.readFile(file, 'utf8'), before);
 });

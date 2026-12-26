@@ -52,7 +52,9 @@ async function run() {
   });
   const endpoint = await startProductMcpManagement(() => host, undefined, undefined, { host: () => host, marketplace: () => markets });
   writeFileSync(appsConfig, JSON.stringify({ protocol: 'cardbush.apps_config.v1', revision: 1, serviceEnabled: false, plugins: [] }));
+  const timings = [];
   const controller = new RuntimeUtilityProcessController({
+    onCatalogTiming: (queueMs, elapsedMs, cancelled) => timings.push({ queueMs, elapsedMs, cancelled }),
     modulePath: resolve('dist-electron/runtimeHostWorker.mjs'),
     env: { ...env,
       CARDBUSH_RUNTIME_STATE_ROOT: join(root, 'runtime'),
@@ -71,7 +73,11 @@ async function run() {
   const gate = join(root, 'allow-connect');
   try {
     await controller.start();
-    const initial = await host.refreshMcp();
+    const [initial, joined] = await Promise.all(['startup', 'directory'].map(source =>
+      host.refreshMcp(undefined, undefined, undefined, source)));
+    assert.deepEqual(joined, initial);
+    assert.equal(timings.length, 1);
+    assert.ok(timings[0].queueMs >= 0 && timings[0].elapsedMs >= 0 && !timings[0].cancelled);
     assert.equal(initial.applicationState, 'pending');
     assert.equal(initial.configurationRevision, 1);
     assert.deepEqual(initial.servers.map(s => s.id), ['cardbush_management'], 'management remains available when Apps plugins are disabled');
@@ -106,6 +112,8 @@ async function run() {
       command: { kind: 'runtime.mcp_reconnect', payload: { serverId: 'cardbush_management' } } });
     assert.equal(reconnected.ok, true, 'another connection request is accepted before the blocked child is released');
     assert.equal(reconnected.result.applicationState, 'pending');
+    const startupCheck = await host.waitForMcpServer('cardbush_management', AbortSignal.timeout(15_000));
+    assert.ok(startupCheck.servers.find(item => item.id === 'cardbush_management').tools.some(tool => tool.remoteName === 'reconnect_mcp_server'));
     const managementReady = await waitForServer('cardbush_management');
     assert.equal(managementReady.applicationState, 'pending', 'targeted readiness must not wait for worker_echo');
     assert.deepEqual(managementReady.pendingServerIds, ['worker_echo']);
@@ -275,13 +283,19 @@ async function run() {
     assert.deepEqual([localUpdate.status, localUpdate.version], ['updated', '2.1.0']);
     assert.equal((await invoke('uninstall_plugin', { plugin_id: 'local-zip' })).status, 'uninstalled');
     console.log('Real Electron worker passed: management tools, targeted reconnect, unchanged saved config, source/version-only plugin replacement and new tool discovery without restarting the worker.');
+  } catch (error) {
+    console.error('MCP worker assertion before cleanup:', error);
+    throw error;
   } finally {
     writeFileSync(gate, 'ready');
     clearTimeout(deadline);
-    await client.close();
-    await host.shutdown();
-    controller.stop();
-    await endpoint.close();
+    try {
+      await client.close();
+      await host.shutdown();
+    } finally {
+      controller.stop();
+      await endpoint.close();
+    }
     assert.ok(root.startsWith(parent + sep));
     // The Node parent removes this isolated directory after Electron releases it.
   }
