@@ -10,7 +10,7 @@ Assistant 持续使用同一个主会话，负责和用户对话、派发及管�
 
 ## 内置 CardBush Agent
 
-- 本机 Assistant 和桌面普通会话在授权范围内可直接调用 `mcp__cardbush_management__install_plugin`，[本地安装](plugin-management.md#安装与更新)只需目录或 ZIP 的绝对路径。内置 `builtin.cardbush` 也能安装插件，并支持查询市场、比对版本、卸载及管理桌面外观、资产、主页组件、MCP、托管解释器和 Worker 连接。启用子 Agent 时，`builtin_agents` 提供可派发的角色和 ID，派发以 `clean` 启动。
+- 本机 Assistant 和桌面普通会话可在授权范围内直接[查询插件市场、比对版本、安装及更新](plugin-management.md#安装与更新)。内置 `builtin.cardbush` 也支持这些操作，并可卸载插件及管理桌面外观、资产、主页组件、MCP、托管解释器和 Worker 连接。启用子 Agent 时，`builtin_agents` 提供可派发的角色和 ID，派发以 `clean` 启动。
 - 修改本机样式时，在派发任务里写清要调整和要保留的选项。内置角色通过 `read_appearance` 查看当前设置，用 `update_appearance` 只改指定项。区分已保存的材质和当前生效的材质。详见[桌面外观设置](style-management.md#desktop-preferences)。
 - 预置角色在子 Agent 注册表中声明工具和允许的 Skill。需要产品说明时，用 `search_plugins` 的 `skill` 模式查找 `cardbush-docs`，用 `read_file` 读取返回的手册和相关参考文档。
 - CardBush Agent 启动时直接获得经宿主授权的固定产品工具定义。资产、组件和插件管理、托管解释器、MCP 与 Worker 连接沿用原执行和审批链路。已安装插件提供的业务工具仍由执行原任务的 Agent 调用。

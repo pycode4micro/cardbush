@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { searchLimitParameter, searchResultLimitSchema, type McpDiscoveryIssue, type ModelMessage, type ModelRequest } from '@cardbush/bush-protocol';
 import { z } from 'zod';
 import { catalogPage, catalogPageProperties, catalogRevision, decodeCatalogQuery, discoveryDescription } from './catalogPage.js';
-import { pairedToolReceipts } from './toolSchemaReceipts.js';
+import { pairedToolReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
 import { MCP_SEARCH_CURSOR_LIMIT, MCP_SEARCH_QUERY_LIMIT } from './mcpToolSearch.js';
 import { rankPluginText } from './pluginTextSearch.js';
 import { resolveSearchResultLimit, type SearchResultLimitProvider } from './searchResultLimit.js';
@@ -17,26 +17,27 @@ const modeSchema = z.enum(['mcp', 'skill', 'plugins', 'all']);
 const querySchema = z.string().trim().min(1).max(MCP_SEARCH_QUERY_LIMIT);
 const serverSchema = z.string().trim().min(1).max(512);
 const args = z.object({ query: querySchema.optional(), mode: modeSchema.optional(),
+  include_schema: z.boolean().optional().describe('Include complete schemas for callable MCP matches where space permits. Use limit to narrow results.'),
   server: serverSchema.optional(), limit: searchResultLimitSchema.optional(),
   cursor: z.string().min(1).max(MCP_SEARCH_CURSOR_LIMIT).optional() }).strict();
-const cursorSchema = z.object({ query: querySchema, mode: modeSchema, server: serverSchema.optional(),
+const cursorSchema = z.object({ query: querySchema, mode: modeSchema, include_schema: z.boolean().optional(), server: serverSchema.optional(),
   offset: z.number().int().nonnegative(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 type Page = z.infer<typeof cursorSchema>;
 const prefix = 'plugin-search:1:';
 function continuation(page: Page) { return prefix + Buffer.from(JSON.stringify(page)).toString('base64url'); }
 function decode(input: unknown) {
-  const { query, mode, server, limit, cursor } = args.parse(input);
+  const { query, mode, server, limit, cursor, include_schema } = args.parse(input);
   if (cursor) {
     if (!cursor.startsWith(prefix)) throw new Error('Invalid plugin search cursor.');
     const page = cursorSchema.parse(JSON.parse(Buffer.from(cursor.slice(prefix.length), 'base64url').toString('utf8')));
     if (!page.offset || (page.server && page.mode !== 'mcp')) throw new Error('Invalid plugin search cursor.');
     if ((query !== undefined && query !== page.query) || (mode !== undefined && mode !== page.mode) ||
-        (server !== undefined && server !== page.server)) throw new Error('Continue with cursor only; optionally change limit.');
-    return { query: page.query, mode: page.mode, server: page.server, limit, page };
+        (include_schema !== undefined && include_schema !== !!page.include_schema) || (server !== undefined && server !== page.server)) throw new Error('Continue with cursor only; optionally change limit.');
+    return { query: page.query, mode: page.mode, server: page.server, include_schema: page.include_schema, limit, page };
   }
   if (!query) throw new Error('Start a search with query. Use * to browse.');
   if (server && mode && mode !== 'mcp') throw new Error('A server filter requires mode=mcp.');
-  return { query, mode: mode ?? (server ? 'mcp' : 'all'), server, limit, page: undefined };
+  return { query, mode: mode ?? (server ? 'mcp' : 'all'), server, include_schema, limit, page: undefined };
 }
 
 type BaseCard = { name: string; description: string; descriptionTruncated?: boolean };
@@ -88,6 +89,7 @@ export function mcpSearchStatus(scope: 'current_turn' | undefined, server: strin
   return {};
 }
 
+export type PluginSearchSchemas = { sessionId: string; entries: Map<string, { definition: object; hostCapabilities?: object }> };
 type Result = { query: string; mode: Page['mode']; total: number; matches: Card[]; available_servers?: Server[];
   builtin_agents?: ReturnType<typeof presetOptions>;
   unavailable_modes?: string[]; unavailable_servers?: McpDiscoveryIssue[]; mcp_scope?: 'current_turn'; _page: Page };
@@ -172,13 +174,13 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
   registry.register({
     directInvocation: true, parallelSafe: true,
     definition: { name: 'search_plugins',
-      description: "Discover capabilities on this Runtime host. mode=mcp includes tools and local Assistant event sources. Local desktop conversations can also subscribe to MCP Events within their own scope. mcp_event identifies a subscription source with a service_id and filter schema. get_tool_schema loads the exact returned name for tools except catalog_only entries. Event read permissions are listed separately in assistant_event service results. Pass an available_servers ID as server to load that MCP catalog. mode=skill finds guidance; read mainResource and relevant references on this Runtime host (environment=local in an SSH workspace), or use the returned invocation ID with run_skill. mode=plugins lists bundled and user-installed packages, including disabled ones; it is not a marketplace search. A clear installed match provides its version and enabled state. Answer from that entry without repeating the search unless a relevant fact is missing. mode=all searches across available types. Use * to browse and pass next_cursor as cursor alone. A match does not grant execution permission.",
+      description: "Discover capabilities on this Runtime host. mode=mcp includes tools and local Assistant event sources. Local desktop conversations can also subscribe to MCP Events within their own scope. mcp_event identifies a subscription source with a service_id and filter schema. include_schema=true can load MCP definitions with the search. Use call_tool after reading inputSchema. For unloaded tools use get_tool_schema. catalog_only entries are not callable. Event read permissions are listed separately in assistant_event service results. Pass an available_servers ID as server to load that MCP catalog. mode=skill finds guidance; read mainResource and relevant references on this Runtime host (environment=local in an SSH workspace), or use the returned invocation ID with run_skill. mode=plugins lists bundled and user-installed packages, including disabled ones; it is not a marketplace search. A clear installed match provides its version and enabled state. Answer from that entry without repeating the search unless a relevant fact is missing. mode=all searches across available types. Use * to browse and pass next_cursor as cursor alone. A match does not grant execution permission.",
       inputSchema: { ...z.toJSONSchema(args), properties: { ...z.toJSONSchema(args).properties, limit: { ...searchLimitParameter } } } },
     manifest: { effect_kind: 'observation', operation: 'plugins.search', risk: 'low', owner: 'runtime', dispatch_scope: 'parent_session', mutating: false },
     decodeInput: decode,
     activity: catalogActivity,
     projectModelPage: (value, budget) => {
-      const { directory_revisions, ...result } = value as Result & DirectoryReceipt;
+      const { directory_revisions, _schemas, ...result } = value as Result & DirectoryReceipt & { _schemas?: PluginSearchSchemas };
       const matches = result.matches.map(card => {
         if (card.kind !== 'mcp') return card;
         const { server, tool, ...summary } = card;
@@ -186,6 +188,20 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
       });
       return fitToolResultPage(matches.length, budget, count => {
         const page = { ...present(result, count), matches: matches.slice(0, count) };
+        // Keep the regular page and cursor. Add only complete definitions which
+        // fit the actual delivery budget. A summary never marks a tool loaded.
+        if (_schemas) {
+          for (const [i, match] of page.matches.entries()) {
+            if (match.kind !== 'mcp') continue;
+            const schema = _schemas.entries.get(match.name);
+            if (!schema) continue;
+            const expanded = { ...page, protocol: TOOL_SCHEMA_PROTOCOL, sessionId: _schemas.sessionId, action: 'load',
+              ...(schema.hostCapabilities && { hostCapabilities: schema.hostCapabilities }) };
+            page.matches[i] = { ...match, descriptionTruncated: undefined, ...schema.definition, loaded: true };
+            if (JSON.stringify(expanded).length <= budget) Object.assign(page, expanded);
+            else page.matches[i] = match;
+          }
+        }
         // Optional version stamps never displace a match or require another page.
         if (directory_revisions) {
           const stamped = JSON.stringify({ ...page, directory_revisions });
@@ -196,7 +212,7 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
     },
     execute: async context => {
       if (!context.turn) throw new Error('Plugin discovery requires a task.');
-      const { request } = context.turn, { query, mode, page, server } = context.input;
+      const { request } = context.turn, { query, mode, page, server, include_schema } = context.input;
       const limit = await resolveSearchResultLimit(context.input.limit, sources.loadSearchResultLimit);
       const selected = (kind: 'mcp' | 'skill' | 'plugins') => (mode === 'all' || mode === kind) && scopeAllows(request, kind);
       const ranked: Ranked<Card>[] = [], unavailable: string[] = [];
@@ -262,7 +278,7 @@ export function configurePluginSearch(registry: ToolRegistry, options: PluginSea
         ...(standby.length && !server ? { available_servers: standby } : {}), ...(unavailable.length ? { unavailable_modes: unavailable } : {}),
         ...(unavailableServers?.length ? { unavailable_servers: unavailableServers } : {}),
         ...mcpSearchStatus(mcpScope, server, ranked.some(({ card }) => card.kind === 'mcp' || card.kind === 'mcp_event'), unavailableServers),
-        _page: { query, mode, ...(server ? { server } : {}), offset, fingerprint } };
+        _page: { query, mode, ...(include_schema && { include_schema }), ...(server ? { server } : {}), offset, fingerprint } };
       return { ...present(result, result.matches.length), _page: result._page };
     },
   });

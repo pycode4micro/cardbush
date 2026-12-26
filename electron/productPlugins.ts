@@ -50,12 +50,25 @@ interface MarketplaceEntry {
 }
 
 let pluginInstallQueue: Promise<void> = Promise.resolve();
-let pluginLifecycleQueue: Promise<void> = Promise.resolve();
+const pluginLifecycles = new Map<string, Promise<void>>();
 
-/** Serialize install/uninstall decisions without blocking read-only catalogs during teardown. */
-export function withProductPluginLifecycle<T>(operation: () => Promise<T>): Promise<T> {
-  const result = pluginLifecycleQueue.then(operation);
-  pluginLifecycleQueue = result.then(() => undefined, () => undefined);
+/** Reserve one destination across staging, replacement and uninstall. Unrelated
+ * packages can prepare in parallel while the published catalog stays readable. */
+export async function withProductPluginLifecycle<T>(root: string, id: string, operation: () => Promise<T>): Promise<T> {
+  const target = resolve(root, id);
+  const key = process.platform === 'win32' ? target.toLowerCase() : target;
+  const result = (pluginLifecycles.get(key) ?? Promise.resolve()).then(operation);
+  const tail = result.then(() => undefined, () => undefined);
+  pluginLifecycles.set(key, tail);
+  try { return await result; }
+  finally { if (pluginLifecycles.get(key) === tail) pluginLifecycles.delete(key); }
+}
+
+/** Only publication/rollback and file removal block catalog readers. Never
+ * wait on runtime shutdown, copying or a package manager inside this queue. */
+function publishPluginFiles<T>(operation: () => Promise<T>): Promise<T> {
+  const result = pluginInstallQueue.then(operation);
+  pluginInstallQueue = result.then(() => undefined, () => undefined);
   return result;
 }
 
@@ -63,7 +76,22 @@ export async function loadProductPluginCatalog(
   roots: PluginRoot[],
   excludedIds?: ReadonlySet<string>,
 ): Promise<CardbushPluginCatalogEntry[]> {
-  await pluginInstallQueue;
+  // A publication can start after the initial wait, even between the two
+  // renames of a replacement. Do not expose a partial catalog to the runtime.
+  for (;;) {
+    const generation = pluginInstallQueue;
+    await generation;
+    if (generation !== pluginInstallQueue) continue;
+    try {
+      const plugins = await readPluginCatalog(roots, excludedIds);
+      if (generation === pluginInstallQueue) return plugins;
+    } catch (error) {
+      if (generation === pluginInstallQueue) throw error;
+    }
+  }
+}
+
+async function readPluginCatalog(roots: PluginRoot[], excludedIds?: ReadonlySet<string>) {
   const plugins = new Map<string, CardbushPluginCatalogEntry>();
   for (const root of roots) {
     const rootPath = resolve(root.path);
@@ -258,47 +286,32 @@ export async function installProductPlugin(
   userPluginRoot: string,
   replacePlugin?: ProductPluginReplacement,
   options?: ProductPluginInstallOptions,
+  checkOrigin?: () => Promise<void>,
 ): Promise<{ id: string; manifestPath: string }> {
-  return withProductPluginLifecycle(async () => {
+  options?.signal?.throwIfAborted();
+  const source = resolve(sourcePath);
+  const candidate = await resolvePluginManifest(source);
+  const id = requiredString(candidate.manifest.name, 'plugin.name');
+  if (options && id !== options.expectedId) throw new Error('Plugin manifest name changed during installation. Try again.');
+  return withProductPluginLifecycle(userPluginRoot, id, async () => {
     options?.signal?.throwIfAborted();
-    const install = (expectedId?: string, replacing = !options) => {
-      const result = pluginInstallQueue.then(() => installProductPluginTransaction(sourcePath, userPluginRoot, replacing, expectedId, options));
-      pluginInstallQueue = result.then(() => undefined, () => undefined);
-      return result;
-    };
-    if (options) {
-      // Check while sharing the lock used by the installer and uninstaller.
-      const replacing = await options.checkNewPackage(options.expectedId);
-      if (replacing) {
-        if (!replacePlugin || !await ownedDirectory(userPluginRoot, options.expectedId)) throw new Error('The installed plugin is unavailable for replacement.');
-        const manifest = await resolvePluginManifest(resolve(sourcePath));
-        if (manifest.manifest.name !== options.expectedId || manifest.manifest.version !== options.expectedVersion) throw new Error('The candidate package changed. Check the version again.');
-        await decodeManifest({ resolved: manifest, source: 'user', installation: 'INSTALLED_BY_DEFAULT' });
-        validateRuntimeExtensions(manifest);
-        return replacePlugin(options.expectedId, () => install(options.expectedId, true));
-      }
-      if (await ownedDirectory(userPluginRoot, options.expectedId)) throw new Error('A directory already exists for this plugin. Inspect the existing package before installing.');
-      return install(options.expectedId);
+    await checkOrigin?.();
+    const installed = !!await ownedDirectory(userPluginRoot, id);
+    const replacing = options ? !!await options.checkNewPackage(id) : installed;
+    if (options && replacing && (!replacePlugin || !installed)) {
+      throw new Error('The installed plugin is unavailable for replacement.');
     }
-    if (replacePlugin) {
-      const manifest = await resolvePluginManifest(resolve(sourcePath));
-      const plugin = await decodeManifest({ resolved: manifest, source: 'user', installation: 'INSTALLED_BY_DEFAULT' });
-      validateRuntimeExtensions(manifest);
-      if (await ownedDirectory(userPluginRoot, plugin.id)) {
-        // Teardown can read the catalog. Do not hold the file queue until the
-        // runtime has acknowledged that the old package is no longer in use.
-        return replacePlugin(plugin.id, () => install(plugin.id));
-      }
-      return install(plugin.id);
+    if (!replacing && installed) {
+      throw new Error('A directory already exists for this plugin. Inspect the existing package before installing.');
     }
-    return install();
+    return installProductPluginTransaction(source, userPluginRoot, replacing, id, replacePlugin, options, checkOrigin);
   });
 }
 
 /** Removal uses the same file queue as installation; callers cannot supply a path. */
 export async function removeProductPlugin<T>(plugin: CardbushAppPluginConfig, userPluginRoot: string,
   dataDirectories: Array<{ root: string; name: string }>, commit: () => Promise<T>): Promise<T> {
-  const result = pluginInstallQueue.then(async () => {
+  return publishPluginFiles(async () => {
     if (plugin.source !== 'user' || safePackagePath(plugin.id) !== plugin.id || /[\\/]/.test(plugin.id)) {
       throw new Error('Only user-installed plugin packages can be removed.');
     }
@@ -316,8 +329,6 @@ export async function removeProductPlugin<T>(plugin: CardbushAppPluginConfig, us
     }
     return commit();
   });
-  pluginInstallQueue = result.then(() => undefined, () => undefined);
-  return result;
 }
 
 async function ownedDirectory(root: string, name: string): Promise<string | undefined> {
@@ -338,13 +349,13 @@ export async function inspectProductPlugin(source: string): Promise<CardbushPlug
     source: 'user', installation: 'INSTALLED_BY_DEFAULT' });
 }
 
-async function installProductPluginTransaction(sourcePath: string, userPluginRoot: string, replacing: boolean, expectedId?: string, options?: ProductPluginInstallOptions) {
+async function installProductPluginTransaction(source: string, userPluginRoot: string, replacing: boolean, expectedId: string,
+  replacePlugin?: ProductPluginReplacement, options?: ProductPluginInstallOptions, checkOrigin?: () => Promise<void>) {
   options?.signal?.throwIfAborted();
-  const source = resolve(sourcePath);
   const resolved = await resolvePluginManifest(source);
   const { manifest } = resolved;
   const id = requiredString(manifest.name, 'plugin.name');
-  if (expectedId && id !== expectedId) throw new Error('Plugin manifest name changed during installation. Try again.');
+  if (id !== expectedId) throw new Error('Plugin manifest name changed during installation. Try again.');
   if (options?.expectedVersion !== undefined && manifest.version !== options.expectedVersion) throw new Error('The candidate package version changed. Check the version again.');
   await decodeManifest({
     resolved,
@@ -378,32 +389,38 @@ async function installProductPluginTransaction(sourcePath: string, userPluginRoo
       source: 'user', installation: 'INSTALLED_BY_DEFAULT' });
     validateRuntimeExtensions(staged);
     if (staged.manifest.name !== id) throw new Error('Plugin manifest name changed during installation. Try again.');
-    if (options?.expectedVersion !== undefined && staged.manifest.version !== options.expectedVersion) throw new Error('The candidate package version changed. Check the version again.');
+    if (staged.manifest.version !== manifest.version) throw new Error('The candidate package version changed. Check the version again.');
     await preparePluginDependencies(temporary, objectOrEmpty(staged.manifest.mcpServers), { ...options, manifest: staged.manifest });
-    options?.trace?.enter('publication');
-    // Once replacement starts, finish the transaction or restore the backup.
     options?.signal?.throwIfAborted();
-    let movedExisting = false;
-    if (replacing) {
-      try { await renamePluginDirectory(id, 'retire', target, backup); movedExisting = true; }
+    // Selection and dependency preparation can be far apart in time. Recheck
+    // the installed version before suspending a live service.
+    await checkOrigin?.();
+    if (options && !!await options.checkNewPackage(id) !== replacing) throw new Error('The installed package changed. Inspect it again.');
+    options?.signal?.throwIfAborted();
+    const publish = () => publishPluginFiles(async () => {
+      options?.trace?.enter('publication');
+      const current = await resolvePluginManifest(source);
+      if (current.manifest.name !== id) throw new Error('Plugin manifest name changed during installation. Try again.');
+      if (current.manifest.version !== staged.manifest.version) throw new Error('The candidate package version changed. Check the version again.');
+      if (!!await ownedDirectory(userPluginRoot, id) !== replacing) throw new Error('The installed package changed. Inspect it again.');
+      // Once replacement starts, finish the transaction or restore the backup.
+      options?.signal?.throwIfAborted();
+      if (replacing) await renamePluginDirectory(id, 'retire', target, backup);
+      try { await renamePluginDirectory(id, 'publish', temporary, target); }
       catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT') throw error;
-      }
-    }
-    try { await renamePluginDirectory(id, 'publish', temporary, target); }
-    catch (error) {
-      if (movedExisting) {
-        try { await renamePluginDirectory(id, 'rollback', backup, target); }
-        catch (restoreError) {
-          preserveBackup = true;
-          throw new AggregateError([error, restoreError], `Plugin update failed; previous plugin retained at ${backup}`);
+        if (replacing) {
+          try { await renamePluginDirectory(id, 'rollback', backup, target); }
+          catch (restoreError) {
+            preserveBackup = true;
+            throw new AggregateError([error, restoreError], `Plugin update failed; previous plugin retained at ${backup}`);
+          }
         }
+        throw error;
       }
-      throw error;
-    }
-    options?.trace?.committed();
-    return { id, manifestPath: join(target, relative(temporary, staged.manifestPath)) };
+      options?.trace?.committed();
+      return { id, manifestPath: join(target, relative(temporary, staged.manifestPath)) };
+    });
+    return await (replacing && replacePlugin ? replacePlugin(id, publish) : publish());
   } finally {
     releaseCacheLease();
     if (!preserveBackup) await rm(work, { recursive: true, force: true }).catch((error: unknown) => {

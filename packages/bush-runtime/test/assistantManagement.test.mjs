@@ -631,17 +631,21 @@ test('local Assistant installer requires schema, parent grant and live approval,
   const target = f.registry.resolve(name);
   const { presetAllows } = await import('../dist/registeredAgentPresets.js');
   const desktop = { ...f.parent(), sessionId: 'local-test', metadata: { desktopConversation: true } };
-  assert.equal(presetAllows(desktop, target), true);
-  for (const metadata of [{ agentRole: 'child', subagentMode: 'fork' }, { agentRole: 'child', subagentMode: 'clean' },
-    { botSourceRef: 'external' }, { botSourceRefs: ['external'] }, { remoteDelegation: true }, { automationRunId: 'job' },
-    { toolExecutionPolicy: 'web_restricted' }, { toolExecutionPolicy: 'none' }, { disabledTools: [name] },
-    { excludedPluginTools: [name] }, { assistantReportId: 'report' }, { pluginHookEvaluation: true },
-    { runtimeTask: 'internal' }, { runtimeMaintenance: true }]) {
-    assert.equal(presetAllows({ ...desktop, metadata: { ...desktop.metadata, ...metadata } }, target), false, JSON.stringify(metadata));
-  }
-  for (const spoof of [{ registrationOwner: 'extension:untrusted' }, { mcpHook: undefined },
-    { mcpHook: { ...target.mcpHook, server: 'other' } }, { mcpHook: { ...target.mcpHook, modelVisible: false } }]) {
-    assert.equal(presetAllows(desktop, { ...target, ...spoof }), false);
+  for (const tool of ['install_plugin', 'list_plugin_marketplaces', 'inspect_plugin']) {
+    const directName = 'mcp__cardbush_management__' + tool;
+    const entry = { ...target, definition: { ...target.definition, name: directName }, mcpHook: { ...target.mcpHook, tool } };
+    assert.equal(presetAllows(desktop, entry), true);
+    for (const metadata of [{ agentRole: 'child', subagentMode: 'fork' }, { agentRole: 'child', subagentMode: 'clean' },
+      { botSourceRef: 'external' }, { botSourceRefs: ['external'] }, { remoteDelegation: true }, { automationRunId: 'job' },
+      { toolExecutionPolicy: 'web_restricted' }, { toolExecutionPolicy: 'none' }, { disabledTools: [directName] },
+      { excludedPluginTools: [directName] }, { assistantReportId: 'report' }, { pluginHookEvaluation: true },
+      { runtimeTask: 'internal' }, { runtimeMaintenance: true }]) {
+      assert.equal(presetAllows({ ...desktop, metadata: { ...desktop.metadata, ...metadata } }, entry), false, JSON.stringify(metadata));
+    }
+    for (const spoof of [{ registrationOwner: 'extension:untrusted' }, { mcpHook: undefined },
+      { mcpHook: { ...entry.mcpHook, server: 'other' } }, { mcpHook: { ...entry.mcpHook, modelVisible: false } }]) {
+      assert.equal(presetAllows(desktop, { ...entry, ...spoof }), false);
+    }
   }
   assert.equal((await f.invoke(name, args)).code, 'tool_not_exposed');
   assert.equal((await f.invoke(invoke.name, invoke.args)).code, 'mcp_discovery_required');

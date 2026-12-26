@@ -96,6 +96,9 @@ try{
  assert.deepEqual(await loadProductPluginCatalog([{path:options.userPluginRoot,source:'user'}]),[]);
  const [preview,duplicatePreview]=await Promise.all([service.preview(source.id,native.name),service.preview(source.id,native.name)]);
  assert.equal(preview.token,duplicatePreview.token,'simultaneous previews share one pinned metadata result');
+ const [inspecting,installing]=await Promise.all([service.preview(source.id,native.name,'exclusive'),service.preview(source.id,native.name,'exclusive')]);
+ assert.equal(new Set([preview.token,inspecting.token,installing.token]).size,3,'management operations own their tokens independently of UI reads');
+ await Promise.all([service.discardPreview(inspecting.token),service.discardPreview(installing.token)]);
  assert.equal(preview.validation,'metadata');
  assert.equal(requests.filter(url=>url.startsWith('https://codeload.github.com/')).length,0,'preview only reads small metadata files');
  assert.equal(preview.format,'openai');assert.equal(preview.revision,sha);assert.equal(preview.issues.length,0);

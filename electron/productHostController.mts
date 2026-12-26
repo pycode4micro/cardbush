@@ -82,6 +82,9 @@ export class ElectronProductHostController {
   readonly #userPluginRoot: string;
   readonly #mcp: ProductMcpConfigStore;
   readonly #refresh: McpCatalogRefresh;
+  // Bind the restore observation to the actual publication object. Never reuse
+  // another install's state, even for the same ID or configuration revision.
+  #restored = new WeakMap<object, { id: string; snapshot: unknown }>();
   readonly #subagents: ProductSubagentConfigStore;
   readonly #runtime: ElectronRuntimeTransport;
   readonly #runtimeStateRoot: string;
@@ -223,6 +226,7 @@ export class ElectronProductHostController {
 
   refreshMcp(uninstallPluginId?: string, updatePluginId?: string, signal?: AbortSignal,
     source: 'startup' | 'directory' | 'watch' | 'explicit' = 'explicit'): Promise<unknown> {
+    this.#restored = new WeakMap();
     const reason: CatalogSource = updatePluginId ? 'update' : uninstallPluginId ? 'uninstall' : source;
     return this.#refresh.request(reason, signal, abort => this.#submitMcp(abort, uninstallPluginId, updatePluginId));
   }
@@ -267,8 +271,9 @@ export class ElectronProductHostController {
 
   async replacePlugin<T>(pluginId: string, replace: () => Promise<T>): Promise<T> {
     let suspended = false;
+    let publication: T | undefined;
     try {
-      return await this.#apps.withPluginUpdate(pluginId, async () => {
+      publication = await this.#apps.withPluginUpdate(pluginId, async () => {
         suspended = true;
         const state = mcpSnapshotResultSchema.parse(await this.refreshMcp(undefined, pluginId));
         if (state.applicationError === 'plugin_service_drain_failed') throw pluginShutdownError(pluginId);
@@ -277,10 +282,16 @@ export class ElectronProductHostController {
         }
         return replace();
       });
+      return publication;
     } finally {
       // File replacement (or rollback) has settled and the original settings
       // have been restored. A reconnect failure must not misreport the commit.
-      if (suspended) await this.refreshMcp().catch(error => console.warn('Plugin reconnect deferred:', pluginId, error));
+      if (suspended) {
+        const restore = this.refreshMcp();
+        const generation = this.#restored;
+        const snapshot = await restore.catch(error => console.warn('Plugin reconnect deferred:', pluginId, error));
+        if (publication && typeof publication === 'object') generation.set(publication, { id: pluginId, snapshot });
+      }
     }
   }
 
@@ -297,7 +308,7 @@ export class ElectronProductHostController {
   async #removePlugin(pluginId: string, options?: { ignoreMissing: boolean; signal: AbortSignal }) {
     let removed = false;
     let pending: string | undefined;
-    const snapshot = await withProductPluginLifecycle(() => this.#apps.uninstall(pluginId, async (plugin, commit, otherPlugins, pendingSnapshot) => {
+    const snapshot = await withProductPluginLifecycle(this.#userPluginRoot, pluginId, () => this.#apps.uninstall(pluginId, async (plugin, commit, otherPlugins, pendingSnapshot) => {
       const state = mcpSnapshotResultSchema.parse(await this.refreshMcp(plugin.id, undefined, options?.signal));
       if (state.applicationError === 'plugin_service_drain_failed') throw pluginShutdownError(plugin.id);
       if (state.applicationState !== 'applied' || state.applicationError) {
@@ -363,11 +374,14 @@ export class ElectronProductHostController {
 
   /** Verify only the installed plugin through the normal lazy connection path.
    * Publication is already committed. Never repeat an install on a probe failure. */
-  async verifyPluginInstallation(pluginId: string, signal?: AbortSignal) {
+  async verifyPluginInstallation(pluginId: string, signal?: AbortSignal, publication?: object) {
     const check = AbortSignal.timeout(installBudget.verification);
     const abort = signal ? AbortSignal.any([signal, check]) : check;
-    const application = await this.refreshMcp(undefined, undefined, abort)
-      .then(value => mcpSnapshotResultSchema.safeParse(value).data, () => undefined);
+    const restored = publication && this.#restored.get(publication);
+    if (publication) this.#restored.delete(publication);
+    const snapshot = restored?.id === pluginId ? restored.snapshot
+      : await this.refreshMcp(undefined, undefined, abort).catch(() => undefined);
+    const application = mcpSnapshotResultSchema.safeParse(snapshot).data;
     const read = () => this.pluginInstallation(pluginId).catch(() => null);
     let saved = await read();
     const failures = new Set<string>();

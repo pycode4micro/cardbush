@@ -1,5 +1,6 @@
 import type { ModelMessage } from '@cardbush/bush-protocol';
 
+export const MCP_SCHEMA_SOURCES = ['get_tool_schema', 'search_plugins'] as const;
 export const TOOL_SCHEMA_PROTOCOL = 'bush.tool_schema.v1';
 
 /** Only a retained call and its corresponding tool message establish delivery. */
@@ -26,15 +27,13 @@ export function* toolSchemaReceipts(messages: ModelMessage[], sessionId: string,
   output: { protocol: string; sessionId: string; action: 'load'; matches: unknown[]; total?: number; more?: boolean };
 }> {
   const discoveryTools = new Set(typeof discoveryTool === 'string' ? [discoveryTool] : discoveryTool);
-  const archives = new Map<string, { length: number; chunks: Map<number, string>; invalid?: boolean; emitted?: boolean }>();
-  const archiveCalls = new Map<string, string>();
+  const archives = new Map<string, { length: number; chunks: Map<number, string>; source: string; callId: string; invalid?: boolean; emitted?: boolean }>();
   for (const { messageIndex, message, name } of pairedToolReceipts(messages, new Set([...discoveryTools, 'read_archived_tool_result']))) {
-    let output: any, searchCallId = message.toolCallId;
+    let output: any, searchCallId = message.toolCallId, source = name;
     if (discoveryTools.has(name)) {
       try { output = JSON.parse(message.content); } catch { continue; }
       if (output?.archived === true && typeof output.locator === 'string' && Number.isSafeInteger(output.originalChars) && output.originalChars > 0) {
-        archives.set(output.locator, { length: output.originalChars, chunks: new Map() });
-        archiveCalls.set(output.locator, message.toolCallId);
+        archives.set(output.locator, { length: output.originalChars, chunks: new Map(), source, callId: message.toolCallId });
         continue;
       }
     } else if (name === 'read_archived_tool_result') {
@@ -61,12 +60,21 @@ export function* toolSchemaReceipts(messages: ModelMessage[], sessionId: string,
       }
       if (combined.length !== archive.length) continue;
       try { output = JSON.parse(combined); } catch { continue; }
-      searchCallId = archiveCalls.get(chunk.locator)!;
+      searchCallId = archive.callId;
+      source = archive.source;
       // An immutable archive contributes its schema at the first complete read.
       // Later duplicate reads must not inject the same large definitions again.
       archive.emitted = true;
     } else continue;
     if (output?.protocol === protocol && output.sessionId === sessionId && output.action === 'load' && Array.isArray(output.matches)) {
+      // A mixed search page can also contain event filters, catalog-only
+      // entries and compact references. None is an invocation contract.
+      if (source === 'search_plugins') {
+        const matches = output.matches.filter((match: any) => match?.kind === 'mcp' && match.source === 'mcp' &&
+          match.loaded === true && !match.assistant_access && match.inputSchema);
+        if (!matches.length) continue;
+        output = { ...output, matches };
+      }
       yield { messageIndex, searchCallId, output };
     }
   }

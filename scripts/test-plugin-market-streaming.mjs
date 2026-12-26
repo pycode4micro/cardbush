@@ -27,15 +27,17 @@ test('metadata preview does not acquire packages; installation streams a >32 MiB
   const archive = await zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' });
   let mode = 'normal', currentSha = sha, cancellations = 0;
   const requests = [];
+  const resume = Promise.withResolvers();
   const fetch = async input => {
     const url = String(input); requests.push(url);
     if (url.includes('/commits/')) return Response.json({ sha: currentSha });
     if (url.includes('codeload.github.com')) {
       if (mode === 'invalid') return new Response('not a zip');
       let offset = 0;
-      const slow = mode === 'slow';
+      const slow = mode === 'slow', hold = mode === 'hold';
       return new Response(new ReadableStream({ async pull(controller) {
         if (slow) await delay(10);
+        if (hold && offset > 0) await resume.promise;
         if (offset === archive.length) { controller.close(); return; }
         const end = Math.min(offset + 128 * 1024, archive.length);
         controller.enqueue(archive.subarray(offset, end)); offset = end;
@@ -67,8 +69,12 @@ test('metadata preview does not acquire packages; installation streams a >32 MiB
 
   const update = await service.preview(source.id, manifest.name);
   mode = 'slow';
-  const cancelled = assert.rejects(service.install(update.token), /market-cancelled/);
+  const downloading = service.install(update.token);
+  const cancelled = assert.rejects(downloading, /market-cancelled/);
   await until(() => service.installProgress(update.token)?.downloadedBytes > 0);
+  assert.equal(service.install(update.token), downloading, 'the same preview joins its active installation');
+  await service.collectCache();
+  assert.equal(service.installProgress(update.token).phase, 'downloading', 'cleanup must not queue behind a download');
   assert.equal(service.cancelInstall(update.token), true);
   await cancelled;
   assert.equal(service.installProgress(update.token).phase, 'cancelled');
@@ -83,6 +89,15 @@ test('metadata preview does not acquire packages; installation streams a >32 MiB
   mode = 'normal';
   await service.install(update.token);
   assert.equal(service.installProgress(update.token).phase, 'completed', 'a cancelled preview can retry the same pinned revision');
+  const stale = await service.preview(source.id, manifest.name);
+  mode = 'hold';
+  const rejected = assert.rejects(service.install(stale.token), /source was removed/);
+  await until(() => service.installProgress(stale.token)?.downloadedBytes > 0);
+  const fallback = setTimeout(() => resume.resolve(), 5000);
+  try { await service.remove(source.id); } finally { clearTimeout(fallback); resume.resolve(); }
+  await rejected;
+  assert.equal(await readFile(join(installed, manifest.name, 'keep.txt'), 'utf8'), 'plugin data');
+  assert.deepEqual(await readdir(join(dataRoot, 'previews')), []);
 });
 
 test('streaming downloads remove partial files on cancellation and report disk exhaustion without reading a whole response', async t => {

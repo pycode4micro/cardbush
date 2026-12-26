@@ -76,7 +76,7 @@ export function registerProductPluginTools(server: McpServer, getHost: () => Pro
   const inspect = async (candidate: Candidate) => {
     if (candidate.kind === 'local') return { candidate_version: candidate.package.version };
     const market = getMarket();
-    const preview = await market.preview(candidate.sourceId, candidate.id);
+    const preview = await market.preview(candidate.sourceId, candidate.id, 'exclusive');
     try { return { candidate_version: preview.version, issues: preview.issues }; }
     finally { await market.discardPreview(preview.token); }
   };
@@ -136,18 +136,19 @@ export function registerProductPluginTools(server: McpServer, getHost: () => Pro
       if (existing && (!update || update.installedVersion === update.candidateVersion)) return retained(existing);
       const options = { ...host.pluginInstallOptions(candidate.id, signal, update), mirrors: input.mirrors, trace };
       trace.enter('acquisition');
-      let warnings;
+      let warnings, publication;
       try {
         if (candidate.kind === 'local') {
-          await candidate.package.install(options);
+          publication = await candidate.package.install(options);
         } else {
           const market = getMarket();
           signal.throwIfAborted();
-          const preview = await market.preview(candidate.sourceId, candidate.id);
+          const preview = await market.preview(candidate.sourceId, candidate.id, 'exclusive');
           try {
             if (preview.issues.length) throw new Error(`Plugin is not compatible with CardBush: ${preview.issues.map(issue => issue.detail || issue.code).join('; ')}`);
             if (update && preview.version !== update.candidateVersion) throw new Error('The candidate package changed. Inspect it again.');
-            warnings = (await market.install(preview.token, options)).warnings;
+            publication = await market.install(preview.token, options);
+            warnings = publication.warnings;
           } finally { await market.discardPreview(preview.token); }
         }
       } catch (error) {
@@ -157,7 +158,7 @@ export function registerProductPluginTools(server: McpServer, getHost: () => Pro
         return retained(installed);
       }
       trace.enter('verification');
-      const saved = await host.verifyPluginInstallation(candidate.id, signal);
+      const saved = await host.verifyPluginInstallation(candidate.id, signal, publication);
       return { status: !saved.installed ? 'installation_changed' : update ? 'updated' : 'installed', ...saved, warnings };
     })));
 

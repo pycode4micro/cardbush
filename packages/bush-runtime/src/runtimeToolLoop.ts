@@ -1,5 +1,4 @@
-import { projectMcpDiscoveryResult } from "./mcpToolDiscovery.js";
-import { modelPluginSearchResult } from './pluginSearch.js';
+import { pluginSearchPage, projectMcpDiscoveryResult } from "./mcpToolDiscovery.js";
 import { resultDelivery, type ResultDelivery, type TaskResultReference } from './taskResultDelivery.js';
 import { projectArchivedToolResult } from './archivedToolResultProjection.js';
 import { withFileSourceLocator } from './fileSourceReceipt.js';
@@ -447,7 +446,7 @@ export class RuntimeToolLoop {
       if (outcome.hookFeedback === undefined && !outcome.resultError &&
           !imageObservations[ordinal]?.length && this.#registry.resolve(name)?.projectModelPage) {
         const page = name === 'search_plugins' && input.request && input.contextMessages
-          ? modelPluginSearchResult(result, input.request, input.contextMessages) : result;
+          ? pluginSearchPage(this.#registry, result, input.request, input.contextMessages) : result;
         return { content: text ?? serializeNativeToolResult(modelFacingNativeToolResult(result, name)),
           format: text === undefined ? 'json' : 'text', appReference: appReferences[ordinal],
           projectPage: maxChars => this.#registry.projectModelPage(name, page, maxChars, executedCalls[ordinal]) };

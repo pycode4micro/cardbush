@@ -28,8 +28,12 @@
 
 本机安装支持含清单和可运行入口的源码目录或 ZIP。宿主复制源码、准备私有依赖并绑定托管解释器版本。安装后可以移走开发目录。离线安装、跨机器分发和自带解释器见[打包与验证](plugin-contract.md#打包与验证)。
 
-1. 已获授权的本机 Assistant、桌面普通会话和内置 [CardBush Agent](assistant.md#内置-cardbush-agent) 可直接调用 `mcp__cardbush_management__install_plugin`。本地安装只需 `{"source":{"kind":"local","path":"D:/plugins/example"}}`，路径是目标宿主上的绝对路径。插件 ID 从清单读取。可选的 `plugin_id` 必须与清单一致。
-2. 市场安装需要 `source: {kind: "marketplace", source_id}` 和 `plugin_id`。CardBush Agent 可用 `list_plugin_marketplaces` 查询市场，用 `list_installed_plugins` 查询已安装包。普通会话可用 `search_plugins({mode:"plugins",query})` 查库存。桌面插件页也支持从市场和本地安装。
+本机 Assistant、桌面普通会话和内置 [CardBush Agent](assistant.md#内置-cardbush-agent) 都可在授权范围内直接查询市场、比对版本、安装和更新。下列管理工具的完整名称以 `mcp__cardbush_management__` 开头。卸载仍由 CardBush Agent 或桌面插件页处理。
+
+搜索时可用 `search_plugins({mode:"mcp",query:"安装插件",limit:1,include_schema:true})`。返回完整 `inputSchema` 或上下文中已有当前定义时，可按定义使用 `call_tool`。只有摘要时，通过 `get_tool_schema` 读取缺少的定义。`catalog_only` 表示仅可发现，检索不授予执行权限。
+
+1. 使用 `mcp__cardbush_management__install_plugin` 安装。本地安装只需 `{"source":{"kind":"local","path":"D:/plugins/example"}}`，路径是目标宿主上的绝对路径。插件 ID 从清单读取。可选的 `plugin_id` 必须与清单一致。
+2. 市场安装需要 `source: {kind: "marketplace", source_id}` 和 `plugin_id`。用 `list_plugin_marketplaces` 查询市场。本机主会话可用 `search_plugins({mode:"plugins",query})` 查已安装包，CardBush Agent 可用 `list_installed_plugins`。桌面插件页也支持从市场和本地安装。
 3. 更新前通过 `inspect_plugin` 读取同一来源的 `installed_version` 和 `candidate_version`，供 `install_plugin` 的 `update` 参数使用。更新沿用原有配置与凭据。`already_installed` 表示保留了已安装包，版本变化以回执为准。
 4. 先看 `installed`、`enabled` 和 `installation`。个人包的 `path` 是安装位置，`runtimes` 记录绑定版本、启动路径、私有目录、安装时的包数和 Python 可选组。`direct_packages` 最多列出 12 个直接依赖及解析版本，`packages_truncated` 表示有省略。`external` 只记录插件声明的外部条件，`unverified` 表示尚未验证。已有回执可以直接转交，无需重查相同信息。
 5. `mcp` 按服务记录握手与工具发现。`ready` 且 `tool_count` 大于零表示已有工具，`tool_names` 最多列出 12 个名称。只有资源的服务可能返回 `empty_catalog`。需要配置或等待更新的服务按状态处理，无需重复安装。纯 Skill 插件检查技能发现。根据任务和缺失证据决定是否进一步验证。需要实测业务时，把服务 ID 和工具名交给有权限的原会话调用。

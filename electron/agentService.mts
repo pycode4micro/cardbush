@@ -663,7 +663,7 @@ export class AgentService {
       case 'plugins.marketplace': {
         const result = await this.#marketplaces.call(data);
         if (data.action === 'install' && result && typeof result === 'object' && 'id' in result && typeof result.id === 'string') {
-          return { ...result, verification: await this.product.verifyPluginInstallation(result.id) };
+          return { ...result, verification: await this.product.verifyPluginInstallation(result.id, undefined, result) };
         }
         return result;
       }
@@ -1004,7 +1004,7 @@ export class AgentService {
         return this.#product(data);
       case 'plugins.install': {
         const result = await installProductPlugin(z.string().min(1).parse(data.path), join(this.#extensionRoot, 'plugins'), (pluginId, replace) => this.product.replacePlugin(pluginId, replace));
-        return { ...result, verification: await this.product.verifyPluginInstallation(result.id) };
+        return { ...result, verification: await this.product.verifyPluginInstallation(result.id, undefined, result) };
       }
       case 'plugins.uninstall': return this.product.uninstallPlugin(id.parse(data.id));
       case 'plugins.connections.save': return this.product.savePluginConnections(data);

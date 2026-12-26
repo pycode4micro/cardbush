@@ -1,7 +1,7 @@
 import type { ToolRegistry } from './toolRegistry.js';
 import { createHash } from 'node:crypto';
 import { toolDefinitionSchema, type ModelRequest, type ToolCall, type ToolDefinition } from '@cardbush/bush-protocol';
-import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
+import { toolSchemaReceipts, MCP_SCHEMA_SOURCES, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
 import { withToolFailureFacts } from './toolFailureFacts.js';
 import { displayTitleCallHint } from './toolDisplay.js';
 
@@ -22,12 +22,10 @@ export function visibleToolAliases(request: ModelRequest): Map<string, string> {
     aliases.set(alias, name);
   };
   for (const tool of request.tools) remember(tool.name);
-  for (const [tool, protocol] of [['get_tool_schema', TOOL_SCHEMA_PROTOCOL]] as const) {
-    for (const { output } of toolSchemaReceipts(request.messages, request.sessionId, tool, protocol)) {
-      for (const match of output.matches) {
-        const definition = toolDefinitionSchema.safeParse(match);
-        if (definition.success) remember(definition.data.name);
-      }
+  for (const { output } of toolSchemaReceipts(request.messages, request.sessionId, MCP_SCHEMA_SOURCES, TOOL_SCHEMA_PROTOCOL)) {
+    for (const match of output.matches) {
+      const definition = toolDefinitionSchema.safeParse(match);
+      if (definition.success) remember(definition.data.name);
     }
   }
   return aliases;

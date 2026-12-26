@@ -2507,7 +2507,7 @@ ipcMain.handle('plugins:install-local', async (event, kind: unknown = 'directory
   return verifyDesktopPlugin(await installLocalProductPlugin(sourcePath, path.join(app.getPath('userData'), 'plugins'), replaceInstalledProductPlugin));
 });
 async function verifyDesktopPlugin<T extends { id: string }>(result: T) {
-  const verification = await ensureRuntimeServicesReady().then(host => host.verifyPluginInstallation(result.id))
+  const verification = await ensureRuntimeServicesReady().then(host => host.verifyPluginInstallation(result.id, undefined, result))
     .catch(() => ({ application_state: 'unverified' }));
   return { ...result, verification };
 }

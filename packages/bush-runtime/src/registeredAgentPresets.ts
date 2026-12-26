@@ -7,7 +7,7 @@ import { canDelegateLocalService, isLocalRequest, localServiceScope, type AgentR
 
 const server = 'cardbush_management';
 const mcp = (name: string) => `mcp__${server}__${name}`;
-const directManagement = new Set([mcp('install_plugin')]);
+const directManagement = new Set(['list_plugin_marketplaces', 'inspect_plugin', 'install_plugin'].map(mcp));
 const management = ['read_home_component', 'edit_home_component', 'preview_home_component', 'list_plugin_marketplaces',
   'inspect_plugin', 'install_plugin', 'uninstall_plugin', 'list_plugin_connections', 'configure_plugin_connection',
   'request_plugin_credentials', 'list_mcp_servers', 'reconnect_mcp_server', 'configure_mcp_server', 'remove_mcp_server'].map(mcp);

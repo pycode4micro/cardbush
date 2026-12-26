@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { uiLanguages, uiText, type MessageKey } from '@cardbush/platform/i18n';
 import type { ToolDefinition } from '@cardbush/bush-protocol';
 
 export type McpSearchEntry = { definition: ToolDefinition; server: string; tool: string };
@@ -16,6 +17,14 @@ function words(text: string, identifier = false): Set<string> {
   return new Set([...segmenter.segment(input)].filter(part => part.isWordLike).map(part => part.segment));
 }
 
+// Localized catalog metadata affects ranking only. Tool contracts remain
+// English and independent of the active UI language.
+const managementKeywords = new Map<string, MessageKey>([
+  ['install_plugin', 'pluginSearch.install'],
+  ['inspect_plugin', 'pluginSearch.inspect'],
+  ['list_plugin_marketplaces', 'pluginSearch.marketplaces'],
+]);
+
 /** Whole words prevent web/webp and read/thread false positives. Coverage comes
  * before field weights; exact tool identities always win over prose mentions. */
 export function rankMcpTools(entries: McpSearchEntry[], query: string) {
@@ -27,9 +36,11 @@ export function rankMcpTools(entries: McpSearchEntry[], query: string) {
     if (query === '*') return [{ ...entry, score: 0 }];
     if (!terms.length) return [];
     const name = words(entry.tool, true), server = words(entry.server, true), description = words(entry.definition.description);
+    const key = entry.server === 'cardbush_management' && managementKeywords.get(entry.tool);
+    const keywords = key && words(uiLanguages.map(({ locale }) => uiText(locale)(key)).join(' '));
     let coverage = 0, weight = 0;
     for (const term of terms) {
-      const fieldWeight = name.has(term) ? 8 : server.has(term) ? 4 : description.has(term) ? 1 : 0;
+      const fieldWeight = name.has(term) ? 8 : keywords && keywords.has(term) ? 6 : server.has(term) ? 4 : description.has(term) ? 1 : 0;
       if (fieldWeight) { coverage++; weight += fieldWeight; }
     }
     return coverage ? [{ ...entry, score: coverage + weight / (terms.length * 10) }] : [];

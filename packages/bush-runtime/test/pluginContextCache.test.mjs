@@ -7,7 +7,7 @@ import { join, resolve, sep } from 'node:path';
 import { CacheChainTracker, FileSessionEventPersistence, InMemoryRuntimeHost, SessionStore, ToolRegistry, ToolExecutionCoordinator,
   InMemoryRuntimeEventLog, RuntimeToolLoop, ToolExecutionStore } from '../dist/index.js';
 import { configurePluginSearch, modelPluginSearchResult } from '../dist/pluginSearch.js';
-import { clearMcpDiscovery, modelToolDefinitions, registerMcpDiscovery, synchronizeMcpDiscovery as synchronize } from '../dist/mcpToolDiscovery.js';
+import { clearMcpDiscovery, modelToolDefinitions, pluginSearchPage, registerMcpDiscovery, synchronizeMcpDiscovery as synchronize } from '../dist/mcpToolDiscovery.js';
 
 const synchronizeMcpDiscovery = (registry, request, messages) => {
   request.messages = messages;
@@ -56,6 +56,78 @@ test('discovery survives turns/restart without resending schemas, but not compac
   const restricted = modelRequest(registry, { turnId: 'restricted', messages: history, tools: registry.definitions().filter(tool => tool.name !== toolName) });
   synchronizeMcpDiscovery(registry, restricted, history);
   assert.equal((await call(coordinator, restricted, 'call_tool', { name: toolName, arguments: {} })).kind, 'failed');
+});
+
+test('only paired, complete callable search schemas survive to invocation, with live grants and revisions', async () => {
+  const registry = new ToolRegistry(); registerMcpDiscovery(registry); registerBuiltinToolDisclosure(registry);
+  registry.replaceOwned('docs', [mcp()]);
+  const request = modelRequest(registry), coordinator = runner(registry);
+  const args = { mode: 'mcp', query: 'docs', include_schema: true };
+  const raw = (await call(coordinator, request, 'search_plugins', args)).result;
+  const render = (budget, scope = request, assistant) => JSON.parse(registry.projectModelPage('search_plugins',
+    pluginSearchPage(registry, raw, scope, [], assistant), budget));
+  const summary = JSON.parse(registry.projectModelPage('search_plugins', raw, 4000));
+  assert.equal(summary.matches[0].loaded, false);
+  const full = render(4000);
+  assert.equal(full.matches[0].loaded, true);
+  assert.deepEqual(full.matches[0].inputSchema, mcp().definition.inputSchema);
+  assert.equal(full._schemas, undefined);
+  const limited = render(JSON.stringify(summary).length);
+  assert.equal(limited.matches[0].loaded, false);
+  assert.equal(limited.matches[0].inputSchema, undefined);
+  assert.equal(limited.protocol, undefined);
+  const catalog = render(4000, request, { canInvoke: () => false, scope: () => request });
+  assert.equal(catalog.matches[0].assistant_access, 'catalog_only');
+  assert.equal(catalog.matches[0].inputSchema, undefined);
+  for (const name of [toolName, 'get_tool_schema', 'call_tool']) {
+    assert.equal(render(4000, { ...request, metadata: { ...request.metadata, disabledTools: [name] } }).matches[0].inputSchema, undefined);
+  }
+  const pair = page => {
+    const messages = searchMessages(page);
+    Object.assign(messages[0].toolCalls[0], { name: 'search_plugins', argumentsText: JSON.stringify(args) });
+    return messages;
+  };
+  const invoke = async (messages, scope = request) => {
+    synchronizeMcpDiscovery(registry, scope, messages);
+    return call(coordinator, scope, 'call_tool', { name: toolName, arguments: {} });
+  };
+  assert.equal((await invoke(pair(full))).kind, 'returned');
+  const again = (await call(coordinator, request, 'search_plugins', args)).result;
+  assert.equal(again.matches[0].loaded, true);
+  assert.equal(pluginSearchPage(registry, again, request, request.messages)._schemas, undefined);
+  assert.equal((await invoke(pair(full), modelRequest(registry, { sessionId: 'other' }))).kind, 'failed');
+  for (const messages of [pair(limited), pair(full).slice(1), pair(catalog)]) {
+    assert.equal((await invoke(messages)).error.code, 'mcp_discovery_required');
+  }
+  for (const patch of [{ kind: 'mcp_event' }, { loaded: false }, { assistant_access: 'catalog_only' }]) {
+    const altered = { ...full, matches: [{ ...full.matches[0], ...patch }] };
+    assert.equal((await invoke(pair(altered))).error.code, 'mcp_discovery_required');
+  }
+  registry.replaceOwned('docs', [mcp({ authorize: () => ({ kind: 'deny', code: 'revoked', message: 'Revoked' }) })]);
+  assert.equal((await invoke(pair(full))).error.code, 'revoked');
+  registry.replaceOwned('docs', [mcp({ definition: { ...mcp().definition, description: 'Changed docs' } })]);
+  assert.equal((await invoke(pair(full))).error.code, 'mcp_discovery_required');
+});
+
+test('schema opt-in follows the search cursor without changing ordinary compact searches', async () => {
+  const registry = new ToolRegistry(); registerMcpDiscovery(registry); registerBuiltinToolDisclosure(registry);
+  registry.register(mcp());
+  registry.register(mcp({ definition: { ...mcp().definition, name: 'mcp__docs__read' }, mcpHook: { ...mcp().mcpHook, tool: 'read' } }));
+  const request = modelRequest(registry), coordinator = runner(registry);
+  const search = async args => {
+    const outcome = await call(coordinator, request, 'search_plugins', args);
+    assert.equal(outcome.kind, 'returned');
+    return JSON.parse(registry.projectModelPage('search_plugins', pluginSearchPage(registry, outcome.result, request, []), 5000));
+  };
+  const query = { query: '*', limit: 1, mode: 'mcp' };
+  assert.equal((await search(query)).matches[0].inputSchema, undefined);
+  const first = await search({ ...query, include_schema: true });
+  assert.equal(first.matches[0].loaded, true);
+  const cursor = first.next_cursor;
+  const next = await search({ cursor });
+  assert.equal(next.matches[0].loaded, true);
+  assert.notEqual(first.matches[0].name, next.matches[0].name);
+  assert.equal((await call(coordinator, request, 'search_plugins', { cursor, include_schema: false })).kind, 'failed');
 });
 
 test('schema updates reload only changed definitions while permissions and connections remain live', async () => {
@@ -250,7 +322,7 @@ test('ordinary session reuses the directory across restart and sends exactly one
   assert.equal(pages[1].matches[0].name, toolName);
 });
 
-test('real host preserves cache chain and discovered tools across a durable session restart', async t => {
+for (const discovery of ['get_tool_schema', 'search_plugins']) test('real host preserves cache chain and discovered tools across a durable session restart via ' + discovery, async t => {
   const root = await temp(t), journal = join(root, 'sessions'), observed = [];
   const createHost = (persistence, turn) => {
     const registry = new ToolRegistry(); registry.register(mcp());
@@ -262,9 +334,11 @@ test('real host preserves cache chain and discovered tools across a durable sess
         observed.push(structuredClone(request)); round++;
         const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
         yield { ...base, sequence: 0, kind: 'response_started' };
-        const name = turn === 'first' && round === 1 ? 'get_tool_schema' : 'call_tool';
+        const name = turn === 'first' && round === 1 ? discovery : 'call_tool';
         if (round <= (turn === 'first' ? 2 : 1)) {
-          yield { ...base, sequence: 1, kind: 'tool_call_delta', index: 0, toolCallId: `${turn}-${round}`, nameDelta: name, argumentsDelta: JSON.stringify(name === 'get_tool_schema' ? { name: toolName } : { name: toolName, arguments: {} }) };
+          yield { ...base, sequence: 1, kind: 'tool_call_delta', index: 0, toolCallId: `${turn}-${round}`, nameDelta: name, argumentsDelta: JSON.stringify(
+            name === 'search_plugins' ? { query: 'docs', include_schema: true } :
+              name === 'get_tool_schema' ? { name: toolName } : { name: toolName, arguments: {} }) };
           yield { ...base, sequence: 2, kind: 'response_completed', finishReason: 'tool_calls' };
         } else { yield { ...base, sequence: 1, kind: 'text_delta', delta: 'done' }; yield { ...base, sequence: 2, kind: 'response_completed', finishReason: 'stop' }; }
       } } });
@@ -283,5 +357,5 @@ test('real host preserves cache chain and discovered tools across a durable sess
   assert.ok(observed.every(request => !request.tools.some(tool => tool.name.startsWith('mcp__'))));
   const cache = [...first.host.events('s', 'first'), ...second.host.events('s', 'second')].filter(event => event.kind === 'cache_chain_observed');
   assert.equal(cache.length, 5); assert.ok(cache.every(event => event.payload.frozenPrefixBreak === false), JSON.stringify(cache));
-  assert.equal(observed.flatMap(request => request.messages).filter(message => message.role === 'assistant' && message.toolCalls.some(call => call.name === 'get_tool_schema')).at(-1).toolCalls[0].id, 'first-1');
+  assert.equal(observed.flatMap(request => request.messages).filter(message => message.role === 'assistant' && message.toolCalls.some(call => call.name === discovery)).at(-1).toolCalls[0].id, 'first-1');
 });

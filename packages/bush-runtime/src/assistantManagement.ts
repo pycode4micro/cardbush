@@ -6,8 +6,7 @@ import { resultDelivery } from './taskResultDelivery.js';
 import { RuntimePermissionBroker } from './runtimePermissionBroker.js';
 import type { ToolExecutionStore } from './toolExecutionStore.js';
 import type { CoordinationStore } from './coordinationStore.js';
-import { synchronizeMcpDiscovery } from './mcpToolDiscovery.js';
-import { modelPluginSearchResult } from './pluginSearch.js';
+import { pluginSearchPage, synchronizeMcpDiscovery } from './mcpToolDiscovery.js';
 import { projectBuiltinDefinitions } from './builtinToolDisclosure.js';
 import { stripToolDisplayTitle } from './toolDisplay.js';
 import { createToolNameScope } from './toolReferenceNames.js';
@@ -165,7 +164,7 @@ export class AssistantManagement {
       : this.definitions(parent).some(tool => tool.name === call.name))) throw Object.assign(Error('This tool is not available to the assistant.'), { code: 'tool_not_exposed' });
     const executionRequest: ModelRequest = disclosure ? this.disclosureRequest(parent, request, nativeTools)
       : { ...request, tools: [...parent.tools, ...this.definitions(parent).filter(tool => !parent.tools.some(item => item.name === tool.name))], requestCapabilities: parent.requestCapabilities };
-    if (this.isManagementMcp(call.name)) synchronizeMcpDiscovery(this.options.registry, executionRequest, request.messages);
+    if (call.name === 'search_plugins' || this.isManagementMcp(call.name)) synchronizeMcpDiscovery(this.options.registry, executionRequest, request.messages);
     const identity = { requestId: request.requestId, sessionId: parent.sessionId, turnId: parent.turnId, round: round + 1, ordinal, modelCall };
     this.identities.set(call.id, identity);
     if (typeof parent.metadata.environmentExecutionId === 'string') this.executions.set(call.id, parent.metadata.environmentExecutionId);
@@ -187,7 +186,9 @@ export class AssistantManagement {
       if (disclosure) return outcome.result;
       // Page-aware tools keep continuation cursors instead of dumping catalogues.
       const page = call.name === 'search_plugins' && !outcome.resultError
-        ? modelPluginSearchResult(outcome.result, executionRequest, request.messages, name => this.isManagementMcp(name)) : outcome.result;
+        ? pluginSearchPage(this.options.registry, outcome.result, executionRequest, request.messages, {
+          canInvoke: name => this.isManagementMcp(name), scope: () => this.disclosureRequest(parent, request, nativeTools),
+        }) : outcome.result;
       const rendered = this.options.registry.projectModelPage(call.name, page, 12000, call);
       return rendered ? JSON.parse(rendered) : outcome.result;
     } finally { this.identities.delete(call.id); this.executions.delete(call.id); }

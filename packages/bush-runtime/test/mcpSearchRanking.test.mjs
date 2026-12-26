@@ -7,7 +7,7 @@ function fixture() {
   const request = { sessionId: 'search-session', turnId: 'turn', tools: [], metadata: { mcpToolDiscovery: true } };
   const add = (server, tool, description) => {
     const name = `mcp__${server}__${tool}`;
-    registry.register({ definition: { name, description, inputSchema: { type: 'object' } },
+    registry.register({ registrationOwner: 'runtime_mcp', definition: { name, description, inputSchema: { type: 'object' } },
       manifest: { effect_kind: 'observation', operation: 'test', risk: 'low', owner: 'fixture', dispatch_scope: 'parent_session', mutating: false },
       decodeInput: input => input, execute: () => { throw Error('Search must not execute tools'); },
       mcpHook: { server, tool, call: async () => { throw Error('Search must not connect'); } } });
@@ -24,6 +24,20 @@ function fixture() {
   add('browser_use', 'take_snapshot', 'Read webpage text and web search results.');
   return { registry, request, add, search };
 }
+
+test('localized plugin management searches keep exact names and never boost another server by tool ID', async () => {
+  const { add, search } = fixture();
+  const install = add('cardbush_management', 'install_plugin', 'Install or update a plugin.');
+  const inspect = add('cardbush_management', 'inspect_plugin', 'Inspect the current plugin.');
+  const markets = add('cardbush_management', 'list_plugin_marketplaces', 'List marketplaces.');
+  const other = add('third_party', 'install_plugin', 'Other install.');
+  for (const [query, name] of [['安装插件', install], ['插件市场', markets], ['检查插件版本', inspect],
+    ['install plugin', install], [other, other]]) {
+    const matches = (await search({ query })).matches;
+    assert.equal(matches[0]?.name, name, query);
+    if (query === '安装插件') assert.ok(!matches.some(item => item.name === other));
+  }
+});
 
 test('web/news discovery ranks browser capabilities ahead of document search and ignores grammatical filler', async () => {
   const { search } = fixture();

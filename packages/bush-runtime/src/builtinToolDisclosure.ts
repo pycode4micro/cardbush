@@ -216,7 +216,7 @@ export function registerBuiltinToolDisclosure(registry: ToolRegistry) {
   });
   const callSchema = z.object({ name: z.string().min(1).max(200), arguments: z.record(z.string(), z.unknown()) }).strict();
   registry.register({
-    definition: { name: 'call_tool', description: 'Invoke a native or MCP business tool. Use the exact target name and put its fields inside arguments. First read its full current schema from get_tool_schema; reuse it while it remains in context. The target keeps its permissions, hooks, resource locks, cancellation and result handling. Never wrap call_tool, discovery or context-maintenance entry points.', inputSchema: z.toJSONSchema(callSchema) },
+    definition: { name: 'call_tool', description: 'Invoke a native or MCP business tool. Use the exact target name and put its fields inside arguments. Read its full current schema from get_tool_schema or an MCP search with include_schema. Reuse it while it remains in context. The target keeps its permissions, hooks, resource locks, cancellation and result handling. Never wrap call_tool, discovery or context-maintenance entry points.', inputSchema: z.toJSONSchema(callSchema) },
     manifest: { effect_kind: 'observation', operation: 'tools.invoke', risk: 'low', owner: 'runtime', dispatch_scope: 'session', mutating: false },
     delegatesToolExecution: true, nestedCallable: false,
     decodeInput: value => callSchema.parse(value),

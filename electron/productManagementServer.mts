@@ -9,7 +9,9 @@ export function productManagementServer(managementUrl: string, managementToken: 
       headers: { Authorization: `Bearer ${managementToken}` } },
     defaultToolPolicy: { permission: 'ask', parallelSafe: false, visibleToChild: true },
     toolPolicies: {
-      install_plugin: { permission: 'ask', parallelSafe: false, visibleToChild: true, toolTimeoutMs: installToolTimeoutMs },
+      // The installer owns the per-destination lock. Independent packages can
+      // stage together while the MCP scheduler still caps server concurrency.
+      install_plugin: { permission: 'ask', parallelSafe: true, visibleToChild: true, toolTimeoutMs: installToolTimeoutMs },
       list_mcp_servers: { permission: 'allow', parallelSafe: true, visibleToChild: true },
       read_appearance: { permission: 'allow', parallelSafe: true, visibleToChild: true },
       list_managed_runtimes: { permission: 'allow', parallelSafe: true, visibleToChild: true },

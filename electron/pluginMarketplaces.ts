@@ -134,11 +134,14 @@ export class PluginMarketplaceService {
     }
   }
 
-  preview(sourceId: string, name: string): Promise<PluginMarketPreview> {
+  preview(sourceId: string, name: string, ownership: 'shared' | 'exclusive' = 'shared'): Promise<PluginMarketPreview> {
+    // UI reads can share a token. Each management invocation must own the
+    // preview it will consume/discard and its cancellation and install options.
+    if (ownership === 'exclusive') return this.prepare(sourceId, name);
     const key = JSON.stringify([sourceId, name]);
     const pending = this.previewRequests.get(key);
     if (pending) return pending;
-    const request = this.serial(() => this.prepare(sourceId, name));
+    const request = this.prepare(sourceId, name);
     this.previewRequests.set(key, request);
     void request.then(() => this.previewRequests.delete(key), () => this.previewRequests.delete(key));
     return request;
@@ -187,11 +190,15 @@ export class PluginMarketplaceService {
   }
 
   private async prepare(sourceId: string, name: string): Promise<PluginMarketPreview> {
-    const source = await this.source(sourceId);
-    if (source.builtin) throw new Error('Manage bundled plugins from their existing detail page.');
-    await this.expirePreviews();
+    const source = await this.serial(async () => {
+      const selected = await this.source(sourceId);
+      if (selected.builtin) throw new Error('Manage bundled plugins from their existing detail page.');
+      await this.expirePreviews();
+      return selected;
+    });
     if (!this.catalogs.has(sourceId)) await this.catalog(sourceId);
-    const catalog = this.catalogs.get(sourceId)!;
+    const catalog = this.catalogs.get(sourceId);
+    if (!catalog) throw new Error('Marketplace source was removed.');
     const entry = catalog.entries.find(item => item.name === name);
     const summary = catalog.view.entries.find(item => item.name === name);
     if (!entry || !summary?.available) throw new Error(summary?.unavailableReason ?? 'Plugin is not available in this marketplace.');
@@ -213,6 +220,7 @@ export class PluginMarketplaceService {
       const token = randomUUID();
       const view: PluginMarketPreview = { ...metadata, token, revision, source: origin.kind === 'github' ? `https://github.com/${origin.repo}` : origin.url, updating: Boolean(installed),
         authentication: object(entry.policy).authentication === 'ON_INSTALL' ? 'ON_INSTALL' : 'ON_USE' };
+      await this.source(sourceId);
       this.prepared.set(token, { sourceId, root: '', stage: '', preview: { ...view, logoLarge: undefined }, expiresAt: Date.now() + 30 * 60_000,
         download: { ...origin, entry } });
       return view;
@@ -257,6 +265,7 @@ export class PluginMarketplaceService {
         source: sourceLabel,
         revision, format, components: plugin.components, requirements, issues, warnings, notes, updating: Boolean(installed), authentication: object(entry.policy).authentication === 'ON_INSTALL' ? 'ON_INSTALL' : 'ON_USE' };
       // The user installs this exact staged snapshot, even if a branch moves after preview.
+      await this.source(sourceId);
       this.prepared.set(token, { sourceId, root, stage, preview: { ...view, logoLarge: undefined }, expiresAt: Date.now() + 30 * 60_000 });
       return view;
     } catch (error) { await this.cleanStage(stage); throw error; }
@@ -298,12 +307,21 @@ export class PluginMarketplaceService {
       signal.throwIfAborted();
       const prepared = this.prepared.get(token);
       if (!prepared || prepared.expiresAt < Date.now()) throw new Error('Preview expired. Open the plugin details again.');
-      await this.source(prepared.sourceId);
       if (prepared.preview.issues.length) throw new Error('This plugin is not compatible with CardBush.');
-      const target = join(this.options.userPluginRoot, prepared.preview.id);
-      const installed = await lstat(target).catch(error => { if (missing(error)) return null; throw error; });
-      const receipt = await this.receipt(prepared.preview.id);
-      if (installed && receipt?.sourceId !== prepared.sourceId) throw new Error('An installed plugin from another source uses this name.');
+      await this.source(prepared.sourceId);
+      return prepared;
+    }).then(async prepared => {
+      // Acquisition and dependency preparation do not mutate the source list.
+      // Check origin again under the destination lock after a concurrent download.
+      const checkOrigin = async () => {
+        await this.source(prepared.sourceId);
+        const target = join(this.options.userPluginRoot, prepared.preview.id);
+        const installed = await lstat(target).catch(error => { if (missing(error)) return null; throw error; });
+        if (installed && (await this.receipt(prepared.preview.id))?.sourceId !== prepared.sourceId) {
+          throw new Error('An installed plugin from another source uses this name.');
+        }
+      };
+      signal.throwIfAborted();
       let stage = prepared.stage, root = prepared.root;
       try {
         if (prepared.download) {
@@ -343,10 +361,11 @@ export class PluginMarketplaceService {
         const variables = missingPluginVariables(await mcpConfig(root, resolved.manifest));
         signal.throwIfAborted(); phase('installing');
         const result = await installProductPlugin(root, this.options.userPluginRoot, this.options.replacePlugin,
-          options && { ...options, signal });
+          options && { ...options, signal }, checkOrigin);
         this.prepared.delete(token);
         phase('completed');
-        return { ...result, warnings: variables.length ? [{ code: 'variables', detail: variables.join(', ') }] : [] };
+        // Keep the publication identity through the caller's readiness check.
+        return Object.assign(result, { warnings: variables.length ? [{ code: 'variables', detail: variables.join(', ') }] : [] });
       } finally {
         // Remote packages are transient; cancellation/failure retains the pinned
         // preview for retry, but never retains a partial download or installation.

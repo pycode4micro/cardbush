@@ -12,6 +12,11 @@ const target = join(installedRoot, 'fixture-plugin');
 const originalRename = fs.rename;
 const originalRm = fs.rm;
 const originalCp = fs.cp;
+function fileFailure(stage, code, message) {
+  return error => error.code === code && error.cause?.code === code && error.cause.message === message &&
+    error.details?.stage === stage && error.details.plugin === 'fixture-plugin' && error.details.attempts === 5 &&
+    error.message.includes('fixture-plugin') && error.message.includes(code);
+}
 try {
   await fs.mkdir(join(source,'.codex-plugin'),{recursive:true});
   await fs.writeFile(join(source,'.codex-plugin','plugin.json'),JSON.stringify({name:'fixture-plugin',version:'1.0.0',description:'Fixture',author:{name:'Fixture'},
@@ -39,8 +44,7 @@ try {
     if (resolve(from) === resolve(target) && !prepared) throw Object.assign(new Error('Old MCP is running'), { code: 'EBUSY' });
     return originalRename(from, to);
   };
-  await assert.rejects(installProductPlugin(source, installedRoot), error =>
-    /目录仍被其他进程占用.*旧版本未替换/.test(error.message) && error.cause?.code === 'EBUSY');
+  await assert.rejects(installProductPlugin(source, installedRoot), fileFailure('retire', 'EBUSY', 'Old MCP is running'));
   assert.equal(await fs.readFile(join(target, 'payload.txt'), 'utf8'), 'old');
   await installProductPlugin(source, installedRoot, async (id, replace) => {
     assert.equal(id, 'fixture-plugin');
@@ -70,11 +74,81 @@ try {
     }
     return originalRename(from, to);
   };
-  await assert.rejects(installProductPlugin(source, installedRoot), /Persistent scanner lock/);
+  await assert.rejects(installProductPlugin(source, installedRoot), fileFailure('publish', 'EPERM', 'Persistent scanner lock'));
   assert.equal(lockedAttempts, 5, 'persistent locks have a bounded retry budget');
   assert.equal(await fs.readFile(join(target, 'payload.txt'), 'utf8'), 'new', 'persistent lock rolls back to the previous plugin');
   fs.rename = originalRename;
   const originalManifest = await fs.readFile(join(source, '.codex-plugin', 'plugin.json'), 'utf8');
+  // A blocked update must neither retire the running version nor block another
+  // plugin or a catalog read. A second update of A must still wait for A.
+  const parallel = join(root, 'parallel'), second = join(root, 'second');
+  await originalCp(source, second, { recursive: true });
+  await fs.writeFile(join(second, '.codex-plugin', 'plugin.json'),
+    JSON.stringify({ ...JSON.parse(originalManifest), name: 'second-plugin' }));
+  await installProductPlugin(source, parallel);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let copies = 0, stops = 0, deadline;
+  fs.cp = async (from, to, options) => {
+    if (resolve(from) === resolve(source) && ++copies === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+    return originalCp(from, to, options);
+  };
+  const update = () => installProductPlugin(source, parallel, (_id, publish) => { stops++; return publish(); });
+  const first = update();
+  const timeout = new Promise((_, reject) => {
+    deadline = setTimeout(() => reject(new Error('Independent plugin work was blocked by staging')), 5000);
+  });
+  let queued, independent;
+  try {
+    await Promise.race([entered.promise, first, timeout]);
+    queued = update();
+    independent = installProductPlugin(second, parallel);
+    const [, catalog] = await Promise.race([Promise.all([independent,
+      loadProductPluginCatalog([{ path: parallel, source: 'user' }])]), timeout]);
+    assert.ok(catalog.some(plugin => plugin.id === 'fixture-plugin'));
+    assert.equal(await fs.readFile(join(parallel, 'second-plugin', 'payload.txt'), 'utf8'), 'new');
+    assert.equal(copies, 1);
+    assert.equal(stops, 0);
+  } finally {
+    clearTimeout(deadline);
+    release.resolve();
+    try { await Promise.all([first, queued, independent]); } finally { fs.cp = originalCp; }
+  }
+  assert.equal(copies, 2);
+  assert.equal(stops, 2);
+  // Commit a new plugin between reading the directory and reading its manifests.
+  const originalReaddir = fs.readdir;
+  const racing = join(root, 'racing');
+  await installProductPlugin(source, racing);
+  let reads = 0;
+  fs.readdir = async (path, options) => {
+    const entries = await originalReaddir(path, options);
+    if (path === racing && ++reads === 1) await installProductPlugin(second, racing);
+    return entries;
+  };
+  try {
+    const catalog = await loadProductPluginCatalog([{ path: racing, source: 'user' }]);
+    assert.deepEqual(catalog.map(item => item.id).sort(), ['fixture-plugin', 'second-plugin']);
+    assert.equal(reads, 2);
+  } finally { fs.readdir = originalReaddir; }
+  let checks = 0;
+  await assert.rejects(installProductPlugin(source, parallel, () => assert.fail('stale update suspended the plugin'), {
+    expectedId: 'fixture-plugin', expectedVersion: '1.0.0', checkNewPackage: async () => ++checks === 1,
+  }), /installed package changed/);
+  const cancelled = new AbortController();
+  fs.cp = async (...args) => {
+    await originalCp(...args);
+    cancelled.abort(new Error('Interrupted staging'));
+  };
+  try {
+    await assert.rejects(installProductPlugin(source, parallel, () => assert.fail('old plugin was stopped'), {
+      expectedId: 'fixture-plugin', expectedVersion: '1.0.0', signal: cancelled.signal, checkNewPackage: async () => true,
+    }), /Interrupted staging/);
+  } finally { fs.cp = originalCp; }
+  assert.equal(await fs.readFile(join(parallel, 'fixture-plugin', 'payload.txt'), 'utf8'), 'new');
+
   await assert.rejects(installProductPlugin(source, installedRoot, async (_id, replace) => {
     await fs.writeFile(join(source, '.codex-plugin', 'plugin.json'), JSON.stringify({ ...JSON.parse(originalManifest), name: 'other-plugin' }));
     return replace();
@@ -115,7 +189,7 @@ try {
     }
     return originalRm(path, options);
   };
-  await assert.rejects(remove(), /Held directory/);
+  await assert.rejects(remove(), fileFailure('uninstall', 'EBUSY', 'Held directory'));
   assert.equal(attempts, 5, 'persistent locks stop after the bounded directory retry budget');
   assert.equal(commits, 0);
   assert.equal(await fs.readFile(join(target, 'payload.txt'), 'utf8'), 'new');

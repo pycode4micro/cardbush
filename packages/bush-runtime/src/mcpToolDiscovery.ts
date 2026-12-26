@@ -1,6 +1,6 @@
 import { hasFixedChildCatalog } from './hostAgentContext.js';
-import { configurePluginSearch, mcpSearchStatus, type PluginPackageSource } from './pluginSearch.js';
-import { toolSchemaReceipts, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
+import { configurePluginSearch, modelPluginSearchResult, mcpSearchStatus, type PluginPackageSource, type PluginSearchSchemas } from './pluginSearch.js';
+import { toolSchemaReceipts, MCP_SCHEMA_SOURCES, TOOL_SCHEMA_PROTOCOL } from './toolSchemaReceipts.js';
 import { withToolDisplayTitle } from './toolDisplay.js';
 import { projectBuiltinDefinitions, synchronizeBuiltinSchemas, visibleBuiltinSchemas } from './builtinToolDisclosure.js';
 import { searchLimitParameter, searchResultLimitSchema, toolDefinitionSchema, type McpDiscoveryIssue, type ModelMessage, type ModelRequest, type ToolDefinition } from '@cardbush/bush-protocol';
@@ -179,6 +179,31 @@ export function loadMcpToolSchema(registry: ToolRegistry, request: ModelRequest,
       declarationSource: 'server', ...(app ? { interface: { resourceUri: app.resourceUri, state: 'declared' } } : {}) }],
     invocation: mcpToolInvocation(request, name), ...(app ? { hostCapabilities: MCP_HOST_CAPABILITIES } : {}) };
 }
+
+/** Only the model-visible page can disclose schemas. Use the exact invocation
+ * scope, including the Assistant's narrower catalog, never the entire registry. */
+export function pluginSearchPage(registry: ToolRegistry, result: unknown, request: ModelRequest, history: ModelMessage[],
+  assistant?: { canInvoke: (name: string) => boolean; scope: () => ModelRequest }) {
+  const page = modelPluginSearchResult(result, request, history, assistant?.canInvoke);
+  if (!page?._page?.include_schema || hasFixedChildCatalog(request)) return page;
+  const scoped = assistant?.scope() ?? request;
+  const scope = entryPointScope(registry, scoped);
+  if (!scope) return page;
+  const disabled = new Set([scoped.metadata.disabledTools, scoped.metadata.excludedPluginTools]
+    .flatMap(names => Array.isArray(names) ? names : []));
+  if (disabled.has('get_tool_schema') || disabled.has('call_tool')) return page;
+  const entries: PluginSearchSchemas['entries'] = new Map();
+  for (const card of page.matches) {
+    if (card.kind !== 'mcp' || card.assistant_access === 'catalog_only' || card.loaded ||
+        disabled.has(card.name) || !scope.allowed(card.name) || !available(registry, scoped, card.name, scope.visible)) continue;
+    const schema = loadMcpToolSchema(registry, scoped, card.name);
+    entries.set(card.name, { definition: { ...schema.matches[0], invocation: schema.invocation },
+      hostCapabilities: schema.hostCapabilities });
+    if (entries.size === TOOL_SCHEMA_BATCH_LIMIT) break;
+  }
+  return entries.size ? { ...page, _schemas: { sessionId: request.sessionId, entries } } : page;
+}
+
 function remember(registry: ToolRegistry, request: ModelRequest, loaded: LoadedTools) {
   selections(registry).set(key(request), loaded);
   // Checkpoint receipts belong to one turn; new turns rebuild from visible history.
@@ -234,7 +259,7 @@ export function mcpInvocationTarget(registry: ToolRegistry, turn: ToolHandlerCon
  * A summary, compact reference or archived preview cannot substitute for a full loaded schema.
  */
 export function* mcpDiscoveryResults(messages: ModelMessage[], sessionId: string) {
-  for (const receipt of toolSchemaReceipts(messages, sessionId, 'get_tool_schema', TOOL_SCHEMA_PROTOCOL)) {
+  for (const receipt of toolSchemaReceipts(messages, sessionId, MCP_SCHEMA_SOURCES, TOOL_SCHEMA_PROTOCOL)) {
     if (receipt.output.matches.some(match => (match as { source?: string })?.source === 'mcp')) yield receipt;
   }
 }
@@ -245,7 +270,7 @@ function visibleMcpSchemas(registry: ToolRegistry, request: ModelRequest, messag
   for (const { output } of mcpDiscoveryResults(messages, request.sessionId)) {
     for (const value of output.matches) {
       const match = value as any;
-      if (!match || typeof match.name !== 'string' || typeof match.revision !== 'string') continue;
+      if (match?.source !== 'mcp' || typeof match.name !== 'string' || typeof match.revision !== 'string') continue;
       const current = available(registry, request, match.name, visible);
       if (!current || revision(registry, current) !== match.revision) continue;
       const definition = toolDefinitionSchema.safeParse(match);
