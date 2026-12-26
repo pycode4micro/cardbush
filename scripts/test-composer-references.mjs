@@ -34,6 +34,7 @@ const skillRefs = load('src/features/skills/skillReferences.ts');
 const { resolvePromptReferenceContext } = load('src/backend/promptReferenceContext.ts');
 const { projectRuntimeSessionMessage } = load('src/backend/runtimeSessionMessageProjection.ts');
 const { inspectorBrowserReferences, referenceableUserMessages } = load('src/features/composer/ComposerReferenceContext.ts');
+const { trackInspectorGuest } = load('src/features/inspector/inspectorGuest.ts');
 const { applicationCatalog, applicationReference, defaultAppCenterPreferences } = load('src/features/appCenter/appCenterModel.ts');
 const user = { kind: 'user-turn', sessionId: 'current', turnId: 'turn-1', messageId: 'user-1', title: '中文 [具体] 指令 \\ 路径' };
 test('region selection keeps authored text, screenshots, model context and reply identity separate across history', async () => {
@@ -481,13 +482,98 @@ test('in-flight references resolve from the host fact without reading another co
 test('browser sources use live navigation and exclude file previews, while selected links stay frozen', () => {
   const tabs = [{ id: 'tab-1', kind: 'resource', detail: { target: 'https://example.test/old', title: 'Old title' } },
     { id: 'file', kind: 'resource', detail: { target: 'C:/file.html' } }, { id: 'review', kind: 'review' }];
-  const navigation = { 'tab-1': { url: browser.url, title: browser.title } };
+  const current = { url: browser.url, title: browser.title, sourceTarget: tabs[0].detail.target, guestWebContentsId: 73, browserRegistration: 'ready' };
+  const navigation = { 'tab-1': current };
+  const registered = { ...browser, pageId: '73' };
+  for (const invalid of [undefined, { ...current, guestWebContentsId: undefined }, { ...current, sourceTarget: browser.url },
+    ...[undefined, 'pending', 'failed'].map(browserRegistration => ({ ...current, browserRegistration }))]) {
+    assert.deepEqual(inspectorBrowserReferences(tabs, { 'tab-1': invalid }), [], 'no URL-only or stale selection before registration');
+  }
   const choices = inspectorBrowserReferences(tabs, navigation);
-  assert.deepEqual(choices, [browser]);
+  assert.deepEqual(choices, [registered]);
   const selected = refs.promptReferenceMarkdown(choices[0]);
-  navigation['tab-1'] = { url: 'https://example.test/next', title: 'Next' };
+  navigation['tab-1'] = { ...current, url: 'https://example.test/next', title: 'Next' };
   assert.equal(inspectorBrowserReferences(tabs, navigation)[0].title, 'Next');
-  assert.deepEqual(refs.promptReferenceParts(selected)[0].reference, browser);
+  assert.deepEqual(refs.promptReferenceParts(selected)[0].reference, registered);
+});
+
+function guestFixture(register, getId = () => 73) {
+  const states = [], calls = [], removed = [];
+  const webview = { isConnected: true, getWebContentsId: getId };
+  const bridge = register && {
+    registerInspectorBrowser(input) { calls.push(input); return register(input); },
+    async unregisterInspectorBrowser(input) { removed.push(input); },
+  };
+  const tracker = trackInspectorGuest(webview, 'tab-1', bridge, state => states.push(state));
+  return { tracker, webview, states, calls, removed };
+}
+
+test('guest discovery and ACK verification tolerate intermittent getters without replaying registration', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reads = 0;
+  const { tracker, states, calls } = guestFixture(async () => {}, () => {
+    if (++reads % 2) throw Error('guest attaching');
+    return 73;
+  });
+  tracker.ready();
+  assert.equal(calls.length, 0);
+  t.mock.timers.tick(100);
+  await Promise.resolve();
+  assert.equal(states.at(-1).browserRegistration, 'pending');
+  t.mock.timers.tick(400);
+  assert.deepEqual(states.at(-1), { guestWebContentsId: 73, browserRegistration: 'ready' });
+  assert.deepEqual(calls, [{ tabId: 'tab-1', guestWebContentsId: 73 }]);
+  tracker.dispose();
+  const personal = guestFixture(undefined);
+  personal.tracker.ready();
+  assert.deepEqual(personal.states, [{ guestWebContentsId: 73 }], 'normal UI, no browser grant');
+  personal.tracker.dispose();
+});
+
+test('registration retries are bounded and disposal cancels a pending retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const denied = guestFixture(async () => { throw Error('registration unavailable'); });
+  denied.tracker.ready();
+  for (const ms of [100, 400, 60000]) {
+    await Promise.resolve();
+    t.mock.timers.tick(ms);
+  }
+  assert.equal(denied.calls.length, 3);
+  assert.equal(denied.states.at(-1).browserRegistration, 'failed');
+  denied.tracker.ready();
+  await Promise.resolve();
+  denied.tracker.dispose();
+  t.mock.timers.tick(60000);
+  assert.equal(denied.calls.length, 4);
+  assert.deepEqual(denied.removed, [{ tabId: 'tab-1', guestWebContentsId: 73 }]);
+});
+
+test('late ACKs cannot revive a closed, timed out or superseded tab', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const scenario of ['closed', 'detached', 'timeout', 'replaced', 'cancelled', 'changed-id']) {
+    let id = 73, release;
+    const f = guestFixture(({ guestWebContentsId }) => guestWebContentsId === 73
+      ? new Promise(resolve => { release = resolve; }) : Promise.resolve(), () => id);
+    f.tracker.ready();
+    assert.equal(f.states.at(-1).browserRegistration, 'pending');
+    if (scenario === 'closed') f.tracker.dispose();
+    if (scenario === 'detached') f.webview.isConnected = false;
+    if (scenario === 'cancelled') f.tracker.cancel();
+    if (scenario === 'changed-id') id++;
+    if (scenario === 'timeout') {
+      t.mock.timers.tick(6000);
+      assert.equal(f.states.at(-1).browserRegistration, 'failed');
+    }
+    if (scenario === 'replaced') { id++; f.tracker.ready(); await Promise.resolve(); }
+    release();
+    await Promise.resolve();
+    t.mock.timers.tick(60000);
+    assert.deepEqual(f.states.filter(state => state.browserRegistration === 'ready').map(state => state.guestWebContentsId),
+      scenario === 'replaced' ? [74] : [], scenario);
+    assert.equal(f.calls.length, scenario === 'replaced' ? 2 : 1);
+    f.tracker.dispose();
+    assert.deepEqual(f.removed.map(input => input.guestWebContentsId), scenario === 'replaced' ? [73, 74] : [73]);
+  }
 });
 
 test('browser references resolve exact CardBush guest identities and never substitute their URL', async () => {

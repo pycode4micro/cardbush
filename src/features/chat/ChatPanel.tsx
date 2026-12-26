@@ -375,12 +375,12 @@ export function ChatPanel({
   const visibleMessages = useBatchedTranscript(messages, activeConversationId, activeTurnId, sending,
     stopping || hasInteraction || Boolean(error), transcriptDelivery);
   const renderMessages = useMemo(() => {
-    const normalized = normalizeChatMessagesForDisplay(visibleMessages);
+    const normalized = (historyPages?.display ?? normalizeChatMessagesForDisplay)(visibleMessages);
     const activeTranscript = sending
       ? normalizeActiveTurnTranscriptForDisplay(normalized, activeTurnId)
       : normalized;
     return stabilizeAssistantTranscriptRows(projectRenderableChatMessages(activeTranscript));
-  }, [activeTurnId, visibleMessages, sending]);
+  }, [activeTurnId, visibleMessages, sending, historyPages?.display]);
   const guidanceActivities = useMemo(() => guidanceActivityMessages(renderMessages, sending, activeTurnId),
     [renderMessages, sending, activeTurnId]);
   const lastAssistantByTurn = useMemo(() => {
@@ -480,6 +480,7 @@ export function ChatPanel({
   const lastScrollTopRef = useRef(0);
   const lastWheelEventAtRef = useRef(0);
   const manualScrollDirectionRef = useRef(0);
+  const historyScrollIntent = useRef(false);
   const scrollbarDragActiveRef = useRef(false);
   const scrollbarDragUntilRef = useRef(0);
   const scrollBottomWheelCleanupRef = useRef<(() => void) | null>(null);
@@ -801,13 +802,38 @@ export function ChatPanel({
     };
   }, [scrollMountRevision, scrollMotion]);
 
+  const prependAnchor = useRef<{ sessionId: string; position: ReturnType<typeof captureConversationScrollPosition> } | undefined>(undefined);
+  const capturePrependAnchor = useCallback(() => {
+    const scroller = listScrollerRef.current;
+    if (!scroller) return;
+    historyScrollIntent.current = false;
+    markUserDetachedFromBottom('load-earlier');
+    cancelScheduledStreamFollow();
+    prependAnchor.current = { sessionId: activeConversationId,
+      position: captureConversationScrollPosition(scroller, false) };
+  }, [markUserDetachedFromBottom, cancelScheduledStreamFollow, activeConversationId]);
+  const registerPrependAnchor = historyPages?.registerPrependAnchor;
+  useLayoutEffect(() => registerPrependAnchor?.(activeConversationId, capturePrependAnchor),
+    [registerPrependAnchor, activeConversationId, capturePrependAnchor]);
+  const loadEarlier = useCallback(() => historyPages?.loadOlder(capturePrependAnchor), [historyPages?.loadOlder, capturePrependAnchor]);
+  const loadNewer = useCallback(() => historyPages?.loadNewer(capturePrependAnchor), [historyPages?.loadNewer, capturePrependAnchor]);
+  const beforeTurnJump = useCallback((reason: string) => {
+    historyScrollIntent.current = false;
+    prependAnchor.current = undefined;
+    historyPages?.cancelPending?.();
+    markUserDetachedFromBottom(reason);
+  }, [historyPages?.cancelPending, markUserDetachedFromBottom]);
+
   const handleListWheelCapture = useCallback(
     (event: WheelEvent<HTMLElement>) => {
       if (event.defaultPrevented) {
         return;
       }
       lastWheelEventAtRef.current = Date.now();
-      if (event.deltaY !== 0) manualScrollDirectionRef.current = Math.sign(event.deltaY);
+      if (event.deltaY !== 0) {
+        historyScrollIntent.current = true;
+        manualScrollDirectionRef.current = Math.sign(event.deltaY);
+      }
       captureScrollGeometry('trace-wheel-input', {
         surface: 'list',
         deltaX: Math.round(event.deltaX),
@@ -819,6 +845,9 @@ export function ChatPanel({
       }
       if (event.deltaY < 0) {
         markUserDetachedFromBottom('wheel-up');
+        if (event.currentTarget.scrollTop <= 0 && historyPages?.hasMore && !historyPages.loadingOlder && !historyPages.historyError) {
+          void loadEarlier();
+        }
         return;
       }
       if (event.deltaY > 0 && scrollMotion.isActive()) {
@@ -829,6 +858,7 @@ export function ChatPanel({
     [
       captureScrollGeometry,
       markUserDetachedFromBottom,
+      historyPages?.hasMore, historyPages?.loadingOlder, historyPages?.historyError, loadEarlier,
       releaseAssistantStageReservation,
       scrollMotion,
     ],
@@ -1035,20 +1065,6 @@ export function ChatPanel({
     ],
   );
 
-  const prependAnchor = useRef<{ sessionId: string; firstId?: string; position: ReturnType<typeof captureConversationScrollPosition> } | undefined>(undefined);
-  const capturePrependAnchor = useCallback(() => {
-    const scroller = listScrollerRef.current;
-    if (!scroller) return;
-    markUserDetachedFromBottom('load-earlier');
-    cancelScheduledStreamFollow();
-    prependAnchor.current = { sessionId: activeConversationId, firstId: renderMessages[0]?.id,
-      position: captureConversationScrollPosition(scroller, false) };
-  }, [markUserDetachedFromBottom, cancelScheduledStreamFollow, activeConversationId, renderMessages[0]?.id]);
-  const registerPrependAnchor = historyPages?.registerPrependAnchor;
-  useLayoutEffect(() => registerPrependAnchor?.(activeConversationId, capturePrependAnchor),
-    [registerPrependAnchor, activeConversationId, capturePrependAnchor]);
-  const loadEarlier = useCallback(() => historyPages?.loadOlder(capturePrependAnchor), [historyPages?.loadOlder, capturePrependAnchor]);
-
   const handleListScrollCapture = useCallback(
     (event: UIEvent<HTMLElement>) => {
       if (!(event.currentTarget instanceof HTMLElement)) {
@@ -1073,11 +1089,21 @@ export function ChatPanel({
       const previousScrollTop = lastScrollTopRef.current;
       const scrollDelta = scroller.scrollTop - previousScrollTop;
       lastScrollTopRef.current = scroller.scrollTop;
-      if (scrollDelta < 0 && userDetachedFromBottomRef.current && scroller.scrollTop < scroller.clientHeight / 2
+      // A tick jump or lazy row measurement also emits scroll events. Only
+      // page in response to a reading gesture, not the resulting correction.
+      const canPage = (historyScrollIntent.current || scrollbarDragActiveRef.current) &&
+        userDetachedFromBottomRef.current && !scrollMotion.isActive();
+      if (scrollDelta < 0 && canPage && scroller.scrollTop < scroller.clientHeight / 2
         && historyPages?.hasMore && !historyPages.loadingOlder && !historyPages.historyError) {
         void historyPages.loadOlder(() => {
           if (userDetachedFromBottomRef.current) capturePrependAnchor();
         });
+      }
+      if (scrollDelta > 0 && canPage && historyPages?.gapBefore != null &&
+        !historyPages.loadingOlder && !historyPages.historyError) {
+        const gap = scroller.querySelector('[data-history-newer]')?.getBoundingClientRect();
+        const area = scroller.getBoundingClientRect();
+        if (gap && gap.top <= area.bottom + area.height / 2 && gap.bottom >= area.top) void loadNewer();
       }
       const metrics = readBottomMetrics(scroller);
       atBottomRef.current = metrics.visualAtBottom;
@@ -1174,6 +1200,7 @@ export function ChatPanel({
     },
     [
       historyPages?.hasMore, historyPages?.loadingOlder, historyPages?.historyError, historyPages?.loadOlder, capturePrependAnchor,
+      historyPages?.gapBefore, loadNewer,
       maybeLockStreamFollowFromScroll,
       cancelScheduledStreamFollow,
       captureScrollGeometry,
@@ -1458,6 +1485,9 @@ export function ChatPanel({
       activeScrollTraceIdRef.current = `${Date.now().toString(36)}-${scrollTraceSequenceRef.current}`;
       scrollTraceObserveUntilRef.current = Date.now() + 3000;
       captureScrollGeometry('trace-jump-start', { reason: _reason });
+      historyScrollIntent.current = false;
+      historyPages?.cancelPending?.();
+      prependAnchor.current = undefined;
       programmaticScrollUntilRef.current = Date.now() + 500;
       manualScrollDetachUntilRef.current = 0;
       autoFollowStreamRef.current = true;
@@ -1480,6 +1510,7 @@ export function ChatPanel({
         captureScrollGeometry('trace-jump-complete', {
           strategy: 'native-message-list',
         });
+        historyPages?.releaseHistory?.();
       });
     },
     [
@@ -1487,6 +1518,7 @@ export function ChatPanel({
       captureScrollGeometry,
       scrollMotion,
       finishConversationScrollRestoration,
+      historyPages?.cancelPending, historyPages?.releaseHistory,
       setScrollBottomVisible,
     ],
   );
@@ -1505,6 +1537,7 @@ export function ChatPanel({
     const up = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || event.key === ' ' && event.shiftKey;
     const down = ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key);
     if (!up && !down) return;
+    historyScrollIntent.current = true;
     markUserDetachedFromBottom(up ? 'key-up' : 'key-down');
     manualScrollDirectionRef.current = up ? -1 : 1;
   }, [markUserDetachedFromBottom]);
@@ -1550,6 +1583,7 @@ export function ChatPanel({
       programmaticScrollUntilRef.current = 0;
       lastWheelEventAtRef.current = 0;
       manualScrollDirectionRef.current = 0;
+      historyScrollIntent.current = false;
       scrollbarDragActiveRef.current = false;
       scrollbarDragUntilRef.current = 0;
       lastScrollTopRef.current = scroller.scrollTop;
@@ -1565,11 +1599,37 @@ export function ChatPanel({
     const anchor = prependAnchor.current, scroller = listScrollerRef.current;
     if (!anchor || !scroller) return;
     if (anchor.sessionId !== activeConversationId) { prependAnchor.current = undefined; return; }
-    if (anchor.firstId === renderMessages[0]?.id) return;
     restoreConversationScrollPosition(scroller, anchor.position);
     lastScrollTopRef.current = scroller.scrollTop;
     prependAnchor.current = undefined;
   }, [activeConversationId, renderMessages, quickContextBottomInset]);
+
+  // A manual return to the live tail should free the same history as the
+  // jump button. Wait for scrolling to settle before changing scroll height.
+  useEffect(() => {
+    const scroller = listScrollerRef.current;
+    if (!scroller || !historyPages?.hasBodies || requestedTurn || loading) return;
+    const release = historyPages.releaseHistory;
+    let timer: number | undefined;
+    const onScroll = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (scrollMotion.isActive() || scrollActivationRef.current?.restoring || scrollbarDragActiveRef.current ||
+          scroller.scrollHeight <= scroller.clientHeight) return;
+        if (!readBottomMetrics(scroller).visualAtBottom) {
+          // A jump to a prompt in the live tail can skip the intervening
+          // pages without reaching the bottom of a long reply.
+          const gap = scroller.querySelector('[data-history-newer]');
+          if (!gap || gap.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top) return;
+          prependAnchor.current = { sessionId: activeConversationId, position: captureConversationScrollPosition(scroller, false) };
+        }
+        release();
+      }, 300);
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => { window.clearTimeout(timer); scroller.removeEventListener('scroll', onScroll); };
+  }, [activeConversationId, scrollMountRevision, historyPages?.hasBodies, historyPages?.releaseHistory,
+    requestedTurn, loading, readBottomMetrics, scrollMotion]);
 
   const diagnosticStateRef = useRef<() => Record<string, unknown>>(() => ({}));
   diagnosticStateRef.current = () => ({
@@ -1636,15 +1696,22 @@ export function ChatPanel({
     // A live prompt can acquire its persisted message ID while the chat opens.
     const message = renderMessages.find(item => item.turnId === requestedTurn.turnId && item.role === 'user' && !isTurnGuidanceMessage(item));
     if (!message) {
-      if (historyPages?.hasMore && !historyPages.loadingOlder && !historyPages.historyError) void loadEarlier();
+      if (!historyPages || historyPages.loadingOlder || historyPages.historyError) return;
+      const target = historyPages.marks?.find(mark => mark.prompt.turnId === requestedTurn.turnId);
+      if (target) {
+        markUserDetachedFromBottom('turn-navigation');
+        void historyPages.locate(target.prompt.id);
+      } else if (historyPages.hasEarlierMarks) void historyPages.loadMarks();
+      else if (historyPages.hasEarlierMarks === undefined && historyPages.hasMore) void loadEarlier();
       return;
     }
-    if (!scrollToTurnMessage(scroller, message.id, markUserDetachedFromBottom)) return;
+    if (!scrollToTurnMessage(scroller, message.id, beforeTurnJump)) return;
     scroller.focus({ preventScroll: true });
     lastScrollTopRef.current = scroller.scrollTop;
     onTurnLocated?.();
   }, [activeConversationId, loading, scrollMountRevision, renderMessages, requestedTurn, onTurnLocated,
-    markUserDetachedFromBottom, historyPages?.hasMore, historyPages?.loadingOlder, historyPages?.historyError, loadEarlier]);
+    markUserDetachedFromBottom, beforeTurnJump, historyPages?.marks, historyPages?.hasEarlierMarks, historyPages?.loadMarks, historyPages?.locate,
+    historyPages?.hasMore, historyPages?.loadingOlder, historyPages?.historyError, loadEarlier]);
 
   const reflowOptions = {
     paused: () => Boolean(scrollActivationRef.current?.restoring || scrollbarDragActiveRef.current ||
@@ -1691,6 +1758,7 @@ export function ChatPanel({
         event.preventDefault();
         lastWheelEventAtRef.current = Date.now();
         markUserDetachedFromBottom(event.deltaY < 0 ? 'wheel-up-hotzone' : 'wheel-down-hotzone');
+        historyScrollIntent.current = true;
         manualScrollDirectionRef.current = Math.sign(event.deltaY);
         const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
         scrollConversationByWheel(scroller, event.deltaY * unit);
@@ -1844,8 +1912,24 @@ export function ChatPanel({
     onRetryMessage, onRetryGuidance, onRevertChangeReport, guidanceActivities, stopping]);
   // Scroll controls and composer geometry can update without changing a single
   // message. Retain the row elements instead of rebuilding the whole history.
-  const messageRows = useMemo(() => renderMessages.map((message, index) => renderMessage(message, index)),
-    [renderMessages, renderMessage]);
+  const messageRows = useMemo(() => {
+    const rows = renderMessages.map((message, index) => renderMessage(message, index));
+    const boundary = historyPages?.gapBefore;
+    if (boundary != null) {
+      const gap = renderMessages.findIndex(message => message.turnSequence != null && message.turnSequence >= boundary);
+      if (gap >= 0) rows.splice(gap, 0, <div key="history-gap" className="conversation-history-paging" data-history-newer>
+        <button type="button" className="secondary-button" disabled={historyPages?.loadingOlder} onClick={loadNewer}>
+          {uiText(language)(historyPages?.loadingOlder ? 'common.loading'
+            : historyPages?.needsRefresh ? 'chatPanel.refreshHistory' : 'chatPanel.loadNewerMessages')}
+        </button>
+        {historyPages?.historyError && <span role="alert" title={historyPages.historyError}>
+          {uiText(language)('chatPanel.unableToLoadTryAgain')}
+        </span>}
+      </div>);
+    }
+    return rows;
+  }, [renderMessages, renderMessage, historyPages?.gapBefore, historyPages?.loadingOlder,
+    historyPages?.historyError, historyPages?.needsRefresh, language, loadNewer]);
 
   if (import.meta.env.DEV && isComposerRuntimePreTestEnabled()) {
     return <ComposerRuntimePreTest language={language} />;
@@ -1998,10 +2082,12 @@ export function ChatPanel({
             language={language}
             messages={renderMessages}
             sessionId={activeConversationId}
-            onBeforeJump={markUserDetachedFromBottom}
-            hasEarlier={historyPages?.hasMore}
+            onBeforeJump={beforeTurnJump}
+            marks={historyPages?.marks}
+            onLocate={historyPages?.locate}
+            hasEarlier={historyPages?.hasEarlierMarks ?? historyPages?.hasMore}
             loadingEarlier={historyPages?.loadingOlder}
-            onLoadEarlier={loadEarlier}
+            onLoadEarlier={historyPages?.loadMarks ?? loadEarlier}
           />
         )}
         <div className="chat-content-frame">
@@ -2029,6 +2115,7 @@ export function ChatPanel({
             onWheelCapture={handleListWheelCapture}
             onPointerDownCapture={handleListPointerDownCapture}
             onTouchStartCapture={() => markUserDetachedFromBottom('touch')}
+            onTouchMoveCapture={() => { historyScrollIntent.current = true; }}
             onClickCapture={(event) => {
               if (event.target instanceof Element && event.target.closest('.user-message-toggle')) {
                 markUserDetachedFromBottom('user-message-disclosure');

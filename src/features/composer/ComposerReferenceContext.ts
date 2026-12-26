@@ -29,8 +29,11 @@ export function inspectorBrowserReferences(tabs: InspectorTab[], navigation: Rec
   return tabs.flatMap(tab => {
     if (tab.kind !== 'resource' || tab.detail.mediaType || !isBrowserReferenceUrl(tab.detail.target)) return [];
     const current = navigation[tab.id];
-    const url = current?.url || tab.detail.target;
+    // A URL alone cannot identify the exact guest the user is granting access to.
+    if (current?.browserRegistration !== 'ready' || !current.guestWebContentsId ||
+      current.sourceTarget !== tab.detail.target) return [];
+    const url = current.url;
     if (!isBrowserReferenceUrl(url)) return [];
-    return [{ kind: 'browser', tabId: tab.id, ...(current?.guestWebContentsId ? { pageId: String(current.guestWebContentsId) } : {}), url, title: current?.title || tab.detail.title || url }];
+    return [{ kind: 'browser', tabId: tab.id, pageId: String(current.guestWebContentsId), url, title: current.title || tab.detail.title || url }];
   });
 }

@@ -48,9 +48,16 @@ module.exports = async ({ window, original, origin, read, waitFor, activeReady, 
     url: `${origin}/bookmark-${i}`, folder: i === 40 ? '每月报表' : '工作收藏夹 / 数据与运营',
   }));
   await read(`browserFixture.importBrowserBookmarks(${JSON.stringify(bookmarks)}); void 0`);
-  for (let i = 0; i < 2; i++) {
-    await read(`document.querySelector('.right-inspector-new-tab').click(); void 0`); await activeReady();
-  }
+  const openBlankTab = async width => {
+    const previous = await read('browserFixture.activeId');
+    await read(`document.querySelector('.right-inspector-new-tab').click(); ${width ? 'browserFixture.setWidth(' + width + ');' : ''} void 0`);
+    // The old tab may still be active for a React commit. Wait for the new
+    // guest with the same attachment budget used by IntegratedBrowser.
+    await until(() => read(`browserFixture.activeId !== ${JSON.stringify(previous)} &&
+      browserFixture.referenceFor(browserFixture.activeId)?.url === 'about:blank'`), 'new blank tab registration', 15_000);
+    await activeReady();
+  };
+  for (let i = 0; i < 2; i++) await openBlankTab();
   const newTabId = await read('browserFixture.activeId');
   await waitFor(`document.querySelector('${active}.inspector-bookmark-entry strong')?.textContent===${JSON.stringify(new URL(origin).host)}`, 'visited site appears without bookmarking its URL');
   assert.equal(await read(`document.querySelectorAll('${active}.inspector-bookmark-entry').length`), 1, '55 bookmarks do not populate frequent sites');
@@ -126,7 +133,7 @@ module.exports = async ({ window, original, origin, read, waitFor, activeReady, 
   assert.ok(narrow.widths.every(width=>width<148) && narrow.activeCloseVisible && narrow.plusVisible, 'compression preserves active close and new-tab actions');
   assert.equal(await read(`document.querySelector('${active}webview').getWebContentsId()`), guestId, 'resizing never recreates the page');
 
-  await read("document.querySelector('.right-inspector-new-tab').click(); browserFixture.setWidth(574); void 0"); await activeReady();
+  await openBlankTab(574);
   await pause(350);
   for (const theme of ['bright', 'dark']) {
     await read(`document.querySelector('.app').className='app theme-${theme}'; void 0`); await pause(160);
@@ -135,9 +142,7 @@ module.exports = async ({ window, original, origin, read, waitFor, activeReady, 
     await fs.writeFile(path.resolve('tmp', `browser-tabs-four-${theme}.png`), (await window.webContents.capturePage()).toPNG());
   }
   // Enough tabs to exercise the icon-only size and then the minimum-width fallback.
-  for (let i=0;i<4;i++) {
-    await read("document.querySelector('.right-inspector-new-tab').click(); void 0"); await activeReady();
-  }
+  for (let i=0;i<4;i++) await openBlankTab();
   const crowded = await tabLayout();
   assert.ok(!crowded.overflow && crowded.allVisible && crowded.iconsVisible && crowded.activeCloseVisible, 'eight tabs retain distinct clickable icons: '+JSON.stringify(crowded));
   const hiddenCloses = await read("Array.from(document.querySelectorAll('.right-inspector-tab:not(.active) .right-inspector-tab-close')).every(button=>getComputedStyle(button).display==='none')");

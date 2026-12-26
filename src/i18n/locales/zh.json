@@ -1124,6 +1124,7 @@
     "chatPanel.conversationMessages": "会话消息",
     "chatPanel.refreshHistory": "重新加载历史",
     "chatPanel.loadEarlierMessages": "加载更早消息",
+    "chatPanel.loadNewerMessages": "加载较新的消息",
     "chatPanel.historyChangedRefreshToContinue": "历史已更新，请重新加载",
     "chatPanel.unableToLoadTryAgain": "加载失败，请重试",
     "chatPanel.guidanceQueueLocked": "引导队列已锁定",

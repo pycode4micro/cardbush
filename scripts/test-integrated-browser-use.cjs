@@ -9,9 +9,23 @@ const directory = path.resolve(process.argv[2]);
 app.setPath('userData', path.join(directory, 'profile'));
 app.on('window-all-closed', () => {});
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(check, message) { const deadline=Date.now()+12000; while(!await check()) { assert.ok(Date.now()<deadline,message); await pause(30); } }
+async function until(check, message) {
+  progress(message);
+  const end = Date.now() + 12000;
+  while (!await check()) { assert.ok(Date.now() < end, message); await pause(30); }
+}
 let window, endpoint, client, fixture;
-const deadline=setTimeout(()=>{ console.error('Integrated Browser Use test timed out.'); app.exit(1); },50000);
+const startup = require('./helpers/inspector-startup.cjs')();
+let stage = 'Electron startup';
+// A new operation counts as progress. Polls within that operation do not.
+const deadline = setTimeout(() => {
+  console.error('Integrated Browser Use stalled at', stage, startup.report());
+  app.exit(1);
+}, 35_000);
+function progress(label) {
+  stage = label;
+  deadline.refresh();
+}
 
 async function run() {
   await app.whenReady();
@@ -20,6 +34,7 @@ async function run() {
   let stalledRequests=0;
   const imageResponses = new Map();
   fixture=http.createServer((req,res)=>{
+    if (req.url === '/') startup.mark('httpRequest');
     if (req.url==='/stalled') { stalledRequests++; return; }
     if (req.url==='/redirect-to-article') {
       res.writeHead(302,{Location:'/article/open'});res.end();return;
@@ -83,7 +98,13 @@ async function run() {
   };
   const routesPath=path.join(directory,'routes.json');
   const router=new BrowserUseRouter(integrated,{external,routesPath});
-  ipcMain.handle('inspector:browser-register',(event,input)=>integrated.register(event.sender,input));
+  let register = (event,input) => integrated.register(event.sender,input);
+  ipcMain.handle('inspector:browser-register',(event,input)=>{
+    startup.mark('register');
+    const result = register(event,input);
+    startup.mark('registered');
+    return result;
+  });
   ipcMain.handle('inspector:browser-unregister',(event,input)=>integrated.unregister(event.sender.id,input));
   ipcMain.handle('inspector:browser-action-result',(event,input)=>integrated.acknowledge(event.sender.id,input));
   ipcMain.handle('inspector:browser-bind',(event,input)=>router.bindReferences(event.sender,input.sessionId,input.references));
@@ -93,9 +114,9 @@ async function run() {
   await window.loadFile(path.join(directory,'index.html'));
   const ui=code=>window.webContents.executeJavaScript(code).catch(error=>{console.error('Browser fixture evaluation failed:',code.slice(0,300));throw error;});
   await until(()=>ui('Boolean(window.browserFixture)'), 'React inspector did not mount');
-  await ui(`browserFixture.open({target:${JSON.stringify(url)}})`);
-  await until(()=>ui(`Boolean(browserFixture.navigation[${JSON.stringify(url)}]?.guestWebContentsId)`),'Inspector guest not ready');
-  const pageId=await ui(`browserFixture.navigation[${JSON.stringify(url)}].guestWebContentsId`);
+  progress('initial navigation and registration');
+  const pageId=await startup.open(window.webContents,ui,url);
+  progress('runtime launch');
   const guest=webContents.fromId(pageId);
   assert.throws(()=>integrated.register(window.webContents,{tabId:'app',guestWebContentsId:window.webContents.id}),/does not belong/);
   endpoint=await startBrowserUseHost(router,{browserConfigPath:path.join(directory,'browser.json'),artifactsDirectory:path.join(directory,'artifacts')});
@@ -145,7 +166,10 @@ async function run() {
   assert.equal((await fetch(endpoint.url,{method:'POST',headers:{Authorization:`Bearer ${endpoint.token}`,Origin:url},body:'{}'})).status,403);
   client=new Client({name:'integrated-browser-regression',version:'1'});
   await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url),{requestInit:{headers:{Authorization:`Bearer ${endpoint.token}`}}}));
-  async function call(name,args={},sessionId=scope){return client.callTool({name,arguments:args,_meta:{cardbush_session_id:sessionId}});}
+  async function call(name,args={},sessionId=scope){
+    progress('MCP ' + name);
+    return client.callTool({name,arguments:args,_meta:{cardbush_session_id:sessionId}});
+  }
   function success(result){assert.ok(!result.isError,JSON.stringify(result));return result.structuredContent;}
   function failure(result,code){assert.equal(result.isError,true,JSON.stringify(result));assert.equal(result.structuredContent.error.code,code);}
   assert.equal(success(await call('list_pages')).pages[0].id,637760547,'baseline external browser has identical URL');
@@ -360,9 +384,10 @@ async function run() {
   assert.equal(success(await call('list_pages')).selectedPageId,newTab.id,'explicit selection recovers within the existing grants');
   assert.equal(externalCalls.length,externalBefore,'closed targets never fall back to Chrome');
   // An old @ with the same inspector identity cannot retarget a newly created guest.
-  await ui(`browserFixture.open({target:${JSON.stringify(url)}})`);
+  const faults = require('./helpers/inspector-registration.cjs');
+  await faults({ ui, url, until, setRegister: handler => { register = handler; }, register });
   await until(async()=>{
-    const replacement=await ui(`browserFixture.navigation[${JSON.stringify(url)}]?.guestWebContentsId`);
+    const replacement=await ui(`Number(browserFixture.referenceFor(${JSON.stringify(url)})?.pageId)`);
     return replacement && replacement!==pageId && webContents.fromId(replacement)?.getURL()===url;
   },'Replacement page not ready');
   await assert.rejects(router.bindReferences(window.webContents,scope,[{tabId:url,pageId:String(pageId)}]),/closed or replaced/);
@@ -417,14 +442,14 @@ async function run() {
   await ui(`browserFixture.setWorkspaceId(browserFixture.localInspectorWorkspace('')); void 0`);
   await until(()=>ui(`browserFixture.workspaceId===browserFixture.localInspectorWorkspace('')`),'Draft workspace not selected');
   await ui(`browserFixture.open({target:'about:blank',newTab:true}); void 0`);
-  await until(()=>ui(`Boolean(browserFixture.navigation[browserFixture.activeId]?.guestWebContentsId)`),'Draft guest not ready');
+  await until(()=>ui(`Boolean(browserFixture.referenceFor(browserFixture.activeId)?.pageId)`),'Draft guest not ready');
   const draftTab=await ui('browserFixture.activeId');
   const draftGuestId=await ui(`browserFixture.navigation[${JSON.stringify(draftTab)}].guestWebContentsId`);
   const firstTurn='first-turn-reference';
   await ui(`browserFixture.setWorkspaceId(browserFixture.localInspectorWorkspace(${JSON.stringify(firstTurn)})); void 0`);
   await until(()=>ui(`browserFixture.workspaceId===browserFixture.localInspectorWorkspace(${JSON.stringify(firstTurn)})`),'Conversation workspace not selected');
   await ui(`browserFixture.open({target:'about:blank',newTab:true}); void 0`);
-  await until(()=>ui(`Boolean(browserFixture.navigation[browserFixture.activeId]?.guestWebContentsId)`),'Conversation blank guest not ready');
+  await until(()=>ui(`Boolean(browserFixture.referenceFor(browserFixture.activeId)?.pageId)`),'Conversation blank guest not ready');
   await router.bindReferences(window.webContents,firstTurn,[{tabId:draftTab,pageId:String(draftGuestId)}]);
   assert.equal(await ui('browserFixture.activeId'),draftTab,'binding selects the referenced guest instead of the unrelated blank tab');
   const opened=success(await call('navigate_page',{url},firstTurn));
@@ -456,7 +481,7 @@ async function run() {
   await until(()=>ui('document.querySelector(".browser-tab-reference-status")?.textContent.includes("标签已关闭")'),'Closed reference did not show its state');
   assert.equal(await ui('browserFixture.allTabs.length'),beforeCount-1,'closed reference never automatically reopens');
   await ui(`browserFixture.openTab({id:${JSON.stringify(cited.tabId)},kind:'resource',detail:{target:${JSON.stringify(url)}}});void 0`);
-  await until(()=>ui(`browserFixture.navigation[${JSON.stringify(cited.tabId)}]?.guestWebContentsId > ${cited.id}`),'Replacement guest was not registered');
+  await until(()=>ui(`Number(browserFixture.referenceFor(${JSON.stringify(cited.tabId)})?.pageId) > ${cited.id}`),'Replacement guest was not registered');
   await ui(`browserFixture.activateTab(${JSON.stringify(other.tabId)});void 0`);
   assert.equal((await router.openReference(cited.reference,false,window.webContents.id)).status,'missing','old citation rejects a replacement guest with the same tab ID');
   await ui('document.querySelector(".browser-tab-reference a").click()');
@@ -612,6 +637,7 @@ async function run() {
   assert.equal(success(await call('list_pages',{},firstTurn)).pages[0].visible,true);
   success(await call('take_screenshot',{format:'png'},firstTurn));
   // Restart restores browser availability without importing stale or unrelated tabs.
+  progress('router restart');
   await router.request('browser.select',{scopeId:scope,connectionId:'cardbush'});
   await router.request('browser.select',{scopeId:assistantChild,connectionId:'cardbush'});
   const externalBeforeRestart=externalCalls.length;

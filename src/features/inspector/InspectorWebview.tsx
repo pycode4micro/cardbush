@@ -14,6 +14,7 @@ import { basename, resourceBasename, resourceTargetKind } from '../../shared/loc
 import type { InspectorOpenDetail } from './inspectorEvents';
 import type { AppLanguage } from '../../types';
 import { InspectorErrorBoundary } from './InspectorErrorBoundary';
+import { readGuestValue, trackInspectorGuest, type InspectorGuestState } from './inspectorGuest';
 import { MediaInspectorPreview } from './MediaInspectorPreview';
 import { resolveFilePreview } from './filePreviewRegistry';
 import { inspectorFilePreviewRenderers } from './inspectorFilePreviewRenderers';
@@ -31,9 +32,8 @@ import {
   isInspectorBrowserTarget,
 } from './inspectorTargets';
 
-export type InspectorNavigationState = {
+export type InspectorNavigationState = InspectorGuestState & {
   sourceTarget?: string;
-  guestWebContentsId?: number;
   url: string;
   title: string;
   faviconUrl?: string;
@@ -126,6 +126,9 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
   const leaveStartPageRef = useRef(onLeaveStartPage); leaveStartPageRef.current = onLeaveStartPage;
   const languageRef = useRef(language); languageRef.current = language;
   const webviewDomReadyRef = useRef(false);
+  const mountedGuest = useRef<ElectronInspectorWebview | null>(null);
+  const guestRef = useRef<InspectorGuestState>({});
+  const lastNavigation = useRef<InspectorNavigationState | null>(null);
   const requestedUrlRef = useRef(source);
   const faviconRef = useRef<{ page: string; icons: string[] } | null>(null);
   const faviconRevisionRef = useRef(0);
@@ -174,31 +177,26 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       onNavigationStateChange(identity, fallbackNavigation);
       return;
     }
-    try {
-      const url = webview.getURL?.() || fallbackNavigation.url;
-      requestedUrlRef.current = url;
-      setCurrentUrl(url);
-      onNavigationStateChange(identity, {
-        sourceTarget: target,
-        guestWebContentsId: webview.getWebContentsId?.(),
-        url,
-        title: /^about:blank(?:[?#]|$)/i.test(url) ? (uiText(languageRef.current)('browserStartPage.newTab')) : webview.getTitle?.().trim() || '',
-        faviconUrl: faviconRef.current?.page === url ? faviconRef.current.icons[0] : undefined,
-        faviconUrls: faviconRef.current?.page === url ? faviconRef.current.icons : undefined,
-        faviconRevision: faviconRevisionRef.current,
-        audible: webview.isCurrentlyAudible?.() ?? false,
-        audioMuted: webview.isAudioMuted?.() ?? false,
-        canGoBack: webview.canGoBack?.() ?? false,
-        canGoForward: webview.canGoForward?.() ?? false,
-        loading: loadingRef.current,
-      });
-    } catch {
-      // Electron throws when a <webview> is queried between React mounting and
-      // its native guest being ready. Keep the inspector state usable without
-      // allowing that lifecycle race to crash the whole renderer.
-      webviewDomReadyRef.current = false;
-      onNavigationStateChange(identity, fallbackNavigation);
-    }
+    const url = readGuestValue(() => webview.getURL?.(), '') || fallbackNavigation.url;
+    requestedUrlRef.current = url;
+    setCurrentUrl(url);
+    const previous = lastNavigation.current?.url === url ? lastNavigation.current : null;
+    const navigation: InspectorNavigationState = {
+      ...fallbackNavigation,
+      ...guestRef.current,
+      url,
+      title: /^about:blank(?:[?#]|$)/i.test(url) ? uiText(languageRef.current)('browserStartPage.newTab')
+        : readGuestValue(() => webview.getTitle?.().trim(), previous?.title ?? ''),
+      faviconUrl: faviconRef.current?.page === url ? faviconRef.current.icons[0] : undefined,
+      faviconUrls: faviconRef.current?.page === url ? faviconRef.current.icons : undefined,
+      faviconRevision: faviconRevisionRef.current,
+      audible: readGuestValue(() => webview.isCurrentlyAudible?.(), previous?.audible ?? false),
+      audioMuted: readGuestValue(() => webview.isAudioMuted?.(), previous?.audioMuted ?? false),
+      canGoBack: readGuestValue(() => webview.canGoBack?.(), previous?.canGoBack ?? false),
+      canGoForward: readGuestValue(() => webview.canGoForward?.(), previous?.canGoForward ?? false),
+    };
+    lastNavigation.current = navigation;
+    onNavigationStateChange(identity, navigation);
   }, [identity, onNavigationStateChange, source, target]);
   useEffect(() => { if (!rendererPreview) publishNavigation(); }, [publishNavigation, rendererPreview, language]);
 
@@ -219,7 +217,6 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       try {
         if (webview.canGoBack?.()) webview.goBack?.();
       } catch {
-        webviewDomReadyRef.current = false;
         publishNavigation();
       }
     },
@@ -229,7 +226,6 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       try {
         if (webview.canGoForward?.()) webview.goForward?.();
       } catch {
-        webviewDomReadyRef.current = false;
         publishNavigation();
       }
     },
@@ -257,7 +253,9 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
         try {
           webview.reload?.();
         } catch {
-          webviewDomReadyRef.current = false;
+          loadingRef.current = false;
+          setLoading(false);
+          setPreviewError('load');
         }
         publishNavigation();
       }
@@ -285,7 +283,6 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
           webview.setAttribute('src', destination);
         }
       } catch {
-        webviewDomReadyRef.current = false;
         loadingRef.current = false;
         setLoading(false);
         publishNavigation();
@@ -310,7 +307,27 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
     if (rendererPreview) return undefined;
     const webview = webviewRef.current;
     if (!webview) return undefined;
+    const alreadyReady = mountedGuest.current === webview && webviewDomReadyRef.current;
+    mountedGuest.current = webview;
     webviewDomReadyRef.current = false;
+    guestRef.current = {};
+    lastNavigation.current = null;
+    const desktop = window.cardbushDesktop;
+    const bridge = agentAccess && isInspectorBrowserTarget(target, mediaType) &&
+      typeof desktop?.registerInspectorBrowser === 'function' && typeof desktop.unregisterInspectorBrowser === 'function'
+      ? desktop : undefined;
+    const guest = trackInspectorGuest(webview, identity, bridge, state => {
+      guestRef.current = state;
+      // ACKs change only the registration fields. Do not synchronously query
+      // the native guest again for every IPC response or retry.
+      const current = lastNavigation.current;
+      if (!current) return publishNavigation();
+      if (current.guestWebContentsId === state.guestWebContentsId &&
+        current.browserRegistration === state.browserRegistration) return;
+      lastNavigation.current = { ...current, ...state };
+      onNavigationStateChange(identity, lastNavigation.current);
+    });
+    let documentFailed = false;
     let deadline = 0;
     const armDeadline = () => {
       window.clearTimeout(deadline);
@@ -327,6 +344,7 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
     setLoading(true);
     armDeadline();
     const ready = () => {
+      if (!webview.isConnected || documentFailed) return;
       webviewDomReadyRef.current = true;
       // Chromium need not re-announce unchanged favicon URLs on reload. Keep
       // the previous document's page-scoped candidates and retry them here.
@@ -340,19 +358,18 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       window.clearTimeout(deadline);
       loadingRef.current = false;
       setLoading(false);
-      publishNavigation();
-      if (agentAccess && isInspectorBrowserTarget(target, mediaType)) {
-        try {
-          const guestWebContentsId = webview.getWebContentsId?.();
-          if (guestWebContentsId) void window.cardbushDesktop?.registerInspectorBrowser?.({ tabId: identity, guestWebContentsId }).catch(() => {});
-        } catch { /* A closing or replaced guest is registered by the next dom-ready. */ }
-      }
+      guestRef.current = {};
+      lastNavigation.current = null;
+      guest.ready();
+      // ID discovery may still be pending. The page itself can already be used.
+      if (!guestRef.current.guestWebContentsId) publishNavigation();
     };
     const start = (event: Event) => {
       const detail = event as Event & { isMainFrame?: boolean; isInPlace?: boolean; url?: string };
       // Lazy frames and in-page navigation can start the browser's spinner too.
       // Only a new top-level document changes this preview's loading lifecycle.
       if (!detail.isMainFrame || detail.isInPlace) return;
+      documentFailed = false;
       if (detail.url) requestedUrlRef.current = detail.url;
       setPreviewError(null);
       armDeadline();
@@ -360,7 +377,10 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       setLoading(true);
       publishNavigation();
     };
-    const finish = () => {
+    const finish = (event: Event) => {
+      // Only successful main-frame completion can replace a missed dom-ready.
+      // did-stop-loading also fires on aborted and failed loads.
+      if (event.type === 'did-finish-load' && !webviewDomReadyRef.current && !documentFailed) return ready();
       window.clearTimeout(deadline);
       loadingRef.current = false;
       setLoading(false);
@@ -369,7 +389,10 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
     const fail = (event: Event) => {
       const detail = event as Event & { isMainFrame?: boolean; errorCode?: number };
       if (detail.isMainFrame === false || detail.errorCode === -3) return;
-      if (event.type === 'render-process-gone') webviewDomReadyRef.current = false;
+      documentFailed = true;
+      webviewDomReadyRef.current = false;
+      guestRef.current = {};
+      guest.cancel();
       window.clearTimeout(deadline);
       setPreviewError(event.type === 'render-process-gone' ? 'crash' : 'load');
       loadingRef.current = false;
@@ -380,6 +403,11 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       const detail = event as Event & { url?: string; isMainFrame?: boolean };
       if (detail.isMainFrame === false) return;
       const url = detail.url?.trim();
+      if (event.type === 'did-navigate') {
+        guest.cancel();
+        guestRef.current = {};
+        webviewDomReadyRef.current = false;
+      }
       if (url && !/^about:blank(?:[?#]|$)/i.test(url)) leaveStartPageRef.current?.();
       // History/hash changes keep the current document's icon metadata.
       if (url && event.type === 'did-navigate-in-page' && faviconRef.current) faviconRef.current.page = url;
@@ -433,7 +461,6 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
       try {
         guestWebContentsId = webview.getWebContentsId?.();
       } catch {
-        webviewDomReadyRef.current = false;
         return;
       }
       if (!params || !guestWebContentsId) return;
@@ -464,13 +491,10 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
     webview.addEventListener('page-title-updated', updateTitle);
     webview.addEventListener('page-favicon-updated', updateFavicon);
     webview.addEventListener('context-menu', contextMenu);
+    // Changing access on an existing guest does not fire another dom-ready.
+    if (alreadyReady) ready();
     return () => {
-      if (agentAccess && isInspectorBrowserTarget(target, mediaType)) {
-        try {
-          const guestWebContentsId = webview.getWebContentsId?.();
-          if (guestWebContentsId) void window.cardbushDesktop?.unregisterInspectorBrowser?.({ tabId: identity, guestWebContentsId }).catch(() => {});
-        } catch { /* The main process also removes destroyed guests. */ }
-      }
+      guest.dispose();
       stopActivation?.();
       stopOpenLink?.();
       stopAudio?.();
@@ -489,6 +513,9 @@ export const InspectorWebview = forwardRef<InspectorWebviewHandle, {
     };
   }, [
     agentAccess,
+    identity,
+    mediaType,
+    onNavigationStateChange,
     publishNavigation,
     rendererPreview,
     source,

@@ -18,8 +18,10 @@ app.whenReady().then(async () => {
   const delayedFrames = [];
   const delayedDocuments = [];
   let backgroundPageRequests = 0;
+  const startup = require('./helpers/inspector-startup.cjs')();
   const faviconFixture = { requests: new Map(), recovered: false };
   const server = http.createServer((req, res) => {
+    if (req.url === '/') startup.mark('httpRequest');
     if (process.argv.includes('--browser-favicons')) {
       const icons = { '/icon-retry': ['/retry-icon.svg'], '/icon-reload': ['/reload-icon.svg'],
         '/icon-candidates': ['/missing-icon.svg', '/working-icon.svg'] };
@@ -118,7 +120,12 @@ app.whenReady().then(async () => {
   let appLanguage = 'en';
   const ui = registerBrowserUiIpc(id => assert.equal(id, window.webContents.id), () => uiService, undefined, () => uiText(appLanguage));
   ui.attach(window.webContents);
-  ipcMain.handle('inspector:browser-register', (event, input) => { integrated.register(event.sender, input); ui.track(event.sender, input.guestWebContentsId); });
+  ipcMain.handle('inspector:browser-register', (event, input) => {
+    startup.mark('register');
+    integrated.register(event.sender, input);
+    ui.track(event.sender, input.guestWebContentsId);
+    startup.mark('registered');
+  });
   ipcMain.handle('inspector:browser-unregister', (event, input) => integrated.unregister(event.sender.id, input));
   ipcMain.handle('inspector:browser-action-result', (event, input) => integrated.acknowledge(event.sender.id, input));
   const { BrowserConfigStore } = await import('@cardbush/product-host');
@@ -136,8 +143,8 @@ app.whenReady().then(async () => {
     done({ cancel: /^https?:/.test(details.url) && !details.url.startsWith(origin + '/') && ![...additionalBrowserOrigins].some(site => details.url.startsWith(site + '/')) });
   });
   const read = expression => window.webContents.executeJavaScript(expression);
-  const until = async (check, label) => {
-    const end = Date.now() + 6000;
+  const until = async (check, label, timeoutMs = 6000) => {
+    const end = Date.now() + timeoutMs;
     while (!await check()) { if (Date.now() > end) throw new Error(`Timed out: ${label}; ${errors.join('; ')}`); await pause(30); }
   };
   const waitFor = (expression, label = expression) => until(() => read(expression), label);
@@ -166,9 +173,10 @@ app.whenReady().then(async () => {
       appLanguage = 'en';
     }
     assert.equal(await read('document.querySelector(".right-inspector")'), null, 'retained pane still mounts lazily');
-    await read(`browserFixture.open({target:${JSON.stringify(searchUrl)}}); void 0`);
+    const registeredId = await startup.open(window.webContents, read, searchUrl);
     await activeReady();
     const originalId = await read('document.querySelector("webview").getWebContentsId()');
+    assert.equal(originalId, registeredId);
     const original = webContents.fromId(originalId);
     await waitFor('!!document.querySelector(".right-inspector.soft-panel-visible:not([inert])")','inspector is interactive');
     const menus = [];

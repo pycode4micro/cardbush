@@ -14,6 +14,7 @@ import type { AppLanguage, ChatMessage } from '../../types';
 import { HoverPreview, useHoverPreview } from '../../components/HoverPreview';
 import { conversationDisplayTitle } from '../../shared/conversationTitle';
 import { contextTickWindow, indexContextTurns, scrollToTurnMessage } from './quickContextIndex';
+import type { HistoryMark } from './historyWindow';
 import { scrollDebug, scrollDebugEnabled } from './scrollDebug';
 
 export const QuickContextRail = memo(function QuickContextRail({
@@ -24,6 +25,7 @@ export const QuickContextRail = memo(function QuickContextRail({
   hasEarlier = false,
   loadingEarlier = false,
   onLoadEarlier,
+  marks, onLocate,
   maxVisibleTicks = 96,
   traceViewport = false,
 }: {
@@ -34,10 +36,27 @@ export const QuickContextRail = memo(function QuickContextRail({
   hasEarlier?: boolean;
   loadingEarlier?: boolean;
   onLoadEarlier?: () => void | Promise<unknown>;
+  marks?: HistoryMark[];
+  onLocate?: (id: string) => Promise<boolean>;
   maxVisibleTicks?: number;
   traceViewport?: boolean;
 }) {
-  const transcript = useMemo(() => indexContextTurns(messages), [messages]);
+  const body = useMemo(() => indexContextTurns(messages), [messages]);
+  const bodySignature = useMemo(() => body.turns.map(message => message.id).join('\0'), [body]);
+  const transcript = useMemo(() => {
+    if (!marks?.length) return body;
+    const positions = new Map<string, number>();
+    const turns = marks.map(({ prompt }, index) => {
+      positions.set(prompt.id, index);
+      return prompt;
+    });
+    for (const prompt of body.turns) {
+      const index = positions.get(prompt.id);
+      if (index === undefined) { positions.set(prompt.id, turns.length); turns.push(prompt); }
+    }
+    return { turns, positions, replyFor: (prompt: ChatMessage) => body.positions.has(prompt.id)
+      ? body.replyFor(prompt) : marks[positions.get(prompt.id)!]?.reply ?? '' };
+  }, [body, marks]);
   const railTurns = transcript.turns;
   const preview = useHoverPreview(false, { immediateSwitch: true });
   const hoveredIndex = transcript.positions.get(preview.anchor?.dataset.turnMessageId ?? '');
@@ -67,7 +86,7 @@ export const QuickContextRail = memo(function QuickContextRail({
   const currentRailIndex = transcript.positions.get(visibleUserMessageId) ?? railTurns.length - 1;
   const tickWindow = contextTickWindow(railTurns.length, railCapacity, railOffset, tickStepRef.current);
   const visibleRailTurns = railTurns.slice(tickWindow.start, tickWindow.end);
-  const hasRailTurns = railTurns.length > 0;
+  const hasRailTurns = railTurns.length > 0 || Boolean(hasEarlier);
 
   useLayoutEffect(() => {
     const rail = railRef.current;
@@ -102,27 +121,33 @@ export const QuickContextRail = memo(function QuickContextRail({
     };
   }, [hasRailTurns, tickLimit, preview.close]);
 
+  const fetchEarlier = useCallback(() => {
+    const page = pageRef.current;
+    if (!page.hasEarlier || page.loadingEarlier || pagePendingRef.current || !page.onLoadEarlier) return;
+    const token = Symbol(); pagePendingRef.current = token;
+    void Promise.resolve().then(page.onLoadEarlier).catch(() => undefined).finally(() => {
+      if (pagePendingRef.current === token) pagePendingRef.current = null;
+    });
+  }, []);
   useEffect(() => {
-    const ticks = ticksRef.current;
-    if (!ticks) return;
+    const ticks = ticksRef.current, handle = railHandleRef.current;
+    if (!ticks || !handle) return;
     const wheel = (event: WheelEvent) => {
-      // Native scrolling can deliver non-cancelable events to this passive listener.
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey ||
         !Number.isFinite(event.deltaY) || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
       event.stopPropagation();
       browsingRef.current = true;
-      const page = pageRef.current;
-      if (event.deltaY < 0 && ticks.scrollTop <= tickStepRef.current * 2 && page.hasEarlier &&
-        !page.loadingEarlier && !pagePendingRef.current && page.onLoadEarlier) {
-        const token = Symbol(); pagePendingRef.current = token;
-        void Promise.resolve().then(page.onLoadEarlier).catch(() => undefined).finally(() => {
-          if (pagePendingRef.current === token) pagePendingRef.current = null;
-        });
+      const delta = event.deltaY * (event.deltaMode === 1 ? tickStepRef.current : event.deltaMode === 2 ? ticks.clientHeight : 1);
+      // A short first page occupies only a few pixels. The entire rail is a wheel target.
+      if (!ticks.contains(event.target as Node)) {
+        event.preventDefault();
+        ticks.scrollTop += delta;
       }
+      if (delta < 0 && ticks.scrollTop <= Math.max(-delta, tickStepRef.current * 2)) fetchEarlier();
     };
-    ticks.addEventListener('wheel', wheel, { passive: true });
-    return () => ticks.removeEventListener('wheel', wheel);
-  }, [hasRailTurns, sessionId]);
+    handle.addEventListener('wheel', wheel, { passive: false });
+    return () => handle.removeEventListener('wheel', wheel);
+  }, [hasRailTurns, sessionId, fetchEarlier]);
 
   const rememberWindow = useCallback(() => {
     const ticks = ticksRef.current;
@@ -198,11 +223,11 @@ export const QuickContextRail = memo(function QuickContextRail({
       return undefined;
     }
 
-    // Message order changes with userSignature; scrolling only needs a few
+    // Message order changes with bodySignature; scrolling only needs a few
     // positional reads, not a full-history scan on every animation frame.
     const userItems = Array.from(
       scroller.querySelectorAll<HTMLElement>('[data-message-role="user"]'),
-    ).filter(item => transcript.positions.has(item.dataset.messageId ?? ''));
+    ).filter(item => body.positions.has(item.dataset.messageId ?? ''));
     let frame = 0;
     const updateVisibleTurn = () => {
       if (frame) return;
@@ -236,17 +261,32 @@ export const QuickContextRail = memo(function QuickContextRail({
       scroller.removeEventListener('scroll', updateVisibleTurn);
       window.removeEventListener('resize', updateVisibleTurn);
     };
-  }, [lastUserMessage?.id, sessionId, userSignature]);
+  }, [lastUserMessage?.id, sessionId, bodySignature]);
 
-  useEffect(() => { setVisibleUserMessageId(''); pagePendingRef.current = null; }, [sessionId]);
+  const pendingJump = useRef<{ id: string } | null>(null);
+  useLayoutEffect(() => {
+    setVisibleUserMessageId(''); pagePendingRef.current = null; pendingJump.current = null;
+  }, [sessionId]);
+  useLayoutEffect(() => {
+    const id = pendingJump.current?.id;
+    const scroller = railRef.current?.closest('.chat-body')?.querySelector<HTMLElement>('.message-list');
+    if (id && scroller && scrollToTurnMessage(scroller, id, onBeforeJump)) pendingJump.current = null;
+  }, [bodySignature, onBeforeJump]);
 
-  const jumpToTurn = useCallback((message: ChatMessage) => {
+  const jumpToTurn = useCallback((id: string) => {
     preview.dismiss();
     const scroller = railRef.current?.closest('.chat-body')?.querySelector<HTMLElement>('.message-list');
     if (!scroller) return;
     browsingRef.current = false;
-    scrollToTurnMessage(scroller, message.id, onBeforeJump);
-  }, [onBeforeJump, preview.dismiss]);
+    pendingJump.current = null;
+    if (scrollToTurnMessage(scroller, id, onBeforeJump) || !onLocate) return;
+    onBeforeJump?.('turn-navigation');
+    const target = { id };
+    pendingJump.current = target;
+    void onLocate(id).then(found => {
+      if (!found && pendingJump.current === target) pendingJump.current = null;
+    });
+  }, [onBeforeJump, onLocate, preview.dismiss]);
 
   const focusTurn = (index: number) => {
     const ticks = ticksRef.current;
@@ -265,7 +305,7 @@ export const QuickContextRail = memo(function QuickContextRail({
     return label;
   };
 
-  if (railTurns.length === 0) return null;
+  if (!hasRailTurns) return null;
 
   return (
     <aside
@@ -273,15 +313,21 @@ export const QuickContextRail = memo(function QuickContextRail({
       className="quick-context-rail"
       aria-label={uiText(language)('quickContextRail.quickContext')}
     >
-      <div ref={railHandleRef} className="quick-context-handle">
+      <div ref={railHandleRef} className="quick-context-handle" data-scrollable={hasEarlier || railTurns.length > railCapacity}
+        style={{ '--context-visible-count': Math.min(railTurns.length, railCapacity) } as CSSProperties}>
+        {hasEarlier && <button type="button" className="quick-context-earlier" onClick={fetchEarlier}
+          aria-label={uiText(language)('chatPanel.loadEarlierMessages')} disabled={loadingEarlier} />}
         <div
           ref={ticksRef}
           className="quick-context-ticks"
-          style={{ '--context-visible-count': Math.min(railTurns.length, railCapacity) } as CSSProperties}
           data-loading={loadingEarlier} aria-busy={loadingEarlier}
           aria-label={uiText(language)('quickContextRail.quickContext')}
           aria-description={uiText(language)('quickContextRail.navigationHelp')}
           onScroll={() => { preview.close(); rememberWindow(); }}
+          onClick={event => {
+            const id = (event.target as Element).closest<HTMLElement>('[data-turn-message-id]')?.dataset.turnMessageId;
+            if (id) jumpToTurn(id);
+          }}
           onKeyDown={event => {
             if (event.key === 'Escape') preview.dismiss();
             const offsets: Record<string, number> = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10 };
@@ -289,6 +335,7 @@ export const QuickContextRail = memo(function QuickContextRail({
             if (offset !== undefined || event.key === 'Home' || event.key === 'End') {
               event.preventDefault();
               const index = Number((event.target as HTMLElement).closest<HTMLElement>('[data-turn-index]')?.dataset.turnIndex ?? tickWindow.first);
+              if (index === 0 && (event.key === 'Home' || (offset ?? 0) < 0)) fetchEarlier();
               focusTurn(event.key === 'Home' ? 0 : event.key === 'End' ? railTurns.length - 1
                 : Math.max(0, Math.min(railTurns.length - 1, index + offset!)));
             }
@@ -302,9 +349,9 @@ export const QuickContextRail = memo(function QuickContextRail({
                 key={message.id}
                 {...preview.triggerProps}
                 aria-describedby={hovered === message ? preview.id : undefined}
-                message={message} language={language} index={index} count={railTurns.length}
+                messageId={message.id} language={language} index={index} count={railTurns.length}
                 top={index * tickStepRef.current} summary={turnLabel(message)}
-                current={isCurrentTurn} onChoose={jumpToTurn}
+                current={isCurrentTurn}
               />
             );
           })}
@@ -321,15 +368,15 @@ export const QuickContextRail = memo(function QuickContextRail({
 
 // Scrolling changes only the former/current tick. Keep labels, handlers and
 // unchanged buttons out of the render path when the reading turn advances.
-const QuickContextTick = memo(function QuickContextTick({ message, language, index, count, top, summary,
-  current, onChoose, ...trigger }: ReturnType<typeof useHoverPreview>['triggerProps'] & {
-  message: ChatMessage; language: AppLanguage; index: number; count: number; top: number; summary: string;
-  current: boolean; onChoose: (message: ChatMessage) => void;
+const QuickContextTick = memo(function QuickContextTick({ messageId, language, index, count, top, summary,
+  current, ...trigger }: ReturnType<typeof useHoverPreview>['triggerProps'] & {
+  messageId: string; language: AppLanguage; index: number; count: number; top: number; summary: string;
+  current: boolean;
 }) {
-  return <button {...trigger} type="button" data-turn-index={index} data-turn-message-id={message.id}
+  return <button {...trigger} type="button" data-turn-index={index} data-turn-message-id={messageId}
     style={{ top }} className={`quick-context-tick${current ? ' current' : ''}`}
     aria-label={uiText(language)('quickContextRail.turnPosition', { number: index + 1, count, title: summary })}
-    aria-current={current ? 'true' : undefined} onClick={() => onChoose(message)} />;
+    aria-current={current ? 'true' : undefined} />;
 });
 
 // The keyed preview is discarded on turn/session changes. Coalesce live

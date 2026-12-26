@@ -875,6 +875,7 @@ function CardbushApp() {
         previous?.url === navigation.url &&
         previous.sourceTarget === navigation.sourceTarget &&
         previous.guestWebContentsId === navigation.guestWebContentsId &&
+        previous.browserRegistration === navigation.browserRegistration &&
         previous.title === navigation.title &&
         previous.faviconUrl === navigation.faviconUrl &&
         previous.faviconRevision === navigation.faviconRevision &&

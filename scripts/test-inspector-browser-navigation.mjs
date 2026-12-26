@@ -86,8 +86,9 @@ function Harness() {
   useInspectorBrowserActions({workspaceId,snapshot:tabs.snapshot,bind:tabs.bindBrowserTabs,open:tabs.openTab,activate:tabs.activateTab,
     close:(id,workspace)=>tabs.closeTabs(new Set([id]),workspace),show:workspace=>tabs.setOpen(true,workspace),
     workspace:sessionId=>workspaceId==='shared'?'shared':localInspectorWorkspace(sessionId ?? '')});
+  window.browserFixture.referenceFor = tabId => inspectorBrowserReferences(tabs.tabs,navigation).find(tab=>tab.tabId===tabId);
   window.browserFixture.reference = async (sessionId,tabId) => {
-    const reference=inspectorBrowserReferences(tabs.tabs,navigation).find(tab=>tab.tabId===tabId);
+    const reference=window.browserFixture.referenceFor(tabId);
     if(!reference)throw Error('Reference unavailable');
     return resolvePromptReferenceContext(promptReferenceMarkdown(reference)+' Click the first video.',sessionId,undefined,'en',undefined,undefined,undefined,bindLocalBrowserReferences);
   };
@@ -173,8 +174,10 @@ try {
   const existingBypass = env.NO_PROXY ?? env.no_proxy;
   delete env.no_proxy;
   env.NO_PROXY = ['127.0.0.1', 'localhost', existingBypass].filter(Boolean).join(',');
-  const worker = process.argv.includes('--browser-use') ? 'scripts/test-integrated-browser-use.cjs' : 'scripts/test-inspector-browser-navigation.cjs';
-  const run = spawnSync(require('electron'), [worker, directory, ...process.argv.slice(2).filter(arg => ['--browser-ui', '--browser-chrome', '--browser-audio', '--browser-favicons', '--browser-popups', '--web-apps'].includes(arg))], { env, windowsHide: true, stdio: 'inherit', timeout: 60_000 });
+  const integrated = process.argv.includes('--browser-use');
+  const worker = integrated ? 'scripts/test-integrated-browser-use.cjs' : 'scripts/test-inspector-browser-navigation.cjs';
+  // Final process bound, independent of the integrated worker's progress watchdog.
+  const run = spawnSync(require('electron'), [worker, directory, ...process.argv.slice(2).filter(arg => ['--browser-ui', '--browser-chrome', '--browser-audio', '--browser-favicons', '--browser-popups', '--web-apps'].includes(arg))], { env, windowsHide: true, stdio: 'inherit', timeout: integrated ? 150_000 : 60_000 });
   assert.equal(run.status, 0, String(run.error ?? 'Browser navigation regression failed'));
 } finally {
   assert.ok(directory.startsWith(parent + sep + 'inspector-browser-'));

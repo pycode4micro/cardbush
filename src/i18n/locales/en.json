@@ -1125,6 +1125,7 @@
     "chatPanel.conversationMessages": "Conversation messages",
     "chatPanel.refreshHistory": "Refresh history",
     "chatPanel.loadEarlierMessages": "Load earlier messages",
+    "chatPanel.loadNewerMessages": "Load newer messages",
     "chatPanel.historyChangedRefreshToContinue": "History changed. Refresh to continue.",
     "chatPanel.unableToLoadTryAgain": "Unable to load. Try again.",
     "chatPanel.guidanceQueueLocked": "Guidance queue locked",

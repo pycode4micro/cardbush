@@ -348,7 +348,32 @@
   transition: background 140ms ease, border-color 140ms ease;
   overflow: hidden;
   pointer-events: none;
+  overscroll-behavior: contain;
 }
+
+.quick-context-handle[data-scrollable="true"] { pointer-events: auto; }
+.quick-context-earlier {
+  position: absolute;
+  inset: auto 0 calc(50% + var(--context-visible-count) * var(--context-tick-step) / 2);
+  height: var(--context-tick-step);
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+.quick-context-earlier::before {
+  content: "";
+  display: block;
+  width: 5px;
+  height: 5px;
+  margin-left: 1px;
+  border: solid currentColor;
+  border-width: 1px 1px 0 0;
+  transform: rotate(-45deg);
+}
+.quick-context-earlier:is(:hover, :focus-visible) { color: var(--accent); }
+.quick-context-earlier:disabled { opacity: .5; }
 
 .quick-context-ticks {
   position: absolute;
@@ -359,7 +384,9 @@
   max-height: 100%;
   height: calc(var(--context-visible-count) * var(--context-tick-step));
   /* Keep the outgoing and incoming strokes from both peeking across the edges. */
-  clip-path: inset(calc(var(--context-tick-stroke) / 2) 0);
+  mask-image: linear-gradient(to bottom, transparent var(--context-tick-stroke),
+    black var(--context-tick-stroke) calc(100% - var(--context-tick-stroke)),
+    transparent calc(100% - var(--context-tick-stroke)));
   padding: 0;
   overflow-x: hidden;
   overflow-y: auto;
