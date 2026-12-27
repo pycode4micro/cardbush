@@ -228,6 +228,7 @@ import { RuntimeTurnSignals, type TurnWakeReason } from './turnSignals.js';
 import { renderPromptTemplate } from '@cardbush/platform/prompts';
 import { childApprovalNoticeId, finishedChildApprovals } from './childApproval.js';
 import { TerminalCompletionNotifications, terminalTaskStatus } from './terminalCompletionNotifications.js';
+import { TerminalReceiptJournal } from './terminalReceiptJournal.js';
 import { asyncResultMessage } from './subagentTool.js';
 import { LocalSubagentInteractions } from './localSubagentInteractions.js';
 import { observationControl, queuedChild } from './subagentInteractions.js';
@@ -788,7 +789,10 @@ export class InMemoryRuntimeHost {
       });
     this.#terminalNotifications = new TerminalCompletionNotifications(this.#workspaceTerminals, this.#toolExecutions, options.remoteWorkspace,
       (session, turn, id, result, reference) => this.#trackAgentGuidance(JSON.stringify([session, turn]), id, result, reference,
-        { afterReply: this.#agentExecutions.get(session, turn)?.canWake }));
+        { afterReply: this.#agentExecutions.get(session, turn)?.canWake }),
+      options.dataRoot && options.durableRecovery ? new TerminalReceiptJournal(
+        join(runtimeDataRoot, 'terminal-observers'), this.#toolExecutions,
+        error => this.#onRecoveryError?.(error), session => this.#sessions.hasSession(session)) : undefined);
     if (options.registerDefaultWorkspaceTools !== false) {
       registerDesignTool(this.#toolRegistry);
       registerAssetTools(this.#toolRegistry, new AssetLibrary(join(runtimeDataRoot, 'asset-library')), this.#toolExecutions);
@@ -1411,6 +1415,10 @@ export class InMemoryRuntimeHost {
     signal?: AbortSignal,
     onToolOutcome?: (outcome: import('./toolExecutionCoordinator.js').ToolExecutionOutcome) => void,
   ): Promise<unknown> {
+    // The desktop sends an irrevocable shutdown and immediately aborts turn
+    // controllers, even if cache maintenance delays dispatch. Cancellable
+    // callers must first pass the abort checks below.
+    if (command.kind === SHUTDOWN_RUNTIME_COMMAND && !signal) this.#terminalNotifications.shutdown();
     if (signal?.aborted && command.kind === RUN_MODEL_TURN_COMMAND) {
       return this.runModelTurn(modelRequestSchema.parse(command.payload), { signal });
     }
@@ -1507,7 +1515,8 @@ export class InMemoryRuntimeHost {
         const workspace = await this.#taskWorkspaces?.descriptor(sessionId);
         const selected = parseSshWorkspace(workspace?.workspaceDir ?? executionWorkspace(this.#sessions.snapshot(sessionId)?.metadata ?? {}));
         if (!selected) {
-          const current = this.#workspaceTerminals.status(sessionId, terminalSessionId);
+          const current = this.#workspaceTerminals.status(sessionId, terminalSessionId,
+            () => this.#toolExecutions.terminalStatus(sessionId, terminalSessionId));
           return action === 'stop' && current.state === 'running'
             ? await this.#workspaceTerminals.stop(sessionId, terminalSessionId) : current;
         }
@@ -1933,6 +1942,7 @@ export class InMemoryRuntimeHost {
         };
       }
       case SHUTDOWN_RUNTIME_COMMAND:
+        this.#terminalNotifications.shutdown();
         return this.#shutdown.run({
           agentThreads: () => this.#agentThreads.close(),
           childObservations: () => this.#closeChildObservations?.(),
@@ -1949,7 +1959,7 @@ export class InMemoryRuntimeHost {
           teams: () => this.#teams.close(),
           assistant: () => this.#assistant.close(),
           memory: () => this.#memory.close(),
-          terminals: () => { this.#terminalNotifications.close(); return this.#workspaceTerminals.close(); },
+          terminals: () => this.#workspaceTerminals.close(),
           extensions: () => this.#extensions.close(),
           mcpApps: () => this.#mcpApps.close(),
           pluginSessions: async () => {
@@ -2724,6 +2734,21 @@ export class InMemoryRuntimeHost {
       const references = taskResultReferenceSchema.array().safeParse(fact.metadata?.taskResultReferences);
       if (references.success) this.#subagentTasks.delivery.restore(request.sessionId, references.data);
     }
+    const terminalJournal = this.#terminalNotifications.journal;
+    if (terminalJournal && priorSession && !input.internalTask && this.#conversations.canWatch(request.sessionId, request.turnId)) {
+      for (const { reference, result } of terminalJournal.restored(request.sessionId)) {
+        if (this.#subagentTasks.delivery.isDelivered(reference)) {
+          terminalJournal.remove(reference.taskId);
+          continue;
+        }
+        const { terminalSessionId, state, exitCode, errorCode } = result;
+        const locator = `tool-result://${[reference.sessionId, reference.attempt, reference.taskId].map(encodeURIComponent).join('/')}`;
+        this.#conversations.complete({ taskId: reference.taskId, reference, passive: true,
+          message: { role: 'user', name: 'background_tool_result', content:
+            'Restored terminal observation. A disconnected observation does not establish command success or failure.\n' +
+            JSON.stringify({ terminalSessionId, state, exitCode, errorCode, locator }) } });
+      }
+    }
     const restoredObservers = new AbortController();
     if (!input.internalTask && request.metadata.agentRole !== 'child' && request.sessionId !== PERSONAL_ASSISTANT_SESSION) {
       await this.#refreshChildResults?.(request.sessionId, input.signal);
@@ -3025,7 +3050,10 @@ export class InMemoryRuntimeHost {
           return titleResult;
         },
         completedAt: input.sessionCommit ? () => this.#sessionNow() : undefined,
-        commitSession: terminalPayload => input.onFinalized?.(terminalPayload, generatedMessages, usage, cacheChain.snapshot(), activeContextCheckpoint),
+        commitSession: terminalPayload => {
+          input.onFinalized?.(terminalPayload, generatedMessages, usage, cacheChain.snapshot(), activeContextCheckpoint);
+          if (input.sessionCommit) terminalJournal?.committed(sessionId, generatedMessages);
+        },
         updateTitle: title => {
           if (!title) return;
           const session = this.#sessions.snapshot(request.sessionId);

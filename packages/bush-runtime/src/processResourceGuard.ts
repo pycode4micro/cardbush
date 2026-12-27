@@ -290,6 +290,15 @@ export interface ProcessResourceReport {
   code: string;
   message: string;
   peakMemoryBytes: number;
+  resourceDiagnostic?: {
+    trigger: 'supervisor' | 'host_relief' | 'watchdog' | 'working_directory' | 'temporary_directory';
+    observedAt: string;
+    criticalMemoryBytes: number;
+    availableMemoryBytes?: number;
+    availableCommitBytes?: number;
+    diskFreeBytes?: number;
+    diskReserveBytes?: number;
+  };
   taskMemoryBytes: number;
   totalMemoryBytes: number;
   nativeErrorCode?: number;
@@ -307,6 +316,7 @@ export interface ProcessResourceReport {
 
 export function processReportError(report: ProcessResourceReport, code = report.code) {
   const failure = Object.assign(new Error(report.message), { code, details: {
+    ...(report.resourceDiagnostic && { resourceDiagnostic: report.resourceDiagnostic }),
     ...(report.commandStarted === undefined ? {} : { commandStarted: report.commandStarted }),
     ...(report.nativeErrorCode === undefined ? {} : { nativeErrorCode: report.nativeErrorCode }),
     ...(report.sandboxPath ? { sandboxPath: report.sandboxPath } : {}),

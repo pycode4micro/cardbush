@@ -213,7 +213,13 @@ test('native sampling measures only owned jobs and pressure relief stops only th
   assert.ok(sample.availableMemoryBytes > 0); assert.ok(sample.availableCommitBytes > 0);
   assert.equal(observer.relieve('unowned'), false);
   assert.equal(observer.relieve(first.resourceId), true);
-  assert.equal((await first.done).report.code, 'resource_memory_pressure');
+  const { report } = await first.done;
+  assert.equal(report.code, 'resource_memory_pressure');
+  assert.equal(report.resourceDiagnostic.trigger, 'host_relief');
+  assert.ok(Number.isFinite(Date.parse(report.resourceDiagnostic.observedAt)));
+  assert.ok(report.resourceDiagnostic.availableMemoryBytes >= 0);
+  assert.ok(report.resourceDiagnostic.availableCommitBytes >= 0);
+  assert.equal(report.resourceDiagnostic.criticalMemoryBytes, budget.limits.criticalMemoryBytes);
   assert.equal(second.child.exitCode, null, 'sibling process remains available');
 });
 
@@ -370,6 +376,10 @@ test('disk pressure stops a writer using a small controlled test file', native, 
   const task = await start(t, ['write', join(fixtureRoot, 'pressure.bin')], budget);
   const result = await task.done;
   assert.equal(result.report.code, 'resource_disk_pressure', JSON.stringify(result));
+  const { resourceDiagnostic: sample } = result.report;
+  assert.match(sample.trigger, /^(working_directory|temporary_directory)$/);
+  assert.equal(sample.diskReserveBytes, budget.limits.diskReserveBytes);
+  assert.ok(sample.diskFreeBytes < sample.diskReserveBytes);
 });
 
 test('terminal managers share admission and expose resource failures to the agent', native, async t => {
@@ -388,6 +398,8 @@ test('terminal managers share admission and expose resource failures to the agen
   while (allocation.state === 'running') allocation = await second.poll('two', { sessionId: allocation.terminalSessionId, yieldTimeMs: 1000 });
   assert.equal(allocation.state, 'failed', JSON.stringify(allocation));
   assert.equal(allocation.errorCode, 'resource_memory_limit');
+  assert.equal(allocation.resourceDiagnostic.trigger, 'supervisor');
+  assert.ok(allocation.resourceDiagnostic.availableMemoryBytes >= 0);
   assert.equal(allocation.taskMemoryBytes, 192 * MiB);
   assert.equal(allocation.totalMemoryBytes, budget.limits.totalMemoryBytes);
   assert.ok(allocation.peakMemoryBytes > 0, JSON.stringify(allocation));

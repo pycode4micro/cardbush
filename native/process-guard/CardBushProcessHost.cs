@@ -21,6 +21,8 @@ internal static partial class CardBushProcessHost
     private static readonly object FailureLock = new object();
     private static string failureCode = "";
     private static string failureMessage = "";
+    private static string resourceDiagnostic = "";
+    private static ulong criticalMemory, diskReserve;
     private static IntPtr taskJob;
     private static ulong taskMemory;
     private static ulong totalMemory;
@@ -93,7 +95,8 @@ internal static partial class CardBushProcessHost
             totalMemory = UInt64.Parse(args[3]);
             uint cpuPercent = UInt32.Parse(args[4]);
             uint taskProcesses = UInt32.Parse(args[5]), totalProcesses = UInt32.Parse(args[6]);
-            ulong criticalMemory = UInt64.Parse(args[7]), diskReserve = UInt64.Parse(args[8]);
+            criticalMemory = UInt64.Parse(args[7]);
+            diskReserve = UInt64.Parse(args[8]);
             if (taskMemory == 0 || totalMemory < taskMemory || cpuPercent == 0 || cpuPercent > 100 || taskProcesses == 0 || totalProcesses == 0)
                 throw new ArgumentException("Invalid process resource budget.");
 
@@ -195,7 +198,7 @@ internal static partial class CardBushProcessHost
                 if (serviceStop != null && wait == (uint)stopIndex) break;
                 if ((int)wait == pressureIndex)
                 {
-                    Fail("resource_memory_pressure", "System memory became critically low. This task was stopped to keep the host responsive. Reduce the workload before retrying.");
+                    Fail("resource_memory_pressure", "System memory became critically low. This task was stopped to keep the host responsive. Reduce the workload before retrying.", "host_relief");
                     break;
                 }
                 if (wait == 1)
@@ -215,7 +218,7 @@ internal static partial class CardBushProcessHost
                 if (GlobalMemoryStatusEx(ref memory) && Math.Min(memory.ullAvailPhys, memory.ullAvailPageFile) < criticalMemory
                     && CurrentMemory(taskJob) >= 256UL * 1024 * 1024 && ClaimFallbackRelief(groupName, pressureState))
                 {
-                    Fail("resource_memory_pressure", "System memory became critically low. This task was stopped to keep the host responsive. Reduce the workload before retrying.");
+                    Fail("resource_memory_pressure", "System memory became critically low. This task was stopped to keep the host responsive. Reduce the workload before retrying.", "watchdog", memory);
                     break;
                 }
                 for (int i = 0; i < diskPaths.Length; i++)
@@ -223,7 +226,8 @@ internal static partial class CardBushProcessHost
                     ulong free = DiskFree(diskPaths[i]);
                     if (free < diskReserve && initialFree[i] > free && initialFree[i] - free > 8UL * 1024 * 1024)
                     {
-                        Fail("resource_disk_pressure", "Free disk space became critically low. This task was stopped. Free space or reduce intermediate output before retrying.");
+                        Fail("resource_disk_pressure", "Free disk space became critically low. This task was stopped. Free space or reduce intermediate output before retrying.",
+                            i == 0 ? "working_directory" : "temporary_directory", null, free);
                         break;
                     }
                 }
@@ -287,6 +291,7 @@ internal static partial class CardBushProcessHost
                 try
                 {
                     string report = "{\"phase\":\"finished\",\"code\":" + JsonString(failureCode)
+                        + resourceDiagnostic
                         + ",\"message\":" + JsonString(failureMessage) + ",\"peakMemoryBytes\":" + peakMemory
                         + ",\"taskMemoryBytes\":" + taskMemory + ",\"totalMemoryBytes\":" + totalMemory
                         + ",\"nativeErrorCode\":" + nativeErrorCode + ",\"commandStarted\":" + (resumed ? "true" : "false")
@@ -427,13 +432,33 @@ internal static partial class CardBushProcessHost
         }
     }
 
-    private static void Fail(string code, string message)
+    private static void Fail(string code, string message, string trigger = "supervisor",
+        MEMORYSTATUSEX? observed = null, ulong? diskFree = null)
     {
         lock (FailureLock)
         {
             if (failureCode.Length != 0) return;
             failureCode = code;
             failureMessage = message;
+            // Capture once at the decision, before killing the job frees memory.
+            // Diagnostics must never delay termination with a new disk query.
+            if (code.StartsWith("resource_", StringComparison.Ordinal))
+            {
+                try
+                {
+                    var memory = observed ?? new MEMORYSTATUSEX();
+                    memory.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+                    bool sampled = observed.HasValue || GlobalMemoryStatusEx(ref memory);
+                    resourceDiagnostic = ",\"resourceDiagnostic\":{\"trigger\":" + JsonString(trigger)
+                        + ",\"observedAt\":" + JsonString(DateTime.UtcNow.ToString("o"))
+                        + (sampled ? ",\"availableMemoryBytes\":" + memory.ullAvailPhys
+                            + ",\"availableCommitBytes\":" + memory.ullAvailPageFile : "")
+                        + ",\"criticalMemoryBytes\":" + criticalMemory
+                        + (diskFree.HasValue ? ",\"diskFreeBytes\":" + diskFree.Value
+                            + ",\"diskReserveBytes\":" + diskReserve : "") + "}";
+                }
+                catch { /* Termination takes priority over optional telemetry. */ }
+            }
             if (taskJob != IntPtr.Zero) TerminateJobObject(taskJob, FAILURE_EXIT);
         }
     }

@@ -82,6 +82,13 @@ test('idle polls carry the active subscription; a timed wait neither replaces no
 for (const action of ['wait', 'inspect']) test(`real terminal exit is delivered once after ${action}, with no model polling and a stable message prefix`, { timeout: 20000 }, async t => {
   const root = temporary(t), registry = new ToolRegistry(), store = new ToolExecutionStore();
   let rounds = 0, worked = false, previous = [], taskId;
+  const archived = Promise.withResolvers();
+  const record = store.record.bind(store);
+  t.mock.method(store, 'record', (...args) => {
+    const entry = record(...args);
+    if (entry.toolCall.name === 'terminal_completion') archived.resolve(entry);
+    return entry;
+  });
   registry.register({ definition: { name: 'independent', description: 'independent fixture', inputSchema: { type: 'object' } },
     manifest: { effect_kind: 'observation', operation: 'test', risk: 'low', owner: 'fixture', dispatch_scope: 'session', mutating: false }, decodeInput: v => v,
     execute: () => { worked = true; return { done: true }; } });
@@ -99,10 +106,10 @@ for (const action of ['wait', 'inspect']) test(`real terminal exit is delivered 
     } else if (rounds === 3) {
       if (action === 'inspect') {
         await writeFile(join(root, 'release'), '');
-        for (let i = 0; !store.listByTool('s', 'terminal_completion').length; i++) {
-          assert.ok(i < 300, 'terminal observer saves the output while the model round is active');
-          await new Promise(resolve => setTimeout(resolve, 10));
-        }
+        // Synchronize with the actual journal append, not the speed of shell startup.
+        assert.equal((await archived.promise).toolCall.id, taskId);
+        assert.equal(store.listByTool('s', 'terminal_completion').length, 1,
+          'terminal observer saves the output while the model round is active');
         yield* response(request, { name: 'tasks', args: { action, task_ids: [taskId] } });
       } else yield* response(request, { name: action, args: { task_ids: [taskId] } });
     } else {

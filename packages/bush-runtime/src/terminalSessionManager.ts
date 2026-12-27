@@ -1,6 +1,6 @@
 import { commandInvocation, decodeCommandOutput as decodeProcessOutput, type CommandShell } from '@cardbush/platform';
 import { randomUUID } from 'node:crypto';
-import { spawnResourceManagedProcess, reserveProcessResources, isResourceAdmissionError, type ProcessResourceGovernor, type GuardedProcess } from './processResourceGuard.js';
+import { spawnResourceManagedProcess, reserveProcessResources, isResourceAdmissionError, type ProcessResourceGovernor, type GuardedProcess, type ProcessResourceReport } from './processResourceGuard.js';
 import { commandNotStarted, withToolFailureFacts } from './toolFailureFacts.js';
 import { isWithin, normalizeIdentity } from './workspaceAccessPolicy.js';
 import type { ExecutionSandboxPolicy } from './executionSandbox.js';
@@ -41,6 +41,7 @@ interface ManagedTerminalSession {
   commandStarted?: boolean;
   nativeErrorCode?: number;
   peakMemoryBytes?: number;
+  resourceDiagnostic?: ProcessResourceReport['resourceDiagnostic'];
   sandboxPath?: string;
   sandboxOperation?: string;
   supervisorExitCode?: number;
@@ -271,6 +272,7 @@ export class TerminalSessionManager {
         terminal.errorCode = terminal.deadlineError.code;
       }
       terminal.commandStarted = report?.commandStarted;
+      terminal.resourceDiagnostic = report?.resourceDiagnostic;
       if (report && Number.isSafeInteger(report.peakMemoryBytes) && report.peakMemoryBytes > 0) terminal.peakMemoryBytes = report.peakMemoryBytes;
       terminal.nativeErrorCode = report?.nativeErrorCode || undefined;
       terminal.sandboxPath = report?.sandboxPath;
@@ -427,10 +429,14 @@ export class TerminalSessionManager {
   }
 
   /** Non-consuming status for local UI observers. */
-  status(ownerSessionId: string, sessionId: string): Record<string, unknown> {
+  status(ownerSessionId: string, sessionId: string, archived?: () => Record<string, unknown> | undefined): Record<string, unknown> {
+    if (!this.#sessions.has(sessionId)) {
+      const previous = archived?.();
+      if (previous) return previous;
+    }
     const terminal = this.#owned(ownerSessionId, sessionId);
     return { terminalSessionId: terminal.sessionId, state: terminal.state, pid: terminal.pid,
-      exitCode: terminal.exitCode, ...terminalTiming(terminal) };
+      exitCode: terminal.exitCode, ...(terminal.errorCode && { errorCode: terminal.errorCode }), ...terminalTiming(terminal) };
   }
 
   list(ownerSessionId: string): Array<Record<string, unknown>> {
@@ -479,6 +485,7 @@ export class TerminalSessionManager {
       sandbox: terminal.guarded.sandbox ?? null,
       ...terminal.guarded.memoryLimits,
       ...(terminal.peakMemoryBytes === undefined ? {} : { peakMemoryBytes: terminal.peakMemoryBytes }),
+      ...(terminal.resourceDiagnostic && { resourceDiagnostic: terminal.resourceDiagnostic }),
       ...terminalTiming(terminal),
       exitCode: terminal.exitCode,
       signal: terminal.signal,

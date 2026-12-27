@@ -386,14 +386,17 @@ async function executeRuntimeCommand(
   signal: AbortSignal,
 ) {
   if (command.kind === SHUTDOWN_RUNTIME_COMMAND) {
-    if (!shutdown.started) {
-      optionalRuntimePlugins.close();
-      modelNetwork.close();
-      for (const controller of operations.values()) if (controller.signal !== signal) controller.abort();
-      for (const controller of subscriptions.values()) controller.abort();
-    }
     return shutdown.run({
-      host: () => host.sendCommand(command),
+      host: () => {
+        // Signal shutdown before aborting subscriptions so terminal interruption
+        // is distinguishable from a user cancelling an observation.
+        const closing = host.sendCommand(command);
+        optionalRuntimePlugins.close();
+        modelNetwork.close();
+        for (const controller of operations.values()) if (controller.signal !== signal) controller.abort();
+        for (const controller of subscriptions.values()) controller.abort();
+        return closing;
+      },
       automation: () => automation?.close(),
       drain: async () => {
         const deadline = Date.now() + 5_000;

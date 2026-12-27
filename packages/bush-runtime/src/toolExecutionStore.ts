@@ -208,6 +208,20 @@ export class ToolExecutionStore {
     return this.#load(sessionId).filter(row => row.turnId === turnId).map(executionDiagnostic);
   }
 
+  /** Historical status never grants a process handle or returns terminal output. */
+  terminalStatus(sessionId: string, terminalSessionId: string): Record<string, unknown> | undefined {
+    const records = this.#load(sessionId);
+    for (let index = records.length - 1; index >= 0; index--) {
+      const row = records[index]!;
+      if (row.toolCall.name !== 'terminal_completion' || row.actionManifest?.operation !== 'terminal.completion' ||
+          row.actionManifest.owner !== 'runtime_workspace') continue;
+      const result = artifactObject(row.result);
+      if (result.terminalSessionId !== terminalSessionId || result.state === 'running') continue;
+      const { state, exitCode, errorCode, startedAt, durationMs } = result;
+      return { terminalSessionId, state, exitCode, errorCode, startedAt, durationMs };
+    }
+  }
+
   listTurn(sessionId: string, turnId: string): ToolExecutionRecord[] {
     return this.#fullRecords(sessionId, this.#load(sessionId)
       .filter((record) => record.turnId === turnId))

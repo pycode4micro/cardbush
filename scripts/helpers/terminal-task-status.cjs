@@ -10,7 +10,7 @@ module.exports = async ({ run, until, pause }) => {
         terminalUiCalls.push({ ...input });
         signal?.throwIfAborted();
         if (input.action === 'stop') terminalUiState = 'stopped';
-        return { terminalSessionId: input.terminalSessionId, state: terminalUiState, startedAt: new Date(Date.now() - 20000).toISOString(), durationMs: 20000, outputIdleMs: 12000 };
+        return { terminalSessionId: input.terminalSessionId, state: terminalUiState, errorCode: window.terminalUiError, startedAt: new Date(Date.now() - 20000).toISOString(), durationMs: 20000, outputIdleMs: 12000 };
       }
     } };
     window.TerminalUiParent = function() {
@@ -75,5 +75,19 @@ module.exports = async ({ run, until, pause }) => {
     'nested background command keeps the live status without its receipt JSON');
   assert.equal(await run('document.querySelector(".tool-batch-steps .tool-execution-output").textContent'), 'FullName\r\nfile.txt');
   await run('renderView(null)');
+  for (const [code, language, label] of [
+    ['terminal_runtime_shutdown', 'zh', '应用关闭时未收到退出结果'],
+    ['terminal_runtime_interrupted', 'en', 'No exit result found after restart'],
+    ['resource_memory_pressure', 'zh', '系统可用内存不足'],
+    ['resource_memory_limit', 'en', 'exceeding its memory limit'],
+    ['resource_disk_pressure', 'zh', '磁盘空间不足'],
+  ]) {
+    await run(`window.terminalUiState = 'failed'; window.terminalUiError = '${code}';
+      renderView(h(views.TerminalTaskStatus, { key: '${code}', sessionId: 'owned-session', terminalSessionId: 'owned-terminal',
+        runtime: terminalUiRuntime, language: '${language}' }));`);
+    await until(`document.querySelector('.terminal-task-status')?.textContent.includes('${label}')`, code);
+    assert.equal(await run("document.querySelectorAll('.terminal-task-status button').length"), 0);
+  }
+  await run('renderView(null); delete window.terminalUiError');
   console.log('Terminal task UI passed: offscreen pause, owned status, stable parent/DOM, local clock, human stop and observer cleanup.');
 };

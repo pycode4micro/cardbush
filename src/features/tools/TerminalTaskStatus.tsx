@@ -67,7 +67,13 @@ export function TerminalTaskStatus({ sessionId, terminalSessionId, runtime, lang
   const duration = Math.floor(((status?.durationMs ?? 0) + (finished ? 0 : elapsed)) / 1000);
   const idle = Math.floor(((status?.outputIdleMs ?? 0) + (finished ? 0 : elapsed)) / 1000);
   const outcome = terminalCommandOutcome(status);
-  const label = outcome === 'running' ? uiText(language)('terminalTaskStatus.runningInBackground')
+  const t = uiText(language);
+  const label = status?.errorCode === 'terminal_runtime_shutdown' ? t('terminalTaskStatus.shutdown')
+    : status?.errorCode === 'terminal_runtime_interrupted' ? t('terminalTaskStatus.interrupted')
+    : status?.errorCode === 'resource_disk_pressure' ? t('terminalTaskStatus.diskPressure')
+    : status?.errorCode === 'resource_memory_pressure' ? t('terminalTaskStatus.memoryPressure')
+    : status?.errorCode === 'resource_memory_limit' ? t('terminalTaskStatus.memoryLimit')
+    : outcome === 'running' ? t('terminalTaskStatus.runningInBackground')
     : outcome === 'stopped' ? uiText(language)('automationPanel.stopped')
     : outcome === 'failed' ? uiText(language)('loopExecutionPreviews.failed')
     : uiText(language)('terminalTaskStatus.finished');

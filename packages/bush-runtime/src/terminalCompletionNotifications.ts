@@ -1,16 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { returnedToolError, terminalCommandOutcome } from '@cardbush/bush-protocol';
+import { terminalCommandOutcome } from '@cardbush/bush-protocol';
 import { diagnosticExcerpt, DIAGNOSTIC_CHARS, projectFailure } from './toolResultProjection.js';
 import type { ToolHandlerContext } from './toolRegistry.js';
 import type { RemoteWorkspaceBridge } from './workspaceToolRouting.js';
 import type { TerminalSessionManager } from './terminalSessionManager.js';
 import type { ToolExecutionStore } from './toolExecutionStore.js';
 import type { JoinedSubagentResult } from './subagentTool.js';
-import { renderTerminalResult, projectTerminalResult } from './toolResultText.js';
+import { projectTerminalResult } from './toolResultText.js';
 import type { BackgroundToolJob } from './backgroundToolCalls.js';
 import type { TaskResultReference } from './taskResultDelivery.js';
-import { resolveExecutionFacts, toolFailureFacts } from './toolFailureFacts.js';
+import { recordTerminalCompletion, type TerminalReceiptJournal } from './terminalReceiptJournal.js';
 
 type TerminalObservation = BackgroundToolJob & { reference: TaskResultReference; locator?: string; readonly active: boolean; detached?: boolean };
 type Completion = { taskId: string; reference: TaskResultReference; message: JoinedSubagentResult['message'] };
@@ -25,13 +25,15 @@ export function terminalTaskStatus(result: Record<string, unknown>): string {
 /** The observer can outlive a reply, while the original receipt and its owner stay fixed. */
 export class TerminalCompletionNotifications {
   private jobs = new Map<string, TerminalObservation>();
+  private closing = false;
   constructor(private terminals: TerminalSessionManager, private store: ToolExecutionStore,
     private remote: RemoteWorkspaceBridge | undefined,
-    private deliver: (session: string, turn: string, id: string, result: Promise<JoinedSubagentResult['message']>, reference: TaskResultReference) => void) {}
+    private deliver: (session: string, turn: string, id: string, result: Promise<JoinedSubagentResult['message']>, reference: TaskResultReference) => void,
+    readonly journal?: TerminalReceiptJournal) {}
 
   watch(context: ToolHandlerContext<unknown>, initial: Record<string, unknown>): string | undefined {
     const sessionId = String(initial.terminalSessionId ?? '');
-    if (!sessionId || !context.turn) return;
+    if (!sessionId || !context.turn || this.closing) return;
     // Retain only receipt identity and the remote route, never the turn's message history.
     const { sessionId: owner, turnId, requestId, actionManifest } = context;
     const environment = initial.executionEnvironment as TerminalEnvironment | undefined;
@@ -46,20 +48,18 @@ export class TerminalCompletionNotifications {
     const job: TerminalObservation = { id, key, reference, controller, name: `terminal:${sessionId}`, status: 'running', attempts: 1, promise: undefined!,
       get active() { return this.status === 'running' && !controller.signal.aborted; } };
     this.jobs.set(id, job);
+    if (this.journal && environment?.kind === 'local' && !controller.signal.aborted) {
+      this.journal.start(reference, context.toolCall.id);
+      controller.signal.addEventListener('abort', () => {
+        if (!this.closing) this.journal?.remove(id);
+      }, { once: true });
+    }
     const promise = (async (): Promise<JoinedSubagentResult['message']> => {
       try {
         const result = await this.observeExit(owner, sessionId, environment, controller.signal);
         controller.signal.throwIfAborted();
         job.status = terminalTaskStatus(result);
-        const rendered = renderTerminalResult(result) ?? JSON.stringify(result);
-        const resultError = returnedToolError('terminal_exec', result);
-        const execution = resultError && resolveExecutionFacts('returned', resultError,
-          { dispatched: true, nestedEffects: 'none', failureFacts: toolFailureFacts(result) }, true, false);
-        // Separate immutable journal entry gives long logs a normal archive locator.
-        this.store.record({ protocol: 'bush.tool_call.v1', id, name: 'terminal_completion', argumentsText: JSON.stringify({ session_id: sessionId }) },
-          { requestId, sessionId: owner, turnId, round: 1, ordinal: 0 },
-          { kind: 'returned', result, resultError, execution,
-            actionManifest: { ...actionManifest, effect_kind: 'observation', operation: 'terminal.completion', mutating: false }, workspaceChanges: [] }, rendered);
+        const { rendered, resultError, execution } = recordTerminalCompletion(this.store, reference, requestId, actionManifest, sessionId, result);
         const locator = `tool-result://${[owner, turnId, id].map(encodeURIComponent).join('/')}`;
         job.locator = locator;
         return { role: 'user', name: 'background_tool_result', content:
@@ -89,6 +89,7 @@ export class TerminalCompletionNotifications {
   }
 
   endTurn(session: string, turn: string, handOff?: (completion: Completion) => void) {
+    if (!handOff && !this.closing) this.journal?.forget(session, turn);
     for (const [id, job] of this.jobs) {
       if (job.reference.sessionId !== session || job.reference.attempt !== turn) continue;
       if (!handOff || job.controller.signal.aborted) {
@@ -105,7 +106,15 @@ export class TerminalCompletionNotifications {
     }
   }
 
+  shutdown() {
+    if (this.closing) return;
+    this.closing = true;
+    this.journal?.shutdown();
+    this.close();
+  }
+
   close(session?: string) {
+    if (session) this.journal?.forget(session);
     for (const [id, job] of this.jobs) if (session === undefined || job.reference.sessionId === session) {
       job.controller.abort();
       this.jobs.delete(id);

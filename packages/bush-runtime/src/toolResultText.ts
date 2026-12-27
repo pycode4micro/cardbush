@@ -4,6 +4,8 @@ import { diagnosticExcerpt } from './toolResultProjection.js';
 
 function terminalNotice(value: Record<string, unknown>): string | undefined {
   const failure = returnedToolError('terminal_exec', value);
+  if (value.state === 'disconnected' && (value.errorCode === 'terminal_runtime_shutdown' ||
+      value.errorCode === 'terminal_runtime_interrupted')) return undefined;
   if (failure && value.commandStarted === false) return 'The protected command was not started. Inspect errorCode/nativeErrorCode and sandbox scope; do not treat the supervisor exit code as a command exit.';
   if (failure?.kind === 'permission') return 'The shell reported a permission denial. Check sandbox scope and OS permissions; inspect partial effects before requesting additional_permissions. Changing shells does not grant access.';
   if (failure?.code === 'terminal_working_directory_failed') return failure.message;
