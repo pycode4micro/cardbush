@@ -188,7 +188,7 @@ assert.match(
   /<MessageFileReferenceScope[^>]*>\s*<div className="message-list-content">(?:(?!<\/MessageFileReferenceScope>)[\s\S])*?\{messageRows\}/,
   'file-reference context must be shared by the list instead of recreated per row',
 );
-assert.match(appSource, /const messageRows = useMemo\(\(\) => renderMessages\.map\(/,
+assert.match(appSource, /const messageRows = useMemo\(\(\) => \{\s*const rows = renderMessages\.map\([\s\S]*?return rows;\s*\}, \[renderMessages, renderMessage,/,
   'unrelated panel renders must reuse the projected transcript rows');
 assert.match(
   appSource,

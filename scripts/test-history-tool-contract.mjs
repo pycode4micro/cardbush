@@ -390,6 +390,18 @@ const guidanceBoundary = coalesceAssistantTranscript([
   { ...toolOnlyRounds[0], metadata: { segment_boundary: 'turn_guidance' } }, toolOnlyRounds[1],
 ]);
 assert.equal(guidanceBoundary.length, 2, 'Queued user guidance cannot be crossed by a tool-only group');
+const beforeFollowUp = [...toolOnlyRounds.slice(0, -1), {
+  ...toolOnlyRounds.at(-1), metadata: { segment_boundary: 'turn_guidance' },
+}];
+const sealedTools = coalesceAssistantTranscript(beforeFollowUp);
+assert.equal(sealedTools.length, 1, 'The last wait belongs with earlier tools before the follow-up');
+assert.deepEqual(Array.from(sealedTools[0].toolExecutions, tool => tool.id),
+  toolOnlyRounds.map(round => round.toolExecutions[0].id), 'Every execution stays in order');
+const repeatedFollowUps = coalesceAssistantTranscript(toolOnlyRounds.map((round, index) =>
+  index === 48 || index === 98 ? { ...round, metadata: { sealedByClientMessageId: 'guide-' + index } } : round));
+assert.deepEqual(Array.from(repeatedFollowUps, message => message.toolExecutions.length), [49, 50, 1],
+  'Even a boundary inside a merged group separates the next set of tools');
+assert.equal(JSON.stringify(toolOnlyRounds), toolOnlySnapshot);
 const sameMessageTextBoundary = { ...narrationBoundary, content: '前文\n\n新的说明',
   toolExecutions: [{ ...baseTool, contentOffset: 2, contentOffsetExplicit: true }] };
 const afterTrailingText = coalesceAssistantTranscript([sameMessageTextBoundary, toolOnlyRounds[0]]);

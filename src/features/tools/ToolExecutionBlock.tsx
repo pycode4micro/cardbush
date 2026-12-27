@@ -69,6 +69,8 @@ type ToolExecutionBlockProps = {
   message: ChatMessage;
   active: boolean;
   historyLabel?: boolean;
+  /** The containing transcript already provides the disclosure control. */
+  embedded?: boolean;
   showImagePreviews?: boolean;
   onRevertChangeReport: (
     report: ConversationChangeReport,
@@ -91,6 +93,7 @@ function ExecutionDisclosure({
   message,
   active,
   historyLabel = !active,
+  embedded = false,
   showImagePreviews = true,
   onRevertChangeReport,
 }: ToolExecutionBlockProps & { disclosureId: string }) {
@@ -98,9 +101,10 @@ function ExecutionDisclosure({
   const host = useContext(ConversationHostContext);
   const storedDisclosure = () =>
     readToolExecutionDisclosure(browserStorage(), disclosureId);
-  const [expanded, setExpanded] = useState(() =>
+  const [explicitlyExpanded, setExpanded] = useState(() =>
     defaultToolExecutionExpanded(active, storedDisclosure()),
   );
+  const expanded = embedded || explicitlyExpanded;
   const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(null);
   const [requestedChanges, setRequestedChanges] = useState<Set<string>>(() => new Set());
   const [hydratedExecutions, setHydratedExecutions] = useState<
@@ -238,7 +242,7 @@ function ExecutionDisclosure({
         active={active}
         blockRef={blockRef}
         executions={renderedExecutions}
-        expanded={expanded}
+        expanded={explicitlyExpanded}
         language={language}
         onToggle={toggleExpanded}
       />
@@ -285,7 +289,7 @@ function ExecutionDisclosure({
       ref={blockRef}
       className={`tool-execution-block ${expanded ? 'expanded' : ''} ${running ? 'running' : ''}`}
     >
-      <button
+      {!embedded && <button
         className="tool-execution-summary"
         type="button"
         aria-expanded={expanded}
@@ -299,7 +303,7 @@ function ExecutionDisclosure({
           {showStatus && <span className="tool-execution-status">{activityStatus}</span>}
         </span>
         <ChevronDown size={16} className={expanded ? 'expanded' : ''} />
-      </button>
+      </button>}
       {expanded && (
         <ToolExecutionDetails count={renderedExecutions.length} selectedExecutionId={selectedExecutionId}>
           <ToolExecutionTree

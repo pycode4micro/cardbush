@@ -30,7 +30,9 @@ export function createAssistantTranscriptProjector() {
     const groups: TranscriptGroup[] = [];
     for (const message of messages) {
       const group = groups.at(-1);
-      if (!group || !canShareExecutionGroup(group.head, message)) {
+      // A sealed call ends a segment *after* that call. Check the last
+      // source, since the group's head can be several rounds earlier.
+      if (!group || !canShareExecutionGroup(group.continuations.at(-1)?.source ?? group.head, message)) {
         groups.push({ head: message, continuations: [] });
         continue;
       }
@@ -79,7 +81,6 @@ function canShareExecutionGroup(
     message.role === 'assistant' &&
     sameTurn(previous, message) &&
     !isGuidanceSealedAssistantSegment(previous) &&
-    !isGuidanceSealedAssistantSegment(message) &&
     (message.attachments?.length ?? 0) === 0 &&
     (message.toolExecutions?.length ?? 0) > 0
   );

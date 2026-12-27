@@ -93,6 +93,22 @@ module.exports = async ({ run, until, pause, window, root }) => {
       await run(`
         guidancePendingFrames = [];
         samplePendingGuidance();
+        // Simulate progress arriving immediately after the UI commits the
+        // handoff, before a later timer or animation frame can hide races.
+        window.guideHandoffReady = false;
+        (() => {
+          const observer = new MutationObserver(() => {
+            const target = document.querySelector('.guidance-activity[data-guidance-state=sent]');
+            if (!target?.textContent.includes('Continuing')) return;
+            observer.disconnect();
+            window.guideHandoffReady = true;
+            window.dispatchEvent(new CustomEvent('cardbush:thinking', { detail: {
+              sessionId: 'guide-session', turnId: 'guide-turn', id: 'guide-reasoning',
+              phase: 'delta', delta: 'Checking the resource limits.'
+            } }));
+          });
+          observer.observe(document.querySelector('.message-list'), { subtree: true, childList: true, characterData: true });
+        })();
         guidanceFixture = views.applyAssistantSegmentBoundary({ 'guide-session': guidanceFixture },
           'guide-session', 'guide-diagnosis', { kind: 'loop_transition', reason: 'turn_guidance_applied',
             messageId: '', turnId: 'guide-turn', previousAssistantMessageId: ${JSON.stringify(anchor)},
@@ -100,10 +116,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
         showGuidanceFixture();
         updateChat({ thinkingVisible: true });
       `);
-      await until("document.querySelector('.guidance-activity[data-guidance-state=sent]')?.textContent.includes('Continuing')", 'applied guidance has a reply-area placeholder before model output');
-      await run(`window.dispatchEvent(new CustomEvent('cardbush:thinking', { detail: {
-        sessionId: 'guide-session', turnId: 'guide-turn', id: 'guide-reasoning', phase: 'delta', delta: 'Checking the resource limits.'
-      } })); void 0;`);
+      await until("window.guideHandoffReady", 'applied guidance has a reply-area placeholder before model output');
       await until("document.querySelector('.guidance-activity')?.textContent.includes('Checking the resource limits.')", 'reasoning is visible without assistant text');
       await run(`window.dispatchEvent(new CustomEvent('cardbush:thinking', { detail: {
         sessionId: 'guide-session', turnId: 'guide-turn', id: 'guide-reasoning', phase: 'delta',
@@ -159,6 +172,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
       const rows = await run("[...document.querySelectorAll('.message-row')].map(row => row.textContent)");
       assert.equal(rows.length, 4);
       assert.ok(rows[1].includes('First, measure the audio.') && rows[1].includes('The diagnosis is ready.'));
+      assert.ok(rows[1].includes('Execution history'), 'narration remains visible beside archived pre-guidance tools');
+      assert.equal(await run("document.querySelectorAll('[data-execution-id=guide-edit]').length"), 0);
       assert.ok(rows[2].includes('Could the plugin be the cause?'));
       assert.ok(!rows[3].includes('First, measure the audio.') && !rows[3].includes('The diagnosis is ready.'));
       await pause(120);
@@ -193,6 +208,52 @@ module.exports = async ({ run, until, pause, window, root }) => {
     await run("document.querySelector('.guidance-retry-button').click(); void 0;");
     assert.deepEqual(await run('guideRetries'), ['guide-user']);
     assert.equal(await run("document.querySelectorAll('.user-bubble .guidance-retry-button').length"), 0);
+
+    // Reopen a completed turn with a progress check, a wait interrupted by
+    // guidance, and a separate final process. Neither process starts open.
+    await run(`
+      (() => {
+        const turnId = 'fold-turn', conversationId = 'fold-session';
+        const row = (sequence, role, content, extra = {}) => ({
+          id: 'fold-' + sequence, turnId, conversationId, sequence, role, content,
+          createdAt: '2026-09-15T10:00:0' + sequence + 'Z', status: 'completed', ...extra,
+        });
+        const step = (sequence, name) => {
+          const message = row(sequence, 'assistant', '');
+          return { ...message, toolExecutions: [{ id: 'step-' + sequence, turnId, name,
+            state: 'completed', success: true, summary: name, output: '', durationMs: 1,
+            metadata: {}, createdAt: message.createdAt, assistantMessageId: message.id,
+            contentOffset: 0, contentOffsetExplicit: true }] };
+        };
+        const timing = { cardbush_turn_duration_ms: 1928435 };
+        updateChat({ activeConversationId: conversationId, sending: false, activeTurnId: '', messages: [
+          row(1, 'user', 'Check progress'),
+          { ...step(3, 'wait'), loopHistory: [step(2, 'terminal_poll')],
+            metadata: { ...timing, segment_boundary: 'turn_guidance' } },
+          row(4, 'user', 'Still working?', { metadata: { turn_guidance: true, guidance_delivery: 'sent' } }),
+          row(6, 'assistant', 'Here is the latest progress.', { loopHistory: [step(5, 'terminal_poll')],
+            metadata: { ...timing, transcript_kind: 'assistant_final' } }),
+        ] });
+      })();
+    `);
+    await until("document.querySelector('.message-list')?.textContent.includes('Here is the latest progress.')", 'reopened turn');
+    const processHeaders = ".message-list .assistant-completed-summary";
+    const visibleSteps = "[...document.querySelectorAll('.message-list [data-execution-id]')].map(el => el.dataset.executionId)";
+    const headers = await run(`[...document.querySelectorAll('${processHeaders}')].map(el => el.textContent.trim())`);
+    assert.equal(headers.length, 2);
+    assert.equal(headers[0], 'Execution history');
+    assert.ok(headers[1].includes('32m 8s'), 'only the final process reports total time');
+    assert.deepEqual(await run(visibleSteps), [], 'collapsed records mount no tool rows');
+    await run(`document.querySelector('${processHeaders}').click(); void 0;`);
+    await until("!!document.querySelector('[data-execution-id=step-3]')", 'one click exposes the interrupted wait');
+    assert.deepEqual(await run(visibleSteps), ['step-3', 'step-2'],
+      'the tool tree keeps its newest-first order without later calls');
+    await run("document.querySelector('.assistant-completed-collapse').click(); void 0;");
+    await until("!document.querySelector('[data-execution-id=step-3]')", 'pre-guidance process closes');
+    assert.deepEqual(await run(visibleSteps), []);
+    await run(`document.querySelectorAll('${processHeaders}')[1].click(); void 0;`);
+    await until("!!document.querySelector('.assistant-loop-history')", 'final process opens independently');
+    assert.equal(await run(`document.querySelector('${processHeaders}').getAttribute('aria-expanded')`), 'false');
   } finally {
     await run('cancelAnimationFrame(window.guidancePendingFrame); viewTheme = guidanceOriginal.theme; updateChat(guidanceOriginal.props);');
   }

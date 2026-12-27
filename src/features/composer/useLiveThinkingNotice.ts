@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 import { recordUiPerformanceMetric } from '../../shared/uiPerformanceTrace';
 import {
@@ -24,7 +24,9 @@ export function useLiveThinkingNotice({
   const contextRef = useRef({ activeConversationId, activeTurnId, enabled, running });
   const projectionRef = useRef<ReturnType<typeof createThinkingNoticeProjection> | null>(null);
 
-  useEffect(() => {
+  // Handoff between a tool row and a guidance row must switch listeners
+  // in the same commit. A delta can arrive before passive effects run.
+  useLayoutEffect(() => {
     const previous = contextRef.current;
     contextRef.current = { activeConversationId, activeTurnId, enabled, running };
     if (!enabled || !running || previous.activeConversationId !== activeConversationId || previous.activeTurnId !== activeTurnId) {
@@ -32,7 +34,7 @@ export function useLiveThinkingNotice({
     }
   }, [activeConversationId, activeTurnId, enabled, running]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const projection = createThinkingNoticeProjection(setNotice, {
       onCommit: (next) => {
         recordUiPerformanceMetric('reasoning_projection_commit', {
