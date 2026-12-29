@@ -83,15 +83,27 @@ module.exports = async function testContextStress({run,until,pause,window,root})
   await run('document.activeElement.click();void 0');
   await until(`Math.abs(stressHost.querySelector('[data-message-id="stress-user-1"]').getBoundingClientRect().top-stressScroller.getBoundingClientRect().top-16)<2`, 'keyboard selection targets the exact row');
   await run('stressTrack.scrollTop=0;void 0');await run('stressFrame()');
-  await run('window.stressAnchorTop=stressTrack.querySelector("[data-turn-message-id=stress-user-0]").getBoundingClientRect().top;void 0');
-  await wheel(160);await wheel(160);await pause(80);
+  await run(`window.stressAnchorTop=stressTrack.querySelector('[data-turn-message-id=stress-user-0]').getBoundingClientRect().top;
+    window.stressEdgeWheel = false;
+    stressTrack.addEventListener('wheel', () => { window.stressEdgeWheel = true; }, { once: true, passive: true }); void 0;`);
+  await wheel(160);await wheel(160);
+  await until('stressEdgeWheel','native wheel reached the upper boundary');
+  await run('stressFrame()');
   assert.deepEqual(await run('[stressMessages.length,stressTrack.scrollTop]'),[4000,0],'top edge does not append or page through ticks');
-  await run('prependStress();void 0');await until('stressMessages.length===4020 && stressTrack.scrollTop>0','external prepend installed');
+  await run('prependStress();void 0');
+  await until('stressMessages.length===4020 && stressTrack.scrollTop>0 && stressVisible()[0]?.dataset.turnIndex==="20"','external prepend installed');
+  // The DOM sees the restored offset before Chromium commits it for native
+  // wheel hit testing. An input sent in that frame can still hit the old edge.
+  await run('stressFrame()');
   assert.ok(await run('Math.abs(stressTrack.querySelector("[data-turn-message-id=stress-user-0]").getBoundingClientRect().top-stressAnchorTop)<1'),'prepend preserves the visible tick position');
-  await run(`window.stressWheelEnded = false;
-    stressTrack.addEventListener('wheel', () => stressTrack.addEventListener('scrollend', () => { window.stressWheelEnded = true; }, { once: true }),
-      { once: true, passive: true }); void 0;`);
+  const beforeWheel=await run(`window.stressWheelEnded = false;
+    const restoredOffset = stressTrack.scrollTop;
+    stressTrack.addEventListener('wheel', () => stressTrack.addEventListener('scrollend', () => {
+      window.stressWheelEnded = stressTrack.scrollTop < restoredOffset;
+    }, { once: true }), { once: true, passive: true });
+    stressScroller.scrollTop;`);
   await wheel(160);await until('stressWheelEnded && stressVisible()[0]?.dataset.turnMessageId.startsWith("older-")','older ticks roll into view and the wheel gesture settles');
+  assert.equal(await run('stressScroller.scrollTop'),beforeWheel,'browsing prepended ticks leaves the transcript in place');
   await checkContiguous();
   await run(`stressTrack.querySelector('.quick-context-tick').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));void 0`);
   await until('document.activeElement?.dataset.turnMessageId==="stress-user-1999"','End reveals the latest turn');

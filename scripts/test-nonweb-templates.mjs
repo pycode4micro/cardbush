@@ -16,12 +16,16 @@ const { mcpAppDocument } = await loadChatTranscript({
 test('model policies match reviewed text, slots and CommonJS packaging', async () => {
   const fixtures = JSON.parse(await readFile(new URL('./fixtures/prompt-template-digests.json', import.meta.url), 'utf8'));
   const native = createRequire(import.meta.url)('@cardbush/platform/prompts');
+  // Report every policy that needs review in one run, without rewriting the baseline.
+  const changed = [];
   for (const { name, slots, sha256 } of fixtures) {
     const values = Object.fromEntries(slots.map(key => [key, `<${key}>$&{{value:other}}`]));
     const output = renderPromptTemplate(name, values);
-    assert.equal(createHash('sha256').update(output).digest('hex'), sha256, name);
+    const actual = createHash('sha256').update(output).digest('hex');
+    if (actual !== sha256) changed.push({ name, expected: sha256, actual });
     assert.equal(native.renderPromptTemplate(name, values), output, name);
   }
+  assert.deepEqual(changed, [], 'Review changes to the rendered model policies');
   assert.throws(() => renderPromptTemplate('__proto__'), /Unknown/);
   assert.throws(() => renderPromptTemplate('assistant-system'), /Missing/);
   assert.throws(() => renderPromptTemplate('source-disabled', { extra: 'x' }), /Unexpected/);

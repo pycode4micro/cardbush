@@ -29,7 +29,7 @@
   {
     "name": "task-continuation-instructions",
     "slots": [],
-    "sha256": "685beaeb22ebed9c8f0aa01e2d9083a022de268724dff8722980b4f8e9a90de6"
+    "sha256": "7c221e83fbeed5ddcdaa9681b0089ad16eb8f6ad86c845fc764b8147344deb24"
   },
   {
     "name": "source-binding-instructions",
@@ -180,7 +180,7 @@
     "slots": [
       "reportConversationPolicy"
     ],
-    "sha256": "c44a62253a82ae1cc6d136648844c4b1f5190c42d1094d8e72d3e365003b789f"
+    "sha256": "53c0acc89f2f101396bf40bfe547e1f6c0f2d07ddf6b2a896536b82dc9fe83ba"
   },
   {
     "name": "subagent-name-description",
@@ -219,7 +219,7 @@
     "slots": [
       "reportDelivery"
     ],
-    "sha256": "8f6ad3785e493027dbaf1b827cfa5e8e6b52c7a41b275cf0cab8d690f5f18017"
+    "sha256": "ad654029233d8d319f916a47a3e8b3b424d144c3d8bfc71af1fa7923bbe874ce"
   },
   {
     "name": "report-file-delivery",

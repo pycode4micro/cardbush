@@ -19,7 +19,7 @@ function run(args) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 run(['--test', 'scripts/test-runtime-workspaces.mjs']);
-if (!runtimeOnly) run(['--test', 'scripts/test-desktop-discovery.mjs']);
+if (!runtimeOnly) run(['--test', 'scripts/test-desktop-discovery.mjs', 'scripts/test-nonweb-templates.mjs']);
 run(['scripts/build-chrome-native-host.mjs', '--test']);
 if (!runtimeOnly && process.platform === 'win32') {
   run(['scripts/build-chrome-native-host.mjs', '--validation']);
