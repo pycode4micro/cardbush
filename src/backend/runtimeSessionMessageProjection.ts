@@ -1,4 +1,4 @@
-import { readUserPrompt, promptContextMetadata, turnInterruptionReason, withWebCitations } from '@cardbush/bush-protocol';
+import { isInternalSessionMessage, readUserPrompt, promptContextMetadata, turnInterruptionReason, withWebCitations } from '@cardbush/bush-protocol';
 import type {
   SessionMessage as RuntimeSessionMessage,
   SessionSnapshot as RuntimeSessionSnapshot,
@@ -63,12 +63,15 @@ export function projectRuntimeTurnMessages(
   turn: RuntimeProjectionTurn,
   sessionId: string,
 ): ChatMessage[] {
+  // Runtime admits a retry only immediately after the requested failed turn.
+  // Use its durable sequence, not the previous visible row (pages may have gaps).
+  const retryOf = turn.turnSequence > 1 && turn.messages.some(({ message }) =>
+    message.role === 'user' && message.visibility === 'internal' && message.name === 'failed_turn_retry')
+    ? { turnSequence: turn.turnSequence - 1 } : undefined;
   // The model journal retains the real checkpoint exchange. The existing
   // compaction event supplies its UI; do not render its reasoning as a reply.
   turn = { ...turn, messages: turn.messages.filter(message =>
-    message.metadata?.runtimeMaintenance !== 'context_compaction' &&
-    !(message.message.role === 'user' && (message.message.visibility === 'internal' ||
-      message.message.name === 'subagent_result'))) };
+    message.metadata?.runtimeMaintenance !== 'context_compaction' && !isInternalSessionMessage(message)) };
   let assistantSegmentIndex = 0;
   let segmentStartedAt = turn.createdAt;
   const lastAssistantIndex = turn.completedAt ? findLastAssistantIndex(turn.messages) : -1;
@@ -155,6 +158,7 @@ export function projectRuntimeTurnMessages(
 
     return {
       ...projected,
+      ...(retryOf && projected.role === 'assistant' ? { retryOf } : {}),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
     };
   }).filter((message) => !(message.role === 'system' &&
@@ -163,6 +167,7 @@ export function projectRuntimeTurnMessages(
       (lastAssistantIndex < 0 || guidanceAfterAssistant.has(lastAssistantIndex))) {
     rows.push({
       id: `assistant-terminal-${turn.turnId}`, role: 'assistant', content: '', status: turn.status,
+      ...(retryOf ? { retryOf } : {}),
       conversationId: sessionId, turnId: turn.turnId, turnSequence: turn.turnSequence,
       createdAt: turn.completedAt ?? turn.createdAt,
       metadata: { stop_reason: turn.reason, stopped: turn.status === 'stopped', status: turn.status, transcript_kind: 'assistant_final' },

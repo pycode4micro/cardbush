@@ -84,6 +84,8 @@ export type AssistantFeedbackInput = z.infer<typeof assistantFeedbackInputSchema
 export const memoryRecordSchema = z.object({
   id:z.string(),kind:z.enum(['habit','prediction','note','evidence','feedback']),text:z.string(),revision:z.number(),
   state:z.enum(['active','expired','retracted','disputed','superseded','consolidated']),origin:z.enum(['agent','user','summary']),
+  // Output only. Availability, evidence and authorization are separate concerns.
+  habit_basis:z.enum(['inferred','supported','user_confirmed']).optional(),
   applies_when:z.string(),created_at:z.number(),age_days:z.number(),expires_at:z.number().nullable(),
   last_confirmed_at:z.number().nullable(),last_rejected_at:z.number().nullable(),
   source:z.object({session_id:z.string(),turn_id:z.string()}).nullable(),
@@ -97,7 +99,8 @@ export const memoryMutationSchema=z.object({status:z.string(),reason:z.string().
 export type MemoryMutation=z.infer<typeof memoryMutationSchema>;
 export const memoryReadSchema = z.object({
   status:z.enum(['ok','no_match','disabled','unavailable','already_supplied','budget_limited','not_found','invalid_cursor']),
-  memories:z.array(memoryRecordSchema),matched_count:z.number(),count_capped:z.boolean(),
+  // Active excerpts can omit empty retirement details. ID reads and settings keep full records.
+  memories:z.array(memoryRecordSchema.partial({content_cleared:true,replaced_by:true})),matched_count:z.number(),count_capped:z.boolean(),
   disabled_categories:z.array(z.enum(['habit','prediction'])),
   omitted:z.array(z.object({id:z.string(),reason:z.enum(['not_found','disabled','budget_limited'])})).optional(),
   next_cursor:z.string().nullable().optional(),

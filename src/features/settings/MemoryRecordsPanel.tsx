@@ -5,6 +5,11 @@ import { memoryManagementClient, type MemoryManagementClient } from '../../backe
 import { SettingsCard } from './SettingsControls';
 
 const stateLabels={active:'memoryRecordsPanel.active' as const,expired:'memoryRecordsPanel.expired' as const,retracted:'memoryRecordsPanel.retracted' as const,disputed:'memoryRecordsPanel.disputed' as const,superseded:'memoryRecordsPanel.superseded' as const,consolidated:'memoryRecordsPanel.consolidated' as const} as const;
+const habitLabels = {
+  inferred: 'memoryRecordsPanel.inferred',
+  supported: 'memoryRecordsPanel.supported',
+  user_confirmed: 'memoryRecordsPanel.userConfirmed',
+} as const satisfies Record<NonNullable<MemoryRecord['habit_basis']>, string>;
 export function MemoryRecordsPanel({settings,connection,uiLanguage,refresh,onChanged,api=memoryManagementClient}:{
   settings:IndividuationSettings;connection:string;uiLanguage:string;refresh:number;onChanged:()=>void;api?:MemoryManagementClient;
 }) {
@@ -50,6 +55,8 @@ export function MemoryRecordsPanel({settings,connection,uiLanguage,refresh,onCha
     finally {lock.current=false;if(version===generation.current)setBusy(false);}
   }
   const date=(value:number|null)=>value===null?(uiText(uiLanguage)('memoryRecordsPanel.notConfirmed')):new Date(value).toLocaleString(uiLanguage);
+  const basisLabel=(row:MemoryRecord)=>row.kind==='habit' && row.habit_basis
+    ? uiText(uiLanguage)(habitLabels[row.habit_basis]) : null;
   const label=(row:MemoryRecord)=>row.kind==='habit'?(uiText(uiLanguage)('memoryRecordsPanel.habit')):row.kind==='prediction'?(uiText(uiLanguage)('memoryRecordsPanel.prediction')):row.kind==='feedback'?(uiText(uiLanguage)('memoryRecordsPanel.replyFeedback')):(uiText(uiLanguage)('memoryRecordsPanel.unclassifiedNote'));
   function edit(row:MemoryRecord) {
     setEditing(row);setText(row.text);setCondition(row.applies_when);setKind(row.kind==='prediction'?'prediction':'habit');
@@ -66,11 +73,17 @@ export function MemoryRecordsPanel({settings,connection,uiLanguage,refresh,onCha
     </div>
     {!enabled?<p>{uiText(uiLanguage)('memoryRecordsPanel.bothCategoriesAreDisabledEnableACategory')}</p>:
       tab==='records'?<div className="memory-record-list">{records.map(row=><article key={row.id} className="memory-record" data-memory-id={row.id}>
-        <div className="memory-record-heading"><strong>{label(row)}</strong><span>{uiText(uiLanguage)(stateLabels[row.state])}{row.origin==='user'?(uiText(uiLanguage)('memoryRecordsPanel.userPinned')):''}</span><code>{row.id}</code></div>
+        <div className="memory-record-heading"><strong>{label(row)}</strong>
+          <span>{uiText(uiLanguage)(stateLabels[row.state])}{row.origin==='user'&&!row.habit_basis&&uiText(uiLanguage)('memoryRecordsPanel.userPinned')}</span>
+          {row.habit_basis&&<span>{basisLabel(row)}</span>}
+          <code>{row.id}</code>
+        </div>
         <p>{row.text||(uiText(uiLanguage)('memoryRecordsPanel.theInactiveRecordSTextWasCleared'))}</p>
         {row.applies_when&&<p>{uiText(uiLanguage)('memoryRecordsPanel.appliesWhen')}{row.applies_when}</p>}
         <small>{uiText(uiLanguage)('memoryRecordsPanel.recordedDaysAgo', { value1: date(row.created_at), value2: row.age_days })}</small>
-        <small>{uiText(uiLanguage)('memoryRecordsPanel.lastConfirmed')}{date(row.last_confirmed_at)}{row.last_rejected_at!==null&&<> · {uiText(uiLanguage)('memoryRecordsPanel.rejected')}{date(row.last_rejected_at)}</>}</small>
+        {row.kind!=='habit'||row.origin==='user' ? <small>{uiText(uiLanguage)('memoryRecordsPanel.lastConfirmed')}{date(row.last_confirmed_at)}</small>
+          : row.last_confirmed_at!==null&&<small>{uiText(uiLanguage)('memoryRecordsPanel.evidenceDate',{date:date(row.last_confirmed_at)})}</small>}
+        {row.last_rejected_at!==null&&<small>{uiText(uiLanguage)('memoryRecordsPanel.rejected')}{date(row.last_rejected_at)}</small>}
         {row.expires_at!==null&&<small>{uiText(uiLanguage)('memoryRecordsPanel.expires')}{date(row.expires_at)}</small>}
         {row.source&&<small>{uiText(uiLanguage)('memoryRecordsPanel.sourceConversation')}{row.source.session_id} · {row.source.turn_id}</small>}
         {row.source_ids.length>0&&<small>{uiText(uiLanguage)('memoryRecordsPanel.consolidatedFrom')}{row.source_ids.join(', ')}</small>}
@@ -83,8 +96,10 @@ export function MemoryRecordsPanel({settings,connection,uiLanguage,refresh,onCha
       </article>)}{!busy&&!records.length&&<p>{uiText(uiLanguage)('memoryRecordsPanel.noRecordsToDisplay')}</p>}</div>:
       <div className="memory-record-list">{history.map(change=><details className="memory-record memory-change" key={change.id}>
         <summary>{date(change.created_at)} · {change.actor==='user'?(uiText(uiLanguage)('pluginManagementPanel.user')):change.actor==='summary'?(uiText(uiLanguage)('memoryRecordsPanel.consolidation')):'Agent'} · {change.reason}</summary>
-        <div className="memory-change-diff"><div><strong>{uiText(uiLanguage)('memoryRecordsPanel.before')}</strong>{change.before.map(row=><p key={row.id}>{row.id} · {uiText(uiLanguage)(stateLabels[row.state])}<br/>{row.text}</p>)}</div>
-          <div><strong>{uiText(uiLanguage)('memoryRecordsPanel.after')}</strong>{change.after.map(row=><p key={row.id}>{row.id} · {uiText(uiLanguage)(stateLabels[row.state])}<br/>{row.text}</p>)}</div></div>
+        <div className="memory-change-diff">{(['before','after'] as const).map(side=>
+          <div key={side}><strong>{uiText(uiLanguage)(side==='before'?'memoryRecordsPanel.before':'memoryRecordsPanel.after')}</strong>
+            {change[side].map(row=><p key={row.id}>{row.id} · {uiText(uiLanguage)(stateLabels[row.state])}{row.habit_basis&&<> · {basisLabel(row)}</>}<br/>{row.text}</p>)}
+          </div>)}</div>
         <button className="secondary-button" disabled={busy||!change.can_undo} onClick={()=>void act(()=>api.undo(settings,connection,change.id))}>{uiText(uiLanguage)('memoryRecordsPanel.undoThisChange')}</button>
         {!change.can_undo&&<small>{uiText(uiLanguage)('memoryRecordsPanel.alreadyUndoneOrChangedAfterwardLaterEdits')}</small>}
       </details>)}{!busy&&!history.length&&<p>{uiText(uiLanguage)('memoryRecordsPanel.noChangeHistory')}</p>}</div>}

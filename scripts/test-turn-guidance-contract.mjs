@@ -94,7 +94,7 @@ assertUiMessage(guidanceActivitySource, 'guidanceActivity.waitingForTheCurrentSt
 assertUiMessage(guidanceActivitySource, 'guidanceActivity.guidanceFailedToSend', { zh: '引导发送失败', en: 'Guidance failed to send' });
 assert.match(guidanceActivitySource, /guidance-retry-button/);
 assert.match(bubbleSource, /isGuidanceBoundaryAssistantMessage\(message\)/);
-assert.match(bubbleSource, /guidanceBoundaryRound \? \([\s\S]*?assistantBody/);
+assert.match(bubbleSource, /transcriptOnlyRound \? \([\s\S]*?assistantBody/);
 assert.match(guidanceActivitySource, /onRetry\(message\)/);
 assert.doesNotMatch(bubbleSource, /message-guidance-action|插入引导|Guide this turn|GuidanceDialog/);
 assert.doesNotMatch(bubbleSource, /让当前回合停在这里/);

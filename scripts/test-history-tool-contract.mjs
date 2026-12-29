@@ -572,8 +572,8 @@ assert.match(
 );
 assert.doesNotMatch(apiSource, /assistantDisplayTurnStatus/);
 assert.match(
-  apiSource,
-  /\.filter\(\(message\) => !isInternalRuntimeMessage\(message\)\)/,
+  readSourceFile(path.join(process.cwd(), 'src', 'backend', 'runtimeSessionMessageProjection.ts'), 'utf8'),
+  /turn\.messages\.filter\(message =>[\s\S]*?!isInternalSessionMessage\(message\)/,
   'Internal model-only messages must not enter the visible conversation transcript.',
 );
 
@@ -968,7 +968,7 @@ assert.match(
 );
 assert.match(
   bubbleSource,
-  /activeTranscriptMessages\.length > 1 \|\|[\s\S]*?freezeTerminalTranscript && activeTranscriptMessages\.length > 0/,
+  /const renderActiveTranscript = showActiveProcess \|\| activeTranscriptMessages\.length > 0;/,
   'A stopped transcript that compacts to one group must still render that merged group.',
 );
 assert.match(
@@ -1010,12 +1010,12 @@ assert.match(
 );
 assert.match(
   bubbleSource,
-  /guidanceBoundaryRound \? \([\s\S]*?assistantBody[\s\S]*?\) : showFinalAnswer/,
+  /transcriptOnlyRound \? \([\s\S]*?assistantBody[\s\S]*?\) : showFinalAnswer/,
   'Turn-guidance interruption segments must stay visible instead of entering the processed disclosure',
 );
 assert.match(
   bubbleSource,
-  /isActiveAssistantTurn \|\|[\s\S]*?guidanceBoundaryRound \|\|[\s\S]*?preserveTerminalExecutionRecord/,
+  /isActiveAssistantTurn \|\|[\s\S]*?transcriptOnlyRound \|\|[\s\S]*?preserveTerminalExecutionRecord/,
   'Visible guidance segments must retain their inline tool execution order',
 );
 assert.match(

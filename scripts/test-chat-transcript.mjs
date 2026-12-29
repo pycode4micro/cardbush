@@ -210,11 +210,24 @@ for (const metadata of [undefined, { transcript_kind: 'assistant_segment' }]) {
   const hydrated = api.mergeLoadedMessagesPreservingLocalState(terminal.s, [sealed, final]);
   const stages = [running, terminal.s, hydrated].map(messages => api.stabilizeAssistantTranscriptRows(messages));
   const keys = stage => plain(stage.map(message => message.renderKey ?? message.id));
-  assert.deepEqual(keys(stages[0]), ['sealed', 'assistant-turn:preview-turn']);
+  const first = api.stabilizeAssistantTranscriptRows([{ ...sealed, metadata: {} }]);
+  assert.deepEqual(keys(first), ['assistant-turn:preview-turn']);
+  assert.deepEqual(keys(stages[0]), [...keys(first), 'assistant-followup:1:preview-turn']);
   for (const settled of stages.slice(1)) assert.deepEqual(keys(settled), keys(stages[0]));
   assert.equal(stages[0].at(-1).id, final.id);
   assert.equal(api.stabilizeAssistantTranscriptRows([...running]).at(-1), stages[0].at(-1));
   assert.equal(running.at(-1).renderKey, 'optimistic-row');
+
+  const pending = { id: 'guide', turnId, role: 'user', content: 'More', metadata: { turn_guidance: true, guidance_delivery: 'queued' } };
+  const next = { ...final, id: 'next' };
+  const twice = freeze([sealed, { ...final, metadata: { sealedByClientMessageId: 'guide' } }, pending, next]);
+  const appended = api.stabilizeAssistantTranscriptRows(twice);
+  assert.deepEqual(keys(appended).slice(0, 2), keys(stages[0]), 'second handoff retains the preceding rows');
+  assert.equal(new Set(keys(appended)).size, twice.length);
+  assert.deepEqual(keys(api.stabilizeAssistantTranscriptRows([final, pending])), [...keys(first), 'guide'],
+    'pending guidance alone does not change the active key, even for a cached row');
+  assert.deepEqual(keys(api.stabilizeAssistantTranscriptRows([sealed, final])), keys(stages[0]),
+    'restoring a missing earlier boundary must not reuse a stale cached key');
 }
 
 assert.equal(api.persistedChatMessageId({ id: 'optimistic', metadata: { message_id: 'message_durable' } }), 'message_durable');

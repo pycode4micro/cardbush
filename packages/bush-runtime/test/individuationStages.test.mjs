@@ -75,6 +75,7 @@ test('one hit remains a forecast and a later independent hit completes the promo
   status=await f.store.apply(snapshot,result([{text:'Market analysis uses dated XLSX reports.',sources:[forecast.id,evidence.id]}],[],[review(forecast.id,evidence.id)]),settings);
   assert.equal(status.hits,2);assert.equal(status.habits,1);assert.equal(status.predictions,0);
   assert.equal((await f.store.check('Market XLSX',settings))[0].hits,2);
+  assert.equal((await f.store.check('Market XLSX',settings))[0].habit_basis,'supported');
 });
 
 test('unknown or single-hit predictions cannot be promoted, even above the token threshold',async t=>{

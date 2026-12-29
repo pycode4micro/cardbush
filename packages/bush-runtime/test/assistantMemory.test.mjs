@@ -82,7 +82,12 @@ test('runtime assistant shares the ordinary conversation database and existing t
   await until(async () => !(await command({ action: 'read' })).busy);
   assert.equal((await command({ action: 'read' })).error, '');
   assert.equal(refs(requests[0])[0].memories[0].id, memoryId);
-  assert.equal(refs(requests[0])[0].memories[0].source.session_id, 'ordinary');
+  const reference = refs(requests[0])[0].memories[0];
+  assert.equal(reference.source, undefined);
+  assert.equal(reference.habit_basis, 'inferred');
+  const [original] = (await store.read({ids:[reference.id]}, on)).memories;
+  assert.deepEqual(original.source, {session_id:'ordinary',turn_id:'source'});
+  assert.equal(original.revision, reference.revision);
   const definitions = await host.sendCommand({ kind: 'runtime.get_tool_catalog', payload: {} });
   for (const name of ['check_habit', 'summary_for_user', 'revise_memory']) {
     const actual = requests[0].tools.find(t => t.name === name);
@@ -125,6 +130,8 @@ test('automatic recall is relevant, bounded and deduplicated across turns and re
   await f.seed('图像绘画使用水彩。');
   const command = f.send('报表导出 XLSX'); await f.idle();
   assert.deepEqual(refs(f.requests[0]).flatMap(r => r.memories.map(m => m.id)), [memoryId]);
+  assert.equal(refs(f.requests[0])[0].memories[0].habit_basis,'inferred');
+  assert.match(refs(f.requests[0])[0].reference,/user_confirmed/);
   assert.ok(JSON.stringify(refs(f.requests[0])).length < 2100);
   f.assistant.command(command); await f.idle(); assert.equal(f.observations.length, 0);
   f.restart(); f.send('继续报表导出 XLSX'); await f.idle();

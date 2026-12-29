@@ -1092,10 +1092,12 @@ function MessageBubbleView({
   // Spoken replies stream independently of the text Agent's active Turn.
   const streamingFinalResponse = (isActiveAssistantTurn || message.status === 'streaming') && isAssistantFinalResponse(message);
   const showActiveProcess = isActiveAssistantTurn && !streamingFinalResponse;
-  const guidanceBoundaryRound =
-    !isActiveAssistantTurn && isGuidanceBoundaryAssistantMessage(message);
-  const freezeTerminalTranscript =
-    (stoppedAssistantRound || failedAssistantRound || guidanceBoundaryRound) && loopHistory.length > 0;
+  // Guidance and retries both leave earlier progress in place. Only the
+  // current attempt owns the terminal notice, timer and reply actions.
+  const transcriptOnlyRound = !isActiveAssistantTurn &&
+    (isGuidanceBoundaryAssistantMessage(message) || message.metadata?.retried_failure === true);
+  const freezeTerminalTranscript = transcriptOnlyRound ||
+    ((stoppedAssistantRound || failedAssistantRound) && loopHistory.length > 0);
   const visibleLoopHistory =
     showActiveProcess || freezeTerminalTranscript ? [] : loopHistory;
   const activeTranscriptMessages = showActiveProcess || freezeTerminalTranscript
@@ -1105,10 +1107,7 @@ function MessageBubbleView({
         presentTranscript,
       )
     : [];
-  const renderActiveTranscript =
-    showActiveProcess ||
-    activeTranscriptMessages.length > 1 ||
-    (freezeTerminalTranscript && activeTranscriptMessages.length > 0);
+  const renderActiveTranscript = showActiveProcess || activeTranscriptMessages.length > 0;
   const preserveTerminalExecutionRecord =
     (stoppedAssistantRound || failedAssistantRound) &&
     !visibleLoopHistory.some(
@@ -1119,7 +1118,7 @@ function MessageBubbleView({
       ? visibleTopLevelToolExecutions(
           allToolExecutions,
           isActiveAssistantTurn ||
-            guidanceBoundaryRound ||
+            transcriptOnlyRound ||
             preserveTerminalExecutionRecord,
         )
       : allToolExecutions;
@@ -1147,8 +1146,8 @@ function MessageBubbleView({
   const finalAssistantRound =
     (!isActiveAssistantTurn || streamingFinalResponse) && isFinalAssistantDisplayMessage(message);
   const showFinalAnswer = finalAssistantRound &&
-    !guidanceBoundaryRound && !stoppedAssistantRound && !failedAssistantRound;
-  const showAssistantActions = !isActiveAssistantTurn && !streamingFinalResponse && !guidanceBoundaryRound &&
+    !transcriptOnlyRound && !stoppedAssistantRound && !failedAssistantRound;
+  const showAssistantActions = !isActiveAssistantTurn && !streamingFinalResponse && !transcriptOnlyRound &&
     !(sending && activeMessageTurn && activeMessageTurn === activeTurn) &&
     (finalAssistantRound || stoppedAssistantRound || failedAssistantRound);
   const historyToolIds = new Set(visibleLoopHistory.flatMap(item => (item.toolExecutions ?? []).map(tool => tool.id)));
@@ -1158,21 +1157,21 @@ function MessageBubbleView({
     : visibleLoopHistory;
   // Guidance completes a segment, not the Turn. Publish artifacts once the
   // Turn completes or is explicitly stopped, next to its completion time.
-  const completedChangeReport = !isActiveAssistantTurn && !guidanceBoundaryRound &&
+  const completedChangeReport = !isActiveAssistantTurn && !transcriptOnlyRound &&
     (stoppedAssistantRound || (finalAssistantRound && !failedAssistantRound))
     ? completedAssistantChangeReport(message, changeSummaryMessages)
     : null;
-  const hostArtifacts = !isActiveAssistantTurn && !guidanceBoundaryRound &&
+  const hostArtifacts = !isActiveAssistantTurn && !transcriptOnlyRound &&
     (stoppedAssistantRound || (finalAssistantRound && !failedAssistantRound)) ? host?.turnArtifacts?.(message) : undefined;
-  const completedArtifacts = hostArtifacts?.items ?? (!isActiveAssistantTurn && !guidanceBoundaryRound &&
+  const completedArtifacts = hostArtifacts?.items ?? (!isActiveAssistantTurn && !transcriptOnlyRound &&
     (stoppedAssistantRound || (finalAssistantRound && !failedAssistantRound))
     ? completedTurnExecutions(message, changeSummaryMessages).flatMap(execution => execution.artifacts ?? [])
     : []);
-  const timeoutPresentation = guidanceBoundaryRound ? null : assistantTimeoutPresentation(message, language);
-  const stopNotice = stoppedAssistantRound && !guidanceBoundaryRound
+  const timeoutPresentation = transcriptOnlyRound ? null : assistantTimeoutPresentation(message, language);
+  const stopNotice = stoppedAssistantRound && !transcriptOnlyRound
     ? unexpectedTurnStop(message.metadata?.stop_reason ?? message.metadata?.stopReason)
     : undefined;
-  const failurePresentation = guidanceBoundaryRound ? null : assistantFailurePresentation(message, language);
+  const failurePresentation = transcriptOnlyRound ? null : assistantFailurePresentation(message, language);
   const retryError = typeof message.metadata?.retry_error === 'string' ? message.metadata.retry_error : '';
   const failureDetails = retryError
     ? [failurePresentation?.technicalDetails, uiText(language)('chatStatusViews.retryFailed'), retryError].filter(Boolean).join('\n')
@@ -1221,7 +1220,6 @@ function MessageBubbleView({
           messages={activeTranscriptMessages}
           language={language}
           active={isActiveAssistantTurn}
-          archiveTools={guidanceBoundaryRound}
           selectedModel={selectedModel}
           onRevertChangeReport={onRevertChangeReport}
         />
@@ -1229,7 +1227,6 @@ function MessageBubbleView({
         <AssistantMessageContent
           content={assistantContent}
           executions={toolExecutions}
-          archiveTools={guidanceBoundaryRound}
           language={language}
           message={message}
           active={isActiveAssistantTurn}
@@ -1237,7 +1234,7 @@ function MessageBubbleView({
             !isActiveAssistantTurn &&
             !stoppedAssistantRound &&
             !failedAssistantRound &&
-            !guidanceBoundaryRound
+            !transcriptOnlyRound
           }
           selectedModel={selectedModel}
           showThinkingPlaceholder={isActiveAssistantTurn}
@@ -1306,7 +1303,7 @@ function MessageBubbleView({
           )}
           {showActiveProcess ? (
             assistantBody
-          ) : guidanceBoundaryRound ? (
+          ) : transcriptOnlyRound ? (
             assistantBody
           ) : stoppedAssistantRound ? (
             assistantBody
@@ -1606,14 +1603,12 @@ function AssistantActiveTranscript({
   messages,
   language,
   active,
-  archiveTools,
   selectedModel,
   onRevertChangeReport,
 }: {
   messages: ChatMessage[];
   language: AppLanguage;
   active: boolean;
-  archiveTools: boolean;
   selectedModel: string;
   onRevertChangeReport: (
     report: ConversationChangeReport,
@@ -1626,7 +1621,7 @@ function AssistantActiveTranscript({
   return (
     <div className="assistant-active-transcript">
       {visibleMessages.map(segment => <AssistantTranscriptSegment key={segment.id}
-        message={segment} language={language} active={active} archiveTools={archiveTools}
+        message={segment} language={language} active={active}
         onRevertChangeReport={onRevertChangeReport} />)}
       {/* One stable tail slot: queued/running/thinking changes its text, never
           removes a row of height or reparents the preceding media. */}
@@ -1647,13 +1642,13 @@ function activeAssistantTranscriptMessages(
 }
 
 const AssistantTranscriptSegment = memo(function AssistantTranscriptSegment({
-  message, language, active, archiveTools, onRevertChangeReport,
+  message, language, active, onRevertChangeReport,
 }: Pick<Parameters<typeof AssistantMessageContent>[0],
-  'message' | 'language' | 'active' | 'archiveTools' | 'onRevertChangeReport'>) {
+  'message' | 'language' | 'active' | 'onRevertChangeReport'>) {
   return <section className="assistant-active-transcript-segment" data-segment-id={message.id}>
     <AssistantSegmentAttachments message={message} language={language} />
     <AssistantMessageContent content={message.content} executions={message.toolExecutions ?? []}
-      language={language} message={message} active={active} historyLabel={false} archiveTools={archiveTools}
+      language={language} message={message} active={active} historyLabel={false}
       onRevertChangeReport={onRevertChangeReport} />
   </section>;
 });
@@ -1664,7 +1659,6 @@ function AssistantMessageContent({
   language,
   message,
   active,
-  archiveTools = false,
   historyLabel = !active,
   selectedModel = '',
   showThinkingPlaceholder = false,
@@ -1675,7 +1669,6 @@ function AssistantMessageContent({
   language: AppLanguage;
   message: ChatMessage;
   active: boolean;
-  archiveTools?: boolean;
   historyLabel?: boolean;
   selectedModel?: string;
   showThinkingPlaceholder?: boolean;
@@ -1705,7 +1698,7 @@ function AssistantMessageContent({
         />,
       );
     }
-    const tools = listedExecutions.length > 0 && (
+    if (listedExecutions.length) blocks.push(
       <ToolExecutionBlock
         key={`tools-${group.offset}`}
         executions={listedExecutions}
@@ -1714,26 +1707,11 @@ function AssistantMessageContent({
         message={message}
         active={active}
         historyLabel={historyLabel}
-        embedded={archiveTools}
         onRevertChangeReport={onRevertChangeReport}
-      />
+      />,
     );
-    const previews = <LoopExecutionPreviews key={`previews-${groupKey}`} executions={group.executions}
-      message={message} language={language} active={active} />;
-    // A follow-up seals only this part of the transcript. Keep narration in
-    // place and defer mounting tool rows and previews until explicitly opened.
-    if (archiveTools) {
-      const id = `${assistantMessageDisclosureId(message)}|guidance:${group.offset}`;
-      blocks.push(
-        <AssistantProcessDisclosure key={id} disclosureId={id} language={language}
-          summary={uiText(language)('messageBubble.executionHistory')}>
-          {tools}
-          {previews}
-        </AssistantProcessDisclosure>,
-      );
-    } else {
-      blocks.push(tools, previews);
-    }
+    blocks.push(<LoopExecutionPreviews key={`previews-${groupKey}`} executions={group.executions}
+      message={message} language={language} active={active} />);
     cursor = group.offset;
   });
 
@@ -1990,20 +1968,7 @@ function AssistantCompletedDisclosure({
   active?: boolean;
   children: ReactNode;
 }) {
-  return (
-    <AssistantProcessDisclosure disclosureId={assistantMessageDisclosureId(message)} language={language}
-      summary={<AssistantProgressText message={message} executions={executions} isActive={active} language={language} />}>
-      {children}
-    </AssistantProcessDisclosure>
-  );
-}
-
-function AssistantProcessDisclosure({ disclosureId, language, summary, children }: {
-  disclosureId: string;
-  language: AppLanguage;
-  summary: ReactNode;
-  children: ReactNode;
-}) {
+  const disclosureId = assistantMessageDisclosureId(message);
   const contentId = useId();
   const [expanded, setExpanded] = useState(() =>
     defaultToolExecutionExpanded(
@@ -2055,7 +2020,7 @@ function AssistantProcessDisclosure({ disclosureId, language, summary, children 
         aria-controls={contentId}
         onClick={toggleExpanded}
       >
-        <span>{summary}</span>
+        <span><AssistantProgressText message={message} executions={executions} isActive={active} language={language} /></span>
         <i className="assistant-run-divider" />
         <ChevronDown size={16} className={expanded ? 'expanded' : ''} />
       </button>

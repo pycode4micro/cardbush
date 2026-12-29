@@ -13,7 +13,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       if(window.failMemorySummary)throw Error('fixture model unavailable');
       if(window.holdMemorySummary)return new Promise(resolve=>window.finishMemorySummary=resolve);
       return {...memoryStats,estimatedTokens:300,eventTokens:100,habitTokens:200,notes:0,lastSummaryAt:Date.now()};}return memoryStats;};
-    window.memoryRows=[{id:'habit_fixture',kind:'habit',text:'查看股市走势时默认关注 A 股。',revision:1,state:'active',origin:'agent',applies_when:'股市分析',
+    window.memoryRows=[{id:'habit_fixture',kind:'habit',habit_basis:'inferred',text:'查看股市走势时默认关注 A 股。',revision:1,state:'active',origin:'agent',applies_when:'股市分析',
       created_at:Date.now()-86400000,age_days:1,expires_at:null,last_confirmed_at:null,last_rejected_at:null,source:{session_id:'fixture-session',turn_id:'first'},source_ids:[],replaced_by:[],content_cleared:false,truncated:false,hits:0,misses:0}];
     window.memoryHistory=[];window.memoryManagementCalls=[];window.memoryListCalls=0;
     window.memoryApi={
@@ -23,10 +23,10 @@ module.exports = async ({ run, until, pause, window, root }) => {
         memoryManagementCalls.push({connection,input});const row=memoryRows.find(row=>row.id===input.id),before=structuredClone(row);
         if(input.revision!==row.revision)return {status:'conflict'};
         row.revision++;
-        if(input.action==='confirm'){row.origin='user';row.last_confirmed_at=Date.now();}
+        if(input.action==='confirm'){row.origin='user';row.habit_basis='user_confirmed';row.last_confirmed_at=Date.now();}
         else if(input.action==='retract')row.state='retracted';
         else if(input.action==='supersede'){
-          row.state='superseded';const next={...structuredClone(row),...input.replacement,id:'habit_corrected',revision:1,state:'active',origin:'user',applies_when:input.replacement.applies_when||''};
+          row.state='superseded';const next={...structuredClone(row),...input.replacement,id:'habit_corrected',revision:1,state:'active',origin:'user',habit_basis:'user_confirmed',applies_when:input.replacement.applies_when||''};
           memoryRows.push(next);row.replaced_by=[next.id];
         }
         const id='change-'+memoryHistory.length;memoryHistory.unshift({id,created_at:Date.now(),actor:'user',reason:input.reason,before:[before],after:[structuredClone(row)],undo_of:null,can_undo:true});
@@ -135,17 +135,19 @@ module.exports = async ({ run, until, pause, window, root }) => {
   await run(`window.failMemorySummary=false;document.querySelector('.summary-memory-actions .secondary-button').click();
     window.memoryAction=(label,scope=document)=>[...scope.querySelectorAll('button')].find(button=>button.textContent.trim()===label);void 0;`);
   await until('!!document.querySelector("[data-memory-id=habit_fixture]") && !document.querySelector("[data-memory-id=habit_fixture] button").disabled','records loaded with provenance');
+  assert.ok(await run('document.querySelector("[data-memory-id=habit_fixture] .memory-record-heading").textContent.includes("Inferred")'));
   await require('./summary-memory-stability.cjs')({run,until,pause});
   await run(`document.querySelector('[role=combobox][aria-label="Memory recall mode"]').click()`);
   await run(`document.querySelector('[role=option][value=hint]').click()`);
   await until('views.readIndividuation().recallMode==="hint"','counts-only recall setting persists');
   await run(`memoryAction('Confirm and pin',document.querySelector('[data-memory-id=habit_fixture]')).click()`);
-  await until('document.querySelector("[data-memory-id=habit_fixture]")?.textContent.includes("User pinned")','pin is visible');
+  await until('document.querySelector("[data-memory-id=habit_fixture]")?.textContent.includes("User confirmed and pinned")','pin is visible');
   assert.equal(await run('memoryManagementCalls.at(-1).input.action'),'confirm');
   await run(`memoryAction('Retract',document.querySelector('[data-memory-id=habit_fixture]')).click()`);
   await until('!document.querySelector("[data-memory-id=habit_fixture]")','retracted record leaves active list');
   await run(`memoryAction('History',document.querySelector('.memory-record-toolbar')).click()`);
   await until('document.querySelectorAll(".memory-change").length===2','both changes are visible in history');
+  assert.ok(await run('document.querySelectorAll(".memory-change")[1].textContent.includes("Inferred") && document.querySelectorAll(".memory-change")[1].textContent.includes("User confirmed and pinned")'));
   await run(`document.querySelector('.memory-change summary').click();memoryAction('Undo this change',document.querySelector('.memory-change')).click()`);
   await until('document.querySelector(".memory-change button")?.disabled===true','undo receipt refreshes history');
   await run(`memoryAction('Records',document.querySelector('.memory-record-toolbar')).click()`);
@@ -160,6 +162,13 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.equal(await run('memoryManagementCalls.at(-1).input.revision'),4,'the loaded current revision is sent');
   await run(`document.querySelector('.memory-record-toolbar input[type=checkbox]').click()`);
   await until('document.querySelectorAll("article.memory-record").length===2','inactive original remains inspectable');
+  await run(`memoryRows.push({...memoryRows.at(-1),id:'supported_fixture',origin:'summary',habit_basis:'supported',last_confirmed_at:Date.now()});
+    document.querySelector('.memory-record-toolbar input[type=checkbox]').click()`);
+  await until('document.querySelector("[data-memory-id=supported_fixture]")?.textContent.includes("Supported by evidence")','supported habit is distinguished from a pin');
+  assert.ok(await run(`!document.querySelector('[data-memory-id=supported_fixture]').textContent.includes('Last confirmed') &&
+    !!memoryAction('Confirm and pin', document.querySelector('[data-memory-id=supported_fixture]'))`));
+  await run(`document.querySelector('.memory-record-toolbar input[type=checkbox]').click()`);
+  await until('document.querySelectorAll("article.memory-record").length===3','inactive and supported rows in narrow layout');
   await run(`document.querySelector('[data-memory-id=habit_fixture]').scrollIntoView({block:'start'})`);await pause();
   fs.writeFileSync(path.join(root,'tmp','summary-memory-settings.png'),(await window.webContents.capturePage()).toPNG());
   window.setSize(420,680);await pause();
@@ -167,6 +176,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
   assert.ok(await run('[...document.querySelectorAll(".memory-record")].every(row=>row.getBoundingClientRect().right<=innerWidth && row.scrollWidth<=row.clientWidth+1)'),'record IDs and source metadata wrap without horizontal overflow');
   await run(`chatProps.language='zh';renderView(h('div',{className:'memory-settings',style:{height:'100%',overflow:'auto',padding:24}},h(MemoryPreferences)));`);
   await until('document.querySelector(".memory-record-toolbar")?.textContent.includes("变更历史")','Chinese memory controls');
+  await until('document.querySelector("[data-memory-id=supported_fixture]")?.textContent.includes("有证据支持") && document.querySelector("[data-memory-id=habit_corrected]")?.textContent.includes("用户已确认并固定")','habit evidence labels follow the active language');
   await run(`document.querySelector('.memory-record-toolbar').scrollIntoView({block:'start'})`);await pause();
   fs.writeFileSync(path.join(root,'tmp','summary-memory-records-narrow.png'),(await window.webContents.capturePage()).toPNG());
   await run('renderView(null);views.setComposerStyle("standard");localStorage.removeItem(views.individuationStorageKey)');

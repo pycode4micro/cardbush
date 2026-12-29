@@ -289,6 +289,54 @@ const retried = await runRetry(continuation);
 assert.equal(retried.error, undefined);
 assert.equal(retried.reads, 0);
 assert.equal(retried.optimistic.initialMessages.length, failure.messages.length + 1);
+const projectRows = (source, activeTurnId = '') => {
+  const normalized = transcript.normalizeChatMessagesForDisplay(source);
+  const visible = transcript.normalizeActiveTurnTranscriptForDisplay(normalized, activeTurnId);
+  return transcript.stabilizeAssistantTranscriptRows(transcript.projectRenderableChatMessages(visible), source);
+};
+const preview = projectRows(retried.optimistic.initialMessages);
+assert.equal(preview.at(-2).metadata.retried_failure, true);
+assert.equal(preview.at(-2).content, 'progress');
+assert.equal(projectRows(retried.optimistic.rollbackMessages).at(-1).metadata.retried_failure, undefined);
+
+// A provider rejection may leave no assistant output, only a synthetic failed row.
+const rejectedTurn = { ...failure, reason: 'AccountOverdueError', messages: failure.messages.slice(0, 1) };
+const failedRows = transcript.projectRuntimeTurnMessages(rejectedTurn, 's');
+const original = { ...failedRows[0], attachments: [{ id: 'original-file', name: 'input.md', path: 'input.md' }] };
+const emptyFailure = failedRows.at(-1);
+const beforeRetry = [original, emptyFailure];
+const liveRetry = await runRetry({ visible: beforeRetry, stream: async () => {} });
+const pending = liveRetry.optimistic.initialMessages.at(-1);
+const optimistic = projectRows(liveRetry.optimistic.initialMessages);
+assert.deepEqual(plain(optimistic.map(row => row.id)), [liveRetry.optimistic.rollbackMessages[0].id, pending.id]);
+assert.deepEqual(plain(optimistic[0].attachments), original.attachments);
+assert.equal(projectRows(liveRetry.optimistic.rollbackMessages).at(-1).status, 'failed');
+const started = transcript.applyAssistantStreamRoute(pending, { messageId: 'first-retry', turnId: 'retry', assistantSegmentIndex: 1 });
+const receipt = { id: 'previous-output', name: 'view_image', state: 'completed', artifacts: [{ path: 'frame.png' }] };
+for (const progress of [
+  { toolExecutions: [receipt] },
+  { loopHistory: [assistant('earlier-tool', failure.turnId, { content: '', toolExecutions: [receipt] })] },
+  { attachments: [{ name: 'frame.png', path: 'frame.png' }] },
+]) {
+  const previous = { ...emptyFailure, ...progress };
+  const rows = projectRows([original, previous, started]);
+  assert.equal(rows[1].metadata.retried_failure, true);
+  for (const [key, value] of Object.entries(progress)) assert.deepEqual(plain(rows[1][key]), value);
+  assert.equal(previous.metadata.retried_failure, undefined);
+}
+const active = [...beforeRetry, { ...started, content: 'starting' }, assistant('second-retry', 'retry', { content: 'continuing' })];
+assert.equal(projectRows(active, 'retry').some(row => row.id === emptyFailure.id), false,
+  'grouping the first live segment into history must not bring back the old notice');
+for (const unrelated of [
+  { ...started, conversationId: 'other' },
+  { ...started, metadata: { __bush_superseded: true } },
+  { ...started, retryOf: { turnId: 'other' } },
+  { ...started, retryOf: { turnSequence: 3 } },
+  { ...started, retryOf: undefined, content: 'failed_turn_retry' },
+]) {
+  assert.ok(projectRows([...beforeRetry, unrelated]).some(row => row.id === emptyFailure.id));
+}
+assert.equal(emptyFailure.metadata.retried_failure, undefined);
 assert.equal(continuation.requests.length, 1);
 const resumed = continuation.requests[0];
 assert.equal(resumed.retryFailedTurnId, undefined);
@@ -307,6 +355,28 @@ const resumedSnapshot = continuation.store.snapshot('s');
 assert.deepEqual(resumedSnapshot.turns.slice(0, -1), failedSnapshot.turns);
 assert.deepEqual(resumedSnapshot.supersededMessageIds, []);
 assert.ok(!transcript.projectRuntimeTurnMessages(resumedSnapshot.turns.at(-1), 's').some(m => m.role === 'user'));
+const replay = turn => transcript.projectRuntimeTurnMessages(turn, 's');
+const persisted = resumedSnapshot.turns.at(-1);
+const replayed = projectRows([...replay(failure), ...replay(persisted)]);
+assert.equal(replayed.find(row => row.content === 'progress').metadata.retried_failure, true);
+assert.deepEqual(plain(replayed.filter(row => row.role === 'user').map(row => row.content)),
+  ['original task', 'first correction', 'later correction']);
+const afterReload = projectRows([...beforeRetry, ...replay(persisted)]);
+assert.equal(afterReload.some(row => row.turnId === failure.turnId && row.role === 'assistant'), false);
+assert.deepEqual(plain(afterReload[0].attachments), original.attachments);
+const marker = persisted.messages.find(entry => entry.message.name === 'failed_turn_retry');
+const publicInput = replay({ ...persisted, messages: [{ ...marker, message: { ...marker.message, visibility: undefined } },
+  ...persisted.messages.filter(entry => entry.message.role === 'assistant')] });
+assert.ok(projectRows([...beforeRetry, ...publicInput]).some(row => row.id === emptyFailure.id),
+  'a visible user message must never be interpreted as a retry');
+const secondRejection = replay({ ...persisted, status: 'failed', reason: 'failed-again', messages: [marker] });
+const twice = projectRows([...beforeRetry, ...secondRejection]);
+assert.equal(twice.length, 2);
+assert.equal(twice.at(-1).metadata.stop_reason, 'failed-again');
+assert.equal(transcript.failedTurnRetry(twice.at(-1), twice).turnId, persisted.turnId);
+const third = replay({ ...persisted, turnId: 'third', turnSequence: 6,
+  messages: persisted.messages.map(entry => ({ ...entry, turnId: 'third', turnSequence: 6 })) });
+assert.equal(projectRows([...beforeRetry, ...secondRejection, ...third]).some(row => row.status === 'failed'), false);
 await assert.rejects(continuation.host.runSessionTurn({ ...retryRequest, turnId: 'late-duplicate' }));
 assert.equal(continuation.requests.length, 1);
 console.log('Regeneration and failed-turn continuation passed: exact Turn, guidance, one failure, one request, unchanged receipts, cache prefix, duplicate and stale retry guards.');

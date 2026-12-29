@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { uiText } = require('@cardbush/platform/i18n');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -33,6 +34,17 @@ module.exports = async ({ run, until, pause, window, root }) => {
             pendingInteraction: null, changeReports: [] });
         };
         window.guidanceToolMessage = guidanceFixture.find(message => message.id === 'guide-seal');
+        guidanceToolMessage.toolExecutions.push({
+          ...guidanceToolMessage.toolExecutions[0], id: 'guide-images', name: 'view_image',
+          summary: 'Check three frames', metadata: {}, artifacts: [0,1,2].map(index => {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = ['teal', 'orange', 'purple'][index];
+            ctx.fillRect(0, 0, 64, 64);
+            return { id: 'frame-' + index, type: 'image', name: index + '.png', path: canvas.toDataURL() };
+          }),
+        });
         guidanceFixture = guidanceFixture.filter(message => message.id !== 'guide-seal');
         window.guidancePendingFrames = [];
         window.samplePendingGuidance = () => {
@@ -60,6 +72,16 @@ module.exports = async ({ run, until, pause, window, root }) => {
         showGuidanceFixture();
       `);
       await until("!!document.querySelector('[data-message-id=guide-seal]')", 'new tool round while guidance is queued');
+      await until("document.querySelectorAll('.loop-image-previews .tool-image-thumbnail img').length === 3", 'inline images before handoff');
+      const inlineProcess = `(() => {
+        const row = document.querySelectorAll('.message-row')[1];
+        const summary = row.querySelector('.tool-execution-summary');
+        const images = [...row.querySelectorAll('.loop-image-previews .tool-image-thumbnail img')];
+        return { title: summary?.textContent.trim(), visible: images.filter(img => img.getClientRects().length).length,
+          histories: row.querySelectorAll('.assistant-completed-summary').length };
+      })()`;
+      const before = await run(inlineProcess);
+      assert.ok(before.title && before.visible === 3 && before.histories === 0, JSON.stringify(before));
       await until("document.querySelector('.guidance-activity')?.textContent.includes('Waiting for the current step')", 'queued activity');
       await pause(200);
       const pendingFrames = await run('cancelAnimationFrame(guidancePendingFrame); guidancePendingFrames');
@@ -172,8 +194,8 @@ module.exports = async ({ run, until, pause, window, root }) => {
       const rows = await run("[...document.querySelectorAll('.message-row')].map(row => row.textContent)");
       assert.equal(rows.length, 4);
       assert.ok(rows[1].includes('First, measure the audio.') && rows[1].includes('The diagnosis is ready.'));
-      assert.ok(rows[1].includes('Execution history'), 'narration remains visible beside archived pre-guidance tools');
-      assert.equal(await run("document.querySelectorAll('[data-execution-id=guide-edit]').length"), 0);
+      assert.deepEqual(await run(inlineProcess), before, 'the original tool title and three thumbnails remain above the follow-up');
+      assert.equal(await run("document.querySelectorAll('[data-execution-id=guide-edit]').length"), 0, 'raw tool details stay on demand');
       assert.ok(rows[2].includes('Could the plugin be the cause?'));
       assert.ok(!rows[3].includes('First, measure the audio.') && !rows[3].includes('The diagnosis is ready.'));
       await pause(120);
@@ -186,6 +208,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
       for (const status of ['completed', 'stopped']) {
         await run(`showGuidanceFixture('${status}');`);
         await until("document.querySelectorAll('.turn-artifacts-trigger').length === 1", status + ' shows one turn summary');
+        assert.deepEqual(await run(inlineProcess), before, status + ' preserves the earlier inline process');
         assert.equal(await run("document.querySelector('.turn-artifacts-trigger').closest('[data-message-id]').dataset.messageId"), 'guide-after');
         await pause(250);
         await run("if(document.querySelector('.turn-artifacts-trigger').getAttribute('aria-expanded')!=='true') document.querySelector('.turn-artifacts-trigger').click(); void 0");
@@ -210,7 +233,7 @@ module.exports = async ({ run, until, pause, window, root }) => {
     assert.equal(await run("document.querySelectorAll('.user-bubble .guidance-retry-button').length"), 0);
 
     // Reopen a completed turn with a progress check, a wait interrupted by
-    // guidance, and a separate final process. Neither process starts open.
+    // guidance, and a separate final process. Only the final process folds.
     await run(`
       (() => {
         const turnId = 'fold-turn', conversationId = 'fold-session';
@@ -240,20 +263,62 @@ module.exports = async ({ run, until, pause, window, root }) => {
     const processHeaders = ".message-list .assistant-completed-summary";
     const visibleSteps = "[...document.querySelectorAll('.message-list [data-execution-id]')].map(el => el.dataset.executionId)";
     const headers = await run(`[...document.querySelectorAll('${processHeaders}')].map(el => el.textContent.trim())`);
-    assert.equal(headers.length, 2);
-    assert.equal(headers[0], 'Execution history');
-    assert.ok(headers[1].includes('32m 8s'), 'only the final process reports total time');
-    assert.deepEqual(await run(visibleSteps), [], 'collapsed records mount no tool rows');
-    await run(`document.querySelector('${processHeaders}').click(); void 0;`);
+    assert.equal(headers.length, 1);
+    assert.ok(headers[0].includes('32m 8s'), 'only the final process reports total time');
+    const beforeGuide = "[...document.querySelectorAll('.message-row')][1]";
+    assert.equal(await run(`${beforeGuide}.querySelectorAll('.tool-execution-summary').length`), 1,
+      'the interrupted wait stays with the preceding check');
+    assert.equal(await run(`${beforeGuide}.querySelector('.tool-execution-label').textContent`),
+      uiText('en')('toolExecutionState.confirm_background_task_status'));
+    assert.deepEqual(await run(visibleSteps), [], 'tool details are still lazy');
+    await run(`${beforeGuide}.querySelector('.tool-execution-summary').click(); void 0;`);
     await until("!!document.querySelector('[data-execution-id=step-3]')", 'one click exposes the interrupted wait');
     assert.deepEqual(await run(visibleSteps), ['step-3', 'step-2'],
       'the tool tree keeps its newest-first order without later calls');
-    await run("document.querySelector('.assistant-completed-collapse').click(); void 0;");
-    await until("!document.querySelector('[data-execution-id=step-3]')", 'pre-guidance process closes');
+    await run(`${beforeGuide}.querySelector('.tool-execution-summary').click(); void 0;`);
+    await until("!document.querySelector('[data-execution-id=step-3]')", 'pre-guidance details close');
     assert.deepEqual(await run(visibleSteps), []);
-    await run(`document.querySelectorAll('${processHeaders}')[1].click(); void 0;`);
+    await run(`document.querySelector('${processHeaders}').click(); void 0;`);
     await until("!!document.querySelector('.assistant-loop-history')", 'final process opens independently');
-    assert.equal(await run(`document.querySelector('${processHeaders}').getAttribute('aria-expanded')`), 'false');
+    assert.equal(await run(`${beforeGuide}.querySelector('.tool-execution-summary').getAttribute('aria-expanded')`), 'false');
+
+    // A single tool message has no loopHistory. Handing off must not replace
+    // its mounted controls or reset an explicit choice on either disclosure.
+    await run(`
+      guidanceFixture = [guidanceFixture[0], guidanceToolMessage];
+      showGuidanceFixture();
+    `);
+    await until("!!document.querySelector('[data-message-id=guide-seal] .loop-image-previews')", 'single active segment');
+    await run(`
+      window.firstInlineTool = document.querySelector('[data-message-id=guide-seal] .tool-execution-summary');
+      if (firstInlineTool.getAttribute('aria-expanded') !== 'true') firstInlineTool.click();
+      document.querySelector('[data-message-id=guide-seal] .loop-preview-summary').click();
+    `);
+    await until("!!document.querySelector('[data-execution-id=guide-edit]') && !!document.querySelector('.loop-preview-summary[aria-expanded=false]')",
+      'manual detail and preview choices');
+    await run(`
+      window.appendFollowUp = (sequence, next) => {
+        const previous = guidanceFixture.pop();
+        const sent = { turn_guidance: true, guidance_delivery: 'sent' };
+        guidanceFixture.push(
+          { ...previous, status: 'completed', metadata: { segment_boundary: 'turn_guidance' } },
+          { ...guidanceFixture[0], id: 'note-' + sequence, sequence, content: 'Follow-up ' + sequence, metadata: sent },
+          { ...guidanceToolMessage, id: 'next-' + sequence, sequence: sequence + 1, ...next });
+        showGuidanceFixture();
+      };
+      appendFollowUp(5, { toolExecutions: [{ ...guidanceToolMessage.toolExecutions[0], id: 'second-wait',
+        assistantMessageId: 'next-5', name: 'wait', metadata: {} }] });
+    `);
+    await until("!!document.querySelector('[data-message-id=next-5] .tool-execution-summary')", 'first appended tool');
+    await run("appendFollowUp(7, { content: 'Latest reply', toolExecutions: [] })");
+    await until("!!document.querySelector('[data-message-id=next-7] .assistant-message-content')", 'second appended reply');
+    assert.deepEqual(await run(`[...document.querySelectorAll('.message-list [data-message-id]')].map(el => el.dataset.messageId)`),
+      ['guide-original', 'guide-seal', 'note-5', 'next-5', 'note-7', 'next-7'], 'each update keeps its original place');
+    assert.ok(await run("firstInlineTool.isConnected && firstInlineTool.getAttribute('aria-expanded') === 'true'"),
+      'the same expanded tool remains mounted');
+    assert.equal(await run("document.querySelector('.loop-preview-summary').getAttribute('aria-expanded')"), 'false');
+    assert.equal(await run("document.querySelectorAll('.tool-execution-summary').length"), 2);
+    assert.equal(await run("document.querySelectorAll('.assistant-completed-summary').length"), 0);
   } finally {
     await run('cancelAnimationFrame(window.guidancePendingFrame); viewTheme = guidanceOriginal.theme; updateChat(guidanceOriginal.props);');
   }

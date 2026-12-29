@@ -643,35 +643,70 @@ export function normalizeActiveTurnTranscriptForDisplay(
 
 const stableAssistantRows = new WeakMap<ChatMessage, ChatMessage>();
 const historicalFailureRows = new WeakMap<ChatMessage, ChatMessage>();
+const retriedFailureRows = new WeakMap<ChatMessage, ChatMessage>();
 
-/** A Turn's open assistant row has the same owner before and after the
- * persisted transcript takes over. Guidance-sealed replies keep their own rows. */
-export function stabilizeAssistantTranscriptRows(messages: ChatMessage[]) {
-  const tails = new Set<string>();
+// A streamed retry's first segment may already be grouped into loopHistory.
+// Read the links before grouping, including failed retries later retried again.
+function retryTargets(source: ChatMessage[]) {
+  const retries = new Map<string, Set<string | number>>();
+  for (const message of source) {
+    const { retryOf, conversationId } = message;
+    if (!retryOf || !conversationId || message.role !== 'assistant' || isBackendSupersededMessage(message)) continue;
+    const targets = retries.get(conversationId) ?? new Set<string | number>();
+    targets.add('turnId' in retryOf ? retryOf.turnId : retryOf.turnSequence);
+    retries.set(conversationId, targets);
+  }
+  return retries;
+}
+
+/** Keep the same row through tool updates, guidance and persisted delivery.
+ * Only a sealed assistant advances the slot, never a pending user message. */
+export function stabilizeAssistantTranscriptRows(messages: ChatMessage[], source = messages) {
+  const tails = new Map<string, number>();
+  let retries: ReturnType<typeof retryTargets> | undefined;
   let latestTurn = '';
-  let stable: ChatMessage[] | undefined;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (!latestTurn && (message.role === 'user' || message.role === 'assistant') && !isBackendSupersededMessage(message)) {
       latestTurn = chatMessageTurnId(message);
     }
-    if (message.role !== 'assistant' || isGuidanceSealedAssistantSegment(message)) continue;
+    if (message.role !== 'assistant') continue;
     const turnId = chatMessageTurnId(message);
-    if (!turnId || tails.has(turnId)) continue;
-    tails.add(turnId);
-    const renderKey = `assistant-turn:${turnId}`;
-    const historicalFailure = turnId !== latestTurn && (message.status ?? message.metadata?.status) === 'failed';
-    if (message.renderKey === renderKey && !historicalFailure) continue;
-    const cache = historicalFailure ? historicalFailureRows : stableAssistantRows;
+    if (turnId && !tails.has(turnId)) tails.set(turnId, index);
+  }
+  const slots = new Map<string, number>();
+  let stable: ChatMessage[] | undefined;
+  let hidden: Set<ChatMessage> | undefined;
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== 'assistant') continue;
+    const turnId = chatMessageTurnId(message);
+    const sealed = isGuidanceSealedAssistantSegment(message);
+    if (!turnId || (!sealed && tails.get(turnId) !== index)) continue;
+    const slot = slots.get(turnId) ?? 0;
+    if (sealed) slots.set(turnId, slot + 1);
+    const renderKey = slot ? `assistant-followup:${slot}:${turnId}` : `assistant-turn:${turnId}`;
+    const failed = !sealed && (message.status ?? message.metadata?.status) === 'failed';
+    const targets = failed && message.conversationId ? (retries ??= retryTargets(source)).get(message.conversationId) : undefined;
+    const retried = targets?.has(turnId) || (message.turnSequence != null && targets?.has(message.turnSequence));
+    if (retried && !hasVisibleLoopHistory(message) && !message.loopHistory?.some(hasVisibleLoopHistory) && !message.taskPlan) {
+      (hidden ??= new Set()).add(message);
+      continue;
+    }
+    const historicalFailure = failed && turnId !== latestTurn;
+    if (message.renderKey === renderKey && !historicalFailure && !retried) continue;
+    const cache = retried ? retriedFailureRows : historicalFailure ? historicalFailureRows : stableAssistantRows;
     let row = cache.get(message);
-    if (!row) {
-      row = { ...message, renderKey, ...(historicalFailure ? { metadata: { ...message.metadata, historical_failure: true } } : {}) };
+    if (row?.renderKey !== renderKey) {
+      row = { ...message, renderKey };
+      if (retried) row.metadata = { ...message.metadata, retried_failure: true };
+      else if (historicalFailure) row.metadata = { ...message.metadata, historical_failure: true };
       cache.set(message, row);
     }
     stable ??= messages.slice();
     stable[index] = row;
   }
-  return stable ?? messages;
+  const rows = stable ?? messages;
+  return hidden ? rows.filter(row => !hidden.has(row)) : rows;
 }
 
 function normalizeActiveAssistantGroup(messages: ChatMessage[], turnId: string) {

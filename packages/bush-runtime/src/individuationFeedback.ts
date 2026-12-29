@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AssistantFeedbackInput, MemoryMutation } from '@cardbush/bush-protocol';
 import type { MemoryRow } from './individuationStore.js';
-import { getMemoryRow, memoryMetadata, recordMemoryChange } from './individuationJournal.js';
-import { boundedMemoryText, memoryTerms, memoryTokens } from './individuationText.js';
+import { FEEDBACK_ID_PREFIX, getMemoryRow, indexMemoryRecord, memoryMetadata, recordMemoryChange } from './individuationJournal.js';
+import { boundedMemoryText, memoryTokens } from './individuationText.js';
 
 export const feedbackRecordId = (input:Pick<AssistantFeedbackInput,'sessionId'|'turnId'|'messageId'>) =>
-  `feedback_${createHash('sha256').update(JSON.stringify([input.sessionId,input.turnId,input.messageId])).digest('hex').slice(0,32)}`;
+  `${FEEDBACK_ID_PREFIX}${createHash('sha256').update(JSON.stringify([input.sessionId,input.turnId,input.messageId])).digest('hex').slice(0,32)}`;
 
 /** One editable signal per reply. All changes and dependent invalidations share a transaction. */
 export function writeAssistantFeedback(db:DatabaseSync,now:number,input:AssistantFeedbackInput,
@@ -68,8 +68,7 @@ export function writeAssistantFeedback(db:DatabaseSync,now:number,input:Assistan
       .run(text,meta,tokens,now,id);
     else db.prepare("INSERT INTO memory_records(id,kind,text,scope,tokens,created,updated,metadata) VALUES(?,'feedback',?,1,?,?,?,?)")
       .run(id,text,tokens,now,now,meta);
-    db.prepare('DELETE FROM memory_terms WHERE record_id=?').run(id);
-    for(const term of memoryTerms(text))db.prepare('INSERT OR IGNORE INTO memory_terms VALUES(?,?)').run(id,term);
+    indexMemoryRecord(db, {id, text}, old ? 'replace' : 'insert');
   } else db.prepare("UPDATE memory_records SET state='retracted',updated=?,revision=revision+1 WHERE id=?").run(now,id);
   affected.add(id);
   db.exec('UPDATE memory_state SET revision=revision+1 WHERE id=1');

@@ -126,6 +126,11 @@
     "sha256": "86d32bc8e784c1633889add3868fdb3523a8477a91fd9dfe707047b075728426"
   },
   {
+    "name": "memory-reference",
+    "slots": [],
+    "sha256": "d9d6748b1e6aff401dc0b98b1879ee8356ecad696ae938060a1d1b435c1ced4f"
+  },
+  {
     "name": "memory-review",
     "slots": [],
     "sha256": "fe1d483f6d204b3ca78626b6598b643f8ec5d4619990c71f1ff942510f5c3260"

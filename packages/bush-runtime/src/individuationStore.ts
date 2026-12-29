@@ -5,8 +5,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { MAX_MEMORY_NOTE_TOKENS, type IndividuationSettings, type PersonalizationStatus, type SummaryForUserInput,
   type PersonalProfile, type MemoryNote, type CheckHabitInput, type MemoryRead, type MemoryChange, type AssistantFeedbackInput } from '@cardbush/bush-protocol';
 import { feedbackRecordId, writeAssistantFeedback } from './individuationFeedback.js';
-import { boundedMemoryText, memoryHash, memoryTerms, memoryTokens } from './individuationText.js';
-import { activeMemory, memoryView, memoryMetadata as metadata, initializeMemoryJournal, getMemoryRow,
+import { Bm25Retriever } from './bm25Retrieval.js';
+import { boundedMemoryText, memoryHash, memoryTerms, memoryTokens, normalizedMemory } from './individuationText.js';
+import { activeMemory, memoryView, hasFeedbackSupport, memoryMetadata as metadata, initializeMemoryJournal, indexMemoryRecord, getMemoryRow,
   memoryHistoryFull, recordMemoryChange, canUndoMemoryChange, undoMemoryChange, AUTOMATIC_HABIT_MERGE, AUTOMATIC_HABIT_RETIREMENT, type MemoryJournalRow } from './individuationJournal.js';
 
 export type MemoryOwner = { sessionId: string; turnId: string; operationId?:string };
@@ -34,6 +35,52 @@ const counterexampleAge = 90 * dayMs;
 // is a result-size check, not the storage-admission or recall budget.
 const consolidationTokens=(status:PersonalizationStatus)=>status.estimatedTokens+(status.evidenceTokens??0);
 const isForecast = (row: MemoryRow) => row.kind==='prediction' || row.kind==='note' && (row.scope & 2)!==0;
+
+type MemoryHit = MemoryRow & {relevance: number};
+
+/** Rerank only the bounded, visible index hits. Keep SQL order for ties and
+ * weak single-term hits. No source messages or review metadata enter BM25. */
+function rankMemoryHits(hits: MemoryHit[], query: string) {
+  if (hits.length < 2 || hits[1]!.relevance < 2) return;
+  const retriever = new Bm25Retriever(text => {
+    // Use the index's distinct terms and per-field limit. Repeating a word
+    // within a field cannot inflate its frequency.
+    const terms = memoryTerms(text);
+    return { frequencies: new Map(terms.map(term => [term, 1])), length: terms.length };
+  });
+  const documents = hits.map(row => ({
+    id: row.id,
+    // Give the explicit applicability field twice the weight of the body.
+    texts: [row.text, row.applies_when, row.applies_when],
+  }));
+  const scores = new Map(retriever.search(documents, [query]).map(({record, score}) => [record.id, score]));
+  const phrase = normalizedMemory(query);
+  for (const row of hits) {
+    if (row.relevance < 2) scores.delete(row.id);
+    else if (normalizedMemory(row.text) === phrase || normalizedMemory(row.applies_when) === phrase)
+      scores.set(row.id, Number.MAX_VALUE);
+  }
+  hits.sort((a, b) => (scores.get(b.id) ?? 0) - (scores.get(a.id) ?? 0));
+}
+
+/** Fit the evidence label inside the existing search/list budget. Preserve all
+ * non-empty retirement details and always return full records on ID reads. */
+function memoryExcerpt(row: MemoryRow, now: number, remaining: number, pageBudget = remaining) {
+  const record: MemoryRead['memories'][number] = memoryView(row, now, '');
+  if (record.kind === 'habit' && record.state === 'active') {
+    if (!record.content_cleared) delete record.content_cleared;
+    if (!record.replaced_by?.length) delete record.replaced_by;
+  }
+  const overhead = memoryTokens(JSON.stringify(record));
+  const available = remaining - overhead;
+  if (available < 24) return overhead + 24 > pageBudget ? 'oversized' : 'page_full';
+  record.text = boundedMemoryText(row.text, Math.min(180, available - 8));
+  record.truncated = record.text !== row.text;
+  const cost = memoryTokens(JSON.stringify(record));
+  if (cost > remaining) return cost > pageBudget ? 'oversized' : 'page_full';
+  return { record, cost };
+}
+
 function reviewIssue(prediction:MemoryRow|undefined,evidence:MemoryRow|undefined):string|undefined {
   if(!prediction||!evidence)return 'unknown_record';
   if(!isForecast(prediction))return 'not_prediction';
@@ -108,7 +155,7 @@ export class IndividuationStore {
         for(const row of old) {
           const body=JSON.parse(String(row.body));
           const text=row.kind==='habit' ? `${body.content}\n${body.evidence ?? ''}` : `${body.trigger} → ${body.action}\n${body.reason ?? ''}`;
-          this.insert(db,row.kind==='habit'?'habit':'prediction',text,row.kind==='habit'?1:2,{sessionId:String(row.session_id),turnId:String(row.turn_id)},Number(row.updated_at),{});
+          this.insert(db,row.kind==='habit'?'habit':'prediction',{text},row.kind==='habit'?1:2,{sessionId:String(row.session_id),turnId:String(row.turn_id)},Number(row.updated_at),{});
         }
         db.exec('DROP TABLE individuation');
       }
@@ -116,20 +163,20 @@ export class IndividuationStore {
     } catch(error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
     finally { db.close(); }
   }
-  private insert(db: DatabaseSync, kind: MemoryRow['kind'], text: string, scope: number, owner: MemoryOwner, now: number,
-    meta: Record<string,unknown>, id = `${kind}_${memoryHash(`${scope}:${text}`)}`): { id:string; changed:boolean } {
+  private insert(db: DatabaseSync, kind: MemoryRow['kind'], note: MemoryNote, scope: number, owner: MemoryOwner, now: number,
+    meta: Record<string,unknown>, id = `${kind}_${memoryHash(`${scope}:${note.text}`)}`): { id:string; changed:boolean } {
     const origin=memoryHash(`${owner.sessionId}:${owner.turnId}`);
     const existing=db.prepare('SELECT * FROM memory_records WHERE id=?').get(id) as MemoryRow|undefined;
     if(existing) {
       if(existing.observations>=100 || !db.prepare('INSERT OR IGNORE INTO memory_origins VALUES(?,?)').run(id,origin).changes) return {id,changed:false};
       db.prepare('UPDATE memory_records SET observations=observations+1,updated=?,revision=revision+1 WHERE id=?').run(now,id);
     } else {
-      const tokens=memoryTokens(text+JSON.stringify(meta));
-      db.prepare('INSERT INTO memory_records(id,kind,text,scope,tokens,created,updated,metadata) VALUES(?,?,?,?,?,?,?,?)')
-        .run(id,kind,text,scope,tokens,now,now,JSON.stringify(meta));
+      const {text,applies_when=''}=note;
+      const tokens=memoryTokens(text+JSON.stringify(meta))+memoryTokens(applies_when);
+      db.prepare('INSERT INTO memory_records(id,kind,text,applies_when,scope,tokens,created,updated,metadata) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(id,kind,text,applies_when,scope,tokens,now,now,JSON.stringify(meta));
       db.prepare('INSERT INTO memory_origins VALUES(?,?)').run(id,origin);
-      const add=db.prepare('INSERT OR IGNORE INTO memory_terms VALUES(?,?)');
-      for(const term of memoryTerms(text)) add.run(id,term);
+      indexMemoryRecord(db, {id,text,applies_when}, 'insert');
     }
     db.exec('UPDATE memory_state SET revision=revision+1 WHERE id=1'); return {id,changed:true};
   }
@@ -168,7 +215,7 @@ export class IndividuationStore {
       if ((habit?.text ?? '') !== next.habits) {
         id = next.habits ? 'habit_' + randomUUID() : null;
         if (id) {
-          this.insert(db, 'habit', next.habits, 1, {sessionId:'personal-profile',turnId:id}, now, {}, id);
+          this.insert(db, 'habit', {text:next.habits}, 1, {sessionId:'personal-profile',turnId:id}, now, {}, id);
           db.prepare("UPDATE memory_records SET origin='user',confirmed=? WHERE id=?").run(now,id);
         }
         if (habit) {
@@ -213,11 +260,10 @@ export class IndividuationStore {
         const existing=getMemoryRow(db,id);
         if(existing&&!activeMemory(existing,now)){writes.push({category:kind,status:'rejected',id,reason:'inactive_record_requires_review'});continue;}
         if(existing)before.push(existing);
-        const added=this.insert(db,kind,note.text,scope,owner,now,{user:boundedMemoryText(user,240),session:owner.sessionId,turn:owner.turnId},id);
+        const added=this.insert(db,kind,note,scope,owner,now,{user:boundedMemoryText(user,240),session:owner.sessionId,turn:owner.turnId},id);
         if(!existing) {
           const expires=note.expires_at?Date.parse(note.expires_at):kind==='prediction'?now+7*86400000:null;
-          db.prepare('UPDATE memory_records SET applies_when=?,expires=?,tokens=tokens+? WHERE id=?').run(note.applies_when??'',expires,memoryTokens(note.applies_when??''),id);
-          for(const term of memoryTerms(note.applies_when??''))db.prepare('INSERT OR IGNORE INTO memory_terms VALUES(?,?)').run(id,term);
+          db.prepare('UPDATE memory_records SET expires=? WHERE id=?').run(expires,id);
         }
         if(added.changed)changed.push(id);
         writes.push({category:kind,status:existing?'deduplicated':'created',id});
@@ -251,14 +297,16 @@ export class IndividuationStore {
     const result=run();db.prepare('INSERT INTO memory_receipts VALUES(?,?,?,?)').run(key,fingerprint,JSON.stringify(result),now);
     db.exec('DELETE FROM memory_receipts WHERE id NOT IN (SELECT id FROM memory_receipts ORDER BY created DESC LIMIT 10000)');return result;
   }
-  private search(db: DatabaseSync, query:string, settings:IndividuationSettings,now=this.now(),kind?:CheckHabitInput['kind']): MemoryRow[] & {capped?:boolean} {
+  private search(db: DatabaseSync, query:string, settings:IndividuationSettings,now=this.now(),kind?:CheckHabitInput['kind'],rank=false): MemoryRow[] & {capped?:boolean} {
     const enabled=mask(settings), terms=memoryTerms(query);
     if(query && !terms.length) return [];
     if(!query) return db.prepare("SELECT * FROM memory_records WHERE kind!='evidence' AND state='active' AND (expires IS NULL OR expires>?) AND (scope & ?)=scope AND (? IS NULL OR kind=?) ORDER BY kind='habit' DESC,updated DESC,id LIMIT 64").all(now,enabled,kind??null,kind??null) as MemoryRow[];
     const rows=db.prepare(`SELECT r.*,COUNT(DISTINCT t.term) relevance FROM memory_records r JOIN memory_terms t ON r.id=t.record_id
       WHERE t.term IN (${terms.map(()=>'?').join(',')}) AND r.kind!='evidence' AND r.state='active' AND (r.expires IS NULL OR r.expires>?) AND (r.scope & ?)=r.scope AND (? IS NULL OR r.kind=?)
-      GROUP BY r.id ORDER BY relevance DESC,r.kind='habit' DESC,r.updated DESC,r.id LIMIT 64`).all(...terms,now,enabled,kind??null,kind??null) as Array<MemoryRow & {relevance:number}>;
-    return Object.assign(rows.filter(row=>row.relevance>=Math.min(2,terms.length) || terms.some(term=>term.length>=3 && (row.text+' '+row.applies_when).toLocaleLowerCase().includes(term))),{capped:rows.length>=64});
+      GROUP BY r.id ORDER BY relevance DESC,r.kind='habit' DESC,r.updated DESC,r.id LIMIT 64`).all(...terms,now,enabled,kind??null,kind??null) as MemoryHit[];
+    const hits=rows.filter(row=>row.relevance>=Math.min(2,terms.length) || terms.some(term=>term.length>=3 && (row.text+' '+row.applies_when).toLocaleLowerCase().includes(term)));
+    if(rank)rankMemoryHits(hits,query);
+    return Object.assign(hits,{capped:rows.length>=64});
   }
   async read(input:CheckHabitInput,settings:IndividuationSettings,excluded:readonly string[]=[],budget=1000,signal?:AbortSignal):Promise<MemoryRead> {
     signal?.throwIfAborted();
@@ -281,25 +329,39 @@ export class IndividuationStore {
       if(input.mode==='list' || input.count_only&&!input.topics) return this.readPage(db,now,input,settings,base,budget);
       const candidates=new Map<string,{row:MemoryRow;score:number}>();
       for(const topic of input.topics??['']) {
-        const found=this.search(db,topic,settings,now,input.kind);base.count_capped ||= found.capped===true||found.length>=64;
+        const found=this.search(db,topic,settings,now,input.kind,!input.count_only);base.count_capped ||= found.capped===true||found.length>=64;
         found.forEach((row,index)=>candidates.set(row.id,{row,score:(candidates.get(row.id)?.score??0)+1/(index+1)}));
       }
       const rows=[...candidates.values()].sort((a,b)=>b.score-a.score||a.row.id.localeCompare(b.row.id)).map(value=>value.row);
       base.matched_count=rows.length;
       if(input.count_only)return {...base,status:rows.length?'ok':'no_match'};
       const seen=new Set(excluded);
-      let remaining=budget-60;
+      const pageBudget=budget-60;
+      let remaining=pageBudget, fillingGap=false;
+      const oversized: NonNullable<MemoryRead['omitted']> = [];
       for(const row of rows) {
         if(seen.has(row.id)) continue;
-        const overhead=memoryTokens(JSON.stringify(memoryView(row,now,'')));
-        if(remaining-overhead<24)break;
-        const text=boundedMemoryText(row.text,Math.min(180,remaining-overhead-8));
-        const entry=memoryView(row,now,text);
-        const cost=memoryTokens(JSON.stringify(entry)); if(cost>remaining) break;
-        base.memories.push(entry);remaining-=cost;
+        const entry=memoryExcerpt(row,now,remaining,pageBudget);
+        if(typeof entry==='string') {
+          // A long condition must stay intact. Keep a bounded ID fallback for
+          // records that cannot fit even on a fresh page, then try later hits.
+          if(entry==='oversized' && oversized.length<3)
+            oversized.push({id:row.id,reason:'budget_limited'});
+          if(entry==='page_full')fillingGap=true;
+          continue;
+        }
+        // When only the tail of the page is left, don't substitute a fragment
+        // of a lower-ranked result for a higher-ranked hit that fits a fresh page.
+        if(fillingGap && entry.record.truncated)continue;
+        base.memories.push(entry.record);remaining-=entry.cost;
         if(base.memories.length>=5 || remaining<80) break;
       }
-      return {...base,status:base.memories.length?'ok':rows.length?rows.every(row=>seen.has(row.id))?'already_supplied':'budget_limited':'no_match'};
+      base.status=base.memories.length?'ok':rows.length?rows.every(row=>seen.has(row.id))?'already_supplied':'budget_limited':'no_match';
+      // Leave the available space to actual excerpts first. Full ID reads are
+      // independent of delivery history and never use the excerpt budget.
+      while(oversized.length && memoryTokens(JSON.stringify({...base,omitted:oversized}))>budget)oversized.pop();
+      if(oversized.length)base.omitted=oversized;
+      return base;
     },signal);
   }
   private readPage(db:DatabaseSync,now:number,input:CheckHabitInput,settings:IndividuationSettings,base:MemoryRead,budget:number):MemoryRead {
@@ -325,12 +387,9 @@ export class IndividuationStore {
     const envelope={...base,status:'budget_limited',matched_count:count,next_cursor:continuation(before)};
     let remaining=budget-memoryTokens(JSON.stringify(envelope))-10,lastSeq=before,consumed=0;
     for(const row of rows.slice(0,5)) {
-      const overhead=memoryTokens(JSON.stringify(memoryView(row,now,'')));
-      if(remaining-overhead<24)break;
-      const text=boundedMemoryText(row.text,Math.min(180,remaining-overhead-8));
-      const entry=memoryView(row,now,text),cost=memoryTokens(JSON.stringify(entry));
-      if(cost>remaining)break;
-      base.memories.push(entry);remaining-=cost+1;lastSeq=row.seq;consumed++;
+      const entry=memoryExcerpt(row,now,remaining);
+      if(typeof entry==='string')break;
+      base.memories.push(entry.record);remaining-=entry.cost+1;lastSeq=row.seq;consumed++;
     }
     // An oversized legacy record must not stall the scan or disappear silently.
     // Return its ID for an explicit full read, then allow the next page to advance.
@@ -388,12 +447,11 @@ export class IndividuationStore {
         if(existing&&!activeMemory(existing,now))return {status:'rejected',reason:'Replacement is a retired record; review its history first.'};
         if(existing&&actor==='agent'&&existing.origin==='user')return {status:'rejected',reason:'Replacement is user-confirmed; it cannot be overwritten.'};
         if(existing)before.push(existing);
-        this.insert(db,note.kind,note.text,note.kind==='habit'?1:2,owner,now,{session:owner.sessionId,turn:owner.turnId,user:boundedMemoryText(actor==='user'?input.reason:input.user_quote??'',240)},replacementId);
+        this.insert(db,note.kind,note,note.kind==='habit'?1:2,owner,now,{session:owner.sessionId,turn:owner.turnId,user:boundedMemoryText(actor==='user'?input.reason:input.user_quote??'',240)},replacementId);
         const inserted=getMemoryRow(db,replacementId)!;
         db.prepare('UPDATE memory_records SET applies_when=?,expires=?,confirmed=?,origin=?,tokens=?,revision=revision+1 WHERE id=?')
           .run(note.applies_when??'',existing?existing.expires:note.expires_at?Date.parse(note.expires_at):note.kind==='prediction'?now+7*86400000:null,
             now,actor,memoryTokens(note.text+(note.applies_when??'')+inserted.metadata),replacementId);
-        for(const term of memoryTerms(note.applies_when??''))db.prepare('INSERT OR IGNORE INTO memory_terms VALUES(?,?)').run(replacementId,term);
         ids.push(replacementId);
       }
       if(input.action==='confirm')db.prepare("UPDATE memory_records SET origin='user',confirmed=?,updated=?,revision=revision+1 WHERE id=?").run(now,now,old.id);
@@ -462,7 +520,9 @@ export class IndividuationStore {
       const row=getMemoryRow(db,id);
       // Expiry must invalidate a previously active reference even without a database write.
       const version=row&&!activeMemory(row,now)&&row.state==='active'?-row.revision:row?.revision;
-      return row&&(row.scope&mask(settings))===row.scope&&version!==revision?[{id,revision:version!,state:memoryView(row,now).state,replaced_by:JSON.parse(row.replaced_by) as string[]}]:[];
+      if (!row || (row.scope&mask(settings))!==row.scope || version===revision) return [];
+      const {state, replaced_by, habit_basis} = memoryView(row, now);
+      return [{id,revision:version!,state,replaced_by,...(state==='active' && habit_basis ? {habit_basis} : {})}];
     }).slice(0,20),signal);
   }
   /** Explicit evaluation intake only; ordinary conversation recall never collects evidence. */
@@ -476,7 +536,7 @@ export class IndividuationStore {
       relevant.push(...recent.filter(row=>metadata(row).session===owner.sessionId).slice(0,2));
       const related=[...new Set(relevant.filter(row=>metadata(row).turn!==owner.turnId).map(row=>row.id))].slice(0,5);
       if(!related.length) return;
-      this.insert(db,'evidence',boundedMemoryText(text,600),2,owner,now,{related,session:owner.sessionId,turn:owner.turnId},`evidence_${memoryHash(`${owner.sessionId}:${owner.turnId}:${text}`)}`);
+      this.insert(db,'evidence',{text:boundedMemoryText(text,600)},2,owner,now,{related,session:owner.sessionId,turn:owner.turnId},`evidence_${memoryHash(`${owner.sessionId}:${owner.turnId}:${text}`)}`);
     },signal);
   }
   async status(settings:IndividuationSettings,signal?:AbortSignal):Promise<PersonalizationStatus> {
@@ -746,8 +806,13 @@ export class IndividuationStore {
         if(previous?.origin==='user')throw new MemorySummaryValidationError('unsupported_sources','Pinned memory cannot be replaced.');
         if(previous&&!historyBefore.has(id))historyBefore.set(id,previous);
         const lineage=[...new Set([...item.sources.filter(source=>source!==id),...(previous&&!renewedFeedback?metadata(previous).sources??[]:[])])].slice(0,100);
-        const meta={...(previous&&!renewedFeedback?metadata(previous):{}),sources:lineage};
-        const saved=this.insert(db,kind,item.text,kind==='habit'?1:2,{sessionId:'memory-summary',turnId:snapshot.lease},now,meta,id);
+        // Direct ratings are already in lineage. Preserve their support across
+        // merges without fabricating a forecast hit or a confirmation date.
+        const feedbackSupported = kind==='habit' && !feedbackOnly &&
+          sourceRows.some(row => row.kind==='habit' && hasFeedbackSupport(row));
+        const meta={...(previous&&!renewedFeedback?metadata(previous):{}),sources:lineage,
+          ...(feedbackSupported ? {feedbackSupported:true} : {})};
+        const saved=this.insert(db,kind,item,kind==='habit'?1:2,{sessionId:'memory-summary',turnId:snapshot.lease},now,meta,id);
         affected.add(id);
         const firstSeen=Math.min(...sourceRows.map(row=>row.created),previous?.created??now);
         const confirmed=sourceRows.flatMap(row=>row.confirmed===null?[]:[row.confirmed]);
@@ -758,7 +823,6 @@ export class IndividuationStore {
         }
         db.prepare("UPDATE memory_records SET state='active',origin='summary',applies_when=?,expires=?,created=?,confirmed=?,rejected=?,replaced_by='[]',tokens=?,metadata=?,revision=revision+1 WHERE id=?")
           .run(item.applies_when??'',expires,firstSeen,confirmed.length?Math.max(...confirmed):null,rejected.length?Math.max(...rejected):null,memoryTokens(item.text+(item.applies_when??'')+JSON.stringify(meta)),JSON.stringify(meta),id);
-        for(const term of memoryTerms(item.applies_when??''))db.prepare('INSERT OR IGNORE INTO memory_terms VALUES(?,?)').run(id,term);
         // The global review ledger is exact; inherited per-record support is conservative.
         db.prepare('UPDATE memory_records SET observations=?,hits=?,misses=? WHERE id=?').run(Math.min(100,Math.max(previous?.observations??0,sourceRows.reduce((n,r)=>n+r.observations,0))),
           Math.max(previous?.hits??0,inheritedHits),Math.max(previous?.misses??0,inheritedMisses),saved.id);

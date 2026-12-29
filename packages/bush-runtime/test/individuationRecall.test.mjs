@@ -4,11 +4,13 @@ import { mkdtemp, rm, readFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { normalizeIndividuation, checkHabitInputSchema } from '@cardbush/bush-protocol';
-import { ToolRegistry, ToolExecutionCoordinator, InMemoryRuntimeHost } from '../dist/index.js';
+import { normalizeIndividuation, checkHabitInputSchema, memoryReadSchema, summaryForUserInputSchema, memoryChangeSchema } from '@cardbush/bush-protocol';
+import { ToolRegistry, ToolExecutionCoordinator, InMemoryRuntimeHost, CacheChainTracker } from '../dist/index.js';
+import { recallIndividuation, changedIndividuation, checkpointMemoryReferences } from '../dist/individuationContext.js';
 import { IndividuationStore } from '../dist/individuationStore.js';
 import { registerIndividuationTools, deliveredMemoryIds, deliveredMemoryVersions } from '../dist/individuationTools.js';
-import { memoryHash, memoryTokens } from '../dist/individuationText.js';
+import { memoryHash, memoryTerms, memoryTokens } from '../dist/individuationText.js';
+import { projectMemoryLookup } from '../dist/memoryHistoryProjection.js';
 
 const on=normalizeIndividuation({habits:true,predictions:true}),habits=normalizeIndividuation({habits:true});
 const owner={sessionId:'source',turnId:'first'};
@@ -31,6 +33,290 @@ async function fixture(t){
 }
 const firstId=receipt=>receipt.writes.find(row=>row.id).id;
 const loaded=(memories)=>[{role:'user',name:'habit_reference',visibility:'internal',content:JSON.stringify({memories})}];
+
+test('a distinctive condition outranks common overlaps in both recall paths without widening the index search',async t=>{
+  const f=await fixture(t),topic='weekly report export ledger reconciliation';
+  const target=firstId(await f.store.summarize({habit:{text:'Keep the totals visible.',applies_when:'ledger reconciliation'}},habits,owner));
+  const common=[];
+  for(let i=0;i<6;i++){
+    f.advance(1000);
+    const habit={text:'weekly report export '+'report '.repeat(20)+'variant'+i};
+    common.push(firstId(await f.store.summarize({habit},habits,{...owner,turnId:'common'+i},topic+' privatephrase')));
+  }
+  const result=await f.tool('check_habit',{topics:[topic]},[],habits);
+  assert.equal(result.matched_count,7);
+  assert.equal(result.memories[0].id,target);
+  assert.equal(result.memories[0].habit_basis,'inferred');
+  assert.equal(result.memories[1].id,common.at(-1),'equal lexical scores keep the index tie order');
+  assert.equal((await f.tool('check_habit',{topics:['privatephrase']},[],habits)).status,'no_match');
+  const hint=await f.tool('check_habit',{topics:[topic],count_only:true},[],habits);
+  assert.equal(hint.matched_count,result.matched_count);
+  assert.deepEqual(hint.memories,[]);
+  const first=await recallIndividuation(f.store,habits,topic,[],owner);
+  const prefix=first.content,ref=JSON.parse(prefix);
+  assert.equal(ref.memories[0].id,target);
+  assert.equal(ref.memories[0].applies_when,'ledger reconciliation');
+  assert.ok(!prefix.includes('privatephrase'));
+  const next=await recallIndividuation(f.store,habits,topic,[first],owner);
+  assert.ok(JSON.parse(next.content).memories.every(r=>!deliveredMemoryIds([first]).includes(r.id)));
+  assert.equal(first.content,prefix);
+  assert.equal(await changedIndividuation(f.store,habits,[first,next]),undefined);
+  assert.equal((await f.tool('check_habit',{ids:[target]},[first,next],habits)).memories[0].text,'Keep the totals visible.');
+});
+
+test('exact normalized fields and weak matches keep their priority under length and repetition attacks',async t=>{
+  const f=await fixture(t);
+  const seed=async (habit,turnId)=>{
+    f.advance(1000);
+    return firstId(await f.store.summarize({habit},habits,{...owner,turnId}));
+  };
+  const full=firstId(await f.store.summarize({habit:{
+    text:Array.from({length:97},(_,i)=>'column'+i).join(' '),applies_when:'ＳＫＵ，盘点'
+  }},habits,owner));
+  const body=await seed({text:'sku 盘点'},'body');
+  const near=await seed({text:'sku 盘点 totals',applies_when:'sku 盘点 totals'},'near');
+  const weak=await seed({text:'SKU '.repeat(70)},'repeat');
+  const input={topics:['sku 盘点']};
+  const result=await f.store.read(input,habits,[],2000);
+  assert.deepEqual(result.memories.map(m=>m.id),[body,full,near,weak]);
+  assert.equal((await f.store.read({topics:['盘点 无关']},habits)).matched_count,0);
+  const single=await f.store.read({topics:['sku']},habits,[],2000);
+  assert.deepEqual(single.memories.map(m=>m.id),[weak,near,body,full]);
+  assert.deepEqual(await new IndividuationStore(f.path,f.now).read(input,habits,[],2000),result);
+});
+
+test('expired, disabled, and withdrawn records cannot affect lexical scores or become automatic references',async t=>{
+  const f=await fixture(t),topic='winter catalog sku photo';
+  for(const [i,text] of ['winter catalog format','sku photo crop','winter catalog review'].entries()){
+    await f.store.summarize({habit:{text}},habits,{...owner,turnId:'visible'+i});
+  }
+  const baseline=await recallIndividuation(f.store,habits,topic,[],owner);
+  const hidden={text:topic,applies_when:'sku photo'};
+  await f.store.summarize({prediction:hidden},on,{...owner,turnId:'prediction'});
+  await f.store.summarize({habit:{...hidden,expires_at:new Date(f.now()+1000).toISOString()}},habits,{...owner,turnId:'expires'});
+  const id=firstId(await f.store.summarize({habit:hidden},habits,{...owner,turnId:'withdraw'}));
+  const receipt=await f.store.change({id,revision:1,action:'retract',reason:'test'},habits,owner,'user');
+  assert.equal(receipt.status,'ok');
+  f.advance(1001);
+  assert.deepEqual(await recallIndividuation(f.store,habits,topic,[],owner),baseline);
+  assert.equal((await f.tool('check_habit',{topics:[topic],kind:'habit'},[],on)).matched_count,3);
+  assert.equal(await recallIndividuation(f.store,habits,'可以，继续',[],owner),undefined);
+});
+
+test('undo preserves independent text and condition indexes, including the term cap and mixed-script boundaries',async t=>{
+  const f=await fixture(t);
+  const terms=id=>{
+    const db=new DatabaseSync(f.path,{readOnly:true});
+    try{return new Set(db.prepare('SELECT term FROM memory_terms WHERE record_id=?').all(id).map(row=>row.term));}
+    finally{db.close();}
+  };
+  const cases=[
+    {text:Array.from({length:108},(_,i)=>'item'+(100+i)).join(' '),applies_when:'invoicecycle'},
+    {text:'交付中文报表',applies_when:'XLSX export'},
+    {text:'Prefer CSV',applies_when:'月度库存统计'},
+  ];
+  for (const [i,habit] of cases.entries()) {
+    const id=firstId(await f.store.summarize({habit},on,{...owner,turnId:'seed'+i}));
+    const expected=new Set([...memoryTerms(habit.text),...memoryTerms(habit.applies_when)]);
+    assert.deepEqual(terms(id),expected);
+    for(const action of ['confirm','retract']){
+      const current=(await f.store.read({ids:[id]},on)).memories[0];
+      const receipt=await f.store.change({id,revision:current.revision,action,reason:'review'},on,
+        {...owner,turnId:action+i},'user');
+      assert.equal(receipt.status,'ok');
+      assert.equal((await f.store.undo(receipt.change_id,on,{...owner,turnId:'undo'+action+i})).status,'ok');
+      assert.deepEqual(terms(id),expected);
+      const found=await f.tool('check_habit',{topics:[habit.applies_when]});
+      assert.equal(found.memories[0].id,id);
+      assert.equal(found.memories[0].habit_basis,'inferred');
+    }
+  }
+});
+
+test('oversized leading conditions leave an ID and allow the next hit even when it is pinned',async t=>{
+  const f=await fixture(t),query='invoice spreadsheet audit';
+  const short=firstId(await f.store.summarize({habit:{text:'Keep invoice spreadsheet totals.'}},on,owner));
+  const condition='整理工作表时'.repeat(39);
+  const long=firstId(await f.store.summarize({habit:{text:query,applies_when:condition}},on,{...owner,turnId:'long'}));
+  assert.equal((await f.store.change({id:short,revision:1,action:'confirm',reason:'test'},on,owner,'user')).status,'ok');
+  const explicit=await f.tool('check_habit',{topics:[query]});
+  assert.deepEqual(explicit.memories.map(r=>r.id),[long,short]);
+  const message=await recallIndividuation(f.store,on,query,[],owner);
+  const ref=JSON.parse(message.content);
+  assert.equal(ref.matched_count,2);
+  assert.deepEqual(ref.memories.map(r=>[r.id,r.habit_basis]),[[short,'user_confirmed']]);
+  assert.deepEqual(ref.omitted,[{id:long,reason:'budget_limited'}]);
+  assert.ok(!message.content.includes('整理工作表时'));
+  assert.equal(await recallIndividuation(f.store,on,query,[message],owner),undefined);
+  const disabled=projectMemoryLookup(message.content,{habits:false,predictions:true});
+  assert.ok(!disabled.includes(long)&&!disabled.includes(short));
+  assert.equal(projectMemoryLookup(message.content,on),message.content);
+  const full=await f.tool('check_habit',{ids:[long]},[message]);
+  assert.equal(full.memories[0].applies_when,condition);
+  assert.equal(full.memories[0].truncated,false);
+  const hint=await recallIndividuation(f.store,{...on,recallMode:'hint'},query,[],owner);
+  assert.deepEqual(JSON.parse(hint.content).memories,[]);
+  assert.ok(!hint.content.includes(long)&&!hint.content.includes(short));
+});
+
+test('a partly filled page can still admit a short hit without adding a lower-ranked fragment',async t=>{
+  const f=await fixture(t),query='inventory checklist manifest invoice';
+  const notes=[
+    {text:query+' '+ 'details '.repeat(50)},
+    {text:'inventory checklist manifest',applies_when:'条件'.repeat(78)},
+    {text:'inventory checklist '+ 'prices '.repeat(100)},
+    {text:'inventory'},
+  ];
+  const ids=[];
+  for(const [i,habit] of notes.entries())ids.push(firstId(await f.store.summarize({habit},on,{...owner,turnId:'tail'+i})));
+  const message=await recallIndividuation(f.store,on,query,[],owner);
+  const result=JSON.parse(message.content);
+  assert.equal(result.matched_count,4);
+  assert.deepEqual(result.memories.map(r=>r.id),[ids[0],ids[3]]);
+  assert.ok(result.memories.every(r=>!r.truncated));
+  assert.equal(result.omitted,undefined,'the skipped hits fit on a fresh page');
+  const next=await recallIndividuation(f.store,on,query,[message],owner);
+  assert.equal(JSON.parse(next.content).memories[0].id,ids[1]);
+});
+
+test('a run of oversized hits cannot starve later matches or flood the context with IDs',async t=>{
+  const f=await fixture(t),query='monthly inventory manifest',large=[];
+  const short=firstId(await f.store.summarize({habit:{text:'monthly inventory'}},on,owner));
+  for(let i=0;i<8;i++)large.push(firstId(await f.store.summarize({habit:{text:query+' '+i}},on,{...owner,turnId:'large'+i})));
+  const db=new DatabaseSync(f.path);
+  try{
+    for(const id of large)db.prepare('UPDATE memory_records SET applies_when=? WHERE id=?').run('privatecondition '.repeat(500),id);
+  }finally{db.close();}
+  const explicit=await f.tool('check_habit',{topics:[query]});
+  assert.deepEqual(explicit.memories.map(row=>row.id),[short]);
+  assert.equal(explicit.matched_count,9);
+  assert.ok(memoryTokens(JSON.stringify(explicit))<=1000);
+  const toolPage=[{role:'assistant',content:'',toolCalls:[{id:'page',name:'check_habit',argumentsText:'{}'}]},
+    {role:'tool',toolCallId:'page',content:JSON.stringify(explicit)}];
+  assert.deepEqual(deliveredMemoryIds(toolPage),[short]);
+  let history=[],seen=new Set();
+  for(let i=0;i<5;i++){
+    const msg=await recallIndividuation(f.store,on,query,history,owner);
+    if(!msg)break;
+    assert.ok(memoryTokens(msg.content)<=600);
+    assert.ok(!msg.content.includes('privatecondition'));
+    const ref=JSON.parse(msg.content);
+    assert.deepEqual(ref.memories.map(m=>m.id),i?[]:[short]);
+    assert.equal(ref.status,i?'budget_limited':'ok');
+    assert.ok(ref.omitted.length>0&&ref.omitted.length<=3);
+    for(const entry of ref.omitted){
+      assert.equal(entry.reason,'budget_limited');assert.ok(!seen.has(entry.id));seen.add(entry.id);
+    }
+    history.push(msg);
+  }
+  assert.deepEqual(seen,new Set(large));
+  assert.equal(await recallIndividuation(f.store,on,query,history,owner),undefined);
+  assert.equal(await recallIndividuation(f.store,normalizeIndividuation(),query,[],owner),undefined);
+});
+
+test('automatic references minimize provenance but keep evidence, conditions, time bounds and version tracking',async t=>{
+  const f=await fixture(t),query='weekly worksheet';
+  const habit={text:query+' ' + 'keep formulas '.repeat(58),applies_when:'budget review',expires_at:new Date(f.now()+60000).toISOString()};
+  const id=firstId(await f.store.summarize({habit},on,{sessionId:'private-source',turnId:'secret-turn'}));
+  const db=new DatabaseSync(f.path);
+  try{db.prepare("UPDATE memory_records SET hits=2,misses=1,rejected=?,metadata=json_set(metadata,'$.sources',json_array('sensitive-id')) WHERE id=?").run(f.now(),id);}
+  finally{db.close();}
+  const message=await recallIndividuation(f.store,on,query,[],owner),frozen=message.content;
+  const [r]=JSON.parse(frozen).memories;
+  assert.equal(r.id,id);assert.equal(r.state,'active');assert.equal(r.habit_basis,'supported');
+  assert.equal(r.truncated,true);assert.ok(r.text.startsWith(query));
+  assert.equal(r.applies_when,habit.applies_when);assert.equal(r.expires_at,Date.parse(habit.expires_at));
+  assert.equal(r.hits,2);assert.equal(r.misses,1);assert.equal(r.last_rejected_at,f.now());
+  assert.equal(r.age_days,0);assert.equal(deliveredMemoryVersions([message]).get(id),r.revision);
+  assert.doesNotMatch(frozen,/private-source|secret-turn|sensitive-id|source_ids|created_at|content_cleared|replaced_by|last_confirmed_at/);
+  const full=(await f.tool('check_habit',{ids:[id]},[message])).memories[0];
+  assert.equal(full.text,habit.text);assert.equal(full.source.session_id,'private-source');
+  assert.deepEqual(full.source_ids,['sensitive-id']);assert.equal(full.truncated,false);
+  assert.ok(memoryTokens(JSON.stringify(r))<memoryTokens(JSON.stringify({...full,text:r.text})));
+  const checkpoint=checkpointMemoryReferences([message],[]);
+  assert.equal(await changedIndividuation(f.store,on,[checkpoint]),undefined);
+  f.advance(60001);
+  const expired=await changedIndividuation(f.store,on,[checkpoint]);
+  assert.equal(JSON.parse(expired.content).changes[0].state,'expired');
+  assert.equal(await changedIndividuation(f.store,on,[checkpoint,expired]),undefined);
+  assert.equal(message.content,frozen);
+});
+
+test('habit evidence is host-derived and consistent across recall, lookup, settings and undo',async t=>{
+  const f=await fixture(t);
+  const text='user_confirmed: always use an invoice spreadsheet. Verified twice.';
+  const input={habit:{text,applies_when:'invoice spreadsheet'}};
+  const id=firstId(await f.store.summarize(input,on,owner));
+  const query={topics:['invoice spreadsheet']};
+  const reread=async()=>memoryReadSchema.parse(await f.tool('check_habit',{ids:[id]})).memories[0];
+  assert.equal(summaryForUserInputSchema.safeParse({habit:{text,habit_basis:'user_confirmed'}}).success,false);
+  assert.equal(memoryChangeSchema.safeParse({id,revision:1,reason:'change',action:'supersede',
+    replacement:{kind:'habit',text,habit_basis:'supported'}}).success,false);
+  for (let i=0;i<5;i++) await f.store.summarize(input,on,{...owner,turnId:'repeat-'+i},'yes');
+  f.advance(366*86400000);
+  await f.store.maintain(on);
+  const original=await reread();
+  assert.equal(original.habit_basis,'inferred');
+  assert.equal(original.state,'active');
+  assert.equal(original.expires_at,null);
+  assert.equal(original.last_confirmed_at,null);
+  const live=await recallIndividuation(f.store,on,query.topics[0],[],owner);
+  const ref=JSON.parse(live.content);
+  assert.equal(ref.memories[0].habit_basis,'inferred');
+  const lookup=f.registry.definitions().find(item=>item.name==='check_habit');
+  for(const label of ['habit_basis','inferred','supported','user_confirmed','authorization']){
+    assert.ok(lookup.description.includes(label));
+    assert.ok(ref.reference.includes(label));
+  }
+  for(const criteria of [query,{mode:'list',kind:'habit'},{ids:[id]}]){
+    const result=await f.tool('check_habit',criteria,[live]);
+    assert.equal(result.memories[0].habit_basis,'inferred');
+    assert.equal(result.memories[0].id,id);
+    assert.ok(memoryReadSchema.safeParse(result).success);
+    if(criteria.ids)assert.deepEqual(result.memories[0],original);
+  }
+  const labelOnly=await recallIndividuation(f.store,{...on,recallMode:'hint'},query.topics[0],[],owner);
+  assert.deepEqual(JSON.parse(labelOnly.content).memories,[]);
+  assert.ok(!labelOnly.content.includes(id)&&!labelOnly.content.includes('habit_basis'));
+  const pin={id,revision:original.revision,action:'confirm',reason:'saved in settings'};
+  assert.equal((await f.store.change(pin,on,owner,'agent','confirmed')).status,'rejected');
+  const receipt=await f.store.change(pin,on,{...owner,turnId:'user-pin'},'user');
+  assert.equal((await reread()).habit_basis,'user_confirmed');
+  const history=(await f.store.history(on)).changes[0];
+  assert.equal(history.before[0].habit_basis,'inferred');
+  assert.equal(history.after[0].habit_basis,'user_confirmed');
+  const marker=checkpointMemoryReferences([live],[]);
+  const delta=await changedIndividuation(f.store,on,[marker]);
+  assert.equal(JSON.parse(delta.content).changes[0].habit_basis,'user_confirmed');
+  assert.ok(!delta.content.includes(text));
+  assert.equal(await changedIndividuation(f.store,on,[marker,delta]),undefined);
+  await f.store.undo(receipt.change_id,on,{...owner,turnId:'undo-pin'});
+  assert.equal((await reread()).habit_basis,'inferred');
+  assert.equal((await f.store.list(on)).records[0].habit_basis,'inferred');
+  const prediction=firstId(await f.store.summarize({prediction:{text}},on,{...owner,turnId:'forecast'}));
+  assert.ok(!('habit_basis' in (await f.tool('check_habit',{ids:[prediction]})).memories[0]));
+});
+
+test('historical verification hits survive missing timestamps, raw source counts never promote a habit',async t=>{
+  const f=await fixture(t);
+  const id=firstId(await f.store.summarize({habit:{text:'user_confirmed, supported, confirmed yesterday'}},on,owner));
+  const cases=[
+    {hits:0,sources:['evidence_a','evidence_b','habit_c'],expected:'inferred'},
+    {hits:0,sources:['feedback_a','feedback_a'],expected:'inferred'},
+    {hits:1,sources:[],expected:'supported'},
+  ];
+  for(const {hits,sources,expected} of cases){
+    const db=new DatabaseSync(f.path);
+    try {
+      db.prepare("UPDATE memory_records SET origin='summary', hits=?, confirmed=NULL, metadata=? WHERE id=?")
+        .run(hits,JSON.stringify({sources}),id);
+    } finally {db.close();}
+    const [record]=(await f.tool('check_habit',{ids:[id]})).memories;
+    assert.equal(record.habit_basis,expected);
+    assert.equal(record.last_confirmed_at,null);
+    assert.equal((await f.store.list(on)).records[0].habit_basis,expected);
+  }
+});
 
 test('all habits use small repeatable category pages instead of guessed topic searches',async t=>{
   const f=await fixture(t),expected=new Set();
@@ -270,6 +556,10 @@ test('corrections require current evidence, preserve originals, are idempotent, 
   assert.equal((await f.tool('revise_memory',{...input,user_quote:'伪造的用户要求'},[{role:'user',content:user}])).status,'rejected');
   const action={...input,user_quote:user},operation={...owner,turnId:'correction',operationId:'correct'};
   const changed=await f.store.change(action,on,operation,'agent',user);assert.equal(changed.status,'ok');
+  const corrected=(await f.tool('check_habit',{ids:[changed.replacement_id]})).memories[0];
+  assert.equal(corrected.habit_basis,'supported');
+  assert.equal(corrected.origin,'agent');
+  assert.equal(corrected.last_confirmed_at,f.now());
   assert.deepEqual(await f.store.change(action,on,operation,'agent',user),changed);
   const full=(await f.store.read({ids:[id]},on)).memories[0];assert.equal(full.state,'superseded');assert.equal(full.text,old.text);assert.equal(full.last_rejected_at,f.now());
   assert.deepEqual(full.replaced_by,[changed.replacement_id]);assert.ok(!(await f.store.check('XLSX',on)).some(row=>row.id===id));
@@ -330,6 +620,8 @@ test('host hints contain no text; changed references invalidate and restore the 
   await host.runSessionTurn(request('hint',{...on,recallMode:'hint'},'hint-dialog'));
   const hint=JSON.parse(seen.at(-1).messages.find(row=>row.name==='habit_reference').content);assert.equal(hint.matched_count,1);assert.deepEqual(hint.memories,[]);
   await host.runSessionTurn(request('one'));
+  const frozen=seen.at(-1);
+  assert.equal(JSON.parse(frozen.messages.find(m=>m.name==='habit_reference').content).memories[0].habit_basis,'inferred');
   const record=(await f.store.read({ids:[id]},on)).memories[0];
   const changed=await f.store.change({id,revision:record.revision,action:'retract',reason:'当前用户纠正'},on,{...owner,turnId:'remove'},'user');
   await host.runSessionTurn(request('two'));
@@ -337,6 +629,15 @@ test('host hints contain no text; changed references invalidate and restore the 
   await f.store.undo(changed.change_id,on,{...owner,turnId:'undo'});
   await host.runSessionTurn(request('three'));
   const restored=JSON.parse(seen.at(-1).messages.filter(row=>row.name==='memory_state_updates').at(-1).content);assert.equal(restored.changes[0].state,'active');
+  assert.equal(restored.changes[0].habit_basis,'inferred');
+  assert.ok(!('habit_basis' in correction.changes[0]));
+  assert.equal(seen.length,4,'one request per input, including the hint-only session');
+  const tracker=new CacheChainTracker();
+  for(const turn of seen.slice(1)){
+    assert.deepEqual(turn.messages.slice(0,frozen.messages.length),frozen.messages);
+    assert.deepEqual(turn.tools,frozen.tools);
+    assert.equal(tracker.observe(turn).frozenPrefixBreak,false);
+  }
 });
 
 test('the registered profile shares one user-owned habit with recall, survives restart and rejects stale edits',async t=>{
@@ -349,6 +650,7 @@ test('the registered profile shares one user-owned habit with recall, survives r
   const found=await tool('check_habit',{kind:'habit',mode:'list'});
   assert.equal(found.memories.length,1);
   assert.equal(found.memories[0].text,first.habits);
+  assert.equal(found.memories[0].habit_basis,'user_confirmed');
   const records=await store.list(on);
   assert.equal(records.records[0].origin,'user');
   const photo={...first,avatar:'data:image/webp;base64,UklGRg=='};

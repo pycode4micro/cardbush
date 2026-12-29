@@ -6,12 +6,43 @@ import { memoryTerms, memoryTokens } from './individuationText.js';
 
 export const AUTOMATIC_HABIT_MERGE = 'Automatically merge equivalent habits';
 export const AUTOMATIC_HABIT_RETIREMENT = 'Pause habits with repeated user counterexamples';
+export const FEEDBACK_ID_PREFIX = 'feedback_';
 export const memoryMetadata = (row:MemoryRow):{related?:string[];user?:string;session?:string;turn?:string;sources?:string[];feedbackInvalidated?:boolean;feedback?:{rating:'up'|'down';messageId:string};
-  habitCounterexamples?:Array<{turn:string;quote:string}>; automaticMergeExcluded?:boolean} => JSON.parse(row.metadata);
+  habitCounterexamples?:Array<{turn:string;quote:string}>; automaticMergeExcluded?:boolean; feedbackSupported?:boolean} => JSON.parse(row.metadata);
 export const activeMemory = (row:MemoryRow,now:number) => row.state==='active' && (row.expires===null || row.expires>now);
+
+/** Use independent term limits and word boundaries on every write and restore. */
+export function indexMemoryRecord(db: DatabaseSync, row: {id: string; text: string; applies_when?: string},
+  mode: 'insert' | 'replace') {
+  if (mode === 'replace') db.prepare('DELETE FROM memory_terms WHERE record_id=?').run(row.id);
+  const add = db.prepare('INSERT OR IGNORE INTO memory_terms(record_id,term) VALUES(?,?)');
+  for (const field of [row.text, row.applies_when]) {
+    if (field) for (const term of memoryTerms(field)) add.run(row.id, term);
+  }
+}
+
+// The journal's direct feedback sources have already passed the distinct-turn
+// check in apply(). Later merges can replace those IDs with a summary ID.
+export function hasFeedbackSupport(row: MemoryRow, meta = memoryMetadata(row)): boolean {
+  if (row.kind !== 'habit' || row.origin !== 'summary' || meta.feedbackInvalidated) return false;
+  return meta.feedbackSupported === true ||
+    new Set(meta.sources?.filter(id => id.startsWith(FEEDBACK_ID_PREFIX))).size >= 2;
+}
+
+// A summary can inherit a verification timestamp. Only an explicit user write
+// pins a preference. Model observations, reference counts and age are not votes.
+function habitBasis(row: MemoryRow, meta: ReturnType<typeof memoryMetadata>): MemoryRecord['habit_basis'] {
+  if (row.kind !== 'habit') return undefined;
+  if (row.origin === 'user') return 'user_confirmed';
+  if (meta.feedbackInvalidated) return 'inferred';
+  return row.confirmed != null || row.hits > 0 || hasFeedbackSupport(row, meta)
+    ? 'supported' : 'inferred';
+}
+
 export function memoryView(row:MemoryRow,now:number,text=row.text):MemoryRecord {
   const meta=memoryMetadata(row);
   return {id:row.id,kind:row.kind,text,revision:row.revision,state:row.state==='active'&&!activeMemory(row,now)?'expired':row.state,
+    ...(row.kind==='habit'?{habit_basis:habitBasis(row,meta)}:{}),
     origin:row.origin,applies_when:row.applies_when,created_at:row.created,age_days:Math.max(0,Math.floor((now-row.created)/86400000)),
     expires_at:row.expires,last_confirmed_at:row.confirmed,last_rejected_at:row.rejected,
     source:meta.session?{session_id:meta.session,turn_id:meta.turn??''}:null,replaced_by:JSON.parse(row.replaced_by),
@@ -71,8 +102,7 @@ export function undoMemoryChange(db:DatabaseSync,changeId:string,now:number) {
         db.prepare('UPDATE memory_records SET metadata=?,tokens=? WHERE id=?')
           .run(json, memoryTokens(prior.text+prior.applies_when+json), row.id);
       }
-      db.prepare('DELETE FROM memory_terms WHERE record_id=?').run(row.id);
-      for(const term of memoryTerms(prior.text+' '+prior.applies_when))db.prepare('INSERT OR IGNORE INTO memory_terms VALUES(?,?)').run(row.id,term);
+      indexMemoryRecord(db, prior, 'replace');
     } else db.prepare("UPDATE memory_records SET state='retracted',updated=?,revision=revision+1 WHERE id=?").run(now,row.id);
   }
   db.prepare('UPDATE memory_state SET revision=revision+1,hits=MAX(0,hits-?),misses=MAX(0,misses-?) WHERE id=1').run(event.hits_delta,event.misses_delta);

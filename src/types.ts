@@ -532,6 +532,8 @@ export interface ChatMessage {
   id: string;
   /** View projection identity only; never replaces a Runtime message ID. */
   renderKey?: string;
+  /** Failed attempt continued by this row. Live UI has its ID, history has its sequence. */
+  retryOf?: { turnId: string } | { turnSequence: number };
   messageId?: string;
   clientMessageId?: string;
   role: ChatRole;

@@ -57,15 +57,15 @@ assert.doesNotMatch(bubble, /工具记录和文件变更仍保留/);
 assert.match(bubble, /const preserveTerminalExecutionRecord =/);
 assert.match(
   bubble,
-  /isActiveAssistantTurn \|\|[\s\S]*?guidanceBoundaryRound \|\|[\s\S]*?preserveTerminalExecutionRecord/,
+  /isActiveAssistantTurn \|\|[\s\S]*?transcriptOnlyRound \|\|[\s\S]*?preserveTerminalExecutionRecord/,
 );
 assert.match(bubble, /message\.metadata\?\.cardbush_terminal_stopped === true/);
 assert.match(bubble, /const stoppedAssistantRound = isStoppedAssistantMessage\(message\)/);
 assert.match(bubble, /const failedAssistantRound = isFailedAssistantMessage\(message\)/);
 assert.match(
   bubble,
-  /const freezeTerminalTranscript =\s*\(stoppedAssistantRound \|\| failedAssistantRound \|\| guidanceBoundaryRound\) && loopHistory\.length > 0;/,
-  'A stopped or failed multi-segment Turn must keep the continuous transcript presentation it had when the terminal event settled.',
+  /const freezeTerminalTranscript = transcriptOnlyRound \|\|\s*\(\(stoppedAssistantRound \|\| failedAssistantRound\) && loopHistory\.length > 0\);/,
+  'Guidance keeps even a single segment in place. Stopped and failed multi-segment Turns retain the continuous transcript.',
 );
 assert.match(
   bubble,
@@ -79,7 +79,7 @@ assert.match(
 );
 assert.match(
   bubble,
-  /guidanceBoundaryRound \? \([\s\S]*?\) : stoppedAssistantRound \? \([\s\S]*?assistantBody/,
+  /transcriptOnlyRound \? \([\s\S]*?\) : stoppedAssistantRound \? \([\s\S]*?assistantBody/,
   'Stopped turns must render their preserved transcript directly instead of entering completed disclosure',
 );
 assert.match(

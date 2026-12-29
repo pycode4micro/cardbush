@@ -1122,9 +1122,7 @@ export async function fetchSessionMessages(
       if (replaced && options.includeSuperseded === false) return [];
       const projected = projectRuntimeTurnMessages({
         ...restoredTurn,
-        messages: restoredTurn.messages
-          .filter((message) => !excludedSuperseded.has(message.messageId))
-          .filter((message) => !isInternalRuntimeMessage(message)),
+        messages: restoredTurn.messages.filter((message) => !excludedSuperseded.has(message.messageId)),
       }, snapshot.sessionId);
       if (replaced) superseded.add(`assistant-terminal-${turn.turnId}`);
       return markRuntimeSupersededMessages(projected, superseded);

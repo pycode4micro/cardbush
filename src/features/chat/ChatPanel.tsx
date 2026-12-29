@@ -379,7 +379,7 @@ export function ChatPanel({
     const activeTranscript = sending
       ? normalizeActiveTurnTranscriptForDisplay(normalized, activeTurnId)
       : normalized;
-    return stabilizeAssistantTranscriptRows(projectRenderableChatMessages(activeTranscript));
+    return stabilizeAssistantTranscriptRows(projectRenderableChatMessages(activeTranscript), visibleMessages);
   }, [activeTurnId, visibleMessages, sending, historyPages?.display]);
   const guidanceActivities = useMemo(() => guidanceActivityMessages(renderMessages, sending, activeTurnId),
     [renderMessages, sending, activeTurnId]);

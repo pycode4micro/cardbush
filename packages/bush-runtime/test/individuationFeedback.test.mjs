@@ -77,8 +77,12 @@ test('isolated ratings remain events and multiple replies in one turn do not fab
 test('changing or withdrawing ratings invalidates derived summaries through later compaction and preserves other votes',async t=>{
   const f=await fixture(t),a=await f.vote(input()),b=await f.vote(input('t2'));
   await f.store.apply(await f.store.begin(on,'events',true),summary([habit([a.id,b.id])]),on);
+  const derived=async()=> (await f.store.list(on)).records.find(row=>row.kind==='habit');
+  assert.equal((await derived()).habit_basis,'supported');
+  assert.equal((await derived()).last_confirmed_at,null);
   let snapshot=await f.store.begin(on,'habits',true);
   await f.store.apply(snapshot,summary([habit(snapshot.records.map(row=>row.id),'方案对比用简表。')]),on);
+  assert.equal((await derived()).habit_basis,'supported');
   await assert.rejects(f.store.feedback(input('t1','down'),on,'missing-context'),/unavailable/);
   assert.equal((await f.store.status(on)).habits,1,'invalid writes roll back all dependent changes');
   const revised=await f.vote(input('t1','down'));
@@ -86,10 +90,12 @@ test('changing or withdrawing ratings invalidates derived summaries through late
   assert.equal((await row(f.store,b.id)).state,'active');
   assert.equal((await row(f.store,a.id)).feedback.rating,'down');
   assert.ok((await f.store.list(on,0,true)).records.some(row=>row.kind==='habit'&&row.state==='disputed'));
+  assert.equal((await f.store.list(on,0,true)).records.find(row=>row.state==='disputed').habit_basis,'inferred');
   const history=await f.store.history(on),change=history.changes.find(item=>item.id===revised.change_id);
   assert.ok(change.can_undo);assert.ok(change.after.some(row=>row.state==='disputed'));
   await f.store.undo(change.id,on,owner());
   assert.equal((await f.store.status(on)).habits,1,'undo restores the rating and derived summary atomically');
+  assert.equal((await derived()).habit_basis,'supported');
   await f.vote(input('t1',null));
   assert.equal((await row(f.store,a.id)).state,'retracted');
   assert.equal((await f.store.status(on)).habits,0);

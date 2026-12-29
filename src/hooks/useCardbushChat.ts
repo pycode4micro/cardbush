@@ -3335,6 +3335,7 @@ export function useCardbushChat(
       const createdAt = new Date().toISOString();
       const tempAssistant: ChatMessage = {
         id: `assistant-regenerate-${crypto.randomUUID()}`,
+        ...(retry ? { retryOf: { turnId: retry.turnId } } : {}),
         role: 'assistant',
         content: '',
         toolExecutions: [],
