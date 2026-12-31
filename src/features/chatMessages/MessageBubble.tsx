@@ -101,6 +101,7 @@ import {
   localFileReferenceHref,
   markdownLocalFileReference,
   remarkLocalFileReferences,
+  remarkSpacedFileLinks,
 } from './fileReferences';
 import { showUiError } from '../../shared/showUiError';
 import {
@@ -547,6 +548,9 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
     const remarkPlugins = useMemo(() => {
       const plugins: NonNullable<MarkdownOptions['remarkPlugins']> = [[remarkGfm, markdownGfmOptions], remarkCjkFriendly, remarkSectionLists];
       if (userBubble) plugins.push(remarkUserMessageSeparators);
+      if (richFileReferences && referenceMode === 'local' && !host?.fileReferencePath) {
+        plugins.push([remarkSpacedFileLinks, { workspaceRoot }]);
+      }
       if (streaming) plugins.push(remarkStreamingLinks);
       plugins.push(remarkAutolinkBoundaries);
       if (streaming) plugins.push(remarkStreamingTables);
@@ -554,7 +558,7 @@ const LazyMarkdownContent = recoverableLazy('markdown', async () => {
       // URL boundary repair can reparse the document. Enrich references only
       // after it finishes so generated Skill tokens survive that replacement.
       if (markdown.invocation) plugins.push([remarkSkillCommands, { invocation: markdown.invocation }]);
-      if (sourceFootnotes || legacySourceScope) plugins.push(remarkMarkdownSourceFootnotes);
+      if (sourceFootnotes || legacySourceScope) plugins.push([remarkMarkdownSourceFootnotes, { streaming }]);
       if (sourceReferences.references.size || sourceReferences.unresolved.size) plugins.push([remarkSourceMemoShorthand, {
         ...sourceReferences, unavailableLabel: (number: number) => uiText(language)('sourceMemoReference.unverifiedSource', { number }),
       }]);

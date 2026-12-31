@@ -1,4 +1,5 @@
 import { parseSshWorkspace as parseSshIdentity, sshWorkspace } from '@cardbush/bush-protocol';
+import type { Processor } from 'unified';
 import { basename, isAbsoluteLocalPath, resourceTargetKind, stripWrappingQuotes } from '../../shared/localPaths';
 
 function parseSshWorkspace(value: string) {
@@ -100,6 +101,52 @@ type MarkdownNode = {
   position?: { start: { offset?: number }; end: { offset?: number } };
   data?: { originalLiteral?: string };
 };
+
+/** GFM leaves [label](path with spaces) as prose. Recover only complete local
+ * destinations before bare-path detection can link just the inner filename. */
+export function remarkSpacedFileLinks(this: Processor, options: { workspaceRoot: string }) {
+  return (tree: MarkdownNode, file: { value: unknown }) => {
+    const source = String(file.value);
+    if (!source.includes('](') || !source.includes(' ')) return;
+    // A formatted label can span several nodes. Both delimiters must still
+    // belong to prose, never a code sample or an already parsed link.
+    const delimiters = new Set<number>();
+    function visit(node: MarkdownNode) {
+      if (markdownNativeBoundary(node.type)) return;
+      if (node.type !== 'text') {
+        node.children?.forEach(visit);
+        return;
+      }
+      const start = node.position?.start.offset, end = node.position?.end.offset;
+      if (start === undefined || end === undefined) return;
+      for (const match of source.slice(start, end).matchAll(/\[|\]\(/g)) {
+        delimiters.add(start + match.index);
+      }
+    }
+    visit(tree);
+    if (delimiters.size < 2) return;
+    // Read the original spelling: Markdown may already have consumed a
+    // Windows separator before punctuation such as \( or \_.
+    const parts: string[] = [];
+    let cursor = 0;
+    const links = /(?<![\\!])\[[^\[\]\r\n]+\]\(((?:[^()<>"\x60\r\n]|\([^()<>"\x60\r\n]*\))+)\)/g;
+    for (const match of source.matchAll(links)) {
+      const target = match[1]!;
+      const close = match.index + match[0].length - 1;
+      const start = close - target.length;
+      if (!delimiters.has(match.index) || !delimiters.has(start - 2)) continue;
+      if (!target.includes(' ') || target.trim() !== target || target.startsWith('//')) continue;
+      const reference = markdownLocalFileReference(target, options.workspaceRoot);
+      if (!reference) continue;
+      parts.push(source.slice(cursor, start), '<', localFileReferenceHref(reference.path), '>');
+      cursor = close;
+    }
+    if (!parts.length) return;
+    const repaired = parts.join('') + source.slice(cursor);
+    file.value = repaired;
+    return this.parse(repaired);
+  };
+}
 
 /**
  * CardBush's local-file behavior is a Markdown AST extension. Standard Markdown

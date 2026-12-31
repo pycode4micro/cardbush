@@ -213,6 +213,7 @@ app.whenReady().then(async()=>{
     assert.equal(await read('window.opens.at(-1)'),'https://example.org/spec','Source pill opens its original evidence URL');
     await require('./helpers/web-link-pills.cjs')({win,read,until,pause});
     await require('./helpers/cached-web-link-icons.cjs')({win,read,until,pause});
+    await require('./helpers/reply-markdown.cjs')({read,until,pause});
     const footnotes = '结论[^cause]，同一依据[^cause]，还有另一条[^other]。\n\n`[^cause]`\n\n[^cause]: **依据正文**，见[原始资料](https://example.org/footnote)。\n\n    > 原文摘录\n\n[^other]: 另一条备注。';
     const lookupsBeforeFootnotes = await read('window.shorthandLookups.length');
     await read(`window.showShorthand(true,'short-session','short-turn',true,${JSON.stringify(footnotes)})`);

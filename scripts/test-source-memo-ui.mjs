@@ -10,7 +10,7 @@ await mkdir(directory, { recursive: true });
 const local = path => resolve(path).replaceAll('\\', '/');
 const source = `
 import React from 'react'; import {createRoot} from 'react-dom/client';
-import {MarkdownContent} from '${local('src/features/chatMessages/MessageBubble.tsx')}';
+import {MarkdownContent,MessageFileReferenceScope} from '${local('src/features/chatMessages/MessageBubble.tsx')}';
 import {SourceMemoReference} from '${local('src/features/chatMessages/SourceMemoReference.tsx')}';
 import {MarkdownDocument} from '${local('src/features/mdPresentation/MarkdownDocument.tsx')}';
 import {WebLink} from '${local('src/features/browser/WebLink.tsx')}';
@@ -145,6 +145,12 @@ window.showDeliveryFallbacks=(language='zh',failedLookup=false)=>{
   root.render(<div className="app theme-dark" style={{padding:30}}><FileMemoScope sessionId={failedLookup?'failed-lookup':'short-session'} turnId="short-turn" sourceReferences>
     <MarkdownContent content={text} language={language}/>
   </FileMemoScope></div>);
+};
+window.showReplyMarkdown=(content,workspaceRoot,streaming,assistant)=>{
+  window.cardbushDesktop={inspectLocalReference:async path=>({path,name:path.split(/[\\\\/]/).pop(),kind:'file'})};
+  root.render(<MessageFileReferenceScope workspaceRoot={workspaceRoot}>
+    <MarkdownContent language="zh" content={content} streaming={streaming} sourceFootnotes={assistant}/>
+  </MessageFileReferenceScope>);
 };
 window.showLoopSource=()=>root.render(<div className="app theme-dark"><ConversationHostContext.Provider value={host}>
   <MarkdownReference reference={parseMarkdownReference(memo.reference)} language="zh" rich={false}>[1]</MarkdownReference>
