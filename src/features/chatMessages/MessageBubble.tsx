@@ -752,7 +752,7 @@ function MessageBubbleView({
   readOnlyActions?: boolean;
   guidanceAvailable?: boolean;
   canRevertWorkspace?: boolean;
-  onRegenerate: (message: ChatMessage) => Promise<void>;
+  onRegenerate?: (message: ChatMessage) => Promise<void>;
   onEditUserMessage: (message: ChatMessage, content: string) => Promise<void>;
   onRetryMessage?: (message: ChatMessage) => Promise<void>;
   onRetryGuidance: (message: ChatMessage) => Promise<void>;
@@ -1180,7 +1180,7 @@ function MessageBubbleView({
   const failureDetails = retryError
     ? [failurePresentation?.technicalDetails, uiText(language)('chatStatusViews.retryFailed'), retryError].filter(Boolean).join('\n')
     : failurePresentation?.technicalDetails;
-  const retryAvailable = activeMessageTurn && !message.metadata?.historical_failure;
+  const retryAvailable = onRegenerate && activeMessageTurn && !message.metadata?.historical_failure;
   const retryInStatus = showAssistantActions && retryAvailable && !readOnlyActions &&
     (timeoutPresentation || (failurePresentation && failurePresentation.tone !== 'neutral'))
     ? <TranscriptSending.Consumer>{busy =>

@@ -188,6 +188,69 @@ test('a clean child reopens its disk session on a cold host and prepares its own
   assert.ok(!childRequests[1].messages.some(m => m.content.includes('parent private')));
 });
 
+test('resuming a failed child keeps applied guidance and the completed tool receipt exactly once', { timeout: 15000 }, async t => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'subagent-failed-resume-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true, maxRetries: 4 }));
+  const tasks = new SubagentTaskStore(), sessions = new SessionStore(), requests = [];
+  const guide = 'Retain the finished index and only check search.';
+  let parentRound = 0, original;
+  const host = new InMemoryRuntimeHost({ dataRoot, sessionStore: sessions, subagentTaskStore: tasks,
+    provider: { async *stream(request) {
+      if (request.metadata.agentRole !== 'child') {
+        if (++parentRound === 1) yield* respond(request, 'subagent', original
+          ? { task_id: original.taskId, prompt: 'Continue from the saved progress.' }
+          : { prompt: 'Check the index.' });
+        else if (parentRound === 2) yield* respond(request, 'wait', {
+          task_ids: [JSON.parse(request.messages.findLast(m => m.role === 'tool').content).taskId],
+        });
+        else yield* respond(request);
+        return;
+      }
+      requests.push(request);
+      if (requests.length === 1) {
+        await host.sendCommand({ kind: 'runtime.enqueue_guidance', payload: {
+          protocol: 'bush.runtime_guidance.v1', sessionId: request.sessionId, turnId: request.turnId,
+          messageId: 'msg_preserve', content: guide, createdAt: new Date().toISOString(), mode: 'append_context',
+        } });
+        yield* respond(request, 'get_tool_schema', { name: 'read_file' });
+      } else if (requests.length === 2) {
+        yield { protocol: 'bush.model_event.v1', requestId: request.requestId, sequence: 0, createdAt: new Date().toISOString(),
+          kind: 'response_failed', code: 'fixture_failure', message: 'Fixture interrupted after the tool.', retryable: false };
+      } else yield* respond(request, undefined, undefined, 'Review finished.');
+    } },
+  });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const dispatch = async turnId => {
+    parentRound = 0;
+    await host.runModelTurn({ protocol: 'bush.model_request.v1', requestId: 'request-' + turnId, sessionId: 'parent',
+      turnId, model: 'fixture', tools: await host.sendCommand({ kind: 'runtime.get_tool_catalog', payload: {} }),
+      messages: [{ role: 'user', content: turnId }], metadata: {} });
+    return tasks.list('parent').at(-1);
+  };
+  original = await dispatch('initial');
+  assert.equal(original.status, 'failed');
+  const saved = sessions.snapshot(original.childSessionId).turns[0];
+  const receipt = saved.messages.find(item => item.message.role === 'tool').message;
+  assert.equal(host.events(original.childSessionId, original.childTurnId).filter(e => e.kind === 'tool_returned').length, 1);
+  const next = await dispatch('continue');
+  assert.equal(next.status, 'completed', next.errorMessage);
+  assert.equal(next.resumedFromTaskId, original.taskId);
+  assert.equal(next.childSessionId, original.childSessionId);
+  assert.notEqual(next.childTurnId, original.childTurnId);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].messages.filter(m => m.name === 'turn_guidance' && m.content === guide).length, 1);
+  assert.deepEqual(requests[2].messages.filter(m => m.toolCallId === receipt.toolCallId), [receipt]);
+  const turns = sessions.snapshot(next.childSessionId).turns;
+  assert.equal(turns.length, 2);
+  assert.deepEqual(turns[0], saved);
+  const events = host.events(next.childSessionId, next.childTurnId);
+  assert.ok(!events.some(e => ['tool_running', 'guidance_queued', 'guidance_applied'].includes(e.kind)));
+  const chain = events.find(e => e.kind === 'cache_chain_observed').payload;
+  assert.equal(chain.prefixComparisonAvailable, true);
+  assert.equal(chain.frozenPrefixBreak, false);
+  assert.equal(chain.parametersChanged, false);
+});
+
 test('resume refuses other owners and running children, and concurrent requests cannot reuse one identity', async () => {
   const registry = new ToolRegistry(), tasks = new SubagentTaskStore(); let started = 0, saved;
   let taskIndex = 0;

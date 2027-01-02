@@ -68,10 +68,14 @@ const models={defaultModelId:'deepseek',models:[{id:'deepseek',modelName:'deepse
   {id:'gpt',modelName:'gpt-6-astra',provider:'openai',apiKey:'',baseUrl:'https://api.example.invalid/v1',hasApiKey:true,maxContextTokens:400000,maxCompletionTokens:8000}]};
 const call=async()=>models;
 let current='a',language='zh',theme='dark',refreshing=false;
-window.setRecoveryFixture=origin=>{selectedTasks[current]={...taskFor(current),origin,status:'failed',terminal:true};render();return selectedTasks[current].taskId;};
-window.showCompactionFailure=(id,lang,errorMessage='context_compaction_required')=>{
-  const task=tasks[id]={...taskFor(id),status:'failed',terminal:true,errorMessage};
-  history(id).push({id:'assignment-'+id,role:'user',conversationId:id,turnId:task.childTurnId,content:task.requestPrompt,createdAt:now()},
+window.setRecoveryFixture=origin=>{selectedTasks[current]=tasks[current]={...taskFor(current),origin,status:'failed',terminal:true};render();return selectedTasks[current].taskId;};
+window.showCompactionFailure=(id,lang,errorMessage='context_compaction_required',overrides={})=>{
+  const task=tasks[id]={...taskFor(id),origin:'subagent',status:'failed',terminal:true,errorMessage,...overrides};
+  const messageId='subagent_message_'+id;
+  history(id).push({id:messageId,messageId,role:'user',conversationId:id,turnId:task.childTurnId,content:task.requestPrompt,createdAt:now(),metadata:{subagentAuthor:'parent'}},
+    {id:'progress-'+id,role:'assistant',conversationId:id,turnId:task.childTurnId,content:'Index already built.',createdAt:now(),metadata:{status:'completed'}},
+    {id:'msg_guide_'+id,role:'user',conversationId:id,turnId:task.childTurnId,content:'Keep the completed index.',createdAt:now(),
+      metadata:{turn_guidance:true,guidance_delivery:'sent',subagent_author:'user'}},
     {id:'answer-'+id,role:'assistant',conversationId:id,turnId:task.childTurnId,content:'Saved progress.',status:'failed',
       createdAt:now(),metadata:{status:'failed',stop_reason:'context_compaction_required',transcript_kind:'assistant_final'}});
   window.show(id,lang);
@@ -82,7 +86,15 @@ window.setAgentConfiguration=kind=>{
     agentConfiguration:kind==='versioned'?{id:'fixture',name:'Fixture config',revision:3}:undefined};
   render();
 };
-const readTasks=async()=>[...Object.values(tasks),...Object.values(parentQueues)];
+window.recoveryHistory=()=>JSON.stringify(history(current));
+window.recoveryRequests=[];
+window.setParentBusy=busy=>{window.parentBusy=busy;render();};
+window.holdRecoveryCheck=()=>{window.recoveryGate=new Promise(resolve=>{window.releaseCheck=()=>{window.recoveryGate=null;resolve()}});};
+const readTasks=async()=>{
+  if(window.recoveryGate)await window.recoveryGate;
+  return [...Object.values(tasks),...Object.values(parentQueues)].map(task=>
+    task.childSessionId===window.staleChild ? {...task,...window.staleFields} : task);
+};
 window.approvalWait=(authority)=>{
   const task=taskFor(current), revision=(task.raw.revision??0)+1;
   const observation={contextId:task.childSessionId,taskId:task.taskId,cursor:revision,state:authority?'input_required':'working',
@@ -119,7 +131,7 @@ const remoteHost={id:'rich-remote',sessionId:'rich-remote',environmentId:'fixtur
     if(path!==remoteChart)throw Error('Unexpected remote preview: '+path);
     return {source:'data:text/html,'+encodeURIComponent('<!doctype html><main>Remote child chart</main>'),dispose(){}};}};
 window.show=(id,lang='zh',mode='dark')=>{current=id;language=lang;theme=mode;taskFor(id);render();};
-render=()=>root.render(<div className={'app theme-'+theme} style={{height:'100vh',width:'100%',display:'flex'}}><main style={{flex:1,padding:32}}>主会话保持在这里</main><aside style={{width:620,height:'100%',borderLeft:'1px solid var(--border)'}}><SubagentConversationView recovery={{busy:false,draft:text=>{window.recoveryDraft=text},resume:async text=>{window.recoverySent=text;return true}}} key={current} task={selectedTasks[current]??taskFor(current)} parentSessionId="parent" language={language} active theme={theme} refresh={async()=>render()} refreshing={refreshing} error="" runtime={runtime} base={base} host={current===remoteHost.id?remoteHost:undefined} call={call} readTasks={readTasks}/></aside></div>);
+render=()=>root.render(<div className={'app theme-'+theme} style={{height:'100vh',width:'100%',display:'flex'}}><main style={{flex:1,padding:32}}>主会话保持在这里</main><aside style={{width:620,height:'100%',borderLeft:'1px solid var(--border)'}}><SubagentConversationView recovery={{busy:!!window.parentBusy,draft:text=>{window.recoveryDraft=text},resume:async text=>{window.recoverySent=text;window.recoveryRequests.push(text);return !window.rejectResume}}} key={current} task={selectedTasks[current]??taskFor(current)} parentSessionId="parent" language={language} active theme={theme} refresh={async()=>render()} refreshing={refreshing} error="" runtime={runtime} base={base} host={current===remoteHost.id?remoteHost:undefined} call={call} readTasks={readTasks}/></aside></div>);
 window.show('a');
 `;
 try {

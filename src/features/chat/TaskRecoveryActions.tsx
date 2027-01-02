@@ -12,6 +12,10 @@ export type RecoveryParent = {
   draft: (prompt: string) => void;
 };
 
+export function resumeThread(parent: RecoveryParent, id: string, language: string) {
+  return parent.resume(uiText(language)('taskRecovery.threadResume', { id }));
+}
+
 const freshModes = [
   { mode: 'rebase', label: 'taskRecovery.rebase', hint: 'taskRecovery.rebaseHint',
     team: 'taskRecovery.teamRebase', thread: 'taskRecovery.threadRebase' },
@@ -42,8 +46,8 @@ export function TaskRecoveryActions({ id, kind, language, parent, canResume = tr
   const resume = async () => {
     setPending(true);
     try {
-      await parent.resume(kind === 'team' ? t('teamGraphWorkspace.resumeRunRetainingCompletedSteps', { value1: id })
-        : t('taskRecovery.threadResume', { id }));
+      if (kind === 'team') await parent.resume(t('teamGraphWorkspace.resumeRunRetainingCompletedSteps', { value1: id }));
+      else await resumeThread(parent, id, language);
     } finally { setPending(false); }
   };
   return <div className="task-recovery-actions">

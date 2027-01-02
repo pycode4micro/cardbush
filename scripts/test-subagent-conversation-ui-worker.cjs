@@ -233,6 +233,7 @@ app.whenReady().then(async () => {
     assert.equal(await read('window.recoveryDraft'),messages['taskRecovery.threadRestart'].replace('{id}',recoveryId));
     assert.equal(await read('window.recoverySent'), undefined);
     await read("document.querySelector('.task-recovery-actions button:first-child').click()");
+    await until("!!window.recoverySent");
     assert.equal(await read('window.recoverySent'),messages['taskRecovery.threadResume'].replace('{id}',recoveryId));
     writeFileSync(resolve('tmp/subagent-conversation-bright.png'),(await window.webContents.capturePage()).toPNG());
     window.setSize(1160,840);
@@ -240,6 +241,11 @@ app.whenReady().then(async () => {
     const chart=join(process.argv[2],'local-child-chart.html');
     writeFileSync(chart,'<!doctype html><main>Local child chart</main>');
     await require('./helpers/subagent-rich-blocks.cjs')({read,until,chart});
+    const retry = "document.querySelector('.assistant-failure-notice .runtime-status-action')";
+    const header = "document.querySelector('.task-recovery-actions button:first-child')";
+    const childSends = "window.calls.filter(call=>['send','edit','guide'].includes(call.kind)).length";
+    const beforeSends = await read(childSends);
+    await read('window.recoveryRequests=[]');
     for(const lang of ['zh','en']){
       const labels=require(`../src/i18n/locales/${lang}.json`).messages;
       await read(`window.showCompactionFailure('compact-${lang}','${lang}')`);
@@ -249,7 +255,47 @@ app.whenReady().then(async () => {
       await read("document.querySelector('.assistant-failure-notice .conversation-status-summary').click()");
       await until(`document.body.innerText.includes(${JSON.stringify(labels['modelFailurePresentation.compactionStopped'])})`);
       assert.equal(await read("document.querySelector('.assistant-failure-notice pre').textContent"),'context_compaction_required');
+      await until(`!!${retry} && !!${header}`);
+      const before = await read('window.recoveryHistory()');
+      assert.ok(before.includes('Keep the completed index.') && before.includes('Index already built.'));
+      await read(`{ window.holdRecoveryCheck(); const bottom=${retry}, topButton=${header}; bottom.click(); bottom.click(); topButton.click(); }`);
+      await until(`${header}?.disabled`);
+      assert.deepEqual(await read('window.recoveryRequests'),[]);
+      await read('window.releaseCheck()');
+      await until('window.recoveryRequests.length===1');
+      await read(`${header}.click()`);
+      assert.deepEqual(await read('window.recoveryRequests'),[labels['taskRecovery.threadResume'].replace('{id}','task-compact-'+lang)]);
+      assert.equal(await read('window.recoveryHistory()'),before);
+      assert.equal(await read("document.body.innerText.includes("+JSON.stringify(labels['useCardbushChat.noEditableUserMessageWasFoundEdit'])+")"),false);
+      await read('window.recoveryRequests=[]');
     }
+    for(const [id,fields] of Object.entries({team:{origin:'team'},foreign:{parentSessionId:'foreign'},otherHost:{remote:{connectionId:'other'}},superseded:{childTurnId:'later'},settled:{status:'completed'}})){
+      await read(`window.showCompactionFailure('${id}','en')`);
+      await until(`!!document.querySelector('[data-message-id="answer-${id}"]') && !!${retry}`);
+      await read(`window.staleChild='${id}';window.staleFields=${JSON.stringify(fields)};${retry}.click()`);
+      await until(`document.body.innerText.includes(${JSON.stringify(messages['conversation.retryUnavailable'])})`);
+      assert.deepEqual(await read('window.recoveryRequests'),[]);
+    }
+    await read("window.showCompactionFailure('team-node','en',undefined,{origin:'team'})");
+    await until("!!document.querySelector('[data-message-id=\"answer-team-node\"]')");
+    assert.equal(await read(`!!${retry} || !!${header}`),false);
+    await read("window.showCompactionFailure('leaving','en')");
+    await until(`!!document.querySelector('[data-message-id="answer-leaving"]') && !!${retry}`);
+    await read(`window.holdRecoveryCheck();${retry}.click()`);
+    await until(`${header}?.disabled`);
+    await read("window.showCompactionFailure('next-child','en')");
+    await until(`!!document.querySelector('[data-message-id="answer-next-child"]') && !!${retry}`);
+    await read('window.releaseCheck();window.setParentBusy(true)');
+    await until(`${header}?.disabled && !${retry}`);
+    assert.deepEqual(await read('window.recoveryRequests'),[]);
+    await read('window.setParentBusy(false);window.rejectResume=true');
+    await until(`!!${retry} && !${header}?.disabled`);
+    await read(`${retry}.click()`);
+    await until(`window.recoveryRequests.length===1 && !!${retry} && !${header}?.disabled`);
+    await read(`window.rejectResume=false;${header}.click()`);
+    await until('window.recoveryRequests.length===2');
+    assert.ok(await read("window.recoveryRequests.every(item=>item.includes('task-next-child'))"));
+    assert.equal(await read(childSends),beforeSends,'recovery must never edit, re-dispatch, or replay guidance in the child');
     await read("window.showCompactionFailure('other-error','en','unrelated-error')");
     await until("document.querySelector('.runtime-status-banner')?.innerText.includes('unrelated-error')");
     assert.equal(await read("!!document.querySelector('.assistant-failure-notice')"),true);

@@ -26,6 +26,7 @@ import { subagentConversationBackend, type ChildPermissions } from './subagentCo
 import { isQueuedSubagentTask, subagentConfigurationLabel, subagentTaskPresentation, subagentTaskTitle } from './subagentTaskPresentation';
 import { subagentModelConfig, type SubagentExecutionModel } from './subagentConversationModel';
 import { TaskRecoveryActions, type RecoveryParent } from '../chat/TaskRecoveryActions';
+import { useSubagentRecovery } from './useSubagentRecovery';
 import './subagent-conversation.css';
 import './subagent-activity.css';
 
@@ -84,7 +85,7 @@ function RemoteChildConversation({ connectionId, ...props }: Props & { connectio
   </ConversationHostContext.Provider>;
 }
 
-export function SubagentConversationView({ task, language, active, recovery, refresh, refreshing, error: taskError, runtime, base, host, call, readTasks,
+export function SubagentConversationView({ task, parentSessionId, language, active, recovery, refresh, refreshing, error: taskError, runtime, base, host, call, readTasks,
   thinkingVisible = true, guidanceDeliveryMode = 'queue', visualInputEnabled = false,
   disabledSkillNames = noSkills, onToggleSkill = nothing, onConfigureModels = nothing }: Props & {
   runtime: ConversationRuntime; base: ConversationBackend; host?: ConversationHost; call?: AgentCall; readTasks: () => Promise<SubagentTaskSnapshot[]>;
@@ -182,6 +183,8 @@ export function SubagentConversationView({ task, language, active, recovery, ref
   const openReview = (path = '', turnId?: string) => { setReview({ path, turnId }); inspector?.open(reviewId, uiText(language)('app.review')); };
   useEffect(() => () => inspector?.close(reviewId), [reviewId, inspector?.close]);
   const latestReply = [...chat.activeMessages].reverse().find(message => message.role === 'assistant');
+  const { actions, failedTurnRecovery } = useSubagentRecovery({ task, parentSessionId, observedTasks, messages, latestReply,
+    parent: active ? recovery : undefined, busy: busy || submissionPending, language, readTasks, setError });
   const displayedStatus = busy ? 'running' : latestReply?.turnId !== task.childTurnId && latestReply?.status && ['completed', 'failed', 'stopped'].includes(latestReply.status)
     ? latestReply.status as SubagentTaskSnapshot['status'] : task.status;
   const status = subagentTaskPresentation({ status: displayedStatus }, language);
@@ -217,9 +220,7 @@ export function SubagentConversationView({ task, language, active, recovery, ref
             <div><dt>{t('remoteWorkers.execution')}</dt><dd title={location}>{location}</dd></div>
           </dl>
         </div>
-        {active && recovery && !busy && task.origin === 'subagent' && task.taskId && task.terminal &&
-          ['completed', 'failed', 'stopped'].includes(task.status) &&
-          <TaskRecoveryActions kind="thread" id={task.taskId} parent={recovery} language={language}/>}
+        {actions && <TaskRecoveryActions kind="thread" {...actions} language={language}/>}
         <button type="button" disabled={refreshing} title={uiText(language)('subagentConversation.refreshConversation')} onClick={() => void refreshAll().catch(error => setError(String(error)))}><RefreshCw className={refreshing ? 'subagent-activity-spinner' : undefined}/></button>
       </header>
       <ChatPanel embedded welcomeEnabled={false} workSummaryAvailable={false}
@@ -245,7 +246,8 @@ export function SubagentConversationView({ task, language, active, recovery, ref
         skills={chat.skills} disabledSkillNames={disabledSkillNames} onToggleSkill={onToggleSkill}
         onSend={send} onVoiceSend={chat.sendVoiceMessage} submissionPending={submissionPending} onCancel={chat.cancelSending}
         onRefreshActiveSession={chat.refreshActiveSession} onCreateConversation={nothing}
-        onRetryMessage={chat.retryFailedUserMessage} onRegenerate={chat.regenerateAssistantMessage} onEditUserMessage={chat.editUserMessageAndRegenerate}
+        onRetryMessage={chat.retryFailedUserMessage} onRegenerate={chat.regenerateAssistantMessage} failedTurnRecovery={failedTurnRecovery}
+        onEditUserMessage={chat.editUserMessageAndRegenerate}
         onGuideMessage={async (message, text, mode) => { const accepted = await chat.sendTurnGuidance({ ...message, conversationId: sessionId }, text, mode); if (accepted) setDraft(current => current.trim() === readUserPrompt(text).text.trim() ? '' : current); return accepted; }}
         onRetryGuidance={message => chat.retryTurnGuidance(message, () => setDraft(current => current.trim() === message.content.trim() ? '' : current))}
         onGuideQueuedMessage={chat.sendQueuedMessageAsGuidance} onRemoveQueuedMessage={chat.removeQueuedMessage} onReorderQueuedMessage={chat.reorderQueuedMessage}

@@ -211,6 +211,7 @@ export function ChatPanel({
   voiceAgent,
   onRetryMessage,
   onRegenerate,
+  failedTurnRecovery,
   onEditUserMessage,
   onGuideMessage,
   onRetryGuidance,
@@ -312,6 +313,8 @@ export function ChatPanel({
   voiceAgent?: import('../voice/realtimeAgentBridge').RealtimeAgentExecutor;
   onRetryMessage: (message: ChatMessage) => Promise<void>;
   onRegenerate: (message: ChatMessage) => Promise<void>;
+  /** A task owner can replace regeneration for a failed turn, or suppress it while unavailable. */
+  failedTurnRecovery?: { turnId: string; resume: () => Promise<void> } | null;
   onEditUserMessage: (message: ChatMessage, content: string) => Promise<void>;
   onGuideMessage: (
     message: ChatMessage,
@@ -1885,7 +1888,10 @@ export function ChatPanel({
           activeAssistantForRender?.message.id ?? ''
         }
         selectedModel={message.turnId === activeTurnId && executingModel ? executingModel : selectedModelConfig?.modelName ?? selectedModel}
-        onRegenerate={onRegenerate}
+        onRegenerate={failedTurnRecovery !== undefined && (message.status ?? message.metadata?.status) === 'failed'
+          ? failedTurnRecovery && message.turnId === failedTurnRecovery.turnId && lastAssistantByTurn.get(message.turnId) === message.id
+            ? failedTurnRecovery.resume : undefined
+          : onRegenerate}
         onEditUserMessage={onEditUserMessage}
         onRetryMessage={onRetryMessage}
         onRetryGuidance={onRetryGuidance}
@@ -1907,7 +1913,7 @@ export function ChatPanel({
   ), [sending, activeTurnId, latestTaskStartIndex,
     activeAssistantForRender, lastAssistantByTurn, runtimeSessionId, latestCompletedMessageId, activeConversationId,
     thinkingVisible, readOnlyActions, guidanceAvailable, completedGuidanceTurnMessages, language, reversibleTurnIds,
-    executingModel, selectedModelConfig?.modelName, selectedModel, onRegenerate, onEditUserMessage,
+    executingModel, selectedModelConfig?.modelName, selectedModel, onRegenerate, failedTurnRecovery, onEditUserMessage,
     onRetryMessage, onRetryGuidance, onRevertChangeReport, guidanceActivities, stopping]);
   // Scroll controls and composer geometry can update without changing a single
   // message. Retain the row elements instead of rebuilding the whole history.
