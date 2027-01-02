@@ -61,6 +61,93 @@ function batchInput() {
 }
 const numbers = tx => indexed(tx.job()).map(row => row.source);
 
+for (const failure of ['broken arguments', 'simulated call markup']) test('maintenance accepts an exact text checkpoint after ' + failure + ', resumes once and restores the native pair', async t => {
+  const { store, journal } = seeded(history.slice(0, 1));
+  const seen = [];
+  let payload;
+  const host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false, provider: {
+    countInputTokens: pressureCount,
+    async *stream(input) {
+      seen.push(input);
+      if (seen.length === 1) {
+        if (failure === 'simulated call markup') {
+          const simulated = '<checkpoint_context>\n<updates>\n[{"source":0,"summary":"unfinished"}]\n</updates>\n</｜｜DSML｜｜ invoke>';
+          yield event(input, 0, 'text_delta', { delta: simulated });
+          yield event(input, 1, 'response_completed', { finishReason: 'stop' });
+          return;
+        }
+        yield event(input, 0, 'tool_call_delta', { index: 0, toolCallId: 'broken', nameDelta: 'checkpoint_context',
+          argumentsDelta: '{"updates":[{"source":0,"summary":"unfinished"}}' });
+        yield event(input, 1, 'response_completed', { finishReason: 'tool_calls' });
+        return;
+      }
+      if (isMaintenance(input)) {
+        const correction = input.messages.findLast(m => m.role === 'tool' || m.name === 'context_compaction_correction');
+        const instruction = correction.role === 'tool' ? JSON.parse(correction.content).rejected[0].reason : correction.content;
+        assert.match(instruction, /No simulated tool tags/);
+        assert.ok(instruction.includes('line breaks as \\n'));
+        assert.doesNotMatch(JSON.stringify(input.messages), /DSML/);
+        assert.deepEqual(input.tools, seen[0].tools);
+        payload = JSON.stringify({ updates: indexedUpdates(input) });
+        yield event(input, 0, 'text_delta', { delta: payload });
+        yield event(input, 1, 'response_completed', { finishReason: 'stop',
+          providerReplay: { format: 'openai.responses.output.v1', data: { items: [{ type: 'message', role: 'assistant',
+            content: [{ type: 'output_text', text: payload }] }] } } });
+        return;
+      }
+      // The very same JSON in a normal reply must remain ordinary text.
+      yield event(input, 0, 'text_delta', { delta: payload });
+      yield event(input, 1, 'response_completed', { finishReason: 'stop' });
+    },
+  } });
+  t.after(() => host.sendCommand({ kind: 'runtime.shutdown', payload: {} }));
+  const terminal = await host.runSessionTurn(request());
+  assert.equal(terminal.payload.status, 'completed', JSON.stringify(terminal.payload));
+  assert.deepEqual(seen.map(isMaintenance), [true, true, false]);
+  const events = host.events('s', 'current');
+  assert.equal(events.filter(e => e.kind === 'context_compaction_completed').length, 1);
+  assert.equal(events.filter(e => e.kind === 'context_compaction_retrying').length, 1);
+  assert.ok(events.some(e => e.kind === 'model_maintenance_response' && e.payload.events.some(v => v.delta === payload)));
+  const resumed = seen.at(-1);
+  const body = toResponsesCreateParams(resumed).input;
+  assert.doesNotMatch(JSON.stringify(body), /No simulated tool tags|DSML/);
+  const calls = body.filter(m => m.type === 'function_call' && m.name === 'checkpoint_context');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].arguments, payload);
+  const receipt = body.find(m => m.type === 'function_call_output' && m.call_id === calls[0].call_id);
+  assert.deepEqual(JSON.parse(receipt.output).summaries.map(row => row.summary), [summaries[0]]);
+  assert.doesNotMatch(JSON.stringify(body), /unfinished/);
+  const restored = new SessionStore({ persistence: { load: () => journal, append() {} } });
+  const projected = assembleContext({ session: restored.snapshot('s'), prefix: request().prefixMessages }).messages;
+  assert.deepEqual(toResponsesCreateParams({ ...resumed, messages: projected.slice(0, resumed.messages.length) }).input, body);
+  assert.equal(projected.at(-1).content, payload);
+  assert.deepEqual(projected.at(-1).toolCalls, []);
+});
+
+test('text checkpoints reject ambiguous envelopes, mixed tools and truncated output; source checks remain mandatory', () => {
+  const tx = new ContextCompactionTransaction(batchInput());
+  const entry = { source: 0, summary: 'literal "path": C:\\tmp\\file, 10:25' };
+  const text = JSON.stringify({ updates: [entry] });
+  const plain = { status: 'completed', reasoning: '', usage: {}, text, finishReason: 'stop', toolCalls: [] };
+  for (const invalid of [
+    ...['before ' + text, text + ' after', '```json\n' + text + '\n```', text + text, text.slice(0, -1),
+      '{"updates":[],"updates":[' + JSON.stringify(entry) + ']}',
+      '{"updates":[{"source":1,"source":0,"summary":"conflict"}]}',
+      JSON.stringify({ updates: [entry, entry] }), JSON.stringify({ updates: [entry], name: 'exec_command' }),
+      JSON.stringify({ updates: [{ ...entry, arguments: {} }] }), JSON.stringify({ updates: [{ ...entry, source: '0' }] }),
+      JSON.stringify({ updates: [{ source: 0, summary: ' ' }] })].map(text => ({ ...plain, text })),
+    ...['length', 'max_tokens', 'content_filter', 'tool_calls'].map(finishReason => ({ ...plain, finishReason })),
+    { ...plain, toolCalls: [{ id: 'other', name: 'exec_command', argumentsText: '{}' }] },
+  ]) assert.equal(tx.checkpointResponse(invalid).round, invalid);
+  assert.equal(tx.checkpointResponse(plain).round.toolCalls[0].argumentsText, text);
+  const { round: outside } = tx.checkpointResponse({ ...plain, text: JSON.stringify({ updates: [{ ...entry, source: 500 }] }) });
+  assert.equal(tx.accept(outside), false);
+  const rejection = JSON.parse(tx.incremental.history.findLast(m => m.role === 'tool').content);
+  assert.deepEqual(rejection.accepted, []);
+  assert.match(rejection.rejected[0].reason, /unindexed source/);
+  assert.deepEqual(numbers(tx), [0]);
+});
+
 test('legal but crossed source IDs settle locally and retain the real call across partial save/restart', () => {
   for (const mode of ['swap', 'copy', 'partial', 'wrong-first', 'reversed']) {
     const options = batchInput();

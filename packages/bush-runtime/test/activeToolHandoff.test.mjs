@@ -111,6 +111,27 @@ test('unsafe or incomplete parallel exchanges stay entirely verbatim, without tr
   }
 });
 
+test('short receipts with long reasoning cannot cancel the only smaller archive projection', () => {
+  const { records, facts, options, project, commands } = fixture();
+  for (let i = 0; i < 65; ++i) commands('tiny-' + i);
+  for (const fact of facts) {
+    const message = fact.message;
+    if (message.role === 'assistant') message.reasoningContent = 'r'.repeat(3000);
+    if (message.role !== 'tool' || !records.has(message.toolCallId) || ['a', 'b'].includes(message.toolCallId)) continue;
+    const record = records.get(message.toolCallId);
+    record.modelText = message.content = record.modelText.replace(record.result.stdout, 'ok');
+    record.result.stdout = 'ok';
+  }
+  commands('latest');
+  const [candidate] = activeToolHandoffPlans({ ...options, pressure: pressure(120000) });
+  const projected = project(candidate);
+  assert.deepEqual(unpack(projected).map(item => item.call_id), ['a', 'b']);
+  assert.ok(projected.includes(facts.at(-3).message));
+  assert.deepEqual(projected.slice(-2), facts.slice(-2).map(f => f.message));
+  validateConversation(projected);
+  assert.deepEqual(activeToolHandoffPlans({ ...options, archiveAvailable: false }), []);
+});
+
 test('structured stdout and writes keep their exact data; unverified file receipts are never substituted', () => {
   const { records, facts, options, project } = fixture();
   const record = records.get('a');

@@ -346,7 +346,7 @@ function seeded() {
   return { journal, store };
 }
 
-test('Runtime splits only the failing isolated source after malformed and truncated JSON, then continues the original turn', async t => {
+for (const format of ['tool', 'text']) test(`Runtime splits only the failing isolated source after malformed and truncated ${format} JSON, then continues the original turn`, async t => {
   const { store } = seeded(), original = structuredClone(store.snapshot('s').turns), observed = [];
   const host = new InMemoryRuntimeHost({ sessionStore: store, registerDefaultWorkspaceTools: false, provider: {
     countInputTokens: repairCount,
@@ -358,7 +358,13 @@ test('Runtime splits only the failing isolated source after malformed and trunca
         assert.deepEqual(rows(input.messages).map(row => row.source), [n < 6 ? 0 : 1]);
         if (n < 6) assert.equal(input.messages.some(m => m.content.includes('Local draft 1')), false,
           'unexpected source in request ' + n + ': ' + input.messages.filter(m => m.content.includes('Local draft 1')).map(m => m.role));
-        if (n <= 2) return yield* rejectedCheckpoint(input, n);
+        if (n <= 2) {
+          if (format === 'tool') return yield* rejectedCheckpoint(input, n);
+          const invalid = rejectedDraft('broken-' + n, 0, n === 2).toolCalls[0];
+          yield event(input, 0, 'text_delta', { delta: invalid.argumentsText });
+          yield event(input, 1, 'response_completed', { finishReason: 'stop' });
+          return;
+        }
         assert.doesNotMatch(JSON.stringify(input.messages), /rejected-draft/);
         if (n === 5) assert.equal(rows(input.messages)[0].checkpointSummaries.length, 2);
         if (n === 6) assert.equal(input.messages.some(m => m.role === 'tool' && JSON.parse(m.content).staged), false);

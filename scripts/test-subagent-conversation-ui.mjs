@@ -69,6 +69,13 @@ const models={defaultModelId:'deepseek',models:[{id:'deepseek',modelName:'deepse
 const call=async()=>models;
 let current='a',language='zh',theme='dark',refreshing=false;
 window.setRecoveryFixture=origin=>{selectedTasks[current]={...taskFor(current),origin,status:'failed',terminal:true};render();return selectedTasks[current].taskId;};
+window.showCompactionFailure=(id,lang,errorMessage='context_compaction_required')=>{
+  const task=tasks[id]={...taskFor(id),status:'failed',terminal:true,errorMessage};
+  history(id).push({id:'assignment-'+id,role:'user',conversationId:id,turnId:task.childTurnId,content:task.requestPrompt,createdAt:now()},
+    {id:'answer-'+id,role:'assistant',conversationId:id,turnId:task.childTurnId,content:'Saved progress.',status:'failed',
+      createdAt:now(),metadata:{status:'failed',stop_reason:'context_compaction_required',transcript_kind:'assistant_final'}});
+  window.show(id,lang);
+};
 window.setRefreshing=value=>{refreshing=value;render();};
 window.setAgentConfiguration=kind=>{
   tasks[current]={...taskFor(current),agentProfileId:kind==='id-only'?'registered:missing':kind?'registered:fixture':undefined,

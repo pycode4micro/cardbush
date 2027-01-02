@@ -2,9 +2,22 @@ import { modelFailureCategory } from '@cardbush/bush-protocol';
 import { uiText } from '../../i18n';
 import type { AppLanguage } from '../../types';
 
+export function isCompactionFailure(reason: string) {
+  return reason.startsWith('context_compaction_');
+}
+
 /** User-facing explanations are localized; provider diagnostics remain verbatim. */
 export function modelFailurePresentation(reason: string, message: string, language: AppLanguage, status?: unknown) {
 
+  if (isCompactionFailure(reason)) {
+    const t = uiText(language);
+    return {
+      tone: 'error' as const,
+      title: t('toolExecutionBlock.contextCompactionFailed'),
+      detail: t('modelFailurePresentation.compactionStopped'),
+      technicalDetails: [reason, message].filter(Boolean).join('\n'),
+    };
+  }
   if (reason === 'open_task_plan_not_resolved') {
     return {
       tone: 'neutral' as const,

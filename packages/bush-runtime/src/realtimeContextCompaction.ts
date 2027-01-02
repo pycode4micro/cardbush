@@ -49,14 +49,15 @@ export async function compactRealtimeContext(provider: ModelProvider, input: Rea
   for (let attempt = 0; attempt < 3; attempt++) {
     bounded.throwIfAborted();
     const work = transaction.job();
-    const result = await executeBufferedModelRound(provider, {
+    const response = await executeBufferedModelRound(provider, {
       protocol: 'bush.model_request.v1', requestId: randomUUID(), sessionId: job.sessionId, turnId: `${assistant ? 'assistant' : 'voice'}_memory_${job.jobId}`,
       model: model.model, providerBinding: model.providerBinding, reasoningEffort: model.reasoningEffort,
       messages: work.messages, tools: [checkpoint], maxOutputTokens: work.outputTokens,
       permissionMode: 'ask_for_approval', requestCapabilities: { vision: false, interactiveRequests: false },
       metadata: { ...model.metadata, runtimeMaintenance: assistant ? 'assistant_context_compaction' : 'realtime_context_compaction' },
     }, { signal: bounded });
-    if (result.status !== 'completed') throw Object.assign(Error('Context checkpoint request failed; original history retained.'), { code: result.error.code });
+    if (response.status !== 'completed') throw Object.assign(Error('Context checkpoint request failed; original history retained.'), { code: response.error.code });
+    const { round: result } = transaction.checkpointResponse(response);
     try {
       if (!assistant) {
         const candidate = JSON.parse(result.toolCalls[0]?.argumentsText ?? '{}').updates?.[0]?.summary;

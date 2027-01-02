@@ -180,7 +180,7 @@ import { ContextCompactionTransaction, isContextLengthFailure, type RestoredComp
 import { activeToolHandoffPlans } from './activeToolHandoff.js';
 import { referenceSingleCheckpointSummary } from './checkpointReceipt.js';
 import { contextCompactionInputDigest, contextCompactionTarget, contextToolHandoffAdmissionPressure, selectContextCompactionScope, type ContextCompactionScope } from './contextCompactionScope.js';
-import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
+import { CHECKPOINT_ARGUMENT_RECOVERY, contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
 import { missingPreferences } from './conversationPreferences.js';
 import { projectActiveTurnContext } from "./contextAssembler.js";
 
@@ -2907,7 +2907,7 @@ export class InMemoryRuntimeHost {
     const retryMaintenance = (reason: string, message: string, increaseOutput = false,
       diagnostics: Record<string, unknown> = {}, partitionOnRepeat = false) => {
       if (!compactionTransaction) return false;
-      const mayRetry = compactionTransaction.retry(message, increaseOutput);
+      const mayRetry = compactionTransaction.retry(message, increaseOutput, reason === 'checkpoint_not_produced' && partitionOnRepeat);
       const job = compactionTransaction.job();
       if (mayRetry) {
         const correctionPartition = job.failures === 2 && (partitionOnRepeat || compactionTransaction.incremental?.canPartitionForCorrection)
@@ -4092,6 +4092,9 @@ export class InMemoryRuntimeHost {
             finalMessageId: completedProjector.finalMessageId,
             details: { finishReason: completedRound.finishReason ?? null, rounds: round } });
         }
+        const maintenance = request.metadata.toolExecutionPolicy !== 'none'
+          ? compactionTransaction?.checkpointResponse(completedRound) : undefined;
+        if (maintenance) completedRound = maintenance.round;
         const checkpointCalls = completedRound.toolCalls.filter((call) =>
           call.name === CHECKPOINT_CONTEXT_TOOL &&
           request.tools.some(tool => tool.name === CHECKPOINT_CONTEXT_TOOL) &&
@@ -4099,7 +4102,10 @@ export class InMemoryRuntimeHost {
         );
         if (contextCompactionRequired && checkpointCalls.length === 0) {
           if (!retryMaintenance('checkpoint_not_produced',
-            'Context compaction is mandatory before normal work can continue. Call checkpoint_context now and do not answer or call another Tool.')) {
+            compactionTransaction?.currentLedger && request.metadata.toolExecutionPolicy !== 'none'
+              ? CHECKPOINT_ARGUMENT_RECOVERY
+              : 'Context compaction is mandatory before normal work can continue. Call checkpoint_context now and do not answer or call another Tool.',
+            false, {}, maintenance?.malformedEnvelope)) {
             return await finalize({
               status: "failed",
               reason: "context_compaction_required",

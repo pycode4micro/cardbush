@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { contextMaintenanceInputReserveTokens, type ModelMessage } from '@cardbush/bush-protocol';
 import type { CompletedModelRound } from './modelRound.js';
 export { isContextLengthFailure } from './modelFailurePolicy.js';
@@ -175,6 +176,40 @@ export class ContextCompactionTransaction {
   get originalState(): ContextCompactionState { return structuredClone(this.#state); }
   get isRoot(): boolean { return this.#current === this.#root; }
   get currentLedger() { return this.#current.loop; }
+
+  /** Some providers return the complete incremental checkpoint as a message.
+   * Only an authorized maintenance transaction can adapt that representation.
+   * This is never a general text-to-tool parser or an execution path. */
+  checkpointResponse(result: CompletedModelRound): { round: CompletedModelRound; malformedEnvelope?: boolean } {
+    const original = { round: result };
+    if (!this.currentLedger || result.toolCalls.length || result.webCitations?.length ||
+        !['stop', 'end_turn', 'completed'].includes(result.finishReason ?? '')) return original;
+    const text = result.text.trim();
+    if (!text.startsWith('{')) return original;
+    let input;
+    try { input = JSON.parse(text); } catch {
+      // Only a broken checkpoint envelope can benefit from a bounded split.
+      // Never extract a substring or try to repair the model's JSON.
+      return { ...original, malformedEnvelope: /^\{\s*"updates"\s*:\s*\[/.test(text) };
+    }
+    if (Object.keys(input).length !== 1 || !Array.isArray(input.updates) || !input.updates.length) return original;
+    const sources = new Set<number>();
+    for (const item of input.updates) {
+      if (!item || Object.keys(item).length !== 2 || !Number.isSafeInteger(item.source) ||
+          item.source < 0 || sources.has(item.source) || typeof item.summary !== 'string' || !item.summary.trim()) return original;
+      sources.add(item.source);
+    }
+    // JSON.parse keeps only the last duplicate key. Count field separators
+    // outside JSON strings to reject ambiguous envelopes before adapting them.
+    if (text.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length !== 2 + 2 * sources.size) return original;
+    // The real provider message remains in the maintenance event log. Replaying
+    // its text item alongside a native tool receipt would orphan the receipt.
+    const { providerReplay: _replay, ...round } = result;
+    return { round: { ...round, text: '', finishReason: 'tool_calls', toolCalls: [{
+      protocol: 'bush.tool_call.v1', id: 'call_checkpoint_' + randomUUID(),
+      name: 'checkpoint_context', argumentsText: text,
+    }] } };
+  }
   /** Durable history always retains the original sources plus real maintenance
    * facts. A smaller dispatch projection must never replace this journal. */
   get canonicalMessages(): ModelMessage[] { return [...this.#messages, ...(this.incremental?.history ?? [])]; }
@@ -275,12 +310,12 @@ export class ContextCompactionTransaction {
    * the measured prefix. Partial model output never enters the source request.
    * Increasing output does not change the normal Turn cap.
    */
-  retry(message: string, increaseOutput = false): boolean {
+  retry(message: string, increaseOutput = false, malformedEnvelope = false): boolean {
     const node = this.#current;
     if (node.loop) {
       if (this.isRoot && !node.children && this.#historyBatchLimit > 1) this.#isolateRemaining(this.job());
       if (increaseOutput) node.outputTokens = Math.min(this.#maximumOutput, node.outputTokens * 2);
-      const retry = node.loop.retry(message, increaseOutput);
+      const retry = node.loop.retry(message, increaseOutput || malformedEnvelope);
       if (retry && node !== this.#root) this.#recordProgress({ kind: 'correction', job: node.id, message });
       return retry;
     }

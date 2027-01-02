@@ -148,6 +148,8 @@ export function activeToolHandoffPlans(input: PlannerInput): Plan[] {
     }
   }
   const exchanges: Selection[] = [], plans: Plan[] = [];
+  const smaller: Selection[] = [];
+  let smallerThrough = '';
   let saved = 0, visible = 0, through = '';
   const snapshot = (): Plan => ({ projectionVersion: 'local_tools_v1', sessionId: input.sessionId,
     inputMessageCount: input.inputMessageCount, throughMessageId: through, exchanges: exchanges.slice() });
@@ -165,10 +167,22 @@ export function activeToolHandoffPlans(input: PlannerInput): Plan[] {
     exchanges.push(selection);
     index += selection.calls.length;
     through = facts[index]!.messageId;
+    if (delta > 0) {
+      smaller.push(selection);
+      smallerThrough = through;
+    }
     visible += delta;
     saved += weight;
     if (!plans.length && visible > 0 && saved >= target) plans.push(snapshot());
   }
   if (visible > 0 && exchanges.length && plans[0]?.throughMessageId !== through) plans.push(snapshot());
+  // Short receipts with long reasoning can erase all visible savings.
+  // Keep those exchanges verbatim and retry only the visibly smaller ones.
+  // Recalculate the first entry's shared note and all framing before admission.
+  if (!plans.length && smaller.length) {
+    const candidate = { ...snapshot(), exchanges: smaller, throughMessageId: smallerThrough };
+    const projected = projectActiveToolHandoff(input.turnId, facts, candidate);
+    if (estimateRuntimeTurnTokens(projected) < estimateRuntimeTurnTokens(facts.map(fact => fact.message))) plans.push(candidate);
+  }
   return plans;
 }

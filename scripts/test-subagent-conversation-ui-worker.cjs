@@ -240,6 +240,19 @@ app.whenReady().then(async () => {
     const chart=join(process.argv[2],'local-child-chart.html');
     writeFileSync(chart,'<!doctype html><main>Local child chart</main>');
     await require('./helpers/subagent-rich-blocks.cjs')({read,until,chart});
+    for(const lang of ['zh','en']){
+      const labels=require(`../src/i18n/locales/${lang}.json`).messages;
+      await read(`window.showCompactionFailure('compact-${lang}','${lang}')`);
+      await until(`document.querySelector('.assistant-failure-notice .runtime-status-message')?.textContent===${JSON.stringify(labels['toolExecutionBlock.contextCompactionFailed'])}`);
+      assert.equal(await read("document.querySelectorAll('.conversation-status.failed').length"),1);
+      assert.equal(await read("document.body.innerText.includes('context_compaction_required')"),false);
+      await read("document.querySelector('.assistant-failure-notice .conversation-status-summary').click()");
+      await until(`document.body.innerText.includes(${JSON.stringify(labels['modelFailurePresentation.compactionStopped'])})`);
+      assert.equal(await read("document.querySelector('.assistant-failure-notice pre').textContent"),'context_compaction_required');
+    }
+    await read("window.showCompactionFailure('other-error','en','unrelated-error')");
+    await until("document.querySelector('.runtime-status-banner')?.innerText.includes('unrelated-error')");
+    assert.equal(await read("!!document.querySelector('.assistant-failure-notice')"),true);
     assert.deepEqual(errors,[]);
     console.log('Subagent conversation UI passed: actual inherited model, stale default repair, next-turn selection, executing thought branding, shared transcript/composer, queue/guidance, parent follow-ups, polling, isolated sibling models, retained draft, both languages and themes.');
     window.destroy();app.exit(0);

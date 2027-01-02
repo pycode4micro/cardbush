@@ -3,7 +3,7 @@ import type { ModelMessage } from '@cardbush/bush-protocol';
 import type { CompletedModelRound } from './modelRound.js';
 import type { CheckpointSourceFacts } from './checkpointSourceFacts.js';
 import { withoutToolDisplayTitle } from './toolDisplay.js';
-import { contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
+import { CHECKPOINT_ARGUMENT_RECOVERY, contextCompactionCorrectionMessage, isContextMaintenanceNotice } from './contextMaintenanceMessages.js';
 import { bindContextCheckpointInput, contextCheckpointSlots, type ContextCompactionState, type ContextCompactionSource } from './contextCompaction.js';
 import { checkpointSkillConstraintsIssue } from './checkpointSkillConstraints.js';
 import { checkpointSkillReceiptEvidence, packCheckpointSkillEvidence, separateCheckpointLeadNote, validateCheckpointSkillEvidence,
@@ -198,8 +198,8 @@ export class IncrementalCheckpoint {
     return true;
   }
 
-  retry(message: string, outputLimited = false): boolean {
-    this.#partitionable = outputLimited;
+  retry(message: string, partitionable = false): boolean {
+    this.#partitionable = partitionable;
     this.failures++;
     if (this.failures < 3) this.history.push(contextCompactionCorrectionMessage(message));
     return this.failures < 3;
@@ -219,7 +219,7 @@ export class IncrementalCheckpoint {
     try { input = withoutToolDisplayTitle(JSON.parse(call.argumentsText)); }
     catch {
       this.#partitionable = true;
-      rejected.push({ reason: 'Invalid JSON. Submit a complete updates object.' });
+      rejected.push({ reason: 'Invalid JSON. ' + CHECKPOINT_ARGUMENT_RECOVERY });
     }
     if (!rejected.length) {
       const candidate = input as Record<string, unknown> | undefined;

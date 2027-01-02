@@ -10,6 +10,7 @@ import { localConversationBackend, type ConversationBackend } from '../../backen
 import { useCardbushChat, type QueuedChatMessage } from '../../hooks/useCardbushChat';
 import type { AppLanguage, ChatMessage, ManagedModelConfig, SubagentTaskSnapshot } from '../../types';
 import { ChatPanel } from '../chat/ChatPanel';
+import { isCompactionFailure } from '../chatMessages/modelFailurePresentation';
 import { ConversationHostContext, ConversationMessageTargetContext, type ConversationHost } from '../conversationHost';
 import { createAgentConversationBackend, type AgentCall } from '../agents/agentConversationBackend';
 import { useAgentConversationHost } from '../agents/useAgentConversationHost';
@@ -189,6 +190,13 @@ export function SubagentConversationView({ task, language, active, recovery, ref
   const workspaceRoot = chat.activeConversation ? conversationWorkspaceRoot(chat.activeConversation) : undefined;
   const t = uiText(language);
   const title = subagentTaskTitle(task, language);
+  const failure = displayedStatus === 'failed' ? task.errorMessage ?? '' : '';
+  const inTranscript = Boolean(task.childTurnId && latestReply?.turnId === task.childTurnId &&
+    (latestReply.status ?? latestReply.metadata?.status) === 'failed' &&
+    (latestReply.metadata?.stop_reason ?? latestReply.metadata?.stopReason) === failure);
+  const panelError = error || taskError || configurationError || chat.error || failure;
+  const visibleError = panelError && panelError === failure && inTranscript ? ''
+    : isCompactionFailure(panelError) ? t('toolExecutionBlock.contextCompactionFailed') : panelError;
   const configuration = subagentConfigurationLabel(task, language, chat.activeConversation?.metadata?.registeredAgent);
   const location = t(task.remote || host?.environmentId ? 'subagentConversation.remoteHost' : 'remoteWorkers.local');
   return <ConversationHostContext.Provider value={host}>
@@ -226,7 +234,7 @@ export function SubagentConversationView({ task, language, active, recovery, ref
         onToggleQueueLock={chat.queuedMessages.length || chat.queueLocked ? chat.toggleQueueLock : undefined}
         queuedMessageCount={queuedMessages.length} queuedMessagePreview={queuedMessages[0]?.text ?? ''} queuedMessages={queuedMessages}
         pendingInteraction={pendingInteraction && !approvalInAssistant ? { ...pendingInteraction, sessionId: host?.id ?? sessionId } : null}
-        connectionRecovery={chat.activeConnectionRecovery} error={error || taskError || configurationError || chat.error || (displayedStatus === 'failed' ? task.errorMessage ?? '' : '')} notice={chat.notice}
+        connectionRecovery={chat.activeConnectionRecovery} error={visibleError} notice={chat.notice}
         onClearError={() => { setError(''); chat.clearError(); }} onClearNotice={chat.clearNotice}
         draft={draft} onDraftChange={setDraft} selectedModel={chat.selectedModel} selectedModelConfig={selectedModel} executingModel={executionModel?.model} availableModels={models} onModelChange={chat.setSelectedModel} onConfigureModels={onConfigureModels}
         contextWindowMaxTokens={selectedModel?.maxContextTokens ?? DEFAULT_MAX_CONTEXT_TOKENS} contextWindowUsage={chat.activeContextWindowUsage}

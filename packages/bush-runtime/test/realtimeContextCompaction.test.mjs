@@ -12,6 +12,20 @@ const payload={job,model:{model:'configured-model',providerBinding:{providerId:'
 // Provider binding is covered through the actual resolved schema; fixture uses a model-only provider.
 delete payload.model.providerBinding;
 const call=(host,value=payload,signal)=>host.sendCommand({kind:REALTIME_CONTEXT_COMPACTION_COMMAND,payload:value},signal);
+test('voice maintenance applies the same size limit to a complete plain JSON checkpoint', async () => {
+  let calls = 0;
+  const host = new InMemoryRuntimeHost({ provider: { async *stream(request) {
+    const base = { protocol: 'bush.model_event.v1', requestId: request.requestId, createdAt: new Date().toISOString() };
+    const summary = ++calls === 1 ? 'x'.repeat(5000) : 'task-42 pending';
+    yield { ...base, sequence: 0, kind: 'text_delta', delta: JSON.stringify({ updates: [{ source: 0, summary }] }) };
+    yield { ...base, sequence: 1, kind: 'response_completed', finishReason: 'stop' };
+  } } });
+  try {
+    const result = await call(host);
+    assert.equal(result.summary, 'task-42 pending');
+    assert.equal(calls, 2);
+  } finally { await host.sendCommand({ kind: SHUTDOWN_RUNTIME_COMMAND }); }
+});
 test('voice maintenance loads only checkpoint_context, corrects malformed output and never appends a foreground turn',async()=>{
   const seen=[],sessions=new SessionStore();
   const host=new InMemoryRuntimeHost({runtimeDataRoot:await mkdtemp(join(tmpdir(),'voice-checkpoint-')),sessionStore:sessions,

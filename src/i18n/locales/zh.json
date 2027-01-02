@@ -1332,6 +1332,7 @@
     "modelFailurePresentation.theModelProviderRejectedTheRequestParameters": "模型服务拒绝了请求参数，本轮未能继续。已有进度已保留。",
     "modelFailurePresentation.theModelProviderIsTemporarilyUnavailableTry": "模型服务暂时异常，请稍后重试。已有进度已保留。",
     "modelFailurePresentation.thisTurnCouldNotFinishExistingProgress": "本轮执行未能完成，已有进度已保留。可展开错误详情查看具体原因。",
+    "modelFailurePresentation.compactionStopped": "整理上下文时本轮已停止。之前的消息和工具执行记录已保留，可以重试。",
     "modelFailurePresentation.thisTurnFailed": "本轮执行失败",
     "sourceMemoReference.whyThisConclusion": "为什么这样说",
     "sourceMemoReference.supportingSources": "依据来源",

@@ -1333,6 +1333,7 @@
     "modelFailurePresentation.theModelProviderRejectedTheRequestParameters": "The model provider rejected the request parameters. Existing progress is preserved.",
     "modelFailurePresentation.theModelProviderIsTemporarilyUnavailableTry": "The model provider is temporarily unavailable. Try again later; existing progress is preserved.",
     "modelFailurePresentation.thisTurnCouldNotFinishExistingProgress": "This turn could not finish. Existing progress is preserved; expand the error details for the cause.",
+    "modelFailurePresentation.compactionStopped": "This turn stopped during context compaction. Previous messages and tool records are preserved. You can retry.",
     "modelFailurePresentation.thisTurnFailed": "This turn failed",
     "sourceMemoReference.whyThisConclusion": "Why this conclusion",
     "sourceMemoReference.supportingSources": "Supporting sources",
